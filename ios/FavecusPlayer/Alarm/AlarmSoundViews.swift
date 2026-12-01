@@ -79,7 +79,7 @@ struct AlarmSoundPicker: View {
     let onPick: (AlarmSound?) -> Void
     let onRandom: () -> Void
     @State private var query = ""
-    @State private var cachedSongs: [AlarmSongCatalog.Song] = []
+    @State private var cachedSongs: [AlarmSong] = []
 
     var body: some View {
         let songs = cachedSongs.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
