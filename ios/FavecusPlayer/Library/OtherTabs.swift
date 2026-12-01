@@ -63,18 +63,25 @@ private struct DownloadsList: View {
         return "保存済み \(saved)・空き \(ByteCountFormatter.string(fromByteCount: free, countStyle: .file))"
     }
 
-    var body: some View {
-        let all = items
+    private var groupedItems: (active: [DownloadItem], problems: [DownloadItem], saved: [DownloadItem]) {
         var active: [DownloadItem] = []
         var problems: [DownloadItem] = []
         var saved: [DownloadItem] = []
-        for item in all {
+        for item in items {
             if item.record.state.inProgress { active.append(item) }
             else if downloads.isRecentProblem(item.record, now: now) { problems.append(item) }
             else if item.record.state == .completed { saved.append(item) }
         }
         problems.sort { $0.record.updatedAt > $1.record.updatedAt }
         saved.sort { $0.record.updatedAt > $1.record.updatedAt }
+        return (active, problems, saved)
+    }
+
+    var body: some View {
+        let grouped = groupedItems
+        let active = grouped.active
+        let problems = grouped.problems
+        let saved = grouped.saved
         let savedCount = downloads.records.values.filter { $0.state == .completed }.count
         let busy = downloads.records.values.contains { $0.state.inProgress }
         List {
