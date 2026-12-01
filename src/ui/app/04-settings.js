@@ -231,7 +231,7 @@ function PlaybackSettings() {
     <label class="check-row"><input id="auto-thumbnail" type="checkbox">アプリを前面で使っていない間は、自動で曲モードにする</label>
     <label class="field">切り替えまでの時間（分）<input id="auto-thumbnail-minutes" type="number" min="1" max="120" step="1" required><small>初期値5分。最小化・タスクバー表示中や、別のアプリを操作している間を数えます。前面に戻すと待ち時間をリセットします。</small></label>
     <p class="form-note">音声と再生位置は保ちます。自動切り替え後は「動画」で戻せます。同じ再生画面を再表示・再描画し、通常はページを再読み込みしません。</p>
-    <p class="form-note">左上の「戻る」または「保存して戻る」で保存します。×・閉じるは変更を保存せず閉じます。</p>`, save, '保存して戻る', save);
+    <p class="form-note">左上の「戻る」または「保存して戻る」で保存します。×・閉じるはプレイリスト欄の幅以外の変更を保存せず閉じます。</p>`, save, '保存して戻る', save);
   $('playback-source').value = downloadInfo.preferSaved === false ? 'online' : 'saved';
   $('volume-leveling').checked = s.volumeLeveling !== false;
   $('sidebar-width').value = s.sidebarWidth; $('sidebar-width-value').textContent = `${s.sidebarWidth}px`;

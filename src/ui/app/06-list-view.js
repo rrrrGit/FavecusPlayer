@@ -274,11 +274,11 @@ function Render() {
   $('home-notice').classList.toggle('hidden', !allListsView);
   (allListsView ? $('home-notice') : $('player-area')).append($('toast'));
   $('workspace').classList.toggle('hidden', allListsView); $('bili-heading').classList.toggle('hidden', allListsView);
-  const p = List(), count = PlaybackEntries().length;
-  const parentId = allListsView ? null : tree.Parent(state, p.id);
+  const p = List(), count = p ? PlaybackEntries().length : 0;
+  const parentId = allListsView || !p ? null : tree.Parent(state, p.id);
   $('playlist-up').classList.toggle('hidden', !parentId);
-  $('playlist-up').title = parentId ? `親「${state.playlists.find(list => list.id === parentId).name}」へ戻る` : '親プレイリストへ戻る';
-  $('shuffle-play').disabled = !count; $('play-all').disabled = !count; $('list-title').textContent = allListsView ? 'ホーム' : p.name; $('list-menu').classList.toggle('hidden', allListsView); $('entry-count').textContent = allListsView ? `${state.playlists.length} リスト · ${state.playlists.reduce((n, list) => n + list.entries.length, 0)} 曲（再生対象 ${count} 曲）` : `${count} 曲`; $('queue-count').textContent = count;
+  $('playlist-up').title = parentId ? `親「${state.playlists.find(list => list.id === parentId)?.name || ''}」へ戻る` : '親プレイリストへ戻る';
+  $('shuffle-play').disabled = !count; $('play-all').disabled = !count; $('list-title').textContent = allListsView ? 'ホーム' : (p?.name || ''); $('list-menu').classList.toggle('hidden', allListsView || !p); $('entry-count').textContent = allListsView ? `${state.playlists.length} リスト · ${state.playlists.reduce((n, list) => n + list.entries.length, 0)} 曲（再生対象 ${count} 曲）` : `${count} 曲`; $('queue-count').textContent = count;
   $('new-child-list').classList.toggle('hidden', allListsView);
   $('all-normal').disabled = $('all-shuffle').disabled = !tree.Entries(state, '*').length;
   $('shuffle').setAttribute('aria-pressed', String(state.settings.shuffle));

@@ -79,6 +79,7 @@ struct LibraryRootView: View {
             await onLibraryLoaded()
             await sync?.start() // 同期が有効なら、状態を読み込んで同期を始める
             // 画面確認用（シミュレーターのスクリーンショット）：起動引数で、タブ・階層・再生画面を指定する。通常の起動では何もしない。
+            #if DEBUG
             let defaults = UserDefaults.standard
             if let raw = defaults.string(forKey: "FavecusDemoPath"), path.isEmpty {
                 for id in raw.split(separator: ",") { path.append(String(id)) }
@@ -93,6 +94,7 @@ struct LibraryRootView: View {
                 player?.showDemo(title: "朝のピアノ", position: 62, duration: 257, playlistId: "00000001-0000-4000-8000-000000000004")
                 showPlayer = true
             }
+            #endif
         }
         .onChange(of: store.document) { document in
             Task {
@@ -106,7 +108,7 @@ struct LibraryRootView: View {
         .sheet(isPresented: Binding(get: { insightsDemo != nil }, set: { if !$0 { insightsDemo = nil } }), onDismiss: finishImportDismissal) {
             NavigationStack {
                 switch insightsDemo {
-                case "auto": AutoListSettingsView(store: player?.autoSettings ?? AutoListSettingsStore(), player: player)
+                case "auto": if let autoSettings = player?.autoSettings { AutoListSettingsView(store: autoSettings, player: player) }
                 case "audit": AuditView(store: store, player: player)
                 default: StatsView(player: player)
                 }

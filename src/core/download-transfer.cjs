@@ -62,15 +62,25 @@ function FFmpeg(executable, args, signal) {
 }
 async function Assemble(executable, plan, files, destination, signal) {
   const args = ['-v', 'error', '-xerror'];
-  if (plan.layout === 'segments') { const list = path.join(path.dirname(destination), 'segments.txt'); await fs.promises.writeFile(list, files.map(f => `file '${path.basename(f)}'`).join('\n')); args.push('-protocol_whitelist', 'file,pipe', '-f', 'concat', '-safe', '1', '-i', list); }
+  let segmentsFile = null;
+  if (plan.layout === 'segments') {
+    segmentsFile = path.join(path.dirname(destination), 'segments.txt');
+    const escaped = f => path.basename(f).replace(/'/g, "'\\''");
+    await fs.promises.writeFile(segmentsFile, files.map(f => `file '${escaped(f)}'`).join('\n'));
+    args.push('-protocol_whitelist', 'file,pipe', '-f', 'concat', '-safe', '1', '-i', segmentsFile);
+  }
   else for (const file of files) args.push('-protocol_whitelist', 'file,pipe', '-i', file);
   if (plan.kind === 'video') args.push('-map', '0:v:0', '-map', plan.layout === 'dash' ? '1:a:0' : '0:a:0', '-c', 'copy', '-f', 'mp4');
   else args.push('-map', '0:a:0', '-vn', '-c:a', 'copy', '-f', 'ipod');
   args.push('-map_metadata', '-1', '-movflags', '+faststart', '-n', destination);
-  if ((await FFmpeg(executable, args, signal)).code !== 0) throw new Error('保存形式へまとめられませんでした。未対応の形式か、不完全なデータです。');
-  const probe = await FFmpeg(executable, ['-protocol_whitelist', 'file,pipe', '-i', destination], signal), match = probe.output.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
-  const duration = match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : 0;
-  if (!(duration > 0) || plan.duration > 0 && Math.abs(duration - plan.duration) > Math.max(3, plan.duration * .02)) throw new Error('保存ファイルの再生時間を確認できません。途中のデータは保存済みにしません。');
-  return duration;
+  try {
+    if ((await FFmpeg(executable, args, signal)).code !== 0) throw new Error('保存形式へまとめられませんでした。未対応の形式か、不完全なデータです。');
+    const probe = await FFmpeg(executable, ['-protocol_whitelist', 'file,pipe', '-i', destination], signal), match = probe.output.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+    const duration = match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : 0;
+    if (!(duration > 0) || plan.duration > 0 && Math.abs(duration - plan.duration) > Math.max(3, plan.duration * .02)) throw new Error('保存ファイルの再生時間を確認できません。途中のデータは保存済みにしません。');
+    return duration;
+  } finally {
+    if (segmentsFile) await fs.promises.rm(segmentsFile, { force: true }).catch(() => {});
+  }
 }
 module.exports = { DownloadStream, Assemble };

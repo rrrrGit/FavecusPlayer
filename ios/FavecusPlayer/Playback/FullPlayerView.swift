@@ -7,6 +7,7 @@ import SwiftUI
 /// 動画に切り替えられるのは、保存済みのBilibili動画、または映像のあるローカルファイル。
 struct FullPlayerView: View {
     @ObservedObject var player: PlaybackEngine
+    @ObservedObject private var progress: PlaybackProgress
     @ObservedObject private var artwork: ArtworkStore
     let services: Services
     @Binding var isPresented: Bool
@@ -23,6 +24,7 @@ struct FullPlayerView: View {
 
     init(player: PlaybackEngine, services: Services, isPresented: Binding<Bool>, reveal: @escaping (_ chain: [String], _ entryId: String?) -> Void = { _, _ in }) {
         self.player = player
+        _progress = ObservedObject(wrappedValue: player.progress)
         self.services = services
         self.reveal = reveal
         _isPresented = isPresented
@@ -53,14 +55,14 @@ struct FullPlayerView: View {
             }
             VStack(spacing: 18) {
                 VStack(spacing: 4) {
-                    Slider(value: Binding(get: { scrubbing ?? min(player.position, max(player.duration, 1)) }, set: { scrubbing = $0 }), in: 0...max(player.duration, 1)) { editing in
+                    Slider(value: Binding(get: { scrubbing ?? min(progress.position, max(progress.duration, 1)) }, set: { scrubbing = $0 }), in: 0...max(progress.duration, 1)) { editing in
                         if !editing, let value = scrubbing { player.seek(to: value); scrubbing = nil }
                     }
                     .tint(Theme.accent)
                     HStack {
-                        Text(formatTime(scrubbing ?? player.position))
+                        Text(formatTime(scrubbing ?? progress.position))
                         Spacer()
-                        Text(formatTime(player.duration))
+                        Text(formatTime(progress.duration))
                     }
                     .font(.system(size: 10)).foregroundStyle(Theme.muted)
                 }

@@ -240,9 +240,11 @@ final class PlayCountStore: ObservableObject {
             }
         }
         if let prefs = value["prefs"] as? [String: Any], let weighted = prefs["weighted"] as? Bool, let at = prefs["at"] as? Double {
-            defaults.set(weighted, forKey: Self.weightedKey)
-            defaults.set(at, forKey: Self.weightedAtKey)
-            didChange = true
+            if at >= defaults.double(forKey: Self.weightedAtKey) {
+                defaults.set(weighted, forKey: Self.weightedKey)
+                defaults.set(at, forKey: Self.weightedAtKey)
+                didChange = true
+            }
         }
         if didChange { revision += 1 }
     }

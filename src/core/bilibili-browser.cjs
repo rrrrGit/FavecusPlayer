@@ -83,7 +83,7 @@ class BilibiliBrowser {
       window.on('resize', () => this.Bounds());
       for (const event of ['maximize', 'unmaximize']) window.on(event, () => this.Update());
       window.on('hide', () => this.Silence()); window.on('minimize', () => this.Silence());
-      window.on('closed', () => { if (!wc.isDestroyed()) wc.close({ waitForBeforeUnload: false }); if (this.window === window) { this.window = null; this.view = null; this.navigation++; } this.options.refresh?.(); });
+      window.on('closed', () => { if (!wc.isDestroyed()) wc.close({ waitForBeforeUnload: false }); if (this.window === window) { this.window = null; this.view = null; this.mediaChannel = null; this.navigation++; } this.options.refresh?.(); });
       this.loading = window.loadURL('favecus://app/browse.html');
       void this.Navigate(HOME);
     }

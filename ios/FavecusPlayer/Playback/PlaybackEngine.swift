@@ -5,6 +5,12 @@ import UIKit
 
 /// 再生に使う音声ファイルを用意する（Bilibiliの曲：保存済みならそのファイル、なければ一時ファイルへ取得）。失敗は理由つきで投げる（回避しない）。
 @MainActor
+final class PlaybackProgress: ObservableObject {
+    @Published var position: Double = 0
+    @Published var duration: Double = 0
+}
+
+@MainActor
 protocol MediaProvider: AnyObject {
     func playableFile(for entry: EntryItem) async throws -> URL
     /// 保存済みの動画ファイル（なければnil）。再生画面の「動画」表示に使う。
@@ -41,10 +47,17 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         let title: String
     }
 
+    let progress = PlaybackProgress()
     @Published var current: NowPlaying?
     @Published private(set) var isPlaying = false
-    @Published var position: Double = 0
-    @Published private(set) var duration: Double = 0
+    var position: Double {
+        get { progress.position }
+        set { progress.position = newValue }
+    }
+    private(set) var duration: Double {
+        get { progress.duration }
+        set { progress.duration = newValue }
+    }
     /// Bilibiliの曲のファイルを用意している間（取得中）。
     @Published private(set) var isPreparing = false
     /// 再生中の曲に、動画として映せるファイルがある（保存済みのBilibili動画、映像のあるローカルファイル）。
@@ -401,6 +414,10 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         levelingTask = nil
         countsBeginTask?.cancel()
         countsBeginTask = nil
+        restoringPlayTask?.cancel()
+        restoringPlayTask = nil
+        restoredQueueTask?.cancel()
+        restoredQueueTask = nil
         playSession += 1
         loadedSession = 0
         crossfadeStartedFor = nil
@@ -503,6 +520,10 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         levelingTask = nil
         countsBeginTask?.cancel()
         countsBeginTask = nil
+        restoringPlayTask?.cancel()
+        restoringPlayTask = nil
+        restoredQueueTask?.cancel()
+        restoredQueueTask = nil
         playSession += 1
         crossfadeStartedFor = nil
         endedAtTail = false
@@ -523,7 +544,11 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         current = NowPlaying(entryId: id, playlistId: playlistId, title: target.title.isEmpty ? "（無題）" : target.title)
         let file: URL
         if target.type == "local" {
-            guard let fileName = target.fileName else { return }
+            guard let fileName = target.fileName,
+                  !fileName.isEmpty,
+                  !fileName.contains("/"),
+                  !fileName.contains("\\"),
+                  !fileName.contains("..") else { return }
             isPreparing = false
             file = store.mediaDirectory.appendingPathComponent(fileName)
         } else {
@@ -782,7 +807,11 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         }
         if let counts, current != nil, !isPreparing {
             let position = self.position, duration = self.duration, paused = !isPlaying, rate = self.speed
-            Task { await counts.observe(position: position, duration: duration, paused: paused, playbackRate: rate) }
+            let beginTask = self.countsBeginTask
+            Task {
+                await beginTask?.value
+                await counts.observe(position: position, duration: duration, paused: paused, playbackRate: rate)
+            }
         }
     }
 

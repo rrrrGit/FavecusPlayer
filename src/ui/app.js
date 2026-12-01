@@ -128,7 +128,7 @@ $('add-existing').onclick = ExistingMenu;
 $('empty-add').onclick = () => PlaybackEntries().length ? PlaybackAction(() => api.play(ViewScope())) : AddURL();
 $('browse-bilibili').onclick = () => Run(() => api.browseBilibili());
 $('new-list').onclick = () => NewList(); $('list-menu').onclick = ListMenu;
-$('new-child-list').onclick = () => NewList(List().id);
+$('new-child-list').onclick = () => { const currentList = List(); if (currentList) NewList(currentList.id); };
 $('discord-status').onclick = Settings;
 $('up-next-toggle').onclick = () => { timelineOpen = !timelineOpen; timelineManual = false; RenderNext(); if (timelineOpen) RenderTimeline(true); };
 document.addEventListener('keydown', event => {
@@ -136,7 +136,7 @@ document.addEventListener('keydown', event => {
   if (!keys || event.isComposing || !foreground || $('modal').open || dragged || playlistDrag.value || event.defaultPrevented || event.isTrusted === false || keys.Editing(event.target)) return;
   if (event.target?.closest?.('#entries, #queue-timeline') && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && ['ArrowUp', 'ArrowDown', 'Space'].includes(event.code)) return;
   if ((event.code === 'Space' || event.code === 'Enter') && event.target?.closest?.('button, [role="button"], [role="menuitem"], a[href], summary')) return;
-  const registered = keys.Action(state?.settings.keybindings, { ...event, code: event.code, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey, metaKey: event.metaKey, repeat: false }); if (!registered) return;
+  const registered = keys.Action(state?.settings.keybindings, { code: event.code, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey, metaKey: event.metaKey, repeat: false, isComposing: false }); if (!registered) return;
   event.preventDefault(); event.stopPropagation();
   const action = keys.Action(state?.settings.keybindings, event); if (!action) return;
   if (['next', 'previous', 'toggle'].includes(action)) queueFollower?.Resume();
@@ -152,7 +152,8 @@ $('sort-lists').onclick = SortLists;
 $('downloads-status').onclick = () => DownloadsDialog();
 $('download-mini-cancel').onclick = () => Run(async () => UpdateDownloads(await api.cancelDownload()));
 $('playlist-up').onclick = () => Run(async () => {
-  const parentId = allListsView ? null : tree.Parent(state, List().id); if (!parentId) return;
+  const currentList = List();
+  const parentId = allListsView || !currentList ? null : tree.Parent(state, currentList.id); if (!parentId) return;
   $('filter').value = ''; tree.ExpandTo(state, parentId, expandedLists);
   await Action({ type: 'select', playlistId: parentId });
 });
@@ -201,6 +202,7 @@ $('mode-song').onclick = () => Run(() => SelectDisplayMode('song'));
 $('mode-video').onclick = () => Run(() => SelectDisplayMode('video'));
 if (api) {
   api.onEvent(event => {
+    if (!state && event.type !== 'state' && event.type !== 'notice') return;
     if (event.type === 'state') { state = event.value; ClearListViewStats(); Render(); if (downloadSingle && (!DownloadEntry(downloadSingle) || !downloadTargetCount)) void refreshDownloadEstimate?.(); }
     else if (event.type === 'current') { current = event.value; void RefreshChapters(); loaded = false; playback = null; thumbnail = null; seeking = false; UpdateCurrentRows(); queueFollower?.Request(); RenderPlayer(); RenderNext(); }
     else if (event.type === 'current-update') { current = event.value; Render(); }

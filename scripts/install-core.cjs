@@ -35,7 +35,7 @@ async function Download(asset, destination, progress = () => {}, fetcher = fetch
   try {
     for await (const chunk of response.body) {
       bytes += chunk.length; if (bytes > asset.size || bytes > MAX_DOWNLOAD) throw new Error('ダウンロードサイズが一致しません。');
-      hash.update(chunk); await file.writeFile(chunk);
+      hash.update(chunk); await file.write(chunk);
       const percentage = Math.floor(bytes / asset.size * 10) * 10;
       if (percentage !== reported) { reported = percentage; progress(`${asset.name} ${percentage}%`); }
     }
@@ -59,16 +59,17 @@ async function ValidatePayload(payload) {
   return manifest;
 }
 const InstallName = /^(?:FavecusPlayer|Favecus Player|FocusPlayer|Focus Player)$/i;
+const ReadJsonOrNull = async file => { try { return JSON.parse(await fsp.readFile(file, 'utf8')); } catch { return null; } };
 async function KnownInstallation(root) {
   let known = false;
   if (!(await NoLink(root))?.isDirectory()) return false;
   for (const name of ['runtime', CONFIG]) await NoLink(path.join(root, name));
   for (const name of [`${CONFIG}/favecus-player-install.json`, 'favecus-player-install.json', 'focus-player-install.json']) {
     const marker = path.join(root, name); await NoLink(marker);
-    if (fs.existsSync(marker)) { const data = JSON.parse(await fsp.readFile(marker, 'utf8')); known ||= IsProduct(data.product); }
+    if (fs.existsSync(marker)) { const data = await ReadJsonOrNull(marker); known ||= IsProduct(data?.product); }
   }
   const legacy = path.join(root, 'package.json'); await NoLink(legacy);
-  if (!known && fs.existsSync(legacy)) { const data = JSON.parse(await fsp.readFile(legacy, 'utf8')); known = IsProduct(data.name) && fs.existsSync(path.join(root, 'src/main.cjs')); }
+  if (!known && fs.existsSync(legacy)) { const data = await ReadJsonOrNull(legacy); known = IsProduct(data?.name) && fs.existsSync(path.join(root, 'src/main.cjs')); }
   return known;
 }
 async function ResolveInstallRoot(selected, mode) {
@@ -105,14 +106,26 @@ async function EnsureElectron(root, stage, progress, deps) {
   await NoLink(target);
   const marker = path.join(target, '.favecus-download.json'), oldMarker = path.join(target, '.focus-download.json'); await NoLink(marker); await NoLink(oldMarker);
   const previous = await fsp.readFile(fs.existsSync(marker) ? marker : oldMarker, 'utf8').then(JSON.parse).catch(() => null);
-  if (previous?.sha256 === downloads.electron.sha256 && ['electron.exe', 'icudtl.dat', 'resources.pak', 'ffmpeg.dll'].every(x => fs.existsSync(path.join(target, x)))) {
+  const coreAssets = ['icudtl.dat', 'resources.pak', 'ffmpeg.dll'];
+  const filesExist = previous?.sha256 === downloads.electron.sha256 && ['electron.exe', ...coreAssets].every(x => fs.existsSync(path.join(target, x)));
+  let assetsOk = filesExist;
+  if (filesExist && previous.assets) {
+    for (const x of coreAssets) if (await Hash(path.join(target, x)) !== previous.assets[x]) { assetsOk = false; break; }
+  }
+  if (assetsOk) {
+    if (!previous.assets) {
+      previous.assets = {};
+      for (const x of coreAssets) previous.assets[x] = await Hash(path.join(target, x));
+    }
     await AtomicWrite(marker, JSON.stringify(previous)); await fsp.rm(oldMarker, { force: true }); return;
   }
   progress('Electron本体を取得しています…');
   const archive = path.join(stage, 'electron.zip'), directory = path.join(stage, 'electron');
   await deps.download(downloads.electron, archive, progress); await deps.extract(archive, directory);
   if (!fs.existsSync(path.join(directory, 'electron.exe'))) throw new Error('Electronの展開結果が正しくありません。');
-  await fsp.writeFile(path.join(directory, '.favecus-download.json'), JSON.stringify({ sha256: downloads.electron.sha256 }));
+  const assets = {};
+  for (const x of coreAssets) if (fs.existsSync(path.join(directory, x))) assets[x] = await Hash(path.join(directory, x));
+  await fsp.writeFile(path.join(directory, '.favecus-download.json'), JSON.stringify({ sha256: downloads.electron.sha256, assets }));
   await ReplaceDirectory(directory, target, stage);
 }
 async function ReplaceDirectory(from, to, stage) {
@@ -210,10 +223,13 @@ async function Commit(root, payload, manifest, stage, progress, hooks = {}) {
       await fsp.rename(nested, candidate); archived = candidate; await hooks.afterArchive?.();
       notes.push(`重複したプログラムを保管しました: ${archived}`);
     }
-    const previous = JSON.parse(old.get(`${CONFIG}/favecus-player-install.json`)?.toString() || old.get('favecus-player-install.json')?.toString() || '{}');
+    const parseSafe = raw => { try { return raw ? JSON.parse(raw) : {}; } catch { return {}; } };
+    const previousInstall = parseSafe(old.get(`${CONFIG}/favecus-player-install.json`)?.toString());
+    const legacyInstall = parseSafe(old.get('favecus-player-install.json')?.toString());
+    const previous = Object.keys(previousInstall).length ? previousInstall : legacyInstall;
     const previousRoots = [...new Set([...(previous.previousRoots || []), previous.previousRoot, hooks.previousRoot, nested].filter(p => typeof p === 'string' && path.isAbsolute(p)))].slice(-32);
     const archivedInstallations = [...(previous.archivedInstallations || []), ...(archived ? [{ from: nested, to: path.relative(root, archived) }] : [])].slice(-32);
-    const previousRoot = hooks.previousRoot || JSON.parse(old.get(`${CONFIG}/favecus-player-install.json`)?.toString() || '{}').previousRoot || JSON.parse(old.get('favecus-player-install.json')?.toString() || '{}').previousRoot || null;
+    const previousRoot = hooks.previousRoot || previousInstall.previousRoot || legacyInstall.previousRoot || null;
     await AtomicWrite(path.join(root, CONFIG, 'favecus-player-install.json'), JSON.stringify({ product: 'favecus-player', version: manifest.version, app: appName, previousRoot, previousRoots, archivedInstallations, installedAt: new Date().toISOString() }, null, 2));
     await AtomicWrite(path.join(root, CONFIG, 'Start.cmd'), `@echo off\r\nstart "" "%~dp0..\\..\\FavecusPlayer.exe"\r\nexit /b\r\n`);
     await AtomicWrite(path.join(root, CONFIG, 'active.txt'), `${appName}\r\n`);
@@ -236,10 +252,11 @@ async function Commit(root, payload, manifest, stage, progress, hooks = {}) {
   await CleanOldVersions(root, progress).catch(() => progress('旧版の整理が完了していません。新しいアプリへの更新は完了しています。'));
   return { version: manifest.version, app: appName, notes };
 }
-async function InstallCurrent({ root, payload, mode, progress = () => {}, dependencies = {} }) {
+async function InstallCurrent({ root, payload, mode, progress = () => {}, dependencies = {}, validatedManifest = null }) {
   root = path.resolve(root); payload = path.resolve(payload);
-  await Preflight(root, mode); progress('更新ファイルを確認しています…');
-  const manifest = await ValidatePayload(payload);
+  if (!validatedManifest) await Preflight(root, mode);
+  progress('更新ファイルを確認しています…');
+  const manifest = validatedManifest || await ValidatePayload(payload);
   await fsp.mkdir(root, { recursive: true });
   await fsp.mkdir(path.join(root, CONFIG), { recursive: true });
   const marker = path.join(root, CONFIG, 'favecus-player-install.json');
@@ -288,7 +305,7 @@ async function InstallCurrent({ root, payload, mode, progress = () => {}, depend
 async function Install(options) {
   const previousRoot = options.selection ? await ResolveInstallRoot(options.root, options.mode) : path.resolve(options.root);
   await Preflight(previousRoot, options.mode);
-  await ValidatePayload(path.resolve(options.payload));
+  const validatedManifest = await ValidatePayload(path.resolve(options.payload));
   const root = /^(?:FocusPlayer|Focus Player)$/i.test(path.basename(previousRoot)) ? path.join(path.dirname(previousRoot), 'FavecusPlayer') : previousRoot;
   const renamed = root !== previousRoot && fs.existsSync(previousRoot);
   if (renamed) {
@@ -297,7 +314,7 @@ async function Install(options) {
     catch { throw new Error('旧名フォルダーを変更できません。アプリを終了し（×ボタンでは通知領域に残ります。通知領域のアイコンを右クリックして「終了」を選びます）、Patch.exeを更新先フォルダーの外に置いて再実行してください。'); }
   }
   try {
-    const result = await InstallCurrent({ ...options, root, dependencies: { ...options.dependencies, previousRoot: renamed ? previousRoot : null } });
+    const result = await InstallCurrent({ ...options, root, validatedManifest: renamed ? null : validatedManifest, dependencies: { ...options.dependencies, previousRoot: renamed ? previousRoot : null } });
     return { ...result, root };
   } catch (error) {
     if (renamed) {

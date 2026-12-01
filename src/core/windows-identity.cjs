@@ -38,7 +38,9 @@ function ConfigureTaskbar(win, app, shell, root) {
     } else if (directory === programs || oldOwned) {
       if (!shell.writeShortcutLink(file, 'create', options)) throw new Error('ショートカットを作成できませんでした。');
     }
-    if (oldOwned && fs.existsSync(file) && normalize(shell.readShortcutLink(file).target) === normalize(target)) fs.unlinkSync(legacy);
+    if (oldOwned && fs.existsSync(file)) {
+      try { if (normalize(shell.readShortcutLink(file).target) === normalize(target)) fs.unlinkSync(legacy); } catch {}
+    }
   }
 
 }

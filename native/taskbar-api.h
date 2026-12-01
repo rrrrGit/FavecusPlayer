@@ -71,11 +71,20 @@ API(H,CreatePen,(int,int,U32));
 API(int,MoveToEx,(H,int,int,POINT*));
 API(int,LineTo,(H,int,int));
 API(void,InitCommonControls,(void));
+API(U32,GetSystemDirectoryW,(W*,U32));
 
 #define REQUIRED(lib,name) do { BIND(lib,name); if (!name) return 0; } while (0)
 static int InitTaskbarAPI(void) {
-    H k=LoadLibraryW(L"kernel32.dll"), u=LoadLibraryW(L"user32.dll"), g=LoadLibraryW(L"gdi32.dll"), c=LoadLibraryW(L"comctl32.dll");
-    if (!k || !u || !g || !c) return 0;
+    H k=LoadLibraryW(L"kernel32.dll"), u=LoadLibraryW(L"user32.dll"), g=LoadLibraryW(L"gdi32.dll");
+    if (!k || !u || !g) return 0;
+    REQUIRED(k,GetSystemDirectoryW);
+    W comctlPath[512];
+    U32 sysLen=GetSystemDirectoryW(comctlPath, 512);
+    if (!sysLen || sysLen >= 490) return 0;
+    const W *suffix=L"\\comctl32.dll";
+    for (U32 i=0; i<=13; i++) comctlPath[sysLen+i]=suffix[i];
+    H c=LoadLibraryW(comctlPath);
+    if (!c) return 0;
     REQUIRED(u,TrackMouseEvent);
     REQUIRED(k,GetStdHandle); REQUIRED(k,PeekNamedPipe); REQUIRED(k,Sleep); REQUIRED(k,OpenProcess); REQUIRED(k,SetLastError);
     REQUIRED(u,FindWindowW); REQUIRED(u,FindWindowExW); REQUIRED(u,IsWindow); REQUIRED(u,IsWindowVisible); REQUIRED(u,SetParent); REQUIRED(u,GetParent);

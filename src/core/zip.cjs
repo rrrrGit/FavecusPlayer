@@ -96,6 +96,8 @@ class ZipReader {
         this.entries.set(name, { name, start, packed, bytes, crc, method });
       }
       if (at !== directory.length) throw new Error('ZIPの一覧サイズが一致しません。');
+      const spans = [...this.entries.values()].filter(e => e.packed > 0).sort((a, b) => a.start - b.start);
+      for (let i = 1; i < spans.length; i++) if (spans[i - 1].start + spans[i - 1].packed > spans[i].start) throw new Error('ZIPのデータ領域が重複しています。');
       return this;
     } catch (error) { await this.Close(); throw error; }
   }
@@ -104,6 +106,7 @@ class ZipReader {
     while (offset < size) { const { bytesRead } = await this.handle.read(buffer, offset, size - offset, position + offset); if (!bytesRead) throw new Error('ZIPの途中でデータが途切れています。'); offset += bytesRead; } return buffer;
   }
   async Content(name, destination, limit = 32 * 1024 * 1024) {
+    if (!this.handle) throw new Error('ZIPファイルは閉じられています。');
     const item = this.entries.get(name); if (!item || item.bytes > limit) throw new Error('アーカイブ内のデータが見つからないか大きすぎます。');
     let size = 0, crc = 0xffffffff; const chunks = [];
     const check = new Transform({ transform(chunk, _encoding, done) { size += chunk.length; if (size > item.bytes || size > limit) return done(new Error('展開サイズが一致しません。')); crc = CRC(chunk, crc); done(null, chunk); }, flush(done) { done(size === item.bytes && ((crc ^ 0xffffffff) >>> 0) === item.crc ? null : new Error('ZIPのデータが破損しています。')); } });

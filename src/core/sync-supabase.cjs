@@ -14,7 +14,11 @@ class SyncError extends Error {
 }
 const FRIENDLY = { offline: 'サーバーに接続できません。', auth: 'サインインが必要です。', paused: 'サーバーが応答しません（Supabaseが一時停止している可能性があります。ダッシュボードで再開してください）。', server: 'サーバーでエラーが発生しました。', bad: 'サーバーの応答が正しくありません。' };
 
-// 接続設定：URLは https の *.supabase.co（開発用に localhost も可）。キーは anon / publishable のみ（service_role / secret は拒否）。
+const VALID_DEVICE_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+function CheckDeviceId(deviceId) {
+  if (typeof deviceId !== 'string' || !VALID_DEVICE_ID.test(deviceId)) throw new SyncError('bad', FRIENDLY.bad);
+  return deviceId;
+}
 function SupabaseConfig(input) {
   const url = String(input?.url || '').trim().replace(/\/+$/, ''), key = String(input?.anonKey || '').trim();
   if (!/^https:\/\/[a-z0-9-]{3,64}\.supabase\.co$/.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(url)) throw new SyncError('bad', 'SupabaseのURLが正しくありません（https://<プロジェクト>.supabase.co）。');
@@ -78,11 +82,12 @@ class SupabaseSyncRepository {
     this.chunk = options.chunk || 500; this.pageSize = options.pageSize || 1000;
     this.refreshLock = options.refreshLock || this.session;
   }
-  async Token(force) {
+  async Token(force, usedToken = null) {
     const lock = this.refreshLock;
     if (lock.promise) return (await lock.promise).accessToken;
     let session = this.session.get();
     if (!session) throw new SyncError('auth', FRIENDLY.auth);
+    if (force && usedToken && session.accessToken !== usedToken) return session.accessToken;
     if (force || session.expiresAt - 60 <= Math.floor(this.now() / 1000)) {
       lock.promise = (async () => {
         const refreshed = await RefreshSession(this.config, this.request, session, this.now);
@@ -96,8 +101,11 @@ class SupabaseSyncRepository {
   }
   // 認証つきの要求。401は1回だけトークンを更新して再試行する。
   async Call(method, path, { body, prefer } = {}) {
+    let usedToken = null;
     for (let attempt = 0; ; attempt++) {
-      const headers = { apikey: this.config.anonKey, Authorization: `Bearer ${await this.Token(attempt > 0)}`, 'Content-Type': 'application/json' };
+      const token = await this.Token(attempt > 0, usedToken);
+      usedToken = token;
+      const headers = { apikey: this.config.anonKey, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
       if (prefer) headers.Prefer = prefer;
       const response = await Send(this.request, method, `${this.config.url}/rest/v1/${path}`, headers, body);
       if (response.status === 401 && attempt === 0) continue;
@@ -137,11 +145,12 @@ class SupabaseSyncRepository {
       for (let attempt = 0; attempt < 2; attempt++) {
         const all = await this.Rows(0);
         const after = await this.Meta();
-        if (after.watermark === current.watermark || attempt === 1) {
+        if (after.watermark === current.watermark) {
           return { resync: true, snapshot: Records(S.Merge(S.NewState(), all.rows.map(row => ({ id: row.record_id, f: row.f }))).state), cursor: Math.max(all.last, current.lastSeq) };
         }
         current = after;
       }
+      throw new SyncError('server', '同期データの更新が重なったため、もう一度お試しください。');
     };
     if (!Number.isInteger(cursor) || cursor < meta.watermark) return fullResync(meta);
     const got = await this.Rows(cursor);
@@ -157,6 +166,7 @@ class SupabaseSyncRepository {
   }
   // 自分の端末の行を、一意化・ソートして上書きで送る（サーバーは、回数が減る更新を拒む）。rows：[{ epoch, month, key, n }]
   async PushCounts(deviceId, rows) {
+    CheckDeviceId(deviceId);
     const best = new Map();
     for (const row of rows || []) {
       if (!row || !Number.isSafeInteger(row.epoch) || row.epoch < 0 || typeof row.month !== 'string' || !/^(\d{4}-(0[1-9]|1[0-2])|legacy)$/.test(row.month) || !FavCore.IsSyncKey(row.key) || !Number.isFinite(row.n) || row.n < 1) continue;
@@ -265,6 +275,7 @@ class SupabaseSyncRepository {
   }
   // 端末ごとの稼働履歴（日単位・7日保持）。送信前に day で一意化・ソートし、保持期限より古い行を削除する。
   async PushActivityLogs(deviceId, days, retentionBeforeDay) {
+    CheckDeviceId(deviceId);
     const dayPattern = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/;
     const byDay = new Map();
     for (const row of days || []) {

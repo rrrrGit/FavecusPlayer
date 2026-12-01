@@ -13,15 +13,16 @@ async function NoLinks(file) {
     if (parent === path.dirname(parent)) break;
   }
 }
-const PSQuote = text => `'${String(text).replaceAll("'", "''")}'`;
 async function UpdateResources(target, donor) {
-  const script = await fsp.readFile(path.join(__dirname, 'brand-runtime.ps1'), 'utf8');
+  const scriptPath = path.join(__dirname, 'brand-runtime.ps1');
   const program = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   // 検証済み同梱スクリプトを実行する。実行ポリシーの変更・無効化は行わない。
-  const command = `& {\n${script}\n} -Target ${PSQuote(target)} -Donor ${PSQuote(donor)}`;
   await new Promise((resolve, reject) => {
-    const child = spawn(program, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], { windowsHide: true, stdio: 'ignore' });
-    child.once('error', reject); child.once('close', code => code === 0 ? resolve() : reject(new Error(`Windowsのアプリ名・アイコンを設定できませんでした（${code}）。`)));
+    let stderr = '';
+    const child = spawn(program, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', scriptPath, '-Target', target, '-Donor', donor], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    child.stderr?.on('data', chunk => { stderr = (stderr + chunk.toString()).slice(-2000); });
+    child.once('error', reject);
+    child.once('close', code => code === 0 ? resolve() : reject(new Error(`Windowsのアプリ名・アイコンを設定できませんでした（${code}）${stderr ? `: ${stderr.trim()}` : '。'}`)));
   });
 }
 async function Brand({ directory, stage, donor, update = UpdateResources }) {

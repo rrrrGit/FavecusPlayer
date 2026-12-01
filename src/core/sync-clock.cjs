@@ -33,7 +33,7 @@ function Observe(last, remote, now, deviceId) {
   if (wall === own.wall && wall === other.wall) counter = Math.max(own.counter, other.counter);
   else if (wall === own.wall) counter = own.counter;
   else if (wall === other.wall) counter = other.counter;
-  else return last || Format(wall, 0, deviceId);
+  else return Format(wall, 0, deviceId);
   return Format(wall, counter, deviceId);
 }
 const Wall = hlc => Parse(hlc).wall;

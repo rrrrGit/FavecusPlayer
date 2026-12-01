@@ -19,7 +19,7 @@ const SCHEMA = Object.freeze({
 });
 const PlaylistId = id => `p:${id}`, TrackId = id => `t:${id}`, EdgeId = (parent, child) => `e:${parent}:${child}`, AliasId = aid => `a:${aid}`;
 function ParseId(id) {
-  const match = /^([petas]):(.+)$/.exec(String(id));
+  const match = /^([peta]):(.+)$/.exec(String(id));
   if (!match) throw new Error('レコードIDが正しくありません。');
   const kind = Object.keys(KINDS).find(name => KINDS[name] === match[1]);
   if (kind === 'edge') {

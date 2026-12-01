@@ -36,7 +36,7 @@ enum Fvpa {
         guard data.count >= 8 else { throw FvpaError.notArchive }
         let magic = String(decoding: data.prefix(8), as: UTF8.self)
         if magic == "FVPA0001" { throw FvpaError.passwordProtected }
-        guard magic == "FVPA0002", data.count > autoHeader + tagLength + 16 else { throw FvpaError.notArchive }
+        guard magic == "FVPA0002", data.count >= autoHeader + tagLength else { throw FvpaError.notArchive }
         let header = Data(data[0..<autoHeader])
         let key = SymmetricKey(data: Data(data[8..<40]))
         let nonceData = Data(data[40..<52])

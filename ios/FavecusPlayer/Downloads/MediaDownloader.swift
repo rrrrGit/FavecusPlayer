@@ -109,20 +109,46 @@ final class MediaDownloader: @unchecked Sendable {
     private final class Job: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
         private let progress: @Sendable (Double) -> Void
         private var continuation: CheckedContinuation<(URL, HTTPURLResponse), Error>?
+        private var pendingResult: Result<(URL, HTTPURLResponse), Error>?
+        private var finished = false
         private let lock = NSLock()
 
         init(progress: @escaping @Sendable (Double) -> Void) { self.progress = progress }
 
+        deinit {
+            if case let .success((url, _)) = pendingResult {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+
         func begin(_ continuation: CheckedContinuation<(URL, HTTPURLResponse), Error>) {
-            lock.lock(); self.continuation = continuation; lock.unlock()
+            lock.lock()
+            if let pending = pendingResult {
+                pendingResult = nil
+                lock.unlock()
+                continuation.resume(with: pending)
+                return
+            }
+            self.continuation = continuation
+            lock.unlock()
         }
 
         private func finish(_ result: Result<(URL, HTTPURLResponse), Error>) {
             lock.lock()
-            let current = continuation
-            continuation = nil
-            lock.unlock()
-            current?.resume(with: result)
+            if finished {
+                lock.unlock()
+                if case let .success((url, _)) = result { try? FileManager.default.removeItem(at: url) }
+                return
+            }
+            finished = true
+            if let current = continuation {
+                continuation = nil
+                lock.unlock()
+                current.resume(with: result)
+            } else {
+                pendingResult = result
+                lock.unlock()
+            }
         }
 
         func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {

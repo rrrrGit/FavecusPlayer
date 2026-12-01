@@ -64,6 +64,7 @@ enum AlarmSoundMaker {
                 for value in values { peak = max(peak, abs(Int(value))) }
             }) else { throw AlarmError.sound("音声を読み込めません") }
         }
+        guard reader.status == .completed else { throw AlarmError.sound("音声を読み込めません") }
         return peak
     }
 
@@ -118,7 +119,7 @@ enum AlarmSoundMaker {
         guard reader.startReading() else { throw AlarmError.sound("音声を読み込めません") }
         guard writer.startWriting() else { throw AlarmError.sound("音声を書き出せません") }
         writer.startSession(atSourceTime: CMTime(seconds: from, preferredTimescale: 600))
-        let completion = CompletionState { input.markAsFinished() }
+        let completion = CompletionState { if writer.status == .writing { input.markAsFinished() } }
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 completion.bind(continuation)

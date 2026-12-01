@@ -568,15 +568,31 @@ function ConnectCDP(wsUrl) {
     const pending = new Map();
     const pageErrors = [];
 
+    const rejectPending = reason => {
+      for (const { reject: fail } of pending.values()) fail(reason);
+      pending.clear();
+    };
+    let settled = false;
     ws.addEventListener('open', () => {
+      settled = true;
       const send = (method, params = {}) => new Promise((res, rej) => {
+        if (ws.readyState !== WebSocket.OPEN) { rej(new Error('CDP WebSocket is closed')); return; }
         const id = ++seq;
         pending.set(id, { resolve: res, reject: rej });
         ws.send(JSON.stringify({ id, method, params }));
       });
       resolve({ ws, send, pageErrors });
     });
-    ws.addEventListener('error', err => reject(err.error || new Error('WebSocket error')));
+    ws.addEventListener('error', err => {
+      const error = err.error || new Error('WebSocket error');
+      rejectPending(error);
+      if (!settled) { settled = true; reject(error); }
+    });
+    ws.addEventListener('close', () => {
+      const error = new Error('CDP WebSocket closed');
+      rejectPending(error);
+      if (!settled) { settled = true; reject(error); }
+    });
     ws.addEventListener('message', event => {
       const msg = JSON.parse(String(event.data));
       if (msg.id && pending.has(msg.id)) {

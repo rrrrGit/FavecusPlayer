@@ -8,8 +8,10 @@ const MAX_KEYS = 20000;
 const MAX_TOMBSTONES = 20000;
 const MAX_FUTURE_SKEW_MS = 600000; // 未来時刻の防御上限（現在時刻＋10分）
 
-const ValidKey = key => typeof key === 'string' && VALID_KEY.test(key);
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const ValidKey = key => typeof key === 'string' && VALID_KEY.test(key) && !UNSAFE_KEYS.has(key);
 const IsSyncKey = key => typeof key === 'string' && SYNC_KEY.test(key);
+const HasState = (states, key) => !!states && Object.hasOwn(states, key);
 
 function DeriveKeys(doc) {
   doc.keys = Object.entries(doc.states).filter(([, state]) => state.fav).map(([key]) => key).sort();
@@ -31,7 +33,7 @@ function PruneTombstones(doc, protectedKeys = null) {
 
 // 保存ファイルから安全に読み込む。states がない旧形式（version: 1, keys[]）は、各キーを { fav: true, at: 1 } として移行する。
 function Clean(raw) {
-  const doc = { version: 1, keys: [], states: {}, syncCursor: 0 };
+  const doc = { version: 1, keys: [], states: Object.create(null), syncCursor: 0 };
   let migrated = false;
   if (!raw || typeof raw !== 'object' || raw.version !== 1) return { doc, migrated };
   if (Number.isSafeInteger(raw.syncCursor) && raw.syncCursor >= 0) doc.syncCursor = raw.syncCursor;
@@ -52,7 +54,7 @@ function Clean(raw) {
   if (Array.isArray(raw.keys)) {
     let favCount = 0;
     for (const key of raw.keys) {
-      if (!ValidKey(key) || doc.states[key]) continue;
+      if (!ValidKey(key) || HasState(doc.states, key)) continue;
       if (favCount >= MAX_KEYS) break;
       doc.states[key] = { fav: true, at: 1 };
       favCount++;
@@ -70,16 +72,33 @@ function Newer(incoming, local) {
 }
 
 function SetFavorite(doc, key, value, nowMs = 1, protectedKeys = null) {
-  if (!ValidKey(key)) throw new Error('この曲は、まだ識別できないため、お気に入りにできません。');
-  const nextFav = value === true, prev = doc.states[key], prevFav = !!prev?.fav;
-  if (nextFav && !prevFav && doc.keys.length >= MAX_KEYS) throw new Error('お気に入りの上限（20000曲）に達しています。');
-  if (prevFav === nextFav) return { changed: false, syncable: false, fav: nextFav };
+  const res = SetMany(doc, [key], value, nowMs, protectedKeys);
+  if (!res.changed) return { changed: false, syncable: false, fav: value === true };
+  return { changed: true, state: res.items[0].state, syncable: res.items[0].syncable, fav: value === true };
+}
+
+function SetMany(doc, keys, value, nowMs = 1, protectedKeys = null) {
+  if (!Array.isArray(keys)) throw new Error('曲を選んでください。');
+  const nextFav = value === true;
   const baseAt = Number.isFinite(nowMs) && nowMs >= 1 ? Math.floor(nowMs) : 1;
-  const at = Math.max(baseAt, (prev?.at || 0) + 1);
-  doc.states[key] = { fav: nextFav, at };
+  let favCount = doc.keys.length;
+  const items = [];
+  for (const key of keys) {
+    if (!ValidKey(key)) throw new Error('この曲は、まだ識別できないため、お気に入りにできません。');
+    const prev = HasState(doc.states, key) ? doc.states[key] : null;
+    const prevFav = !!prev?.fav;
+    if (prevFav === nextFav) continue;
+    if (nextFav && !prevFav && favCount >= MAX_KEYS) throw new Error('お気に入りの上限（20000曲）に達しています。');
+    if (nextFav && !prevFav) favCount++;
+    else if (!nextFav && prevFav) favCount = Math.max(0, favCount - 1);
+    const at = Math.max(baseAt, (prev?.at || 0) + 1);
+    doc.states[key] = { fav: nextFav, at };
+    items.push({ key, state: { key, fav: nextFav, at }, syncable: IsSyncKey(key) });
+  }
+  if (!items.length) return { changed: 0, fav: nextFav, items: [] };
   DeriveKeys(doc);
   PruneTombstones(doc, protectedKeys);
-  return { changed: true, state: { key, fav: nextFav, at }, syncable: IsSyncKey(key), fav: nextFav };
+  return { changed: items.length, fav: nextFav, items };
 }
 
 function Merge(doc, rows = [], cursor = 0, nowMs = 0, protectedKeys = null) {
@@ -89,7 +108,7 @@ function Merge(doc, rows = [], cursor = 0, nowMs = 0, protectedKeys = null) {
     if (!row || !IsSyncKey(row.key) || typeof row.fav !== 'boolean' || !Number.isFinite(row.at) || row.at < 1) continue;
     const at = Math.min(Math.floor(row.at), maxAt);
     if (at < 1) continue;
-    const local = doc.states[row.key];
+    const local = HasState(doc.states, row.key) ? doc.states[row.key] : null;
     if (!Newer({ fav: row.fav, at }, local)) continue;
     if (row.fav && (!local || !local.fav)) {
       if (favCount >= MAX_KEYS) continue;
@@ -114,7 +133,7 @@ function MigrateAliases(doc, canonical, protectedKeys = null) {
   for (const oldKey of Object.keys(doc.states)) {
     const nextKey = canonical(oldKey);
     if (!nextKey || nextKey === oldKey || !ValidKey(nextKey)) continue;
-    const oldState = doc.states[oldKey], target = doc.states[nextKey];
+    const oldState = doc.states[oldKey], target = HasState(doc.states, nextKey) ? doc.states[nextKey] : null;
     if (!target || Newer(oldState, target)) {
       doc.states[nextKey] = { fav: oldState.fav, at: oldState.at };
       migrated.add(nextKey);
@@ -134,4 +153,4 @@ function SyncRows(doc, filterKeys = null) {
     .map(([key, state]) => ({ key, fav: state.fav, at: state.at }));
 }
 
-module.exports = { VALID_KEY, SYNC_KEY, MAX_KEYS, MAX_TOMBSTONES, MAX_FUTURE_SKEW_MS, ValidKey, IsSyncKey, Clean, Newer, Set: SetFavorite, Merge, MigrateAliases, SyncRows, PruneTombstones };
+module.exports = { VALID_KEY, SYNC_KEY, MAX_KEYS, MAX_TOMBSTONES, MAX_FUTURE_SKEW_MS, ValidKey, IsSyncKey, Clean, Newer, Set: SetFavorite, SetMany, Merge, MigrateAliases, SyncRows, PruneTombstones };

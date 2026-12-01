@@ -209,8 +209,9 @@ final class LibraryStore: ObservableObject {
                 notice = "編集結果を取得できません。"
                 return false
             }
+            let decoded = try JSONDecoder().decode(LibraryDocument.self, from: Data(updated.utf8))
             try persist(updated) // 保存できなければ、画面も更新しない
-            try show(updated)
+            try show(updated, decoded: decoded)
             // 削除は、保存に成功したあとに、最近削除へ保管する（複数の曲を外したときは、曲ごと）
             if let items = result.trashItems { for kept in items { trash.add(json: kept) } } else if let kept = result.trash { trash.add(json: kept) }
             return true

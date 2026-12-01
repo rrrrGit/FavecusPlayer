@@ -13,9 +13,14 @@
     const pages = Math.max(1, Math.ceil(ids.length / PAGE_SIZE));
     page = Math.max(0, Math.min(pages - 1, Number.isFinite(page) ? Math.trunc(page) : 0));
     const cards = ids.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(id => {
-      const p = map.get(id), lists = tree.RawWalk(data, [id]), first = tree.Entries(data, id)[0];
-      return { id, name: p.name, cover: first ? { playlistId: first.playlistId, entryId: first.id } : null, ownCount: p.entries.length,
-        count: lists.reduce((n, list) => n + list.entries.length, 0),
+      const p = map.get(id), lists = tree.Walk(data, [id]);
+      let first = null, count = 0;
+      for (const list of lists) {
+        count += list.entries.length;
+        if (!first && list.entries.length) first = { playlistId: list.id, entryId: list.entries[0].id };
+      }
+      return { id, name: p.name, cover: first, ownCount: p.entries.length,
+        count,
         childCount: new Set((p.childIds || []).filter(child => map.has(child) && child !== id && !seen.has(child))).size,
         includeInAll: p.includeInAll !== false };
     });

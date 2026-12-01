@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const { FakeServer } = require('../test/fake-supabase.cjs');
 
 const port = Number(process.argv[2] || 0), readyFile = process.argv[3];
+let actualPort = port;
 const server = FakeServer({ now: Date.now() }); // 偽のサーバーの時計は、実際の時刻から始める（固定の日付だと、日がたつと、端末との時刻のずれで同期が止まりテストが失敗する）
 server.now = Date.now(); server.ttl = 24 * 3600; // 実際の時刻で、トークンの期限を長めに
 http.createServer((req, res) => {
@@ -17,13 +18,13 @@ http.createServer((req, res) => {
       const text = Buffer.concat(chunks).toString('utf8');
       const headers = { apikey: req.headers.apikey, Authorization: req.headers.authorization, 'Content-Type': req.headers['content-type'], prefer: req.headers.prefer };
       server.now = Date.now();
-      const reply = await server.request(req.method, `http://127.0.0.1:${port}${req.url}`, { headers, body: text ? JSON.parse(text) : undefined });
+      const reply = await server.request(req.method, `http://127.0.0.1:${actualPort}${req.url}`, { headers, body: text ? JSON.parse(text) : undefined });
       res.writeHead(reply.status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(reply.json === undefined ? null : reply.json));
     } catch (error) { res.writeHead(500); res.end(String(error && error.message || error)); }
   });
 }).listen(port, '127.0.0.1', function () {
-  const actual = this.address().port;
-  if (readyFile) fs.writeFileSync(readyFile, String(actual));
-  console.log(`fake supabase on http://127.0.0.1:${actual}`);
+  actualPort = this.address().port;
+  if (readyFile) fs.writeFileSync(readyFile, String(actualPort));
+  console.log(`fake supabase on http://127.0.0.1:${actualPort}`);
 });

@@ -76,7 +76,7 @@ struct AlarmItem: Codable, Equatable, Identifiable {
         for day in days {
             var parts = DateComponents(hour: hour, minute: minute, second: 0)
             if let day { parts.weekday = day }
-            if let date = calendar.nextDate(after: now, matching: parts, matchingPolicy: .nextTime), best == nil || date < best! { best = date }
+            if let date = calendar.nextDate(after: now, matching: parts, matchingPolicy: .nextTime), best.map({ date < $0 }) ?? true { best = date }
         }
         return best
     }

@@ -83,6 +83,7 @@ class SyncService {
     await X.SendCode(config, this.request, email); this.pendingCode = String(email).trim();
   }
   async VerifyCode(email, code) {
+    if (!this.vault.Available()) throw new Error('この環境ではサインイン情報を安全に保存できないため、同期を使えません。');
     const config = X.SupabaseConfig({ url: this.config.url, anonKey: this.config.anonKey });
     const session = await X.VerifyCode(config, this.request, email, code, this.now);
     this.signOutGen++; this.refreshLock = {}; this.vault.Set(session); this.config = { ...this.config, email: String(email).trim() }; Storage.WriteConfig(this.dir, this.config); this.Emit(this.state, '');
@@ -100,7 +101,7 @@ class SyncService {
     if (this.config.enabled && !this.blocked && this.device) { this.Emit('idle'); this.Schedule(5 * 1000); this.interval = this.timers.set(() => this.Tick(), INTERVAL_MS); this.interval.unref?.(); }
     else this.Emit(this.blocked ? 'blocked' : 'off');
   }
-  Tick() { if (this.disposed) return; this.Request().catch(() => {}); this.interval = this.timers.set(() => this.Tick(), INTERVAL_MS); this.interval.unref?.(); }
+  Tick() { if (this.disposed || !this.config.enabled) return; this.Request().catch(() => {}); this.interval = this.timers.set(() => this.Tick(), INTERVAL_MS); this.interval.unref?.(); }
   async Enable() {
     const gen = this.resetGen; this.controls++;
     try {

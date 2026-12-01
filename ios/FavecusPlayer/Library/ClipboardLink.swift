@@ -21,7 +21,7 @@ enum ClipboardLink {
 
     /// 動画ページのURLか（www.bilibili.com / m.bilibili.com / bilibili.com の /video/）。
     static func isVideoPage(_ url: URL) -> Bool {
-        guard let host = url.host?.lowercased(), videoHosts.contains(host) else { return false }
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased(), videoHosts.contains(host) else { return false }
         return url.path.hasPrefix("/video/")
     }
 

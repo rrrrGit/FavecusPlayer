@@ -58,13 +58,20 @@ async function ReviewAddition(plan, epoch, onComplete) {
   if (epoch !== modalEpoch || !$('modal').open) { await api.cancelAdd(plan.id); return false; }
   let reviewEpoch = epoch;
   const finish = async allowedIds => {
-    const result = await api.commitAdd(plan.id, allowedIds);
-    if (reviewEpoch === modalEpoch) {
-      cancelModal = null; state = result.state; Render();
-      onComplete?.(result);
-      Toast(`${result.added}曲を追加しました。${result.skipped ? `重複候補${result.skipped}件は追加しませんでした。` : ''}${plan.warnings.join(' ')}`);
+    const prevCancel = cancelModal;
+    cancelModal = null;
+    try {
+      const result = await api.commitAdd(plan.id, allowedIds);
+      if (reviewEpoch === modalEpoch) {
+        state = result.state; Render();
+        onComplete?.(result);
+        Toast(`${result.added}曲を追加しました。${result.skipped ? `重複候補${result.skipped}件は追加しませんでした。` : ''}${plan.warnings.join(' ')}`);
+      }
+      return result;
+    } catch (error) {
+      if (reviewEpoch === modalEpoch && $('modal').open) cancelModal = prevCancel;
+      throw error;
     }
-    return result;
   };
   if (!plan.conflicts.length) {
     cancelModal = () => api.cancelAdd(plan.id);
@@ -131,7 +138,19 @@ function AddURL(prefill = {}) {
     finally { if (epoch === modalEpoch && token === request) $('url-load').disabled = false; }
   };
   $('url-load').onclick = () => Run(analyze);
-  $('url-get-title').onclick = () => Run(async () => { const token = request, url = readInput; const result = await api.resolveURL(url); if (epoch === modalEpoch && token === request && result.video) $('url-title').value = result.video.title || ''; });
+  $('url-get-title').onclick = () => Run(async () => {
+    const button = $('url-get-title'), token = request, url = readInput, initialTitle = $('url-title').value;
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const result = await api.resolveURL(url);
+      if (epoch === modalEpoch && token === request && result.video && $('url-title').value === initialTitle) {
+        $('url-title').value = result.video.title || '';
+      }
+    } finally {
+      if (epoch === modalEpoch && $('url-get-title')) $('url-get-title').disabled = false;
+    }
+  });
   $('url-input').oninput = () => { request++; resolved = null; $('modal-submit').disabled = true; $('url-load').disabled = false; $('url-single').classList.add('hidden'); $('url-related').classList.add('hidden'); };
   if (prefill.analyze) void analyze();
 }
@@ -226,7 +245,7 @@ function DropPlaylist(item, targetId, mode, parentId) {
   if (mode === 'child') {
     if (!tree.CanParent(state, item.id, targetId)) { Toast('自分自身や子孫を親にはできません。'); return; }
     OpenModal('子プレイリストへ移動', '<p id="child-confirm" class="form-note"></p>', () => Action({ type: 'playlist-move', playlistId: item.id, parentId: targetId }), 'はい、子にする');
-    $('child-confirm').textContent = `このプレイリストを「${state.playlists.find(p => p.id === targetId).name}」の子プレイリストにしますか？`; $('modal-cancel').textContent = 'いいえ';
+    $('child-confirm').textContent = `このプレイリストを「${state.playlists.find(p => p.id === targetId)?.name || ''}」の子プレイリストにしますか？`; $('modal-cancel').textContent = 'いいえ';
   } else return Run(() => Action({ type: 'playlist-reorder', playlistId: item.id, parentId, targetId, after: mode === 'after' }));
 }
 function SortLists() {

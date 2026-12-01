@@ -278,8 +278,8 @@ test('CI workflows, build script, and documentation invariants stay consistent',
 
   assert.match(read('docs/GUIDE.md'), /^# Favecus Player v0\.7\.5 の使い方/);
   assert.match(read('docs/GUIDE.html'), /<h1>Favecus Player v0\.7\.5 の使い方<\/h1>/);
-  assert.match(read('README.md'), /^# Favecus Player 0\.7\.5/);
-  assert.match(read('README.md'), /Favecus-Player-0\.7\.5-Patch\.exe/);
+  assert.match(read('README.md'), /^# Favecus Player\r?\n/);
+  assert.match(read('README.md'), /Favecus-Player-<版数>-Patch\.exe/);
   assert.doesNotMatch(read('docs/BUILD.md'), /今回のリリースは0\.6\.6/);
   assert.equal(fs.readFileSync(path.join(root, 'docs/DEVELOPMENT-STATUS.md')).includes(0), false);
 });

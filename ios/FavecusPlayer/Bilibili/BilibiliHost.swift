@@ -159,12 +159,14 @@ final class BilibiliCookieVault: @unchecked Sendable {
     /// "name=value; name=value"。Cookieがなければnil。値に制御文字・区切りが含まれるものは使わない。
     func header() -> String? {
         guard let text = lock.withLock({ vault.get() }), let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: String] else { return nil }
-        let parts = object.sorted { $0.key < $1.key }.filter { Self.allowed.contains($0.key) && !$0.value.contains(where: { $0 == ";" || $0 == "\r" || $0 == "\n" }) }.map { "\($0.key)=\($0.value)" }
-        return object["SESSDATA"] == nil || parts.isEmpty ? nil : parts.joined(separator: "; ")
+        let valid = object.filter { Self.allowed.contains($0.key) && !$0.value.contains(where: { $0 == ";" || $0 == "\r" || $0 == "\n" }) }
+        guard valid["SESSDATA"] != nil else { return nil }
+        let parts = valid.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+        return parts.isEmpty ? nil : parts.joined(separator: "; ")
     }
 
     func store(_ cookies: [String: String]) throws {
-        let filtered = cookies.filter { Self.allowed.contains($0.key) }
+        let filtered = cookies.filter { Self.allowed.contains($0.key) && !$0.value.contains(where: { $0 == ";" || $0 == "\r" || $0 == "\n" }) }
         guard filtered["SESSDATA"] != nil else { throw TransferError.message("ログイン情報を取得できませんでした。") }
         let encoded = String(decoding: try JSONSerialization.data(withJSONObject: filtered), as: UTF8.self)
         try lock.withLock { try vault.set(encoded) }

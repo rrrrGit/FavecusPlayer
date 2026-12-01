@@ -73,7 +73,8 @@ function FakeServer(options = {}) {
       }
       if (method === 'GET') return { status: 200, json: s.prefs ? [{ ...s.prefs }] : [] };
       const row = body[0], old = s.prefs;
-      s.prefs = !old ? { ...row } : { epoch: Math.max(old.epoch, row.epoch), ...(row.weighted_at > old.weighted_at ? { weighted_shuffle: row.weighted_shuffle, weighted_at: row.weighted_at } : { weighted_shuffle: old.weighted_shuffle, weighted_at: old.weighted_at }) };
+      const weightedAt = Math.min(row.weighted_at, s.now + 600000);
+      s.prefs = !old ? { ...row, weighted_at: weightedAt } : { epoch: Math.max(old.epoch, row.epoch), ...(weightedAt > old.weighted_at ? { weighted_shuffle: row.weighted_shuffle, weighted_at: weightedAt } : { weighted_shuffle: old.weighted_shuffle, weighted_at: old.weighted_at }) };
       return { status: 201, json: null };
     }
     if (path === '/rest/v1/sync_favorites') {

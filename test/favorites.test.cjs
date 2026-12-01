@@ -94,3 +94,22 @@ test('FavoriteStore.SetMany validates atomically, rolls back on failure, notifie
   assert.equal(store.Has('bili:BV1aaaaaaaaa:p1'), true);
   assert.equal(store.Has('bili-av:123:p1'), false);
 });
+
+test('favorites-core and list-views reject prototype pollution keys safely', () => {
+  const FavCore = require('../src/core/favorites-core.cjs');
+  const { ListViewStore } = require('../src/core/list-views.cjs');
+  assert.equal(FavCore.ValidKey('__proto__'), false);
+  assert.equal(FavCore.ValidKey('constructor'), false);
+  assert.equal(FavCore.ValidKey('prototype'), false);
+  const { doc } = FavCore.Clean({ version: 1, states: { ['__proto__']: { fav: true, at: 10 }, constructor: { fav: true, at: 10 }, toString: { fav: true, at: 10 } } });
+  assert.equal(Object.getPrototypeOf(doc.states), null);
+  assert.deepEqual(doc.keys, ['toString']);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-lv-proto-'));
+  try {
+    const lv = new ListViewStore(path.join(dir, 'lv.json'));
+    assert.equal(lv.Get('toString'), null);
+    assert.throws(() => lv.Set('__proto__', { sort: 'added' }), /正しくありません/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

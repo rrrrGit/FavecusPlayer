@@ -95,15 +95,29 @@ function AuditSettings() {
       body.append(Element('p', 'form-note', note));
       for (const item of items) body.append(rowFor(item));
     };
-    const remove = (playlistId, entryId) => Run(async () => { await Action({ type: 'remove', playlistId, entryId }); Toast('リストから外しました（最近削除に、30日間、保管します）。'); await paint(); });
+    let removing = false;
+    const remove = (playlistId, entryId, btn) => Run(async () => {
+      if (removing) return;
+      removing = true;
+      if (btn) btn.disabled = true;
+      try {
+        await Action({ type: 'remove', playlistId, entryId });
+        Toast('リストから外しました（最近削除に、30日間、保管します）。');
+        await paint();
+      } finally {
+        removing = false;
+        if (btn?.isConnected) btn.disabled = false;
+      }
+    });
     section('重複', '同じプレイリストに、同じ動画・同じファイルの曲が、2つ以上あります。いらないほうを、外せます。', report.duplicates, item => {
       const box = Element('div', 'audit-group'); box.append(Element('strong', '', `${item.playlistName}：${item.title}`));
-      item.entries.forEach((entry, index) => { const row = Element('div', 'trash-row'); row.append(Element('span', 'auto-note', `${index + 1}つ目：${entry.title || '（無題）'}`), Button('このリストから外す', 'button secondary', () => remove(item.playlistId, entry.id))); box.append(row); });
+      item.entries.forEach((entry, index) => { const row = Element('div', 'trash-row'); const btn = Button('このリストから外す', 'button secondary', () => remove(item.playlistId, entry.id, btn)); row.append(Element('span', 'auto-note', `${index + 1}つ目：${entry.title || '（無題）'}`), btn); box.append(row); });
       return box;
     });
     section('リンク切れ', 'ローカルの曲で、メディアのファイルが、このPCにありません。「ファイル追加」で入れ直すか、リストから外せます。', report.missing, item => {
       const row = Element('div', 'trash-row'); const text = Element('div', 'trash-text'); text.append(Element('strong', '', item.title), Element('span', 'auto-note', `${item.playlistName}（${item.fileName}）`));
-      row.append(text, Button('このリストから外す', 'button secondary', () => remove(item.playlistId, item.entryId))); return row;
+      const btn = Button('このリストから外す', 'button secondary', () => remove(item.playlistId, item.entryId, btn));
+      row.append(text, btn); return row;
     });
   };
   Run(paint);

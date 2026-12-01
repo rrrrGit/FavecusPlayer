@@ -5,7 +5,7 @@ function Icon(button, name) { $(button).querySelector('use').setAttribute('href'
 async function Run(fn) {
   try { return await fn(); } catch (error) {
     $('mini-error').textContent = error.message; document.body.classList.add('has-error');
-    void api.expand(true); clearTimeout(errorTimer); errorTimer = setTimeout(() => { document.body.classList.remove('has-error'); if (!document.body.classList.contains('expanded')) void api.expand(false); }, 6000);
+    void api.expand(true).catch(() => {}); clearTimeout(errorTimer); errorTimer = setTimeout(() => { document.body.classList.remove('has-error'); if (!document.body.classList.contains('expanded')) void api.expand(false).catch(() => {}); }, 6000);
   }
 }
 function Render(value) {

@@ -10,11 +10,35 @@
       const scrollTop = container.scrollTop;
       capture(); for (const id of selected) if (options.disabled?.(id)) selected.delete(id);
       container.replaceChildren(); visible = []; arrows = new Map();
+      const query = options.query?.trim() || '';
+      const entryCountCache = new Map();
+      const matchCache = new Map();
+      const parentsByChild = new Map();
+      for (const p of data.playlists) for (const child of p.childIds || []) {
+        let list = parentsByChild.get(child);
+        if (!list) { list = []; parentsByChild.set(child, list); }
+        list.push(p.id);
+      }
+      const hasMatch = (id, seen = new Set()) => {
+        if (matchCache.has(id)) return matchCache.get(id);
+        if (seen.has(id)) return false;
+        const p = map.get(id); if (!p) return false;
+        seen.add(id);
+        let ok = !options.hidden?.(id) && tree.Matches(p.name, query);
+        if (!ok) for (const child of p.childIds || []) if (hasMatch(child, seen)) { ok = true; break; }
+        matchCache.set(id, ok);
+        return ok;
+      };
+      const entryCountOf = id => {
+        if (entryCountCache.has(id)) return entryCountCache.get(id);
+        const count = tree.Entries(data, id).length;
+        entryCountCache.set(id, count);
+        return count;
+      };
       function visit(id, parentId, depth, path, ancestors = new Set()) {
         const p = map.get(id); if (!p || visible.length >= 2000 || ancestors.has(id)) return;
         const lineage = new Set([...ancestors, id]);
-        const query = options.query?.trim() || '';
-        if (query && !tree.RawWalk(data, [id]).some(q => !options.hidden?.(q.id) && tree.Matches(q.name, query))) return;
+        if (query && !hasMatch(id)) return;
         if (options.hidden?.(id)) { selected.delete(id); for (const child of p.childIds || []) visit(child, id, depth, `${path}/${child}`, lineage); return; }
         visible.push(id);
         const row = node('div', `tree-row${options.activeId === id ? ' selected' : ''}`); row.dataset.playlistId = id; row.dataset.parentId = parentId || ''; row.dataset.path = path; row.style.paddingLeft = `${Math.min(depth * 16, 160)}px`;
@@ -25,7 +49,16 @@
             if (input.disabled) { input.checked = false; return; }
             if (options.selectChildren) {
               for (const child of tree.RawWalk(data, [id])) input.checked && !options.disabled?.(child.id) ? selected.add(child.id) : selected.delete(child.id);
-              if (!input.checked) for (const parent of data.playlists) if (tree.RawWalk(data, [parent.id]).some(child => child.id === id)) selected.delete(parent.id);
+              if (!input.checked) {
+                const queue = [id], visited = new Set([id]);
+                while (queue.length) {
+                  const cur = queue.shift();
+                  for (const pid of parentsByChild.get(cur) || []) {
+                    if (visited.has(pid)) continue;
+                    visited.add(pid); selected.delete(pid); queue.push(pid);
+                  }
+                }
+              }
               for (const other of container.querySelectorAll('input')) other.checked = selected.has(other.value);
             } else { input.checked ? selected.add(id) : selected.delete(id); for (const other of container.querySelectorAll('input')) if (other.value === id) other.checked = input.checked; }
             options.onChange?.(selected);
@@ -48,7 +81,7 @@
         if (options.checkboxes) { name.disabled = row.querySelector('input').disabled; name.onclick = () => { const input = row.querySelector('input'); if (input.disabled) return; input.checked = !input.checked; input.onchange(); }; }
         row.append(name);
         if (name.disabled) row.append(node('span', 'selection-unavailable', '選択不可'));
-        row.append(node('span', 'count', options.count ? options.count(p) : tree.Entries(data, id).length));
+        row.append(node('span', 'count', options.count ? options.count(p) : entryCountOf(id)));
         const children = tree.Ordered(data, p.childIds || []), open = query ? !searchCollapsed.has(path) : expanded.has(path), arrow = button(open ? '⌄' : '›', 'tree-expand', () => {
           if (query) open ? searchCollapsed.add(path) : searchCollapsed.delete(path);
           else open ? expanded.delete(path) : expanded.add(path);

@@ -33,9 +33,14 @@ def copy_verified(source, destination):
                     raise OSError('short write made no progress')
                 remaining = remaining[written:]
         os.fsync(target.fileno())
-    assert temporary.stat().st_size == source.stat().st_size
-    assert sha(temporary) == sha(source)
+    require_cond(temporary.stat().st_size == source.stat().st_size, 'copied file size mismatch')
+    require_cond(sha(temporary) == sha(source), 'copied file hash mismatch')
     os.replace(temporary, destination)
+
+
+def require_cond(cond, message='packaging check failed'):
+    if not cond:
+        raise RuntimeError(str(message))
 
 
 def main():
@@ -50,25 +55,29 @@ def main():
     version = json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))['version']
     source_commit = source_tree = None
     if (ROOT / '.git').exists():
-        assert not subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=all'], cwd=ROOT).strip(), 'Commit the release source before packaging'
+        require_cond(not subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=all'], cwd=ROOT).strip(), 'Commit the release source before packaging')
         source_commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
         source_tree = subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], cwd=ROOT, text=True).strip()
     pe = json.loads((args.verification / 'pe-verification.json').read_text(encoding='utf-8'))
     expected = {'FavecusPlayer.exe', 'FavecusPlayerTaskbar.exe', 'Patch.exe', 'Setup.exe'}
-    assert {item['file'] for item in pe} == expected
+    require_cond({item['file'] for item in pe} == expected, 'unexpected PE verification files')
     for item in pe:
-        assert item['version'] == version
-        assert item['sha256'] == sha(args.windows / item['file'])
+        require_cond(item['version'] == version, f"version mismatch: {item['file']}")
+        require_cond(item['sha256'] == sha(args.windows / item['file']), f"sha256 mismatch: {item['file']}")
     startup = json.loads((args.verification / 'windows-entry-test.txt').read_text(encoding='utf-8'))
-    assert {item['file'] for item in startup} == expected
-    assert all(item['exit'] == 0 for item in startup)
+    require_cond({item['file'] for item in startup} == expected, 'unexpected startup verification files')
+    require_cond(all(item['exit'] == 0 for item in startup), 'startup verification failed')
     test_text = (args.verification / 'node-tests.txt').read_text(encoding='utf-8')
-    tests = {key: int(re.search(rf'^ℹ {key} (\d+)$', test_text, re.M)[1]) for key in ('tests', 'pass', 'fail', 'cancelled', 'skipped')}
-    assert tests['tests'] > 0 and tests['fail'] == tests['cancelled'] == 0
+    tests = {}
+    for key in ('tests', 'pass', 'fail', 'cancelled', 'skipped'):
+        m = re.search(rf'^ℹ {key} (\d+)$', test_text, re.M)
+        require_cond(m is not None, f'missing node test metric: {key}')
+        tests[key] = int(m[1])
+    require_cond(tests['tests'] > 0 and tests['fail'] == tests['cancelled'] == 0, 'node tests failed')
     syntax = (args.verification / 'syntax.txt').read_text(encoding='utf-8').strip()
-    assert re.fullmatch(r'\d+ JavaScript files: syntax OK', syntax)
+    require_cond(re.fullmatch(r'\d+ JavaScript files: syntax OK', syntax), 'syntax check failed')
     audit = json.loads((args.verification / 'ui-resource-audit.json').read_text(encoding='utf-8'))
-    assert audit['version'] == version and audit['status'] == 'pass'
+    require_cond(audit['version'] == version and audit['status'] == 'pass', 'ui resource audit failed')
 
     outputs = {}
     for kind in (('Patch',) if args.profile == 'patch' else ('Patch', 'Setup')):
@@ -80,17 +89,27 @@ def main():
     for name, anchor in (('TASKBAR', 'taskbar-guide'), ('DISCORD', 'discord-guide')):
         html = html.replace(f'href="{name}.html"', f'href="#{anchor}"')
         page = (ROOT / f'docs/{name}.html').read_text(encoding='utf-8')
-        body = re.search(r'<body>(.*)</body>', page, re.S)[1]
+        body_match = re.search(r'<body>(.*)</body>', page, re.S)
+        require_cond(body_match is not None, f'missing body in {name}.html')
+        body = body_match[1]
         body = re.sub(r'src="([^":]+\.png)"', lambda m: 'src="data:image/png;base64,' + base64.b64encode((ROOT / 'docs' / m[1]).read_bytes()).decode() + '"', body)
         sections.append(f'<hr><section id="{anchor}">{body}</section>')
     html = html.replace("img-src 'self'", "img-src 'self' data:").replace('</body>', ''.join(sections) + '</body>')
     for link in re.findall(r'(?:href|src)="([^"]+)"', html):
-        assert link.startswith(('https:', 'http:', '#', 'data:')), link
+        require_cond(link.startswith(('https:', 'http:', '#', 'data:')), link)
     outputs['guide'] = args.output / f'Favecus-Player-{version}-Guide.html'
     outputs['guide'].write_text(html, encoding='utf-8')
 
-    excluded = {'node_modules', 'dist', '__pycache__', 'qa', '.git', 'release-validation'}
-    files = sorted(p for p in ROOT.rglob('*') if p.is_file() and not excluded.intersection(p.relative_to(ROOT).parts))
+    excluded = {'node_modules', 'dist', '__pycache__', 'qa', '.git', 'release-validation', 'build-input'}
+    def is_excluded(p):
+        rel = p.relative_to(ROOT)
+        if excluded.intersection(rel.parts): return True
+        if p.name == '.env' or p.name.startswith('.env.'): raise RuntimeError(f'Secret file found in source tree: {rel}')
+        if p.suffix.lower() == '.ipa': return True
+        if len(rel.parts) >= 2 and rel.parts[0] == 'ios' and rel.parts[1] in {'build', 'Config'}: return True
+        if len(rel.parts) >= 2 and rel.parts[0] == 'shared' and rel.parts[1] == 'dist': return True
+        return False
+    files = sorted(p for p in ROOT.rglob('*') if p.is_file() and not is_excluded(p))
     validation = {
         'version': version, 'created': datetime.now(timezone.utc).isoformat(),
         'platform': args.platform, 'profile': args.profile, 'sourceCommit': source_commit, 'sourceTree': source_tree,
@@ -111,18 +130,17 @@ def main():
             for name in ('node-tests.txt', 'syntax.txt', 'native-tests.txt', 'pe-verification.json', 'windows-entry-test.txt', 'ui-resource-audit.json'):
                 archive.write(args.verification / name, 'favecus-player/release-validation/' + name)
         with zipfile.ZipFile(outputs['source']) as archive:
-            assert archive.testzip() is None
+            require_cond(archive.testzip() is None, 'corrupt source.zip')
             for name, value in validation['sourceHashes'].items():
-                assert hashlib.sha256(archive.read('favecus-player/' + name)).hexdigest() == value
+                require_cond(hashlib.sha256(archive.read('favecus-player/' + name)).hexdigest() == value, f'source.zip hash mismatch: {name}')
 
     if args.profile == 'full':
         outputs['icon'] = args.output / 'favecus_player_music.png'
         copy_verified(ROOT / 'docs/favecus_player_music.png', outputs['icon'])
     changelog = (ROOT / 'docs/CHANGELOG.md').read_text(encoding='utf-8')
     heading = f'# {version}\n'
-    assert changelog.startswith(heading), 'Changelog version mismatch'
-    changes = changelog.split('\n# ', 1)[0]
-    changes = changes.replace('最終Windows Patchの生成・出力はStep12で行います。', '').strip()
+    require_cond(changelog.startswith(heading), 'Changelog version mismatch')
+    changes = changelog.split('\n# ', 1)[0].strip()
     notes = f'''{changes}
 
 対象：{args.platform}
@@ -156,9 +174,9 @@ Windows EXEの構造・内包ハッシュ・模擬Win32の起動入口・ネイ�
             os.fsync(stream.fileno())
         copy_verified(staged_bundle, bundle)
     with zipfile.ZipFile(bundle) as archive:
-        assert archive.testzip() is None
+        require_cond(archive.testzip() is None, 'corrupt bundle zip')
         for kind, file in outputs.items():
-            assert hashlib.sha256(archive.read(prefix + relative_paths[kind])).hexdigest() == sha(file)
+            require_cond(hashlib.sha256(archive.read(prefix + relative_paths[kind])).hexdigest() == sha(file), f'bundle hash mismatch: {file.name}')
     outputs['bundle'] = bundle
     outputs['checksums'] = checksums
     records = [{'kind': kind, 'name': file.name, 'path': str(file.resolve()), 'bytes': file.stat().st_size, 'sha256': sha(file)} for kind, file in outputs.items()]

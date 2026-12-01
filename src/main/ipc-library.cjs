@@ -29,7 +29,7 @@ module.exports = function RegisterLibrary(ctx) {
       if (['shuffle', 'playlistSort'].some(key => Object.hasOwn(action.settings || {}, key))) SyncPlayingQueue(false);
       await Configure();
       ViewBounds(); SyncShortcuts();
-      if (Object.hasOwn(action.settings || {}, 'thumbnailMode')) { void LoadThumbnail(); if (!state.settings.thumbnailMode) RefreshVideo(); }
+      if (Object.hasOwn(action.settings || {}, 'thumbnailMode')) { void LoadThumbnail().catch(() => {}); if (!state.settings.thumbnailMode) RefreshVideo(); }
       S.backgroundMode?.Refresh();
     }
     state = S.store.Snapshot();
