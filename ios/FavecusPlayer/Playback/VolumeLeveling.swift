@@ -29,6 +29,7 @@ enum VolumeLeveling {
         guard reader.startReading() else { return nil }
         var sumSquares = 0.0
         var count = 0
+        var bufferCount = 0
         while let buffer = output.copyNextSampleBuffer() {
             if Task.isCancelled { reader.cancelReading(); return nil }
             guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
@@ -40,6 +41,8 @@ enum VolumeLeveling {
                 count += values.count
             }) else { reader.cancelReading(); return nil }
             if Double(count) / rate > maxSeconds { reader.cancelReading(); break }
+            bufferCount += 1
+            if bufferCount % 64 == 0 { await Task.yield() }
         }
         guard count > 0 else { return nil }
         let meanSquare = sumSquares / Double(count)

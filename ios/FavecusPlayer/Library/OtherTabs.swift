@@ -65,9 +65,16 @@ private struct DownloadsList: View {
 
     var body: some View {
         let all = items
-        let active = all.filter { $0.record.state.inProgress }
-        let problems = all.filter { downloads.isRecentProblem($0.record, now: now) }.sorted { $0.record.updatedAt > $1.record.updatedAt }
-        let saved = all.filter { $0.record.state == .completed }.sorted { $0.record.updatedAt > $1.record.updatedAt }
+        var active: [DownloadItem] = []
+        var problems: [DownloadItem] = []
+        var saved: [DownloadItem] = []
+        for item in all {
+            if item.record.state.inProgress { active.append(item) }
+            else if downloads.isRecentProblem(item.record, now: now) { problems.append(item) }
+            else if item.record.state == .completed { saved.append(item) }
+        }
+        problems.sort { $0.record.updatedAt > $1.record.updatedAt }
+        saved.sort { $0.record.updatedAt > $1.record.updatedAt }
         let savedCount = downloads.records.values.filter { $0.state == .completed }.count
         let busy = downloads.records.values.contains { $0.state.inProgress }
         List {
@@ -272,7 +279,9 @@ struct SettingsTab: View {
                     Text("曲の終わりに、次の曲を重ねて始めます。ローカルの曲どうしだけで、動画の表示中・1曲リピート・「この曲の終わりまで」のおやすみタイマー中・保存済みやオンラインのBilibiliの曲には使いません。")
                 }
                 Section("自動リストと統計") {
-                    NavigationLink { AutoListSettingsView(store: services.player?.autoSettings ?? AutoListSettingsStore(), player: services.player) } label: { Label("自動リストの設定", systemImage: "list.bullet.rectangle") }
+                    if let autoSettings = services.player?.autoSettings {
+                        NavigationLink { AutoListSettingsView(store: autoSettings, player: services.player) } label: { Label("自動リストの設定", systemImage: "list.bullet.rectangle") }
+                    }
                     NavigationLink { StatsView(player: services.player) } label: { Label("再生統計", systemImage: "chart.bar.xaxis") }
                     NavigationLink { AuditView(store: store, player: services.player) } label: { Label("ライブラリの点検", systemImage: "checklist") }
                 }

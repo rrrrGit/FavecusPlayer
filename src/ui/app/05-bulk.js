@@ -107,9 +107,16 @@ async function BulkRemove() {
   if (!confirm(`選んだ${refs.length}曲を、リストから外します。「最近削除」から、30日間、元に戻せます。`)) return;
   const byList = new Map();
   for (const ref of refs) byList.set(ref.playlistId, [...(byList.get(ref.playlistId) || []), ref.entryId]);
+  let removed = 0;
   try {
-    for (const [playlistId, entryIds] of byList) await Action({ type: 'remove-many', playlistId, entryIds });
+    for (const [playlistId, entryIds] of byList) {
+      state = await api.action({ type: 'remove-many', playlistId, entryIds });
+      removed += entryIds.length;
+    }
     selectedEntries.clear();
     Toast(`${refs.length}曲をリストから外しました。`);
-  } finally { UpdateBulkBar(); RenderEntries(); }
+  } catch (error) {
+    if (removed > 0) throw new Error(`${removed}曲のみ外しました（残りは失敗しました：${error.message}）`);
+    throw error;
+  } finally { Render(); UpdateBulkBar(); }
 }

@@ -68,7 +68,7 @@ function Stats(ledger, { topLimit = 20, months = 12, nowMs = Date.now(), canonic
   const span = Math.max(1, Math.min(60, Math.floor(months) || 12)), series = [];
   const [year, month] = current.split('-').map(Number);
   for (let back = span - 1; back >= 0; back--) {
-    const index = year * 12 + (month - 1) - back, label = `${Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, '0')}`;
+    const index = year * 12 + (month - 1) - back, label = `${Math.floor(index / 12)}-${String(((index % 12) + 12) % 12 + 1).padStart(2, '0')}`;
     series.push({ month: label, plays: perMonth.get(label) || 0 });
   }
   const rank = map => [...map.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, Math.max(0, topLimit)).map(([key, count]) => ({ key, count }));

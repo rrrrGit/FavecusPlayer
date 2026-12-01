@@ -166,11 +166,12 @@ struct AutoListDetail: View {
             if items.isEmpty {
                 Text("まだ曲がありません").font(.system(size: 13)).foregroundStyle(Theme.muted).listRowBackground(Theme.background)
             }
+            let titleMap = titles
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                 Button { play(item.id) } label: {
                     HStack(spacing: 10) {
                         Text(String(format: "%02d", index + 1)).font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.faint).frame(width: 26, alignment: .leading)
-                        Text(titles[item.id] ?? "（無題）").font(.system(size: 15)).foregroundStyle(Theme.text).lineLimit(1)
+                        Text(titleMap[item.id] ?? "（無題）").font(.system(size: 15)).foregroundStyle(Theme.text).lineLimit(1)
                         Spacer()
                         if kind == .frequent { Text("\(item.count)回").font(.system(size: 12)).foregroundStyle(Theme.accent) }
                     }

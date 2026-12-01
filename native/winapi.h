@@ -68,13 +68,15 @@ API(int,CoInitializeEx,(H,U32));
 API(void,CoTaskMemFree,(H));
 
 #define BIND(lib,name) name=(void*)GetProcAddress(lib,#name)
+#define BIND_REQ(lib,name) do { BIND(lib,name); if (!name) ExitProcess(31); } while (0)
 static void InitAPI(void) {
   H k=LoadLibraryW(L"kernel32.dll"),u=LoadLibraryW(L"user32.dll"),s=LoadLibraryW(L"shell32.dll"),o=LoadLibraryW(L"ole32.dll");
-  BIND(k,GetModuleHandleW);BIND(k,GetModuleFileNameW);BIND(k,GetSystemDirectoryW);BIND(k,GetTempPathW);BIND(k,GetCurrentProcessId);BIND(k,GetTickCount64);
-  BIND(k,GetCommandLineW);BIND(k,LocalFree);BIND(k,CopyFileW);BIND(s,CommandLineToArgvW);
-  BIND(k,CreateDirectoryW);BIND(k,GetFileAttributesW);BIND(k,CreateFileW);BIND(k,ReadFile);BIND(k,WriteFile);BIND(k,GetFileSizeEx);BIND(k,CloseHandle);BIND(k,CreateProcessW);
-  BIND(k,WaitForSingleObject);BIND(k,GetExitCodeProcess);BIND(k,SetEnvironmentVariableW);BIND(k,CreateMutexW);BIND(k,GetLastError);
-  BIND(k,FindResourceW);BIND(k,LoadResource);BIND(k,LockResource);BIND(k,SizeofResource);BIND(k,MultiByteToWideChar);BIND(k,GetFileSize);BIND(k,DeleteFileW);BIND(k,RemoveDirectoryW);
-  BIND(u,RegisterClassW);BIND(u,CreateWindowExW);BIND(u,DefWindowProcW);BIND(u,DestroyWindow);BIND(u,ShowWindow);BIND(u,UpdateWindow);BIND(u,PeekMessageW);BIND(u,TranslateMessage);BIND(u,DispatchMessageW);BIND(u,SetWindowTextW);BIND(u,MessageBoxW);BIND(u,LoadIconW);BIND(u,LoadCursorW);
-  BIND(s,SHBrowseForFolderW);BIND(s,SHGetPathFromIDListW);BIND(o,CoInitializeEx);BIND(o,CoTaskMemFree);
+  if (!k || !u || !s || !o) ExitProcess(31);
+  BIND_REQ(k,GetModuleHandleW);BIND_REQ(k,GetModuleFileNameW);BIND_REQ(k,GetSystemDirectoryW);BIND_REQ(k,GetTempPathW);BIND_REQ(k,GetCurrentProcessId);BIND_REQ(k,GetTickCount64);
+  BIND_REQ(k,GetCommandLineW);BIND_REQ(k,LocalFree);BIND_REQ(k,CopyFileW);BIND_REQ(s,CommandLineToArgvW);
+  BIND_REQ(k,CreateDirectoryW);BIND_REQ(k,GetFileAttributesW);BIND_REQ(k,CreateFileW);BIND_REQ(k,ReadFile);BIND_REQ(k,WriteFile);BIND_REQ(k,GetFileSizeEx);BIND_REQ(k,CloseHandle);BIND_REQ(k,CreateProcessW);
+  BIND_REQ(k,WaitForSingleObject);BIND_REQ(k,GetExitCodeProcess);BIND_REQ(k,SetEnvironmentVariableW);BIND_REQ(k,CreateMutexW);BIND_REQ(k,GetLastError);
+  BIND_REQ(k,FindResourceW);BIND_REQ(k,LoadResource);BIND_REQ(k,LockResource);BIND_REQ(k,SizeofResource);BIND_REQ(k,MultiByteToWideChar);BIND_REQ(k,GetFileSize);BIND_REQ(k,DeleteFileW);BIND_REQ(k,RemoveDirectoryW);
+  BIND_REQ(u,RegisterClassW);BIND_REQ(u,CreateWindowExW);BIND_REQ(u,DefWindowProcW);BIND_REQ(u,DestroyWindow);BIND_REQ(u,ShowWindow);BIND_REQ(u,UpdateWindow);BIND_REQ(u,PeekMessageW);BIND_REQ(u,TranslateMessage);BIND_REQ(u,DispatchMessageW);BIND_REQ(u,SetWindowTextW);BIND_REQ(u,MessageBoxW);BIND_REQ(u,LoadIconW);BIND_REQ(u,LoadCursorW);
+  BIND_REQ(s,SHBrowseForFolderW);BIND_REQ(s,SHGetPathFromIDListW);BIND_REQ(o,CoInitializeEx);BIND_REQ(o,CoTaskMemFree);
 }

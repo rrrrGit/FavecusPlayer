@@ -118,6 +118,26 @@ struct BilibiliLoginView: UIViewRepresentable {
             self.onFinished = onFinished
         }
 
+        private static let allowedHosts = ["bilibili.com", "hdslb.com", "geetest.com", "biligame.com"]
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            guard let url = navigationAction.request.url else {
+                decisionHandler(.cancel)
+                return
+            }
+            let scheme = url.scheme?.lowercased() ?? ""
+            if scheme == "about", url.absoluteString == "about:blank" {
+                decisionHandler(.allow)
+                return
+            }
+            guard scheme == "https", let host = url.host?.lowercased(),
+                  Self.allowedHosts.contains(where: { host == $0 || host.hasSuffix(".\($0)") }) else {
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard !done else { return }
             let store = webView.configuration.websiteDataStore.httpCookieStore

@@ -121,7 +121,7 @@ class Store {
     this.data.identityVersion = IDENTITY_SCHEMA_VERSION;
     this.data.videoAliases = videoAliases;
     for (const [entry, mediaId] of assignments) entry.mediaId = mediaId;
-    this.committedJSON = encoded; this.committedData = JSON.parse(encoded); this.referenceCache = null;
+    this.committedJSON = encoded; this.committedData = next; this.referenceCache = null;
     try { this.options.committed?.(); } catch {}
   }
   SavedData() {
@@ -153,7 +153,9 @@ class Store {
   RememberVideo(entry, details) {
     const media = VideoIdentity(entry, details);
     if (!media.verified) return false;
-    const record = { aid: media.aliases.map(url => ParseBilibili(url).videoId).find(id => id.startsWith('av')).slice(2), bvid: media.videoId };
+    const avId = media.aliases.map(url => ParseBilibili(url).videoId).find(id => id.startsWith('av'));
+    if (!avId) return false;
+    const record = { aid: avId.slice(2), bvid: media.videoId };
     if ((this.data.videoAliases || []).some(r => r.aid === record.aid && r.bvid === record.bvid)) return false;
     const aliases = VideoAliases([...(this.data.videoAliases || []), record]);
     if (aliases.length === (this.data.videoAliases || []).length) return false;

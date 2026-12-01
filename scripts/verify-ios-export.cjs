@@ -19,19 +19,23 @@ async function importInto(file) {
 async function main() {
   const expected = JSON.parse(fs.readFileSync(read('expected-ios.json'), 'utf8'));
   const media = await importInto(read('ios-media.zip'));
-  assert.equal(media.plan.mode, 'media');
-  const names = media.store.data.playlists.map(p => p.name);
-  for (const name of expected.lists) assert.ok(names.includes(name), `リスト「${name}」が取り込まれていません: ${names}`);
-  const locals = media.store.data.playlists.flatMap(p => p.entries).filter(e => e.type === 'local');
-  assert.equal(locals.length, expected.localCount, 'ローカル曲の数');
-  const sizes = locals.map(e => fs.statSync(path.join(media.store.media, e.fileName)).size).sort();
-  assert.deepEqual(sizes, [...expected.localSizes].sort(), 'メディアのサイズ');
-  assert.equal(media.result.missing, 0);
-  const info = await importInto(read('ios-info.zip'));
-  assert.equal(info.plan.mode, 'information');
-  assert.equal(info.result.omitted, expected.localCount);
-  for (const name of expected.lists) assert.ok(info.store.data.playlists.some(p => p.name === name), name);
-  for (const x of [media, info]) fs.rmSync(x.temp, { recursive: true, force: true });
-  console.log(`iPhone版の出力をWindows版で取り込めました（リスト${expected.lists.length}件、メディア${expected.localCount}件）。`);
+  let info = null;
+  try {
+    assert.equal(media.plan.mode, 'media');
+    const names = media.store.data.playlists.map(p => p.name);
+    for (const name of expected.lists) assert.ok(names.includes(name), `リスト「${name}」が取り込まれていません: ${names}`);
+    const locals = media.store.data.playlists.flatMap(p => p.entries).filter(e => e.type === 'local');
+    assert.equal(locals.length, expected.localCount, 'ローカル曲の数');
+    const sizes = locals.map(e => fs.statSync(path.join(media.store.media, e.fileName)).size).sort((a, b) => a - b);
+    assert.deepEqual(sizes, [...expected.localSizes].sort((a, b) => a - b), 'メディアのサイズ');
+    assert.equal(media.result.missing, 0);
+    info = await importInto(read('ios-info.zip'));
+    assert.equal(info.plan.mode, 'information');
+    assert.equal(info.result.omitted, expected.localCount);
+    for (const name of expected.lists) assert.ok(info.store.data.playlists.some(p => p.name === name), name);
+    console.log(`iPhone版の出力をWindows版で取り込めました（リスト${expected.lists.length}件、メディア${expected.localCount}件）。`);
+  } finally {
+    for (const x of [media, info]) if (x) fs.rmSync(x.temp, { recursive: true, force: true });
+  }
 }
 main().catch(error => { console.error(error); process.exit(1); });

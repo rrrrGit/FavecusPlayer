@@ -133,8 +133,12 @@ const KeepCurrent = (scope, list) => {
   const raw = store.Entries(scope).find(entry => entry.id === current.entryId);
   return raw ? [raw, ...list] : list;
 };
+const AutoScopeEntries = scope => {
+  const idsByPlaylist = new Map(store.data.playlists.map(p => [p.id, new Set(p.entries.map(x => x.id))]));
+  return (autoSnapshots.get(scope) || []).filter(e => idsByPlaylist.get(e.playlistId)?.has(e.id));
+};
 const ScopeEntries = scope => AUTO_NAMES[scope]
-  ? (autoSnapshots.get(scope) || []).filter(e => store.data.playlists.some(p => p.id === e.playlistId && p.entries.some(x => x.id === e.id)))
+  ? AutoScopeEntries(scope)
   : KeepCurrent(scope, ArrangedEntries(scope));
 async function StartShuffled(scope, entries) {
   if (!entries.length) throw new Error('再生する曲がありません。');
@@ -205,10 +209,16 @@ function SuspendPlayer() {
   if (wc) mediaChannels.get(wc)?.Suspend();
 }
 function SyncShortcuts() { SendToPlayer('media:shortcuts', { bindings: store?.data.settings.keybindings, enabled: Foreground() && !visibleBounds.modalOpen }); }
+const ensuredDiagnosticDirs = new Set();
+function EnsureDiagnosticDir(directory) {
+  if (ensuredDiagnosticDirs.has(directory)) return;
+  fs.mkdirSync(directory, { recursive: true });
+  ensuredDiagnosticDirs.add(directory);
+}
 function DownloadDiagnosticLog(record) {
   try {
     const directory = process.env.FAVECUS_INSTALL_ROOT ? path.join(process.env.FAVECUS_INSTALL_ROOT, 'runtime/logs') : app.getPath('userData');
-    fs.mkdirSync(directory, { recursive: true }); const file = path.join(directory, 'download-diagnostics.jsonl');
+    EnsureDiagnosticDir(directory); const file = path.join(directory, 'download-diagnostics.jsonl');
     if (fs.existsSync(file) && fs.statSync(file).size > 2 * 1024 * 1024) fs.renameSync(file, `${file}.previous`);
     fs.appendFileSync(file, JSON.stringify({ version: app.getVersion(), ...record }) + '\n');
   } catch {}
@@ -218,7 +228,7 @@ function PlayerDiagnostic(reason, details = {}) {
     nativeDiagnostics?.Annotate({ event: reason, generation, source: current?.source, video: current?.entry.videoId, part: current?.entry.part, command: lastPlayerCommand });
     const memory = process.memoryUsage?.();
     const logs = process.env.FAVECUS_INSTALL_ROOT ? path.join(process.env.FAVECUS_INSTALL_ROOT, 'runtime/logs') : app.getPath('userData');
-    fs.mkdirSync(logs, { recursive: true }); const file = path.join(logs, 'player-diagnostics.jsonl');
+    EnsureDiagnosticDir(logs); const file = path.join(logs, 'player-diagnostics.jsonl');
     if (fs.existsSync(file) && fs.statSync(file).size > 512 * 1024) fs.renameSync(file, `${file}.old`);
     fs.appendFileSync(file, JSON.stringify({ at: new Date().toISOString(), version: app.getVersion(), runId: process.env.FAVECUS_RUN_ID || null, eventCode: `FP-PLAYER-${reason.toUpperCase()}`, reason, generation, source: current?.source, saved: !!current?.offline, lastCommand: lastPlayerCommand, attempt: current?.recoveryAttempt || 0, videoId: current?.entry.videoId, part: current?.entry.part, official: !!current?.officialPlayer, memory, ...details }) + '\n');
   } catch {}
@@ -241,7 +251,7 @@ function ViewBounds() {
   if (!LivePlayer() || !win || win.isDestroyed()) return;
   const [width, height] = win.getContentSize();
   // 拡大中でも、モーダル・曲モード・音声のみ・再生なしのときは拡大を解除する（古い拡大状態を残さない）。
-  if (videoFullscreen && (visibleBounds.modalOpen || store?.data.settings.thumbnailMode || current?.offline?.kind === 'audio' || !current)) ExitVideoFullscreen();
+  if (videoFullscreen && (visibleBounds.modalOpen || store?.data.settings.thumbnailMode || current?.offline?.kind === 'audio' || !current)) { ExitVideoFullscreen(); return; }
   const b = videoFullscreen ? { x: 0, y: 0, width, height, visible: true } : visibleBounds;
   const x = Math.min(width, Math.max(0, Math.ceil(b.x))), y = Math.min(height, Math.max(0, Math.ceil(b.y)));
   const bounds = { x, y, width: Math.max(0, Math.min(width, Math.floor(b.x + b.width)) - x), height: Math.max(0, Math.min(height, Math.floor(b.y + b.height)) - y) };
@@ -315,7 +325,7 @@ function DisposePlayer(view) {
   try { if (wc && !wc.isDestroyed()) wc.close({ waitForBeforeUnload: false }); }
   catch (error) { retired.closing = false; PlayerDiagnostic('close-failed', { message: error.message }); }
   // close中にview.webContentsが消えるため、取得済みの参照だけを使う。
-  if (!wc || wc.isDestroyed()) { view.releaseOffline?.(); retiredPlayers.delete(view); }
+  if (!wc || wc.isDestroyed()) { const release = view.releaseOffline; view.releaseOffline = null; release?.(); retiredPlayers.delete(view); }
 }
 function CloseView() {
   ExitVideoFullscreen();
@@ -339,14 +349,16 @@ function UpdatePresence() {
   presence?.SetActivity(BuildActivity(internal ? { ...internal, source: entry?.type || internal.source, thumbnailURL: store.data.settings.discordThumbnail ? details?.pic || (current.offline && offline?.File(current.offline.token)?.thumbnailURL) : null, videoURL: store.data.settings.discordVideoLink && entry?.type === 'bilibili' ? entry.url : null } : null, store.data.settings.hideWhenPaused, Date.now(), store.data.settings.discordImageKey, store.data.settings.discordThumbnailSize));
 }
 async function LoadThumbnail() {
-  if (!current || (!store.data.settings.thumbnailMode && current.offline?.kind !== 'audio') || !thumbnails) return;
-  if (current.offline) { thumbnail = { entryId: current.entryId, image: offline?.Cover(current.offline.token), pending: false }; Emit('thumbnail', thumbnail); return; }
-  const gen = generation;
-  thumbnail = { entryId: current.entryId, image: null, pending: true }; Emit('thumbnail', thumbnail);
-  const active = () => !!current && generation === gen && store.data.settings.thumbnailMode;
-  const image = await thumbnails.Get(current.entry, active);
-  if (!active()) return;
-  thumbnail = { entryId: current.entryId, image, pending: false }; Emit('thumbnail', thumbnail);
+  try {
+    if (!current || (!store.data.settings.thumbnailMode && current.offline?.kind !== 'audio') || !thumbnails) return;
+    if (current.offline) { thumbnail = { entryId: current.entryId, image: offline?.Cover(current.offline.token), pending: false }; Emit('thumbnail', thumbnail); return; }
+    const gen = generation;
+    thumbnail = { entryId: current.entryId, image: null, pending: true }; Emit('thumbnail', thumbnail);
+    const active = () => !!current && generation === gen && store.data.settings.thumbnailMode;
+    const image = await thumbnails.Get(current.entry, active);
+    if (!active()) return;
+    thumbnail = { entryId: current.entryId, image, pending: false }; Emit('thumbnail', thumbnail);
+  } catch {}
 }
 function AcceptPlayback(data) {
   playback = data; playCounts?.Observe(data); playTimeStore?.Observe(data); Emit('playback', data); UpdatePresence();
@@ -478,7 +490,7 @@ function MakeView(source, forceNew = false, officialPlayer = false) {
   });
   mediaChannels.set(wc, channel);
   wc.once('destroyed', () => {
-    view.releaseOffline?.();
+    const release = view.releaseOffline; view.releaseOffline = null; release?.();
     retiredPlayers.delete(view);
     if (remoteView !== view) return;
     view.navigationReady = false; viewVisible = false;
@@ -604,7 +616,7 @@ async function LoadEntry(playlistId, entryId, pageMode = false, { allowRecovery 
   PlayerDiagnostic('track-change', { source, saved: !!saved });
   playback = null; thumbnail = null; UpdatePresence(); UpdateForeground(); Emit('current', current); void LoadThumbnail(); backgroundMode?.Refresh();
   recovery?.Begin(gen, source === 'bilibili' && !pageMode && allowRecovery);
-  const url = saved ? `favecus://app/local.html?offline=${saved.token}&playback=${view.offlineRoute}&kind=${saved.kind === 'audio' ? 'audio' : 'video'}${Number.isInteger(saved.height) && saved.height > 0 && saved.height < 10000 ? `&height=${saved.height}` : ''}` : entry.type === 'local' ? `favecus://app/local.html?media=${entry.fileName}` : pageMode ? entry.url : officialPlayer ? `${entry.url}${entry.url.includes('?') ? '&' : '?'}autoplay=1` : PlayerURL(entry, details);
+  const url = saved ? `favecus://app/local.html?offline=${saved.token}&playback=${view.offlineRoute}&kind=${saved.kind === 'audio' ? 'audio' : 'video'}${Number.isInteger(saved.height) && saved.height > 0 && saved.height < 10000 ? `&height=${saved.height}` : ''}` : entry.type === 'local' ? `favecus://app/local.html?media=${encodeURIComponent(entry.fileName)}` : pageMode ? entry.url : officialPlayer ? `${entry.url}${entry.url.includes('?') ? '&' : '?'}autoplay=1` : PlayerURL(entry, details);
   view.requestedURL = url;
   if (source === 'bilibili') { void WarmMetadata(entry); const upcoming = queue.Timeline(store.data.settings.repeat).upcoming.slice(0, 2); for (const id of upcoming) void WarmMetadata(queue.catalog.get(id)); }
   PlayerDiagnostic('navigation-start'); nativeDiagnostics?.Annotate({ operation: 'load-url' });
@@ -694,7 +706,7 @@ function CloseChildWindows() {
 }
 function OpenHelp(page = 'GUIDE.html') {
   if (!['GUIDE.html', 'TASKBAR.html', 'DISCORD.html'].includes(page)) return;
-  if (helpWindow && !helpWindow.isDestroyed()) { void helpWindow.loadFile(path.join(Resources('docs'), page)); helpWindow.show(); helpWindow.focus(); return; }
+  if (helpWindow && !helpWindow.isDestroyed()) { void helpWindow.loadFile(path.join(Resources('docs'), page)).catch(() => {}); helpWindow.show(); helpWindow.focus(); return; }
   helpWindow = new BrowserWindow({ width: 1000, height: 780, parent: win, title: 'Favecus Player · 使い方', autoHideMenuBar: true,
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true } });
   const window = helpWindow, wc = window.webContents;
@@ -902,7 +914,8 @@ async function Start() {
     }
   });
   Handle('sync:run', async command => {
-    const kind = command?.action;
+    if (!command || typeof command !== 'object' || Array.isArray(command) || typeof command.action !== 'string') throw new Error('対応していない操作です。');
+    const kind = command.action;
     if (kind === 'status') return sync.Status();
     if (kind === 'configure') sync.Configure({ url: command.url, anonKey: command.anonKey });
     else if (kind === 'send-code') await sync.SendCode(command.email);
@@ -973,8 +986,10 @@ async function Start() {
     return { identified: !!key, record: record ? { ...record, chapterText: SongNotes.FormatChapters(record.chapters) } : null };
   });
   Handle('notes:set', (playlistId, entryId, input) => {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('曲の情報が正しくありません。');
     const key = playCounts?.KeyOf(store.Entry(String(playlistId), String(entryId)));
-    const record = { ...input, chapters: input && typeof input.chapterText === 'string' ? SongNotes.ParseChapters(input.chapterText) : input?.chapters };
+    if (!key) throw new Error('この曲は、まだ識別できないため、情報を保存できません。');
+    const record = { ...input, chapters: typeof input.chapterText === 'string' ? SongNotes.ParseChapters(input.chapterText) : input.chapters };
     const saved = notesStore.Set(key, record);
     Emit('notes', { entryId: String(entryId) });
     return saved;
@@ -1014,7 +1029,8 @@ async function Start() {
     if (!SecureIPC(event) || !bounds || !['x', 'y', 'width', 'height'].every(k => Number.isFinite(bounds[k]) && Math.abs(bounds[k]) < 20000)) return;
     // 画面側が動画を表示しないと報告したとき（モーダル・ホーム・曲モード等）は、拡大を残さない。
     if (videoFullscreen && !bounds.visible) ExitVideoFullscreen();
-    visibleBounds = bounds; ViewBounds(); SyncShortcuts();
+    visibleBounds = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height, visible: !!bounds.visible, modalOpen: !!bounds.modalOpen };
+    ViewBounds(); SyncShortcuts();
   });
   // ローカル再生画面（favecus://app/local.html）の拡大・画質ボタン。Bilibiliなど外部ページには公開しない（preload側でも同じ条件）。引数は受け取らず、mainの現在の曲を使う。
   const TrustedLocalPlayer = event => TrustedMediaEvent(event) && /^favecus:\/\/app\/local\.html(?:\?|$)/.test(String(event.senderFrame?.url || ''));

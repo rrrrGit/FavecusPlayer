@@ -41,8 +41,11 @@ on:
       - "src/core/media-identity.cjs"
       - "src/core/bilibili-resolve.cjs"
       - "src/core/bilibili-runtime.cjs"
-      - "src/core/bilibili-download.cjs"
-      - "src/core/thumbnail.cjs"
+      - "src/core/sync-service.cjs"
+      - "src/core/sync-storage.cjs"
+      - "src/core/sync-state.cjs"
+      - "src/core/sync-clock.cjs"
+      - "src/core/sync-order.cjs"
       - "src/core/library-share.cjs"
       - "src/core/play-ledger.cjs"
       - "src/core/sync-counts.cjs"
@@ -150,10 +153,11 @@ jobs:
             -derivedDataPath build/sim \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES 2>&1 | tee build/test.log
           XC=${PIPESTATUS[0]}
-          if [ "$XC" -ne 0 ] || grep -qE "TEST FAILED|Test Case .* failed|: error: " build/test.log; then kill $DRIVER_PID 2>/dev/null || true; fi
+          if [ "$XC" -ne 0 ] || [ ! -f "$CROSS/ios-B.done" ] || grep -qE "TEST FAILED|Test Case .* failed|: error: " build/test.log; then kill $DRIVER_PID 2>/dev/null || true; fi
           wait $DRIVER_PID; DRV=$?
           kill $SERVER_PID 2>/dev/null
           echo "--- cross-device driver (exit $DRV) ---"; cat "$CROSS/driver.log"
+          echo "--- fake supabase server ---"; cat "$CROSS/server.log" || true
           {
             echo '### iOSシミュレーターでの共通処理の結果'
             { grep -E 'FAVECUS_(FIXTURES|BENCH)' build/test.log || true; } | sort -u | sed 's/^/- /'
@@ -168,6 +172,7 @@ jobs:
       - name: Check the built Info.plist (document types)
         run: |
           APP=$(find build/sim -name FavecusPlayer.app -path "*iphonesimulator*" | head -1)
+          test -n "$APP"
           plutil -p "$APP/Info.plist" | tee build/plist.txt
           grep -q CFBundleDocumentTypes build/plist.txt
           grep -q public.zip-archive build/plist.txt
@@ -181,6 +186,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.screenshot
         run: |
           APP=$(find build/sim -name FavecusPlayer.app -path "*iphonesimulator*" | head -1)
+          test -n "$APP"
           xcrun simctl boot "$SIM_UDID" || true
           xcrun simctl bootstatus "$SIM_UDID" -b
           xcrun simctl install "$SIM_UDID" "$APP"
@@ -242,6 +248,7 @@ jobs:
             -derivedDataPath build/device \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
           APP=$(find build/device -name FavecusPlayer.app -path "*Release-iphoneos*" | head -1)
+          test -n "$APP"
           rm -rf Payload
           mkdir Payload
           cp -R "$APP" Payload/

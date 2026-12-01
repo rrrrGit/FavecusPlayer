@@ -115,3 +115,11 @@ test('the fast media key used while deriving equals LibraryMediaKey for bilibili
   assert.equal(out.length, entries.length);
   for (const entry of out) assert.equal(entry.mediaId, keyOf(entry));
 });
+
+test('Clock.Observe advances past remote wall when local now is ahead of both last and remote', () => {
+  const last = Clock.Format(100, 2, 'devA');
+  const remote = Clock.Format(200, 5, 'devB');
+  const observed = Clock.Observe(last, remote, 300, 'devA');
+  assert.equal(Clock.Wall(observed), 300);
+  assert.ok(observed > remote);
+});

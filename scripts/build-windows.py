@@ -153,7 +153,8 @@ def main():
             z.writestr('manifest.json',json.dumps(manifest,ensure_ascii=False,indent=2))
         build_exe(args.output/'Setup.exe',1,archive,version,work,electron_folder=electron_folder)
         build_exe(args.output/'Patch.exe',2,archive,version,work,electron_folder=electron_folder)
-    checksums={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in args.output.glob('*.exe')}
+    built_names=('FavecusPlayer.exe','FavecusPlayerTaskbar.exe','Setup.exe','Patch.exe')
+    checksums={name:hashlib.sha256((args.output/name).read_bytes()).hexdigest() for name in built_names if (args.output/name).is_file()}
     (args.output/'SHA256SUMS.txt').write_text('\n'.join(f'{value}  {name}' for name,value in checksums.items())+'\n')
     print(json.dumps({'version':version,'files':[{ 'file':str(p),'bytes':p.stat().st_size } for p in args.output.iterdir()]},ensure_ascii=False))
 if __name__=='__main__':main()

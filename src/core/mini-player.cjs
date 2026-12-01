@@ -27,7 +27,7 @@ class MiniPlayer {
       this.tray.on('right-click', () => {
         const state = this.state();
         this.tray.popUpContextMenu(Menu.buildFromTemplate([
-          { label: state.title, enabled: false }, { type: 'separator' },
+          { label: String(state.title || '').replace(/&/g, '&&'), enabled: false }, { type: 'separator' },
           { label: 'プレイヤーを開く', click: () => this.Restore() },
           { label: 'ミニプレイヤー', click: () => { void this.Show().catch(error => notice(error.message)); } },
           { label: state.paused ? '再生' : '一時停止', enabled: state.canToggle, click: () => { void command('toggle').catch(error => notice(error.message)); } },

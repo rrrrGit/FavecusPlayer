@@ -30,17 +30,23 @@ async function RemoteImage(fetch, url, signal) {
 function LocalImage(executable, file, seconds = 0) {
   return new Promise((resolve, reject) => {
     const child = spawn(executable, ['-nostdin', '-v', 'error', ...(seconds > 0 ? ['-ss', String(Math.floor(seconds))] : []), '-protocol_whitelist', 'file,pipe', '-i', path.resolve(file), '-map', '0:v:0', '-frames:v', '1', '-vf', 'scale=720:720:force_original_aspect_ratio=decrease', '-f', 'image2pipe', '-c:v', 'png', 'pipe:1'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-    let size = 0; const chunks = [];
-    const timer = setTimeout(() => { child.kill(); reject(new Error('サムネイルの作成が時間内に終わりませんでした。')); }, 12000);
+    let size = 0, settled = false; const chunks = [];
+    const finish = (error, data) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error); else resolve(data);
+    };
+    const timer = setTimeout(() => { try { child.kill(); } catch {} finish(new Error('サムネイルの作成が時間内に終わりませんでした。')); }, 12000);
     child.stdout.on('data', chunk => {
-      if ((size += chunk.length) > LIMIT) { child.kill(); reject(new Error('サムネイルが大きすぎます。')); }
+      if (settled) return;
+      if ((size += chunk.length) > LIMIT) { try { child.kill(); } catch {} finish(new Error('サムネイルが大きすぎます。')); }
       else chunks.push(chunk);
     });
-    child.once('error', error => { clearTimeout(timer); reject(error); });
+    child.once('error', error => finish(error));
     child.once('close', code => {
-      clearTimeout(timer);
-      try { if (code !== 0) throw new Error('このファイルには取得できるサムネイルがありません。'); resolve(ImageData(Buffer.concat(chunks))); }
-      catch (error) { reject(error); }
+      try { if (code !== 0) throw new Error('このファイルには取得できるサムネイルがありません。'); finish(null, ImageData(Buffer.concat(chunks))); }
+      catch (error) { finish(error); }
     });
   });
 }

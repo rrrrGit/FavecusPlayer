@@ -83,6 +83,10 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
         session = URLSession(configuration: copy, delegate: self, delegateQueue: nil)
     }
 
+    func invalidate() {
+        session.invalidateAndCancel()
+    }
+
     // MARK: 場所
 
     func staging(_ id: String) -> URL { stagingRoot.appendingPathComponent(".dl-\(id)", isDirectory: true) }
@@ -265,8 +269,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
             written[id, default: [:]][index] = totalBytesWritten
             activity["\(id)#\(index)"] = Date()
             if totals[id] == nil, let j = job(id) {
-                let expected = Int64(j.streams.reduce(0) { $0 + $1.size })
-                if expected > 0 { totals[id] = expected }
+                totals[id] = Int64(j.streams.reduce(0) { $0 + $1.size })
             }
             let total = totals[id] ?? 0
             let sum = written[id]?.values.reduce(0, +) ?? 0

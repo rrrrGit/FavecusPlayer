@@ -89,12 +89,12 @@ struct AlarmListView: View {
 
     private var documentChanges: AnyPublisher<Void, Never> {
         guard let store = catalog?.store else { return Empty(completeImmediately: false).eraseToAnyPublisher() }
-        return store.$document.map { _ in () }.eraseToAnyPublisher()
+        return store.$document.dropFirst().map { _ in () }.eraseToAnyPublisher()
     }
 
     private var keyChanges: AnyPublisher<Void, Never> {
         guard let downloads = catalog?.downloads else { return Empty(completeImmediately: false).eraseToAnyPublisher() }
-        return downloads.$entryKeys.map { _ in () }.eraseToAnyPublisher()
+        return downloads.$entryKeys.dropFirst().map { _ in () }.eraseToAnyPublisher()
     }
 
     private var sorted: [AlarmItem] {
@@ -109,7 +109,7 @@ struct AlarmListView: View {
         let days: String
         if item.weekdays.isEmpty { days = "1回だけ" }
         else if item.weekdays.count == 7 { days = "毎日" }
-        else { days = item.weekdays.sorted().map { weekdayNames[$0 - 1] }.joined(separator: " ") }
+        else { days = item.weekdays.sorted().compactMap { weekdayNames.indices.contains($0 - 1) ? weekdayNames[$0 - 1] : nil }.joined(separator: " ") }
         return item.label.isEmpty ? days : "\(item.label)・\(days)"
     }
 

@@ -9,7 +9,7 @@ function Repository(value) {
   let text = String(value || '').trim();
   if (!text) return '';
   if (text.startsWith('https://')) {
-    const url = new URL(text);
+    let url; try { url = new URL(text); } catch { throw new Error('GitHubのリポジトリURLを入力してください。'); }
     if (url.hostname !== 'github.com' || url.username || url.password || url.port || url.search || url.hash) throw new Error('GitHubのリポジトリURLを入力してください。');
     text = url.pathname.replace(/^\/+|\/+$/g, '').replace(/\/releases(?:\/latest)?$/, '');
   }
@@ -22,7 +22,9 @@ async function CheckRelease(repository, current, fetcher = fetch) {
   const repo = Repository(repository), url = ReleaseURL(repo);
   const response = await fetcher(`https://api.github.com/repos/${repo}/releases/latest`, { redirect: 'error', headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'FavecusPlayer' }, signal: AbortSignal.timeout(15000) });
   if (!response.ok) throw new Error(response.status === 404 ? '公開リリースが見つかりません。配信先と公開状態を確認してください。' : response.status === 403 || response.status === 429 ? 'GitHubの取得制限です。時間を置いて再確認してください。' : `更新情報を取得できません（HTTP ${response.status}）。`);
-  const release = await response.json(), latest = Version(release.tag_name), installed = Version(current);
+  const release = await response.json();
+  if (!release || typeof release !== 'object') throw new Error('安定版のバージョン情報を読み取れません。リリースページを確認してください。');
+  const latest = Version(release.tag_name), installed = Version(current);
   if (release.draft || release.prerelease || !latest || !installed) throw new Error('安定版のバージョン情報を読み取れません。リリースページを確認してください。');
   const difference = latest.map((n, i) => n - installed[i]).find(n => n !== 0) || 0;
   return { current, latest: latest.join('.'), available: difference > 0, url };

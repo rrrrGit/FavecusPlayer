@@ -71,6 +71,7 @@ final class AVPlayerBackend: PlayerBackend {
     }
 
     deinit {
+        fadeTask?.cancel()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
@@ -81,7 +82,7 @@ final class AVPlayerBackend: PlayerBackend {
     /// クロスフェードの間の、新しい曲の音量の割合（0→1）。おやすみタイマーの音量（fade）とは別。
     private var mix: Float = 1
     private var ghost: AVPlayer?
-    private var fadeTask: Task<Void, Never>?
+    private nonisolated(unsafe) var fadeTask: Task<Void, Never>?
     var crossfade: Double = 0
     private func applyVolume() { player.volume = fade * levelGain * mix }
 

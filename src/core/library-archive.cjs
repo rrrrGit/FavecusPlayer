@@ -118,16 +118,16 @@ class LibraryArchive {
     if (this.offline) { this.offline.CancelEstimate(); this.offline.importing = true; }
     this.store.sharingBusy = true; plan.busy = true;
     const copied = [], files = new Map(); let before, downloadStage, localStage, missing = 0, omitted = 0;
+    const reserved = new Set(this.store.data.playlists.flatMap(p => p.entries).filter(e => e.type === 'local').map(e => e.fileName));
     try {
       for (const p of lists) for (const entry of p.entries) if (entry.type === 'local') {
         const original = entry.fileName;
         if (!files.has(original)) {
           let name;
-          const reserved = new Set([...this.store.data.playlists.flatMap(p => p.entries).filter(e => e.type === 'local').map(e => e.fileName), ...files.values()]);
           for (let attempt = 0; attempt < 16; attempt++) {
             const candidate = `${randomUUID()}${path.extname(original)}`;
-            let exists = true; try { fs.lstatSync(path.join(this.store.media, candidate)); } catch (error) { if (error.code !== 'ENOENT') throw error; exists = false; }
-            if (!exists && !reserved.has(candidate)) { name = candidate; break; }
+            let exists = true; try { await fs.promises.lstat(path.join(this.store.media, candidate)); } catch (error) { if (error.code !== 'ENOENT') throw error; exists = false; }
+            if (!exists && !reserved.has(candidate)) { name = candidate; reserved.add(name); break; }
           }
           if (!name) throw new Error('衝突しないローカル曲の保存先を作成できません。');
           const destination = path.join(this.store.media, name); files.set(original, name);

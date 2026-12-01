@@ -28,9 +28,19 @@ class OfflineLibrary {
     this.directory = path.resolve(typeof settings.directory === 'string' && path.isAbsolute(settings.directory) ? settings.directory : directory);
     this.preferSaved = settings.preferSaved !== false;
     if (!fs.existsSync(this.directory) && previousDirectories.some(p => path.resolve(p) === this.directory)) { this.directory = path.resolve(directory); this.SaveSettings(); }
+    this.realDir = null; this.cachedAliases = null; this.cachedKeyOf = null;
     this.ReadIndex(); this.cleanup = new OfflineCleanup(this, referenceData);
   }
+  KeyOf() {
+    const aliases = this.libraryData()?.videoAliases;
+    if (!this.cachedKeyOf || this.cachedAliases !== aliases) {
+      this.cachedAliases = aliases;
+      this.cachedKeyOf = LibraryMediaKey(aliases);
+    }
+    return this.cachedKeyOf;
+  }
   ReadIndex() {
+    this.realDir = null;
     this.records = new Map(); this.cleanupRecords = []; this.indexBytes = null; this.indexError = '';
     try {
       const data = ReadJSON(path.join(this.directory, 'index.json'), { version: 1, files: [] });
@@ -51,7 +61,8 @@ class OfflineLibrary {
     if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('保存先の範囲外です。');
     if (fs.existsSync(this.directory)) {
       let existing = full; while (!fs.existsSync(existing) && existing !== this.directory) existing = path.dirname(existing);
-      const real = path.relative(fs.realpathSync(this.directory), fs.realpathSync(existing));
+      const baseReal = this.realDir || (this.realDir = fs.realpathSync(this.directory));
+      const real = path.relative(baseReal, fs.realpathSync(existing));
       if (real.startsWith('..') || path.isAbsolute(real)) throw new Error('保存先の範囲外を参照しています。');
     }
     return full;
@@ -59,7 +70,7 @@ class OfflineLibrary {
   File(token) { const r = this.records.get(token); if (!r || !Token.test(token)) return null; try { const file = this.ResolvePath(r.file), stat = fs.statSync(file); return stat.isFile() && stat.size === r.bytes ? { ...r, path: file } : null; } catch { return null; } }
   Find(entry, preferred = 'video', exact = false) {
     if (entry?.type !== 'bilibili') return null;
-    const url = ParseBilibili(entry.url).url, keyOf = LibraryMediaKey(this.libraryData()?.videoAliases), key = keyOf(entry);
+    const url = ParseBilibili(entry.url).url, keyOf = this.KeyOf(), key = keyOf(entry);
     for (const kind of exact ? [preferred] : [preferred, preferred === 'video' ? 'audio' : 'video']) {
       const r = this.File(`${Key(url, kind)}.${kind === 'video' ? 'mp4' : 'm4a'}`); if (r) return r;
       for (const record of this.records.values()) if (record.kind === kind && (record.aliases?.includes(url) || keyOf({ type: 'bilibili', url: record.url }) === key)) {

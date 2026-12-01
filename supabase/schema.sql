@@ -52,7 +52,7 @@ begin
     and not exists (select 1 from public.sync_changes n where n.user_id = c.user_id and n.record_id = c.record_id and n.seq > p_upto);
   get diagnostics removed = row_count;
   if removed > 0 then
-    update public.sync_meta set watermark = last_seq where user_id = auth.uid();
+    update public.sync_meta set watermark = greatest(watermark, least(p_upto, last_seq)) where user_id = auth.uid();
   end if;
   return removed;
 end $$;
@@ -120,6 +120,7 @@ create table if not exists public.sync_prefs (
 create or replace function public.sync_prefs_before() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
+  new.weighted_at := least(new.weighted_at, floor(extract(epoch from now()) * 1000)::bigint + 600000);
   if tg_op = 'UPDATE' then
     new.epoch := greatest(old.epoch, new.epoch);
     if new.weighted_at <= old.weighted_at then new.weighted_shuffle := old.weighted_shuffle; new.weighted_at := old.weighted_at; end if;
@@ -292,6 +293,15 @@ create table if not exists public.sync_activity_logs (
   primary key (user_id, device_id, day)
 );
 create index if not exists sync_activity_logs_user_day on public.sync_activity_logs (user_id, day);
+
+create or replace function public.sync_activity_logs_before() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  new.updated_at := now();
+  return new;
+end $$;
+drop trigger if exists sync_activity_logs_updated_trigger on public.sync_activity_logs;
+create trigger sync_activity_logs_updated_trigger before insert or update on public.sync_activity_logs for each row execute function public.sync_activity_logs_before();
 
 alter table public.sync_activity_logs enable row level security;
 drop policy if exists sync_activity_logs_select on public.sync_activity_logs;

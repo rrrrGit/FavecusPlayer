@@ -25,6 +25,9 @@ struct PlaylistDetail: View {
     @State private var renameText = ""
     @State private var confirmDelete = false
     @State private var confirmRemoveOffline = false
+    @State private var offlineRemovalDialogTitle = ""
+    @State private var offlineRemovalKeys: [String] = []
+    @State private var revealTask: Task<Void, Never>?
     /// 先頭の画像が、画面の上端からどれだけ動いたか（上のバーを、スクロールに合わせて濃くするため）。
     @State private var heroTop: CGFloat = 0
     @State private var dragging: String?
@@ -203,10 +206,10 @@ struct PlaylistDetail: View {
             Button("変更") { store.perform(["type": "rename", "playlistId": parentId, "name": renameText]) }
             Button("キャンセル", role: .cancel) {}
         }
-        .confirmationDialog(offlineRemovalTitle, isPresented: $confirmRemoveOffline, titleVisibility: .visible) {
-            if (services.downloads?.savedSummary(keys: offlineTarget.keys).count ?? 0) > 0 {
+        .confirmationDialog(offlineRemovalDialogTitle, isPresented: $confirmRemoveOffline, titleVisibility: .visible) {
+            if !offlineRemovalKeys.isEmpty {
                 Button("削除", role: .destructive) {
-                    let keys = offlineTarget.keys
+                    let keys = offlineRemovalKeys
                     Task {
                         guard let downloads = services.downloads, downloads.savedSummary(keys: keys).count > 0 else { return }
                         if let current = services.player?.current, entries.contains(where: { $0.id == current.entryId }) { services.player?.stop() }
@@ -226,6 +229,7 @@ struct PlaylistDetail: View {
             Text("「\(parent?.name ?? "")」を削除します。曲はこのリストから消え、子のプレイリストは1つ上へ移ります。")
         }
         .onAppear {
+            #if DEBUG
             let defaults = UserDefaults.standard
             if defaults.bool(forKey: "FavecusDemoEdit") { editMode = .active }
             if defaults.bool(forKey: "FavecusDemoAdd") { showAdd = true }
@@ -234,6 +238,7 @@ struct PlaylistDetail: View {
             if defaults.bool(forKey: "FavecusDemoView") { showView = true }
             if defaults.bool(forKey: "FavecusDemoInfo") { infoTarget = entries.first }
             if defaults.bool(forKey: "FavecusDemoBulkAdd") { showBulkAdd = true }
+            #endif
         }
         } // ScrollViewReader
     }
@@ -255,9 +260,12 @@ struct PlaylistDetail: View {
 
     /// 再生画面から曲の位置を指定されたとき、このリストの曲まで動かす（画面が出そろってから）。ほかのリストの指定は、何もしない。
     private func scrollToRevealed(_ proxy: ScrollViewProxy) {
+        revealTask?.cancel()
         guard let target = reveal, target.listId == parentId else { return }
         guard let entryId = target.entryId, entries.contains(where: { $0.id == entryId }) else { reveal = nil; return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+        revealTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled, reveal == target else { return }
             withAnimation { proxy.scrollTo(entryId, anchor: .center) }
             reveal = nil
         }
@@ -311,7 +319,7 @@ struct PlaylistDetail: View {
                             Button { showView = true } label: { Label(viewSetting != nil ? "曲の並べ替え・絞り込み（選択中）" : "曲の並べ替え・絞り込み", systemImage: "line.3.horizontal.decrease.circle") }
                             if services.downloads != nil { Button { showSave = true } label: { Label("このプレイリストの曲を保存", systemImage: "arrow.down.circle") } }
                             if services.downloads != nil { Button { Task { await services.downloads?.ensureFrames(entries: entries) } } label: { Label("サムネイルを取得", systemImage: "photo") } }
-                            if services.downloads != nil { Button { confirmRemoveOffline = true } label: { Label("このプレイリストのオフライン用データを削除", systemImage: "trash.slash") } }
+                            if services.downloads != nil { Button { let target = offlineTarget; offlineRemovalDialogTitle = offlineRemovalTitle; offlineRemovalKeys = (services.downloads?.savedSummary(keys: target.keys).count ?? 0) > 0 ? target.keys : []; confirmRemoveOffline = true } label: { Label("このプレイリストのオフライン用データを削除", systemImage: "trash.slash") } }
                             Button { renameText = parent?.name ?? ""; renaming = true } label: { Label("名前を変更", systemImage: "textformat") }
                             Button(role: .destructive) { confirmDelete = true } label: { Label("プレイリストを削除", systemImage: "trash") }
                         } label: {

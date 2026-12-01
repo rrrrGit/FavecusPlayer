@@ -179,6 +179,7 @@ final class AppEnvironment: ObservableObject {
                         await player.play(entryId: entryId, scope: "*")
                         return
                     }
+                    break
                 }
             }
             try? await Task.sleep(nanoseconds: 200_000_000)

@@ -7,7 +7,7 @@
     let rows = [], names = new Map(), arrows = new Map();
     function node(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
     function button(text, cls, click) { const b = node('button', cls, text); b.type = 'button'; b.onclick = click; return b; }
-    const normal = text => text.normalize('NFKC').toLocaleLowerCase().trim();
+    const normal = text => tree.Normalize(text).trim();
     const searchLabel = node('label', 'parent-search-label', options.label || '親プレイリストを検索');
     const search = node('input', 'parent-search'); search.type = 'search'; search.placeholder = 'プレイリスト名を入力'; searchLabel.append(search);
     const tools = node('div', 'parent-search-tools'), status = node('span', 'parent-search-status'); status.setAttribute('role', 'status');

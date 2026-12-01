@@ -79,9 +79,10 @@ struct AlarmSoundPicker: View {
     let onPick: (AlarmSound?) -> Void
     let onRandom: () -> Void
     @State private var query = ""
+    @State private var cachedSongs: [AlarmSongCatalog.Song] = []
 
     var body: some View {
-        let songs = catalog.songs().filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
+        let songs = cachedSongs.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
         List {
             Button { onPick(nil) } label: {
                 HStack { Text("既定の音"); Spacer(); if current == nil && !randomSelected { Image(systemName: "checkmark") } }
@@ -110,6 +111,7 @@ struct AlarmSoundPicker: View {
         .navigationTitle("アラームの音")
         .navigationBarTitleDisplayMode(.inline)
         .tint(Theme.accent)
+        .task { cachedSongs = catalog.songs() }
     }
 }
 

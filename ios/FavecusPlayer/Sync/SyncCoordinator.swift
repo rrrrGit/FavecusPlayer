@@ -56,8 +56,8 @@ final class SyncCoordinator: ObservableObject {
     private var pendingReset: Task<Void, Never>?
     private var debounce: Task<Void, Never>?
     private var observer: AnyCancellable?
-    private var foreground: NSObjectProtocol?
-    private var midnightTimer: Task<Void, Never>?
+    private nonisolated(unsafe) var foreground: NSObjectProtocol?
+    private nonisolated(unsafe) var midnightTimer: Task<Void, Never>?
     var onResetExtras: (() -> Void)?
     var activityLogs: ActivityLogStore?
     var activityDeviceId: (() -> String)?
@@ -306,7 +306,9 @@ final class SyncCoordinator: ObservableObject {
 
     private func storeChanged(bySync: Bool) {
         let reset = pendingReset
-        Task { [weak self] in
+        let previous = chain
+        chain = Task { [weak self] in
+            await previous?.value
             await reset?.value
             _ = try? await self?.call("SyncChanged", [:])
         }

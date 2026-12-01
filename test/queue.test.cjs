@@ -376,3 +376,16 @@ test('library-app QueueSync updates weights when provided and clears on null', (
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Queue shuffle + repeat all with empty available and remaining extra entries falls back cleanly', () => {
+  const q = new Queue();
+  q.Start('p1', [{ id: 'a' }, { id: 'b' }], 'a', false);
+  q.Insert({ id: 'x', playlistId: 'p2', title: 'X' }, 'next');
+  q.Move(1, 'all', false);
+  assert.equal(q.ids[q.index], 'x');
+  q.Sync('p1', [], 'x', true);
+  const peeked = q.Peek('all', true);
+  assert.equal(peeked, 'x');
+  const moved = q.Move(1, 'all', false);
+  assert.equal(moved, 'x');
+});

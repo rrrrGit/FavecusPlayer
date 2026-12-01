@@ -126,8 +126,10 @@ class SyncSession {
     let repository;
     try { repository = this.makeRepository(); } catch (error) { return { ok: false, error: error.message }; }
     const base = this.base, version = this.version;
-    const result = await E.Sync(this.device, repository, this.now(), await this.adapter.Context());
+    const workingDevice = { ...JSON.parse(JSON.stringify(this.device)), derivedEdges: new Set(this.device.derivedEdges) };
+    const result = await E.Sync(workingDevice, repository, this.now(), await this.adapter.Context());
     if (context.isAborted?.()) return { ok: false, aborted: true, error: '同期は中断されました。' };
+    this.device = workingDevice;
     try {
       // 同期中にローカルの編集があった：同期前のbaseとの差分として取り込んでから反映する。先にライブラリ、その後に同期の状態。
       if (this.version !== version) await this.Converge(base);

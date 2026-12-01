@@ -141,14 +141,17 @@ async function MigrateShared(library, data, signal) {
     if (source.thumbnail) {
       const folder = path.posix.dirname(updated.file);
       const shared = [...library.records.values()].find(r => r.layout === 4 && path.posix.dirname(r.file) === folder && library.Cover(r.token));
-      if (library.Cover(source.token)) {
-        retired.push({ from: source.thumbnail.file, ...await Digest(library, source.thumbnail.file, signal) });
+      const hasSourceCover = !!library.Cover(source.token);
+      let sourceCoverDigest = null;
+      if (hasSourceCover) {
+        sourceCoverDigest = await Digest(library, source.thumbnail.file, signal);
+        retired.push({ from: source.thumbnail.file, ...sourceCoverDigest });
       }
       if (shared) { updated.thumbnail = { ...shared.thumbnail }; cover = { file: shared.thumbnail.file, ...await Digest(library, shared.thumbnail.file, signal) }; }
-      else if (library.Cover(source.token)) {
+      else if (hasSourceCover) {
         const to = `${folder}/thumbnail-${randomUUID()}${path.posix.extname(source.thumbnail.file)}`;
         updated.thumbnail = { ...source.thumbnail, file: to };
-        files.push({ role: 'cover', from: source.thumbnail.file, to, ...await Digest(library, source.thumbnail.file, signal) });
+        files.push({ role: 'cover', from: source.thumbnail.file, to, ...sourceCoverDigest });
       }
     }
     const plan = { version: 1, phase: 'copying', backup, source, updated, files, retired, ...(cover ? { cover } : {}) };

@@ -368,6 +368,13 @@ final class DownloadService: ObservableObject, MediaProvider {
         }
         let resolvedKeys = await mediaKeys(forURLs: allURLs)
         var imported = 0, failed = 0
+        let archive: ZipArchive
+        do {
+            archive = try await Task.detached { try ZipArchive(source: try FileSource(url: zipURL)) }.value
+        } catch {
+            return (0, records.count)
+        }
+        nonisolated(unsafe) let sharedArchive = archive
         for (record, indices) in zip(records, candidateIndices) {
             guard let key = indices.compactMap({ resolvedKeys[$0] }).first(where: { wanted.contains($0) }) else { continue }
             if savedFile(key: key, kind: record.kind) != nil || self.record(key: key, kind: record.kind)?.state.inProgress == true { continue }
@@ -380,8 +387,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 let staged = staging.appendingPathComponent(name)
                 let media = record.media
                 try await Task.detached {
-                    let zip = try ZipArchive(source: try FileSource(url: zipURL))
-                    try zip.extract(media, to: staged)
+                    try sharedArchive.extract(media, to: staged)
                 }.value
                 let duration = try await MediaProcessor.validate(file: staged, needsVideo: record.kind == "video", expectedDuration: record.duration)
                 // 取り出している間に、同じ曲の保存が始まった・終わった場合は、重ねて記録しない
@@ -501,6 +507,9 @@ final class DownloadService: ObservableObject, MediaProvider {
         }
         for (id, task) in running where id.hasSuffix("|\(batchKind)") {
             task.cancel()
+        }
+        for job in transfers.jobs() where job.kind == batchKind {
+            cancel(key: job.key, kind: job.kind)
         }
     }
 
@@ -707,7 +716,9 @@ final class DownloadService: ObservableObject, MediaProvider {
         record.fileName = name
         record.duration = measured
         record.bytes = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.int64Value ?? 0
-        await update(record)
+        if !(await save(record)) {
+            try? FileManager.default.removeItem(at: destination)
+        }
     }
 
     /// 記録（downloads.json）には、署名つきの配信URLを含みうる通信エラーの詳細を残さない。
