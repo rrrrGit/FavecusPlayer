@@ -13,13 +13,18 @@ async function NoLinks(file) {
     if (parent === path.dirname(parent)) break;
   }
 }
+const PSQuote = text => `'${String(text).replaceAll("'", "''")}'`;
 async function UpdateResources(target, donor) {
-  const scriptPath = path.join(__dirname, 'brand-runtime.ps1');
+  const script = await fsp.readFile(path.join(__dirname, 'brand-runtime.ps1'), 'utf8');
   const program = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   // 検証済み同梱スクリプトを実行する。実行ポリシーの変更・無効化は行わない。
+  // -File はスクリプトファイルの読み込みが実行ポリシー（Restricted/AllSigned）で拒否される環境があるため、内容を -Command で渡す。
+  const command = `& {
+${script}
+} -Target ${PSQuote(target)} -Donor ${PSQuote(donor)}`;
   await new Promise((resolve, reject) => {
     let stderr = '';
-    const child = spawn(program, ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', scriptPath, '-Target', target, '-Donor', donor], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(program, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
     child.stderr?.on('data', chunk => { stderr = (stderr + chunk.toString()).slice(-2000); });
     child.once('error', reject);
     child.once('close', code => code === 0 ? resolve() : reject(new Error(`Windowsのアプリ名・アイコンを設定できませんでした（${code}）${stderr ? `: ${stderr.trim()}` : '。'}`)));

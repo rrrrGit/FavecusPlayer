@@ -9,6 +9,7 @@
 - **原因**：アプリの退行ではない。`download-transfer.cjs`／`download-fetch.cjs` は v0.6.6 から v0.7.5 まで無変更で、監査修正（`4f043e5` 等）も原因ではない。Bilibili の配信 CDN（`bilivideo.com`）が `Range` なしの GET に HTTP 567 を返すようになった。実通信で、`Range: bytes=0-` を付けると 206（`Content-Range: bytes 0-N-1/N`）で全体が返ることを確認。従来コードは Range を送らず 206 を拒否していた。`akamaized.net`（海外配信）はこの検証PCでは Range 有無によらず 403（候補URLの次へ切り替わる）。
 - **修正（Gemini 案を精査して採用）**：PC `DownloadStream`、iPhone `BackgroundTransfers`／`MediaDownloader` で `Origin`・`Range: bytes=0-` を付与し、206 は「先頭から全体を指す `Content-Range`」かつ長さ一致のときだけ受理（途中までの 206 は不完全として拒否）。回帰テストを PC・iPhone に追加。
 - **戻しの要否**：不要と判断。監査修正を取り消す根拠は見つからなかった。
+- **Patch 適用失敗（brand-runtime）の是正**：監査修正（`4f043e5`）が `brand-runtime.cjs` の PowerShell 呼び出しを `-Command`（内容渡し）から `-File` に変更しており、実行ポリシー RemoteSigned＋ダウンロード印（Zone.Identifier）の環境で `brand-runtime.ps1` の読込が拒否され、Setup/Patch が「アプリ名・アイコンを設定できません」で失敗した。`-Command` 方式へ戻し（エラー出力の取得は維持）、回帰テストを追加。同条件（RemoteSigned＋Zone.Identifier）で `-File` 失敗・`-Command` 成功を再現確認。未検証：修正版 Patch の実機適用。
 - **検証**：`node --test test/*.test.cjs` 699成功・0失敗・13スキップ。実 CDN への直接GETで 567→206 を確認（音声ストリーム）。checker 検証で iPhone 追加テストの API 不一致（コンパイルエラー）を検出し修正済み。未検証：アプリ経由の実保存、iPhone 実機・Swift ビルド／XCTest（CI）。
 
 ## v0.7.6 全体検査（第4弾）是正記録（2026-12-01）
