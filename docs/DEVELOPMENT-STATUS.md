@@ -1,6 +1,6 @@
 # FavecusPlayer 開発状況
 
-更新日：2026-12-01（日本時間）
+更新日：2026-12-03（日本時間）
 対象：v0.7.6（開発中） / `release/v0.7.6`（`main` の v0.7.5 マージ `8e6dd79` から作成）
 現在地：v0.7.5 は Release 公開・`main` 統合済み。`release/v0.7.6` にて全体検査（第4弾）に基づく全領域（共通コア・同期・PC Native/Main/IPC/UI・iPhone Swift/SwiftUI・Supabase・Scripts/CI/ルート設定）の是正および回帰テスト追加を実施。持ち越し：macOS/Xcode CI での Swift コンパイル・XCTest 確認、Windows実機での更新（特に0.6.6から）・動作の確認、iPhone実機の確認（アラーム・F1〜F5）、同期の見直し（D）、サムネイルの統一（E2）、E1（動画のみ保存の失敗3本。失敗の文待ち）、v0.7.6 リリース時のバージョン更新・配布物生成。
 

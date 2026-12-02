@@ -100,7 +100,7 @@ function createUiHarness(t, apiOverrides = {}, stateOverrides = {}) {
   };
   const api = {
     state: async () => ({
-      state: store.Snapshot(), current: null, playback: null, statuses: {}, foreground: true, accounts: {}, version: '0.7.5', platform: 'win32',
+      state: store.Snapshot(), current: null, playback: null, statuses: {}, foreground: true, accounts: {}, version: '0.7.6', platform: 'win32',
       ...stateOverrides,
     }),
     accounts: async () => ({}),
@@ -236,7 +236,7 @@ test('PC UI 3-dot transport menu, modalEpoch, ListView handle disable, and BulkT
       state: h.store.Snapshot(),
       current: { entryId: firstEntry.id, playlistId: h.firstList, entry: firstEntry },
       playback: { title: 'テスト曲', duration: 120, position: 10, paused: false },
-      statuses: {}, foreground: true, accounts: {}, version: '0.7.5', platform: 'win32',
+      statuses: {}, foreground: true, accounts: {}, version: '0.7.6', platform: 'win32',
       speed: 1.5, sleep: { mode: 'song' }, listViews: { [h.firstList]: { sort: 'count-desc', favorite: 'any', played: 'any' } },
     }),
   });
