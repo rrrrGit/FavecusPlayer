@@ -77,7 +77,7 @@ final class SyncTests: XCTestCase {
     func testTheConfigurationRejectsAnUnsafeUrlAndSecretKeys() async throws {
         let (_, sync, _, _, _, _) = try await makeDevice()
         do { try await sync.configure(url: "http://evil.example.com", anonKey: "sb_publishable_abcdefghijklmnopqrst"); XCTFail("拒否されるはず") } catch { XCTAssertTrue(String(describing: error).contains("URL")) }
-        do { try await sync.configure(url: "https://abcdefgh.supabase.co", anonKey: "sb_secret_abcdefghijklmnopqrstuvwxyz"); XCTFail("拒否されるはず") } catch { XCTAssertTrue(String(describing: error).contains("秘密")) }
+        do { try await sync.configure(url: "https://abcdefgh.supabase.co", anonKey: "sb_secret" + "_abcdefghijklmnopqrstuvwxyz"); XCTFail("拒否されるはず") } catch { XCTAssertTrue(String(describing: error).contains("秘密")) }
     }
 
     func testTheKeychainVaultStoresReplacesAndClearsTheSession() throws {

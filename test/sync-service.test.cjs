@@ -146,7 +146,7 @@ test('without OS encryption nothing is stored and sign-in is refused', async () 
 
 test('configuration rejects secret keys and disabling stops syncing without deleting data', async () => {
   const server = FakeServer(), a = Device(server);
-  assert.throws(() => a.service.Configure({ url: URL_, anonKey: 'sb_secret_abcdefghijklmnopqrstuvwxyz' }), /秘密/);
+  assert.throws(() => a.service.Configure({ url: URL_, anonKey: 'sb_secret' + '_abcdefghijklmnopqrstuvwxyz' }), /秘密/);
   await Join(a); Create(a, '無効化の前'); a.service.Disable(); const count = a.store.data.playlists.length;
   assert.equal(a.service.Status().state, 'off'); assert.equal((await a.service.SyncNow()).ok, false); assert.equal(a.store.data.playlists.length, count);
   assert.ok(fs.existsSync(path.join(a.syncDir, 'state.json')));

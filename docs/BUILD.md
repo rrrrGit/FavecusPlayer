@@ -37,6 +37,10 @@ python3 scripts/verify-windows.py dist/windows
 python3 scripts/test-windows-startup.py dist/windows
 ```
 
+### Windowsだけでの生成（実験的）
+
+Windows x64にPython 3（embeddable可）、MinGW-w64のGCC・GNU ld（i386pep対応）を用意し、上と同じコマンドを実行します。インストール済みの node.exe が固定ハッシュと一致すれば、MSIの展開は不要です（コピーして --node に渡します）。Windows上のMinGW GCCではビルドスクリプトが自動で、スタック確認関数の無効化と最小の memset／memcpy の追加を行います（Linuxの手順は変わりません）。この方法で作ったEXEの実機での起動・更新の確認は未実施です。配布物はLinuxの手順（CI）で作ったものを正とします。
+$
 Node本体は、添付MSIから検証した93,381,448バイト・SHA256 `5c976096e04e5c2c1f091938926234cc9fbebfe9787ddd149351b3b0ecc707b5` に固定しています。違うバージョンへ更新する場合は抽出・検証・ピン情報も見直します。
 
 生成物はFavecusPlayer.exe、FavecusPlayerTaskbar.exe、Setup.exe、Patch.exe、SHA256SUMS.txtです。埋め込み用ヘルパーはSetup／Patchのapp/buildへ同梱します。SetupとPatchは同じアプリ・Nodeを内包し、保存先選択と既存フォルダーの扱いが異なります。通常利用者にはSetupまたはPatchの一方を渡せば足ります。FavecusPlayer.exeだけでは初回の環境を構築できません。
