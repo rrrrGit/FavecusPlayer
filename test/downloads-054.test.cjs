@@ -24,10 +24,19 @@ test('download metadata selects the exact part CID and stops instead of retrying
 });
 test('stream download retries a truncated backup, validates redirect hosts and never leaves incomplete files',async t=>{
  const root=Temp(t),file=path.join(root,'stream.bin');let calls=0;
- const fetch=async(url,options)=>{calls++;assert.equal(options.credentials,'omit');return new Response(calls===1?'bad':'good',{headers:{'content-length':'4'}});};
+ const fetch=async(url,options)=>{calls++;assert.equal(options.credentials,'omit');assert.equal(options.headers.Origin,'https://www.bilibili.com');assert.equal(options.headers.Range,'bytes=0-');return new Response(calls===1?'bad':'good',{headers:{'content-length':'4'}});};
  assert.equal(await DownloadStream(fetch,{urls:['https://a.bilivideo.com/a','https://b.bilivideo.com/a']},file,'https://www.bilibili.com/',signal(),()=>{}),4);assert.equal(fs.readFileSync(file,'utf8'),'good');assert.equal(calls,2);fs.rmSync(file);
  await assert.rejects(DownloadStream(async()=>new Response('',{status:302,headers:{location:'https://evil.test/secret'}}),{urls:['https://a.bilivideo.com/a']},file,'https://www.bilibili.com/',signal(),()=>{}),/配信先/);assert.equal(fs.existsSync(file),false);
  calls=0;await assert.rejects(DownloadStream(async()=>{calls++;return new Response('',{status:429});},{urls:['https://a.bilivideo.com/a','https://b.bilivideo.com/a']},file,'',signal(),()=>{}),e=>e.stopBatch===true);assert.equal(calls,1);
+});
+test('stream download accepts full 206 responses and rejects partial or mismatched 206 Content-Range',async t=>{
+ const root=Temp(t),file=path.join(root,'range.bin');
+ const full=await DownloadStream(async()=>new Response('good',{status:206,headers:{'content-length':'4','content-range':'bytes 0-3/4'}}),{urls:['https://a.bilivideo.com/a']},file,'https://www.bilibili.com/',signal(),()=>{});
+ assert.equal(full,4);assert.equal(fs.readFileSync(file,'utf8'),'good');fs.rmSync(file);
+ for(const headers of [{},{'content-length':'3','content-range':'bytes 1-3/4'},{'content-length':'2','content-range':'bytes 0-1/4'}]){
+  await assert.rejects(DownloadStream(async()=>new Response('bad',{status:206,headers}),{urls:['https://a.bilivideo.com/a']},file,'https://www.bilibili.com/',signal(),()=>{}),e=>e.downloadCode==='FP-DOWNLOAD-INCOMPLETE');
+  assert.equal(fs.existsSync(file),false);
+ }
 });
 test('stream cancellation removes partial bytes promptly',async t=>{
  const root=Temp(t),file=path.join(root,'partial'),controller=new AbortController();

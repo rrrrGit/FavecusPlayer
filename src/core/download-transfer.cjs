@@ -8,6 +8,12 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { DownloadDiagnostic } = require('./download-errors.cjs');
 const { MediaURL } = require('./bilibili-download.cjs');
 const MAX_FILE_BYTES = 8 * 1024 ** 3;
+function FullContentRange(header) {
+  const match = String(header || '').trim().match(/^bytes 0-(\d+)\/(\d+)$/i);
+  if (!match) return null;
+  const end = Number(match[1]), total = Number(match[2]);
+  return Number.isSafeInteger(total) && total > 0 && end === total - 1 ? total : null;
+}
 async function DownloadStream(fetch, stream, file, referer, signal, progress, pause = delay) {
   let lastError;
   const candidates = [...new Set(stream.urls)].slice(0, 3);
@@ -20,14 +26,21 @@ async function DownloadStream(fetch, stream, file, referer, signal, progress, pa
       try {
         arm(); let response;
         for (let redirects = 0; redirects <= 5; redirects++) {
-          response = await fetch(url, { credentials: 'omit', redirect: 'manual', signal: combined, headers: { Referer: referer } });
+          response = await fetch(url, { credentials: 'omit', redirect: 'manual', signal: combined, headers: { Referer: referer, Origin: 'https://www.bilibili.com', Range: 'bytes=0-' } });
           if (![301, 302, 303, 307, 308].includes(response.status)) break;
           const location = response.headers.get('location'); await response.body?.cancel();
           if (!location || redirects === 5) throw new Error('配信先の転送を確認できません。');
           url = MediaURL(new URL(location, url).href);
         }
-        if (!response.ok || response.status === 206 || !response.body) { await response.body?.cancel(); throw Object.assign(new Error(`動画データを取得できません（HTTP ${response.status}）。`), { httpStatus: response.status, stopBatch: [401, 412, 429].includes(response.status) }); }
-        const advertised = Number(response.headers.get('content-length')) || 0, expected = stream.size || advertised;
+        if ((response.status !== 200 && response.status !== 206) || !response.body) { await response.body?.cancel(); throw Object.assign(new Error(`動画データを取得できません（HTTP ${response.status}）。`), { httpStatus: response.status, stopBatch: [401, 412, 429].includes(response.status) }); }
+        const contentLength = Number(response.headers.get('content-length')) || 0;
+        let advertised = contentLength;
+        if (response.status === 206) {
+          const rangeTotal = FullContentRange(response.headers.get('content-range'));
+          if (!rangeTotal || (contentLength > 0 && contentLength !== rangeTotal)) { await response.body.cancel(); throw Object.assign(new Error('動画データが途中までしか返されませんでした。'), { downloadCode: 'FP-DOWNLOAD-INCOMPLETE' }); }
+          advertised = rangeTotal;
+        }
+        const expected = stream.size || advertised;
         if (expected > MAX_FILE_BYTES || advertised > MAX_FILE_BYTES) { await response.body.cancel(); throw new Error('1ファイル8GBを超える保存には対応していません。'); }
         const count = new Transform({ transform(chunk, _encoding, callback) { received += chunk.length; arm(); progress(received, expected); callback(received > MAX_FILE_BYTES ? new Error('1ファイル8GBを超えたため中断しました。') : null, chunk); } });
         await pipeline(Readable.fromWeb(response.body), count, fs.createWriteStream(file, { flags: 'wx' }), { signal: combined });
