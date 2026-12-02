@@ -14,7 +14,11 @@ class SyncError extends Error {
 }
 const FRIENDLY = { offline: 'サーバーに接続できません。', auth: 'サインインが必要です。', paused: 'サーバーが応答しません（Supabaseが一時停止している可能性があります。ダッシュボードで再開してください）。', server: 'サーバーでエラーが発生しました。', bad: 'サーバーの応答が正しくありません。' };
 
-// 接続設定：URLは https の *.supabase.co（開発用に localhost も可）。キーは anon / publishable のみ（service_role / secret は拒否）。
+const VALID_DEVICE_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+function CheckDeviceId(deviceId) {
+  if (typeof deviceId !== 'string' || !VALID_DEVICE_ID.test(deviceId)) throw new SyncError('bad', FRIENDLY.bad);
+  return deviceId;
+}
 function SupabaseConfig(input) {
   const url = String(input?.url || '').trim().replace(/\/+$/, ''), key = String(input?.anonKey || '').trim();
   if (!/^https:\/\/[a-z0-9-]{3,64}\.supabase\.co$/.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(url)) throw new SyncError('bad', 'SupabaseのURLが正しくありません（https://<プロジェクト>.supabase.co）。');
@@ -72,21 +76,36 @@ const FieldsKey = change => JSON.stringify([change.id, Object.keys(change.f).sor
 const RowOf = (deviceId, change) => ({ record_id: change.id, f: change.f, device_id: deviceId, batch_id: DerivedId(`chg:${FieldsKey(change)}`), idx: 0 });
 
 class SupabaseSyncRepository {
-  // options: { config, request, session: { get(): session|null, set(session) }, now, chunk, pageSize }
+  // options: { config, request, session: { get(): session|null, set(session)→void|Promise }, refreshLock?: { promise? }, now, chunk, pageSize }
   constructor(options) {
     this.config = options.config; this.request = options.request; this.session = options.session; this.now = options.now || Date.now;
     this.chunk = options.chunk || 500; this.pageSize = options.pageSize || 1000;
+    this.refreshLock = options.refreshLock || this.session;
   }
-  async Token(force) {
+  async Token(force, usedToken = null) {
+    const lock = this.refreshLock;
+    if (lock.promise) return (await lock.promise).accessToken;
     let session = this.session.get();
     if (!session) throw new SyncError('auth', FRIENDLY.auth);
-    if (force || session.expiresAt - 60 <= Math.floor(this.now() / 1000)) { session = await RefreshSession(this.config, this.request, session, this.now); this.session.set(session); }
+    if (force && usedToken && session.accessToken !== usedToken) return session.accessToken;
+    if (force || session.expiresAt - 60 <= Math.floor(this.now() / 1000)) {
+      lock.promise = (async () => {
+        const refreshed = await RefreshSession(this.config, this.request, session, this.now);
+        await this.session.set(refreshed);
+        return refreshed;
+      })();
+      try { session = await lock.promise; }
+      finally { lock.promise = null; }
+    }
     return session.accessToken;
   }
   // 認証つきの要求。401は1回だけトークンを更新して再試行する。
   async Call(method, path, { body, prefer } = {}) {
+    let usedToken = null;
     for (let attempt = 0; ; attempt++) {
-      const headers = { apikey: this.config.anonKey, Authorization: `Bearer ${await this.Token(attempt > 0)}`, 'Content-Type': 'application/json' };
+      const token = await this.Token(attempt > 0, usedToken);
+      usedToken = token;
+      const headers = { apikey: this.config.anonKey, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
       if (prefer) headers.Prefer = prefer;
       const response = await Send(this.request, method, `${this.config.url}/rest/v1/${path}`, headers, body);
       if (response.status === 401 && attempt === 0) continue;
@@ -109,22 +128,35 @@ class SupabaseSyncRepository {
   }
   // seqより後の行を、seq順にすべて読む。連番はコミット順（schema.sql）なので、読み取り済みの位置より前に後からコミットされる行はない。
   async Rows(after) {
-    const rows = []; let last = after;
+    const rows = []; let last = after, done = false;
     for (let page = 0; page < 10000; page++) {
       const got = await this.Call('GET', `sync_changes?select=seq,record_id,f&seq=gt.${last}&order=seq.asc&limit=${this.pageSize}`);
       if (!Array.isArray(got)) throw new SyncError('bad', FRIENDLY.bad);
       for (const row of got) { if (!Number.isInteger(row.seq) || row.seq <= last || typeof row.record_id !== 'string' || row.f === null || typeof row.f !== 'object') throw new SyncError('bad', FRIENDLY.bad); last = row.seq; rows.push(row); }
-      if (got.length === 0) break; // 件数ではなく「空」で終える（サーバー側の最大件数が小さくても取りこぼさない）
+      if (got.length === 0) { done = true; break; } // 件数ではなく「空」で終える（サーバー側の最大件数が小さくても取りこぼさない）
     }
+    if (!done) throw new SyncError('bad', FRIENDLY.bad);
     return { rows, last };
   }
   async Pull(cursor) {
     const meta = await this.Meta();
-    if (!Number.isInteger(cursor) || cursor < meta.watermark) {
-      const all = await this.Rows(0);
-      return { resync: true, snapshot: Records(S.Merge(S.NewState(), all.rows.map(row => ({ id: row.record_id, f: row.f }))).state), cursor: Math.max(all.last, meta.lastSeq) };
-    }
+    const fullResync = async initialMeta => {
+      let current = initialMeta;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const all = await this.Rows(0);
+        const after = await this.Meta();
+        if (after.watermark === current.watermark) {
+          return { resync: true, snapshot: Records(S.Merge(S.NewState(), all.rows.map(row => ({ id: row.record_id, f: row.f }))).state), cursor: Math.max(all.last, current.lastSeq) };
+        }
+        current = after;
+      }
+      throw new SyncError('server', '同期データの更新が重なったため、もう一度お試しください。');
+    };
+    if (!Number.isInteger(cursor) || cursor < meta.watermark) return fullResync(meta);
     const got = await this.Rows(cursor);
+    const after = await this.Meta();
+    // 取得中に Compact が走って watermark が進んだ場合は、90日超の削除 Tombstone 取りこぼしを防ぐため全量再同期へ切り替える。
+    if (after.watermark > meta.watermark || cursor < after.watermark) return fullResync(after);
     return { changes: got.rows.map(row => ({ id: row.record_id, f: row.f })), cursor: got.last };
   }
   // ---- v0.7.1〜v0.7.5：再生回数・設定・お気に入り・再生履歴（別テーブル。supabase/schema.sql を再実行していないときは、code: 'missing' で知らせる。ライブラリの同期は、これと無関係に動く）
@@ -134,9 +166,10 @@ class SupabaseSyncRepository {
   }
   // 自分の端末の行を、一意化・ソートして上書きで送る（サーバーは、回数が減る更新を拒む）。rows：[{ epoch, month, key, n }]
   async PushCounts(deviceId, rows) {
+    CheckDeviceId(deviceId);
     const best = new Map();
     for (const row of rows || []) {
-      if (!row || !Number.isSafeInteger(row.epoch) || row.epoch < 0 || typeof row.month !== 'string' || typeof row.key !== 'string' || !Number.isFinite(row.n) || row.n < 1) continue;
+      if (!row || !Number.isSafeInteger(row.epoch) || row.epoch < 0 || typeof row.month !== 'string' || !/^(\d{4}-(0[1-9]|1[0-2])|legacy)$/.test(row.month) || !FavCore.IsSyncKey(row.key) || !Number.isFinite(row.n) || row.n < 1) continue;
       const n = Math.floor(row.n), id = `${row.epoch}\0${row.month}\0${row.key}`, prev = best.get(id);
       if (!prev || n > prev.n) best.set(id, { epoch: row.epoch, month: row.month, key: row.key, n });
     }
@@ -148,17 +181,18 @@ class SupabaseSyncRepository {
   }
   // cursorより後に変わった行（自分の端末の行は除く）。戻り値：{ rows: [{ device, epoch, month, key, n }], cursor }
   async PullCounts(cursor, ownDeviceId) {
-    const rows = []; let last = Number.isInteger(cursor) && cursor >= 0 ? cursor : 0;
+    const rows = []; let last = Number.isInteger(cursor) && cursor >= 0 ? cursor : 0, done = false;
     for (let page = 0; page < 10000; page++) {
       const got = await this.Extra('GET', `sync_counts?select=seq,device_id,epoch,month,media_key,n&seq=gt.${last}&order=seq.asc&limit=${this.pageSize}`);
       if (!Array.isArray(got)) throw new SyncError('bad', FRIENDLY.bad);
-      if (got.length === 0) break;
+      if (got.length === 0) { done = true; break; }
       for (const row of got) {
         if (!Number.isInteger(row.seq) || row.seq <= last) throw new SyncError('bad', FRIENDLY.bad);
         last = row.seq;
         if (row.device_id !== ownDeviceId) rows.push({ device: row.device_id, epoch: row.epoch, month: row.month, key: row.media_key, n: Number(row.n) });
       }
     }
+    if (!done) throw new SyncError('bad', FRIENDLY.bad);
     return { rows, cursor: last };
   }
   async GetPrefs() {
@@ -186,17 +220,18 @@ class SupabaseSyncRepository {
   }
   // 共有行のため device_id フィルタはしない（初期化・破損後の自己復旧を可能にするため）。
   async PullFavorites(cursor) {
-    const rows = []; let last = Number.isInteger(cursor) && cursor >= 0 ? cursor : 0;
+    const rows = []; let last = Number.isInteger(cursor) && cursor >= 0 ? cursor : 0, done = false;
     for (let page = 0; page < 10000; page++) {
       const got = await this.Extra('GET', `sync_favorites?select=seq,media_key,fav,updated_at&seq=gt.${last}&order=seq.asc&limit=${this.pageSize}`);
       if (!Array.isArray(got)) throw new SyncError('bad', FRIENDLY.bad);
-      if (got.length === 0) break;
+      if (got.length === 0) { done = true; break; }
       for (const row of got) {
         if (!Number.isInteger(row.seq) || row.seq <= last) throw new SyncError('bad', FRIENDLY.bad);
         last = row.seq;
         rows.push({ key: row.media_key, fav: row.fav === true, at: Number(row.updated_at) });
       }
     }
+    if (!done) throw new SyncError('bad', FRIENDLY.bad);
     return { rows, cursor: last };
   }
   // 再生履歴（v0.7.5）：曲ごとに最新の再生時刻を保持。送信前に一意化・ソートする。
@@ -214,17 +249,18 @@ class SupabaseSyncRepository {
     }
   }
   async PullHistory(cursor) {
-    const rows = []; let last = Number.isInteger(cursor) && cursor >= 0 ? cursor : 0;
+    const rows = []; let last = Number.isInteger(cursor) && cursor >= 0 ? cursor : 0, done = false;
     for (let page = 0; page < 10000; page++) {
       const got = await this.Extra('GET', `sync_history?select=seq,media_key,played_at&seq=gt.${last}&order=seq.asc&limit=${this.pageSize}`);
       if (!Array.isArray(got)) throw new SyncError('bad', FRIENDLY.bad);
-      if (got.length === 0) break;
+      if (got.length === 0) { done = true; break; }
       for (const row of got) {
         if (!Number.isInteger(row.seq) || row.seq <= last) throw new SyncError('bad', FRIENDLY.bad);
         last = row.seq;
         rows.push({ key: row.media_key, at: Number(row.played_at) });
       }
     }
+    if (!done) throw new SyncError('bad', FRIENDLY.bad);
     return { rows, cursor: last };
   }
   async GetHistoryState() {
@@ -237,11 +273,42 @@ class SupabaseSyncRepository {
     const at = Number.isFinite(clearedAt) && clearedAt >= 0 ? Math.floor(clearedAt) : 0;
     await this.Extra('POST', 'sync_history_state?on_conflict=user_id', { body: [{ cleared_at: at }], prefer: 'resolution=merge-duplicates,return=minimal' });
   }
+  // 端末ごとの稼働履歴（日単位・7日保持）。送信前に day で一意化・ソートし、保持期限より古い行を削除する。
+  async PushActivityLogs(deviceId, days, retentionBeforeDay) {
+    CheckDeviceId(deviceId);
+    const dayPattern = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/;
+    const byDay = new Map();
+    for (const row of days || []) {
+      if (!row || typeof row.day !== 'string' || !dayPattern.test(row.day) || !Array.isArray(row.entries)) continue;
+      // JSONBの配列管理領域も見込み、128KiBより余裕を持たせる。末尾の新しい記録を優先。
+      const fits = entries => {
+        let bytes = entries.length * 16;
+        for (const c of JSON.stringify(entries)) { const cp = c.codePointAt(0); bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4; }
+        return bytes <= 120000;
+      };
+      let start = 0, end = row.entries.length;
+      while (start < end) {
+        const mid = Math.floor((start + end) / 2);
+        if (fits(row.entries.slice(mid))) end = mid; else start = mid + 1;
+      }
+      byDay.set(row.day, row.entries.slice(start));
+    }
+    const body = [...byDay.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+      .map(([day, entries]) => ({ device_id: deviceId, day, entries, updated_at: new Date(this.now()).toISOString() }));
+    for (let i = 0; i < body.length; i += this.chunk) {
+      await this.Extra('POST', 'sync_activity_logs?on_conflict=user_id,device_id,day', { body: body.slice(i, i + this.chunk), prefer: 'resolution=merge-duplicates,return=minimal' });
+    }
+    if (typeof retentionBeforeDay === 'string' && dayPattern.test(retentionBeforeDay)) {
+      await this.Extra('DELETE', `sync_activity_logs?device_id=eq.${encodeURIComponent(deviceId)}&day=lt.${retentionBeforeDay}`, {});
+    }
+    return { pushedDays: body.length };
+  }
   // 保持期間を過ぎたTombstoneの整理。どのレコードを消すかは共通の規則（S.Compact：復旧に使われるTombstoneは残す）で決め、サーバーは指定されたIDの行を消すだけ。
   async Compact(now = this.now(), retentionMs = RETENTION_MS) {
     const all = await this.Rows(0), state = S.Merge(S.NewState(), all.rows.map(row => ({ id: row.record_id, f: row.f }))).state;
     const kept = S.Compact(state, now, retentionMs).state, ids = Object.keys(state.records).filter(id => !kept.records[id]);
-    for (let i = 0; i < ids.length; i += 200) await this.Call('POST', 'rpc/sync_compact', { body: { p_ids: ids.slice(i, i + 200), p_upto: all.last } });
+    // 1回のトランザクションで整理し、バッチ間で watermark が同値のまま途中スナップショットが読まれる競合を防ぐ。
+    if (ids.length) await this.Call('POST', 'rpc/sync_compact', { body: { p_ids: ids, p_upto: all.last } });
     return ids.length;
   }
 }

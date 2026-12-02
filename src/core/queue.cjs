@@ -80,7 +80,8 @@ class Queue {
   PrepareNextCycle(at = this.cycleIndex) {
     if (at < this.cycles.length - 1) return;
     const last = this.cycles[at].ids.at(-1);
-    const ids = this.Shuffled(this.available.length > 1 ? this.available.filter(id => id !== last) : this.available);
+    const pool = this.available.length ? this.available : [...this.extra].filter(x => this.catalog.has(x));
+    const ids = this.Shuffled(pool.length > 1 ? pool.filter(id => id !== last) : pool);
     this.cycles.push({ ids, seen: new Set([last]), anchor: last });
   }
   Peek(repeat, automatic = true) {
@@ -91,7 +92,7 @@ class Queue {
     if (!this.shuffle) return this.ids[0];
     // 次の周をここで確定し、表示と実際の曲送りで同じ抽選結果を使う。
     this.PrepareNextCycle();
-    return this.cycles[this.cycleIndex + 1].ids[0];
+    return this.cycles[this.cycleIndex + 1]?.ids[0] ?? null;
   }
   Move(direction, repeat, automatic = false) {
     if (this.index < 0 || !this.ids.length) return null;
@@ -102,6 +103,7 @@ class Queue {
       if (repeat !== 'all') return null;
       if (this.shuffle && next >= this.ids.length) {
         this.PrepareNextCycle();
+        if (!this.cycles[this.cycleIndex + 1]?.ids.length) return null;
         this.cycleIndex++; next = 0;
         if (this.cycleIndex > 2) { this.cycles.shift(); this.cycleIndex--; }
       } else if (this.shuffle && next < 0 && this.cycleIndex > 0) {

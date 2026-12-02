@@ -10,7 +10,7 @@ function UpdateDownloads(value = {}) {
     for (const [badge, entry] of homeSearchBadges) PaintSavedBadge(badge, entry);
     if ($('entry-download-state')) PaintSavedBadge($('entry-download-state'), { type: 'bilibili', url: $('entry-download-state').dataset.mediaUrl });
     if ($('download-entry-saved') && downloadSingle) PaintSavedBadge($('download-entry-saved'), { type: 'bilibili', url: downloadSingle.entryURL });
-    if (typeof ListView === 'function' && !allListsView) {
+    if (state && typeof ListView === 'function' && !allListsView) {
       const view = ListView(ViewScope());
       if (view && (view.saved !== 'any' || view.sort === 'saved-first')) RenderEntries();
     }
@@ -37,7 +37,7 @@ function UpdateDownloads(value = {}) {
   $('download-progress').textContent = job ? `${job.playlistName}：${states[job.status]} · ${job.finished} / ${job.total}件\n保存 ${job.completed}件 · 保存済み ${job.skipped}件 · 失敗 ${job.failed}件\n${job.phase ? `${job.phase}：${job.title}` : job.message || ''}${job.phase === 'ダウンロード中' ? `\n${(job.bytes / 1048576).toFixed(1)} MB${job.totalBytes ? ` / ${(job.totalBytes / 1048576).toFixed(1)} MB` : ''}` : ''}` : downloadInfo.warning || '形式を選んで「保存を開始」を押してください。';
   if (job) $('download-progress').textContent += `\n全体の取得量：${DownloadBytes(job.downloadedBytes || 0)}${job.estimate && (!job.estimate.unknown || job.estimate.projected) ? ` / 約${DownloadBytes(job.estimate.downloadBytes)}` : ''} · 経過 ${DownloadTime(job.elapsedSeconds || 0)} · 残り ${job.remainingSeconds == null ? '計測中' : `約${DownloadTime(job.remainingSeconds)}`}`;
   if (job?.active?.length) $('download-progress').textContent += `\n${job.active.map(a => `${a.phase}：${a.title}`).join('\n')}`;
-  if (!downloadEstimate && value?.estimateProgress?.playlistId === downloadPicker?.get() && (value.estimateProgress.entryId || null) === (downloadSingle?.entryId || null)) $('download-estimate').textContent = `容量を確認中 ${value.estimateProgress.checked} / ${value.estimateProgress.total}件…`;
+  if (!downloadEstimate && value?.estimateProgress && value.estimateProgress.playlistId === downloadPicker?.get() && (value.estimateProgress.entryId || null) === (downloadSingle?.entryId || null)) $('download-estimate').textContent = `容量を確認中 ${value.estimateProgress.checked} / ${value.estimateProgress.total}件…`;
   if (busy && job.estimate && DownloadJobMatches(job)) $('download-estimate').textContent = DownloadEstimateText(job.estimate);
   if (wasBusy && !busy) void refreshDownloadEstimate?.();
   $('download-errors').replaceChildren(); for (const failure of job?.failures?.slice(-20) || []) $('download-errors').append(Element('p', '', `${failure.title}：[${failure.code || 'FP-DOWNLOAD-UNKNOWN'}] ${failure.message}${failure.recordId ? ` 記録ID: ${failure.recordId}` : ''}`));
@@ -53,7 +53,7 @@ function SavedState(entry) {
 function PaintSavedBadge(badge, entry, playbackDetail = '') {
   const value = SavedState(entry), detail = value.detail + (playbackDetail ? ` ${playbackDetail}` : '');
   if (badge.textContent !== value.label) badge.textContent = value.label;
-  if (badge.title !== detail) badge.title = detail;
+  SetTitle(badge, detail);
   const label = `${value.label}：${detail}`; if (badge.getAttribute('aria-label') !== label) badge.setAttribute('aria-label', label);
   if (badge.dataset.savedKind !== value.kind) badge.dataset.savedKind = value.kind;
   if (entry.type === 'bilibili') { if (badge.dataset.mediaUrl !== entry.url) badge.dataset.mediaUrl = entry.url; }
@@ -142,7 +142,7 @@ function EntryMenu(entry, draft = undefined) {
     const b = Button(label, 'button secondary', async () => { await Action({ type: 'move', playlistId: p.id, entryId: entry.id, direction }); CloseModal(); });
     b.disabled = direction === -1 ? index === 0 : index === p.entries.length - 1; $('entry-actions').append(b);
   }
-  $('entry-actions').append(Button('曲の情報（アーティスト・タグ・メモ・チャプター）', 'button secondary', () => { CloseModal(); void SongInfoDialog(p.id, entry); }));
+  $('entry-actions').append(Button('曲の情報（アーティスト・タグ・メモ・チャプター）', 'button secondary', () => { void SongInfoDialog(p.id, entry); }));
   const favorite = IsFavorite(entry.id);
   $('entry-actions').append(Button(favorite ? '♥ お気に入りから外す' : '♡ お気に入りにする', 'button secondary', async () => { await SetFavorite(p.id, entry.id, !favorite); CloseModal(); Toast(favorite ? 'お気に入りから外しました。' : 'お気に入りにしました。シャッフル再生で、少しだけ選ばれやすくなります。'); }));
   for (const [label, where, done] of [['次に再生', 'next', '次に再生します。'], ['キューの最後に追加', 'end', 'キューの最後に追加しました。']]) {

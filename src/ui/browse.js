@@ -12,5 +12,5 @@ function Render(value) {
 }
 for (const command of ['back', 'forward', 'home', 'reload', 'minimize', 'maximize', 'close', 'sound']) $(`browse-${command}`).onclick = () => Run(() => api.command(command));
 $('browse-search').addEventListener('submit', event => { event.preventDefault(); Run(() => api.command('search', $('browse-keyword').value)); });
-$('browse-add').onclick = () => Run(async () => { if (pending) return; pending = true; if (state) Render(state); try { await api.add(); } finally { pending = false; if (state) { state.busy = false; Render(state); } } });
+$('browse-add').onclick = () => Run(async () => { if (pending) return; pending = true; if (state) Render(state); try { await api.add(); } finally { pending = false; if (state) Render(state); } });
 api.onState(Render); Run(async () => Render(await api.state()));

@@ -22,7 +22,7 @@ function Clean(raw) {
 function Add(items, key, atMs) {
   if (typeof key !== 'string' || !KEY.test(key) || !Number.isFinite(atMs) || atMs <= 0) return Clean({ items });
   const list = Clean({ items });
-  if (list[0] && list[0].key === key && Math.abs(atMs - list[0].at) < SAME_SONG_MS) { list[0] = { key, at: Math.max(atMs, list[0].at) }; return list; }
+  if (list[0] && list[0].key === key && Math.abs(atMs - list[0].at) < SAME_SONG_MS) { list[0] = { key, at: Math.floor(Math.max(atMs, list[0].at)) }; return list; }
   return Clean({ items: [{ key, at: Math.floor(atMs) }, ...list] });
 }
 // 最近聴いた曲のキー（新しい順。同じ曲は、いちばん新しい1回だけ）。

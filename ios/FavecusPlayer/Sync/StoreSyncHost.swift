@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// 同期用JSからの問い合わせに、保存データ・ファイル・通信で答える（JSは規則だけを持ち、実際の読み書きはここ）。
 final class StoreSyncHost: SyncHost, @unchecked Sendable {
@@ -65,7 +66,16 @@ final class StoreSyncHost: SyncHost, @unchecked Sendable {
 
     /// json：{ headers, body }。戻り：{ status, json } の文字列。接続先は共通JS（SupabaseConfig）が検証したURLだけ。ここでも https／ローカルの開発用だけに限る。
     func request(method: String, url: String, json: String) async throws -> String {
-        guard let target = URL(string: url), let host = target.host, (target.scheme == "https") || (target.scheme == "http" && (host == "127.0.0.1" || host == "localhost")) else {
+        guard let target = URL(string: url), let scheme = target.scheme?.lowercased(), target.host != nil else {
+            throw TransferError.message("接続先のURLが正しくありません。")
+        }
+        #if DEBUG
+        let host = target.host?.lowercased() ?? ""
+        let allowed = scheme == "https" || (scheme == "http" && (host == "127.0.0.1" || host == "localhost"))
+        #else
+        let allowed = scheme == "https"
+        #endif
+        guard allowed else {
             throw TransferError.message("接続先のURLが正しくありません。")
         }
         guard let object = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { throw TransferError.message("通信の指定が正しくありません。") }
@@ -122,7 +132,14 @@ final class StoreSyncHost: SyncHost, @unchecked Sendable {
         sessionLock.lock()
         defer { sessionLock.unlock() }
         guard activeSaveRevision == sessionRevision else { return }
-        try? vault.set(json)
+        do { try vault.set(json) }
+        catch { Logger(subsystem: "dev.favecus.player", category: "sync").error("Failed to save refreshed session") }
+    }
+
+    func isAborted() -> Bool {
+        sessionLock.withLock {
+            activeSaveRevision == nil || activeSaveRevision != sessionRevision
+        }
     }
 
     // MARK: 再生回数・設定・お気に入り・再生履歴（共通JSの sync-counts.cjs が、これらを呼ぶ）

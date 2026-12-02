@@ -25,6 +25,9 @@ struct PlaylistDetail: View {
     @State private var renameText = ""
     @State private var confirmDelete = false
     @State private var confirmRemoveOffline = false
+    @State private var offlineRemovalDialogTitle = ""
+    @State private var offlineRemovalKeys: [String] = []
+    @State private var revealTask: Task<Void, Never>?
     /// 先頭の画像が、画面の上端からどれだけ動いたか（上のバーを、スクロールに合わせて濃くするため）。
     @State private var heroTop: CGFloat = 0
     @State private var dragging: String?
@@ -136,6 +139,7 @@ struct PlaylistDetail: View {
                 services.player?.listViews.set(next, for: parentId)
                 arrangedIds = nil
                 viewTick += 1
+                Task { await services.player?.onListViewChanged(playlistId: parentId) }
             }
         }
         .safeAreaInset(edge: .bottom) { if selecting { bulkBar } }
@@ -202,12 +206,15 @@ struct PlaylistDetail: View {
             Button("変更") { store.perform(["type": "rename", "playlistId": parentId, "name": renameText]) }
             Button("キャンセル", role: .cancel) {}
         }
-        .confirmationDialog(offlineRemovalTitle, isPresented: $confirmRemoveOffline, titleVisibility: .visible) {
-            Button("削除", role: .destructive) {
-                let keys = offlineTarget.keys
-                Task {
-                    if let current = services.player?.current, entries.contains(where: { $0.id == current.entryId }) { services.player?.stop() }
-                    _ = await services.downloads?.removeOffline(keys: keys)
+        .confirmationDialog(offlineRemovalDialogTitle, isPresented: $confirmRemoveOffline, titleVisibility: .visible) {
+            if !offlineRemovalKeys.isEmpty {
+                Button("削除", role: .destructive) {
+                    let keys = offlineRemovalKeys
+                    Task {
+                        guard let downloads = services.downloads, downloads.savedSummary(keys: keys).count > 0 else { return }
+                        if let current = services.player?.current, entries.contains(where: { $0.id == current.entryId }) { services.player?.stop() }
+                        _ = await downloads.removeOffline(keys: keys)
+                    }
                 }
             }
             Button("キャンセル", role: .cancel) {}
@@ -222,6 +229,7 @@ struct PlaylistDetail: View {
             Text("「\(parent?.name ?? "")」を削除します。曲はこのリストから消え、子のプレイリストは1つ上へ移ります。")
         }
         .onAppear {
+            #if DEBUG
             let defaults = UserDefaults.standard
             if defaults.bool(forKey: "FavecusDemoEdit") { editMode = .active }
             if defaults.bool(forKey: "FavecusDemoAdd") { showAdd = true }
@@ -230,6 +238,7 @@ struct PlaylistDetail: View {
             if defaults.bool(forKey: "FavecusDemoView") { showView = true }
             if defaults.bool(forKey: "FavecusDemoInfo") { infoTarget = entries.first }
             if defaults.bool(forKey: "FavecusDemoBulkAdd") { showBulkAdd = true }
+            #endif
         }
         } // ScrollViewReader
     }
@@ -251,9 +260,12 @@ struct PlaylistDetail: View {
 
     /// 再生画面から曲の位置を指定されたとき、このリストの曲まで動かす（画面が出そろってから）。ほかのリストの指定は、何もしない。
     private func scrollToRevealed(_ proxy: ScrollViewProxy) {
+        revealTask?.cancel()
         guard let target = reveal, target.listId == parentId else { return }
         guard let entryId = target.entryId, entries.contains(where: { $0.id == entryId }) else { reveal = nil; return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+        revealTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled, reveal == target else { return }
             withAnimation { proxy.scrollTo(entryId, anchor: .center) }
             reveal = nil
         }
@@ -307,7 +319,7 @@ struct PlaylistDetail: View {
                             Button { showView = true } label: { Label(viewSetting != nil ? "曲の並べ替え・絞り込み（選択中）" : "曲の並べ替え・絞り込み", systemImage: "line.3.horizontal.decrease.circle") }
                             if services.downloads != nil { Button { showSave = true } label: { Label("このプレイリストの曲を保存", systemImage: "arrow.down.circle") } }
                             if services.downloads != nil { Button { Task { await services.downloads?.ensureFrames(entries: entries) } } label: { Label("サムネイルを取得", systemImage: "photo") } }
-                            if services.downloads != nil { Button { confirmRemoveOffline = true } label: { Label("このプレイリストのオフライン用データを削除", systemImage: "trash.slash") } }
+                            if services.downloads != nil { Button { let target = offlineTarget; offlineRemovalDialogTitle = offlineRemovalTitle; offlineRemovalKeys = (services.downloads?.savedSummary(keys: target.keys).count ?? 0) > 0 ? target.keys : []; confirmRemoveOffline = true } label: { Label("このプレイリストのオフライン用データを削除", systemImage: "trash.slash") } }
                             Button { renameText = parent?.name ?? ""; renaming = true } label: { Label("名前を変更", systemImage: "textformat") }
                             Button(role: .destructive) { confirmDelete = true } label: { Label("プレイリストを削除", systemImage: "trash") }
                         } label: {
@@ -416,8 +428,8 @@ struct PlaylistDetail: View {
                 Button(selection.count == shown.count ? "選びなおす" : "すべて選ぶ") { selection = selection.count == shown.count ? [] : Set(shown.map(\.id)) }.font(.system(size: 13))
             }
             HStack(spacing: 0) {
-                barButton("arrow.right.circle", "移動") { transfer = TransferRequest(entryIds: Array(selection), mode: "move") }
-                barButton("plus.circle", "追加") { transfer = TransferRequest(entryIds: Array(selection), mode: "copy") }
+                barButton("arrow.right.circle", "移動") { transfer = TransferRequest(entryIds: selectedEntries.map(\.id), mode: "move") }
+                barButton("plus.circle", "追加") { transfer = TransferRequest(entryIds: selectedEntries.map(\.id), mode: "copy") }
                 barButton("heart", "お気に入り") { let items = selectedEntries; Task { await services.player?.setFavorites(entries: items, true) } }
                 barButton("heart.slash", "外す") { let items = selectedEntries; Task { await services.player?.setFavorites(entries: items, false) } }
                 if services.downloads != nil { barButton("arrow.down.circle", "保存") { services.downloads?.saveAll(entries: selectedEntries.filter { $0.type == "bilibili" }, kind: "audio") } }
@@ -446,6 +458,26 @@ struct PlaylistDetail: View {
         store.perform(["type": "reorder", "playlistId": parentId, "entryId": move.id, "targetId": move.targetId, "after": move.after])
     }
 
+    private func firstPlayableEntry(player: PlaybackEngine) -> EntryItem? {
+        if let direct = shown.first(where: { player.canPlay($0) }) { return direct }
+        guard let document = store.document else { return shown.first }
+        var visited: Set<String> = [parentId]
+        var fallback: EntryItem?
+        func search(_ listId: String) -> EntryItem? {
+            guard visited.insert(listId).inserted, let list = document.playlist(listId) else { return nil }
+            if let playable = list.entries.first(where: { player.canPlay($0) }) { return playable }
+            if fallback == nil, let any = list.entries.first { fallback = any }
+            for childId in list.childIds {
+                if let found = search(childId) { return found }
+            }
+            return nil
+        }
+        for childId in parent?.childIds ?? [] {
+            if let found = search(childId) { return found }
+        }
+        return shown.first ?? fallback
+    }
+
     private func play(shuffled: Bool) {
         guard let player = services.player else { return }
         if shuffled {
@@ -454,7 +486,7 @@ struct PlaylistDetail: View {
             Task { await player.play(entryId: nil, scope: parentId) }
             return
         }
-        guard let first = shown.first(where: { player.canPlay($0) }) ?? shown.first else { return }
+        guard let first = firstPlayableEntry(player: player) else { return }
         player.setShuffle(false)
         OpenPlayer.request()
         Task { await player.play(entryId: first.id, scope: parentId) }

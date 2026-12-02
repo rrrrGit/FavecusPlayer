@@ -29,21 +29,20 @@ enum VolumeLeveling {
         guard reader.startReading() else { return nil }
         var sumSquares = 0.0
         var count = 0
+        var bufferCount = 0
         while let buffer = output.copyNextSampleBuffer() {
             if Task.isCancelled { reader.cancelReading(); return nil }
             guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
-            var length = 0
-            var pointer: UnsafeMutablePointer<Int8>?
-            guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &length, dataPointerOut: &pointer) == kCMBlockBufferNoErr, let pointer else { continue }
-            let samples = length / 2
-            pointer.withMemoryRebound(to: Int16.self, capacity: samples) { values in
-                for index in 0..<samples {
-                    let value = Double(values[index]) / 32768.0
+            guard PCM16Buffer.withSamples(in: block, { values in
+                for sample in values {
+                    let value = Double(sample) / 32768.0
                     sumSquares += value * value
                 }
-            }
-            count += samples
+                count += values.count
+            }) else { reader.cancelReading(); return nil }
             if Double(count) / rate > maxSeconds { reader.cancelReading(); break }
+            bufferCount += 1
+            if bufferCount % 64 == 0 { await Task.yield() }
         }
         guard count > 0 else { return nil }
         let meanSquare = sumSquares / Double(count)
@@ -71,6 +70,10 @@ final class LoudnessCache {
         defaults.removeObject(forKey: "loudnessCache") // 以前の版の記録（パスつきの識別）
         if let document = AtomicJsonFile.readOptional(Document.self, from: fileURL), document.version == 1 {
             records = document.records
+            if records.count > Self.limit {
+                let oldest = records.sorted { $0.value.at < $1.value.at }.prefix(records.count - Self.limit).map(\.key)
+                for key in oldest { records[key] = nil }
+            }
         }
     }
 

@@ -38,9 +38,7 @@ final class AlarmStore {
     /// 保存する（一時ファイルへ書いて置き換える）。止まっているときは、何もせず失敗にする。
     func save(_ items: [AlarmItem]) throws {
         if case .blocked(let message) = state { throw AlarmError.blocked(message) }
-        let data = try JSONEncoder().encode(Document(version: Self.currentVersion, alarms: items))
-        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: fileURL, options: .atomic)
+        try AtomicJsonFile.write(Document(version: Self.currentVersion, alarms: items), to: fileURL)
         alarms = items
     }
 }

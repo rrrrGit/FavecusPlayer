@@ -47,7 +47,8 @@ function ImageURL(raw) {
 }
 const MIXIN_ORDER = [46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52];
 function SignQuery(query, images, now = Date.now()) {
-  const key = ['img_url', 'sub_url'].map(k => new URL(images[k]).pathname.split('/').at(-1).split('.')[0]).join('');
+  let key = '';
+  try { key = ['img_url', 'sub_url'].map(k => new URL(images?.[k]).pathname.split('/').at(-1).split('.')[0]).join(''); } catch {}
   if (!/^[a-f0-9]{64}$/i.test(key)) throw new Error('Bilibiliの署名情報を取得できません。');
   const salt = MIXIN_ORDER.map(i => key[i]).join('').slice(0, 32), params = { ...query, wts: Math.floor(now / 1000) };
   const encoded = Object.keys(params).sort().map(k => `${encodeURIComponent(k)}=${encodeURIComponent(String(params[k]).replace(/[!'()*]/g, ''))}`).join('&');
@@ -55,6 +56,7 @@ function SignQuery(query, images, now = Date.now()) {
 }
 function MediaURL(raw) {
   const text = String(raw), u = new URL(/^http:/i.test(text) ? 'https:' + text.slice(5) : text); // httpはhttpsへ（URLのprotocolは、iOSの実行環境では書き換えられないため、文字列で）
+  // akamaized.net は Bilibili の海外向け配信 CDN（upos-sz-mirrorakam 等）互換のため許可している（メディア取得時は Cookie 非送信）。
   if (u.protocol !== 'https:' || u.username || u.password || u.port || !['bilivideo.com', 'bilivideo.cn', 'bilivideo.net', 'hdslb.com', 'akamaized.net'].some(h => u.hostname === h || u.hostname.endsWith(`.${h}`))) throw new Error('未対応の動画配信先です。');
   return u.href;
 }
@@ -96,10 +98,10 @@ function* ResolveSteps(video, kind, height = 720, now = Date.now()) {
   const page = details.pages?.find(p => p.page === video.part), query = PlayQuery(video, page, height);
   let response = yield { endpoint: '/x/player/playurl', query };
   // 未対応エンドポイントだけを切り替え、認証・レート制限では再試行しない。
-  if ([-400, -404].includes(response.code)) {
+  if (response && [-400, -404].includes(response.code)) {
     const nav = yield { endpoint: '/x/web-interface/nav', query: {} };
-    if (!nav.data?.wbi_img) ApiData(nav);
-    response = yield { endpoint: '/x/player/wbi/playurl', query: SignQuery(query, nav.data?.wbi_img || {}, now) };
+    if (!nav?.data?.wbi_img) ApiData(nav);
+    response = yield { endpoint: '/x/player/wbi/playurl', query: SignQuery(query, nav?.data?.wbi_img || {}, now) };
   }
   const info = ApiData(response);
   let thumbnailURL = null; try { thumbnailURL = ImageURL(page.first_frame || details.pic); } catch { /* サムネイルは任意 */ }

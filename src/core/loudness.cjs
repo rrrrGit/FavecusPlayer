@@ -40,22 +40,29 @@ function Measure(executable, file, { timeoutMs = 120000, spawnFn = spawn } = {})
 
 class LoudnessStore {
   constructor(file, executable, options = {}) {
-    this.file = file; this.executable = executable; this.options = options; this.pending = new Map(); this.records = {};
+    this.file = file; this.executable = executable; this.options = options; this.pending = new Map(); this.records = Object.create(null);
     const data = ReadJson(file);
-    if (data?.version === 1 && data.records && typeof data.records === 'object') this.records = data.records;
+    if (data?.version === 1 && data.records && typeof data.records === 'object' && !Array.isArray(data.records)) {
+      for (const [key, value] of Object.entries(data.records)) {
+        if (key !== '__proto__' && key !== 'constructor' && key !== 'prototype' && value && typeof value === 'object' && Number.isFinite(value.meanDb)) {
+          this.records[key] = { meanDb: value.meanDb, at: Number.isFinite(value.at) ? value.at : 0 };
+        }
+      }
+      this.Prune();
+    }
   }
   Save() { return WriteJsonAtomic(this.file, { version: 1, records: this.records }); }
   // ファイルの識別（パス・大きさ・更新時刻）。変わったら、測り直す。
   Identity(file) { try { const stat = fs.statSync(file); return `${path.resolve(file)}|${stat.size}|${Math.floor(stat.mtimeMs)}`; } catch { return null; } }
-  Cached(file) {
-    const identity = this.Identity(file), record = identity ? this.records[identity] : null;
+  Cached(file, identity = this.Identity(file)) {
+    const record = identity && Object.hasOwn(this.records, identity) ? this.records[identity] : null;
     return record && Number.isFinite(record.meanDb) ? Gain(record.meanDb) : null;
   }
   // 倍率。測ったことがあれば、すぐ返す。なければ測る（同じファイルの同時の測定は、1回にまとめる）。測れなければ 1。
   async GainFor(file) {
-    const cached = this.Cached(file);
-    if (cached !== null) return cached;
     const identity = this.Identity(file);
+    const cached = this.Cached(file, identity);
+    if (cached !== null) return cached;
     if (!identity || !this.executable) return 1;
     if (!this.pending.has(identity)) {
       this.pending.set(identity, this.Limited(() => Measure(this.executable, file, this.options)).then(meanDb => {
@@ -78,7 +85,7 @@ class LoudnessStore {
   Prune() {
     const keys = Object.keys(this.records);
     if (keys.length <= 2000) return;
-    for (const key of keys.sort((a, b) => (this.records[a].at || 0) - (this.records[b].at || 0)).slice(0, keys.length - 2000)) delete this.records[key];
+    for (const key of keys.sort((a, b) => (this.records[a]?.at || 0) - (this.records[b]?.at || 0)).slice(0, keys.length - 2000)) delete this.records[key];
   }
 }
 

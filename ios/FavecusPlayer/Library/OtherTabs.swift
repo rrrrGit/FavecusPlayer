@@ -63,11 +63,25 @@ private struct DownloadsList: View {
         return "保存済み \(saved)・空き \(ByteCountFormatter.string(fromByteCount: free, countStyle: .file))"
     }
 
+    private var groupedItems: (active: [DownloadItem], problems: [DownloadItem], saved: [DownloadItem]) {
+        var active: [DownloadItem] = []
+        var problems: [DownloadItem] = []
+        var saved: [DownloadItem] = []
+        for item in items {
+            if item.record.state.inProgress { active.append(item) }
+            else if downloads.isRecentProblem(item.record, now: now) { problems.append(item) }
+            else if item.record.state == .completed { saved.append(item) }
+        }
+        problems.sort { $0.record.updatedAt > $1.record.updatedAt }
+        saved.sort { $0.record.updatedAt > $1.record.updatedAt }
+        return (active, problems, saved)
+    }
+
     var body: some View {
-        let all = items
-        let active = all.filter { $0.record.state.inProgress }
-        let problems = all.filter { downloads.isRecentProblem($0.record, now: now) }.sorted { $0.record.updatedAt > $1.record.updatedAt }
-        let saved = all.filter { $0.record.state == .completed }.sorted { $0.record.updatedAt > $1.record.updatedAt }
+        let grouped = groupedItems
+        let active = grouped.active
+        let problems = grouped.problems
+        let saved = grouped.saved
         let savedCount = downloads.records.values.filter { $0.state == .completed }.count
         let busy = downloads.records.values.contains { $0.state.inProgress }
         List {
@@ -103,6 +117,15 @@ private struct DownloadsList: View {
                     }
                 }
                 Toggle("Wi-Fi接続時のみ保存", isOn: $wifiOnly)
+            }
+            if let message = downloads.message, !message.isEmpty {
+                Section {
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(message).font(.footnote).foregroundStyle(Theme.warning)
+                        Spacer(minLength: 4)
+                        Button("閉じる") { downloads.message = nil }.font(.caption)
+                    }
+                }
             }
             if !active.isEmpty {
                 Section { ForEach(active) { row($0) } } header: { SectionLabel(text: "保存中") }
@@ -263,7 +286,9 @@ struct SettingsTab: View {
                     Text("曲の終わりに、次の曲を重ねて始めます。ローカルの曲どうしだけで、動画の表示中・1曲リピート・「この曲の終わりまで」のおやすみタイマー中・保存済みやオンラインのBilibiliの曲には使いません。")
                 }
                 Section("自動リストと統計") {
-                    NavigationLink { AutoListSettingsView(store: services.player?.autoSettings ?? AutoListSettingsStore(), player: services.player) } label: { Label("自動リストの設定", systemImage: "list.bullet.rectangle") }
+                    if let autoSettings = services.player?.autoSettings {
+                        NavigationLink { AutoListSettingsView(store: autoSettings, player: services.player) } label: { Label("自動リストの設定", systemImage: "list.bullet.rectangle") }
+                    }
                     NavigationLink { StatsView(player: services.player) } label: { Label("再生統計", systemImage: "chart.bar.xaxis") }
                     NavigationLink { AuditView(store: store, player: services.player) } label: { Label("ライブラリの点検", systemImage: "checklist") }
                 }

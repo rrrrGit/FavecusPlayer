@@ -3,12 +3,14 @@ import SwiftUI
 /// 画面下のミニプレイヤー：画像・曲名・再生/一時停止・次へ。押すと再生画面が開く。曲がないときは何も出さない。
 struct MiniPlayerBar: View {
     @ObservedObject var player: PlaybackEngine
+    @ObservedObject private var progress: PlaybackProgress
     @ObservedObject private var artwork: ArtworkStore
     let services: Services
     @Binding var showPlayer: Bool
 
     init(player: PlaybackEngine, services: Services, showPlayer: Binding<Bool>) {
         self.player = player
+        _progress = ObservedObject(wrappedValue: player.progress)
         self.services = services
         _showPlayer = showPlayer
         _artwork = ObservedObject(wrappedValue: services.artwork)
@@ -19,7 +21,7 @@ struct MiniPlayerBar: View {
             if let current = player.current {
                 GeometryReader { proxy in
                     Rectangle().fill(Theme.accent)
-                        .frame(width: proxy.size.width * CGFloat(min(1, player.position / max(player.duration, 1))), height: 2)
+                        .frame(width: proxy.size.width * CGFloat(min(1, progress.position / max(progress.duration, 1))), height: 2)
                 }
                 .frame(height: 2)
                 HStack(spacing: 12) {
@@ -47,12 +49,6 @@ struct MiniPlayerBar: View {
                 .contentShape(Rectangle())
                 .onTapGesture { showPlayer = true }
             }
-        }
-        .alert("お知らせ", isPresented: Binding(get: { player.message != nil }, set: { if !$0 { player.message = nil } })) {
-            Button("コピー") { Clipboard.copy(player.message ?? ""); player.message = nil }
-            Button("閉じる", role: .cancel) { player.message = nil }
-        } message: {
-            Text(player.message ?? "")
         }
     }
 

@@ -30,14 +30,13 @@ class FavoriteStore {
     if (!Array.isArray(keys)) throw new Error('曲を選んでください。');
     const fav = value === true;
     if (!keys.length) return { fav, changed: 0 };
-    const prevStates = { ...this.doc.states }, prevKeys = [...this.doc.keys];
+    const prevStates = Object.assign(Object.create(null), this.doc.states), prevKeys = [...this.doc.keys];
     const protectedKeys = new Set([...this.dirty, ...this.inFlight, ...this.touched]);
-    const now = this.now(), changed = [];
+    const now = this.now();
+    let changed = [];
     try {
-      for (const key of keys) {
-        const result = FavCore.Set(this.doc, key, fav, now, protectedKeys);
-        if (result.changed) changed.push({ key, syncable: result.syncable });
-      }
+      const result = FavCore.SetMany(this.doc, keys, fav, now, protectedKeys);
+      changed = result.items;
     } catch (error) {
       this.doc.states = prevStates; this.doc.keys = prevKeys; this.keys = new Set(prevKeys);
       throw error;
@@ -71,7 +70,7 @@ class FavoriteStore {
       if (!this.Save()) {
         this.doc.states = prevStates; this.doc.keys = prevKeys; this.doc.syncCursor = prevCursor;
         this.keys = new Set(prevKeys);
-        return 0;
+        throw new Error('お気に入りを保存できませんでした。');
       }
       this.keys = new Set(this.doc.keys);
       this.migrated = false;
@@ -104,9 +103,15 @@ class FavoriteStore {
     if (this.migrated && this.Save()) this.migrated = false;
   }
   ResetSync() {
+    const prevCursor = this.doc.syncCursor, prevPushed = this.pushedOnce;
+    const prevDirty = new Set(this.dirty), prevInFlight = new Set(this.inFlight), prevTouched = new Set(this.touched);
     this.doc.syncCursor = 0; this.pushedOnce = false;
     this.dirty.clear(); this.inFlight.clear(); this.touched.clear();
-    this.Save();
+    if (!this.Save()) {
+      this.doc.syncCursor = prevCursor; this.pushedOnce = prevPushed;
+      this.dirty = prevDirty; this.inFlight = prevInFlight; this.touched = prevTouched;
+      throw new Error('お気に入りの同期状態をリセットできませんでした。');
+    }
   }
 }
 

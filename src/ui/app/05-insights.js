@@ -42,25 +42,41 @@ function StatsSettings() {
     const epoch = modalEpoch;
     const stats = await api.stats();
     if (epoch !== modalEpoch) return;
-    const peak = Math.max(1, ...stats.months.map(m => m.plays));
-    const bars = stats.months.map(m => `<div class="stat-row"><span class="stat-label">${m.month}</span><span class="stat-bar"><i data-pct="${Math.round((m.plays / peak) * 100)}"></i></span><span class="stat-value">${m.plays}</span></div>`).join('');
-    const peakSeconds = Math.max(1, ...stats.months.map(m => m.seconds || 0));
-    const timeBars = stats.months.map(m => {
-      const sec = m.seconds || 0;
-      return `<div class="stat-row"><span class="stat-label">${m.month}</span><span class="stat-bar"><i data-pct="${Math.round((sec / peakSeconds) * 100)}"></i></span><span class="stat-value">${FormatPlayDuration(sec)}</span></div>`;
-    }).join('');
-    const list = items => (items.length ? `<ol class="stat-top">${items.map(item => `<li><span class="stat-title"></span><span class="stat-value">${item.count}回</span></li>`).join('')}</ol>` : '<p class="form-note">まだ記録がありません。</p>');
-    OpenModal('再生統計', `<p class="form-note">この再生回数の記録（同期した他の端末の回数を含みます）の、合計は <strong>${stats.total}</strong> 回です。<br>このPCでの合計再生時間：<strong>${FormatPlayDuration(stats.totalSeconds || 0)}</strong>（バックグラウンド再生を含みます）</p>
-      <h3 class="stat-heading">月ごとの再生回数（最近12か月）</h3>${bars}
-      <h3 class="stat-heading">月ごとの再生時間（最近12か月）</h3>${timeBars}
-      <h3 class="stat-heading">今月よく聴いた曲</h3><div id="stat-month">${list(stats.thisMonthTop)}</div>
-      <h3 class="stat-heading">これまでによく聴いた曲（上位20）</h3><div id="stat-all">${list(stats.top)}</div>`, null, '保存', Settings);
-    // CSP（style-src 'self'）に反する inline style 属性を避け、描画後に DOM プロパティで幅を設定する。
-    for (const bar of $('modal-body').querySelectorAll('i')) {
-      if (bar.dataset?.pct !== undefined) bar.style.width = `${Math.max(0, Math.min(100, Number(bar.dataset.pct) || 0))}%`;
-    }
-    // 曲名は、文字として入れる（曲名に、HTML の記号があっても、そのまま出す）
-    for (const [id, items] of [['stat-month', stats.thisMonthTop], ['stat-all', stats.top]]) $(id).querySelectorAll('.stat-title').forEach((span, index) => { span.textContent = `${index + 1}. ${items[index].title}`; });
+    OpenModal('再生統計', '', null, '保存', Settings);
+    const body = $('modal-body');
+    const summary = Element('p', 'form-note');
+    summary.append(Element('span', '', 'この再生回数の記録（同期した他の端末の回数を含みます）の、合計は '), Element('strong', '', String(stats.total)), Element('span', '', ' 回です。'), document.createElement('br'), Element('span', '', 'このPCでの合計再生時間：'), Element('strong', '', FormatPlayDuration(stats.totalSeconds || 0)), Element('span', '', '（バックグラウンド再生を含みます）'));
+    body.append(summary);
+    const appendBars = (heading, items, valueOf, labelOf) => {
+      body.append(Element('h3', 'stat-heading', heading));
+      const peak = Math.max(1, ...items.map(valueOf));
+      for (const m of items) {
+        const val = valueOf(m), row = Element('div', 'stat-row'), bar = Element('span', 'stat-bar'), fill = document.createElement('i');
+        fill.style.width = `${Math.max(0, Math.min(100, Math.round((val / peak) * 100)))}%`;
+        bar.append(fill);
+        row.append(Element('span', 'stat-label', String(m.month || '')), bar, Element('span', 'stat-value', labelOf(val)));
+        body.append(row);
+      }
+    };
+    appendBars('月ごとの再生回数（最近12か月）', stats.months, m => m.plays || 0, v => String(v));
+    appendBars('月ごとの再生時間（最近12か月）', stats.months, m => m.seconds || 0, v => FormatPlayDuration(v));
+    const appendTop = (heading, id, items) => {
+      body.append(Element('h3', 'stat-heading', heading));
+      const wrap = Element('div'); wrap.id = id;
+      if (!items.length) wrap.append(Element('p', 'form-note', 'まだ記録がありません。'));
+      else {
+        const ol = Element('ol', 'stat-top');
+        items.forEach((item, index) => {
+          const li = Element('li');
+          li.append(Element('span', 'stat-title', `${index + 1}. ${item.title}`), Element('span', 'stat-value', `${item.count}回`));
+          ol.append(li);
+        });
+        wrap.append(ol);
+      }
+      body.append(wrap);
+    };
+    appendTop('今月よく聴いた曲', 'stat-month', stats.thisMonthTop);
+    appendTop('これまでによく聴いた曲（上位20）', 'stat-all', stats.top);
   });
 }
 
@@ -79,15 +95,29 @@ function AuditSettings() {
       body.append(Element('p', 'form-note', note));
       for (const item of items) body.append(rowFor(item));
     };
-    const remove = (playlistId, entryId) => Run(async () => { await Action({ type: 'remove', playlistId, entryId }); Toast('リストから外しました（最近削除に、30日間、保管します）。'); await paint(); });
+    let removing = false;
+    const remove = (playlistId, entryId, btn) => Run(async () => {
+      if (removing) return;
+      removing = true;
+      if (btn) btn.disabled = true;
+      try {
+        await Action({ type: 'remove', playlistId, entryId });
+        Toast('リストから外しました（最近削除に、30日間、保管します）。');
+        await paint();
+      } finally {
+        removing = false;
+        if (btn?.isConnected) btn.disabled = false;
+      }
+    });
     section('重複', '同じプレイリストに、同じ動画・同じファイルの曲が、2つ以上あります。いらないほうを、外せます。', report.duplicates, item => {
       const box = Element('div', 'audit-group'); box.append(Element('strong', '', `${item.playlistName}：${item.title}`));
-      item.entries.forEach((entry, index) => { const row = Element('div', 'trash-row'); row.append(Element('span', 'auto-note', `${index + 1}つ目：${entry.title || '（無題）'}`), Button('このリストから外す', 'button secondary', () => remove(item.playlistId, entry.id))); box.append(row); });
+      item.entries.forEach((entry, index) => { const row = Element('div', 'trash-row'); const btn = Button('このリストから外す', 'button secondary', () => remove(item.playlistId, entry.id, btn)); row.append(Element('span', 'auto-note', `${index + 1}つ目：${entry.title || '（無題）'}`), btn); box.append(row); });
       return box;
     });
     section('リンク切れ', 'ローカルの曲で、メディアのファイルが、このPCにありません。「ファイル追加」で入れ直すか、リストから外せます。', report.missing, item => {
       const row = Element('div', 'trash-row'); const text = Element('div', 'trash-text'); text.append(Element('strong', '', item.title), Element('span', 'auto-note', `${item.playlistName}（${item.fileName}）`));
-      row.append(text, Button('このリストから外す', 'button secondary', () => remove(item.playlistId, item.entryId))); return row;
+      const btn = Button('このリストから外す', 'button secondary', () => remove(item.playlistId, item.entryId, btn));
+      row.append(text, btn); return row;
     });
   };
   Run(paint);

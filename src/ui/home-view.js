@@ -13,13 +13,24 @@
     const pages = Math.max(1, Math.ceil(ids.length / PAGE_SIZE));
     page = Math.max(0, Math.min(pages - 1, Number.isFinite(page) ? Math.trunc(page) : 0));
     const cards = ids.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(id => {
-      const p = map.get(id), lists = tree.RawWalk(data, [id]), first = tree.Entries(data, id)[0];
-      return { id, name: p.name, cover: first ? { playlistId: first.playlistId, entryId: first.id } : null, ownCount: p.entries.length,
-        count: lists.reduce((n, list) => n + list.entries.length, 0),
+      const p = map.get(id), lists = tree.Walk(data, [id]);
+      let first = null, count = 0;
+      for (const list of lists) {
+        count += list.entries.length;
+        if (!first && list.entries.length) first = { playlistId: list.id, entryId: list.entries[0].id };
+      }
+      return { id, name: p.name, cover: first, ownCount: p.entries.length,
+        count,
         childCount: new Set((p.childIds || []).filter(child => map.has(child) && child !== id && !seen.has(child))).size,
         includeInAll: p.includeInAll !== false };
     });
     return { path: trail.map(p => ({ id: p.id, name: p.name })), page, pages, total: ids.length, cards };
+  }
+  function Cleanup(box) {
+    if (!box) return;
+    const doc = box.ownerDocument || document;
+    if (box.__homeMenuClose) { doc.removeEventListener?.('pointerdown', box.__homeMenuClose, true); box.__homeMenuClose = null; }
+    if (box.__homeMenuKey) { doc.removeEventListener?.('keydown', box.__homeMenuKey, true); box.__homeMenuKey = null; }
   }
   function Render(box, data, options) {
     const view = Page(data, options), path = view.path.map(p => p.id), doc = box.ownerDocument || document;
@@ -48,7 +59,7 @@
     header.append(copy, tools); box.append(nav, header);
     const grid = el('div', 'home-grid'); grid.setAttribute('aria-label', 'プレイリストのカード');
     // 三点メニューは同時に1つだけ。外側のクリックとEscで閉じる（再描画のたびに登録し直す）。
-    if (box.__homeMenuClose) { doc.removeEventListener?.('pointerdown', box.__homeMenuClose, true); doc.removeEventListener?.('keydown', box.__homeMenuKey, true); }
+    Cleanup(box);
     let openMenu = null;
     const closeMenu = (restoreFocus = false) => {
       if (!openMenu) return;
@@ -56,7 +67,7 @@
       if (restoreFocus) trigger.focus?.();
     };
     box.__homeMenuClose = event => { if (openMenu && !openMenu.menu.contains(event.target) && event.target !== openMenu.trigger) closeMenu(); };
-    box.__homeMenuKey = event => { if (event.key === 'Escape' && openMenu) { event.preventDefault?.(); closeMenu(true); } };
+    box.__homeMenuKey = event => { if (event.key === 'Escape' && openMenu && !doc.getElementById?.('modal')?.open) { event.preventDefault?.(); closeMenu(true); } };
     doc.addEventListener?.('pointerdown', box.__homeMenuClose, true); doc.addEventListener?.('keydown', box.__homeMenuKey, true);
     for (const card of view.cards) {
       const article = el('article', 'home-card'); article.dataset.playlistId = card.id;
@@ -101,7 +112,7 @@
     status.setAttribute('role', 'status'); pager.append(previous, status, next); box.append(grid, pager);
     return view;
   }
-  const api = { PAGE_SIZE, Page, Render };
+  const api = { PAGE_SIZE, Page, Render, Cleanup };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.FavecusHome = api;
 })(globalThis);

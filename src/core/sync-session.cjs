@@ -67,14 +67,27 @@ class SyncSession {
   }
   async Apply(token) {
     this.applying = true;
-    try { const changed = await this.adapter.Apply(this.device.view, token); this.base = Snapshot(this.device); if (changed) this.onApplied(); }
-    finally { this.applying = false; }
+    try {
+      const result = await this.adapter.Apply(this.device.view, token);
+      const changed = typeof result === 'object' && result !== null ? !!result.changed : !!result;
+      const nextToken = typeof result === 'object' && result !== null && 'token' in result ? result.token : token;
+      this.base = Snapshot(this.device);
+      if (changed) this.onApplied();
+      return nextToken;
+    } finally { this.applying = false; }
   }
   // 差分の取り込み→反映。取り込みと反映の間に編集が入ったとき（iPhone版は問い合わせが非同期）は、編集を取り消さず、やり直す。
   async Converge(base) {
     for (let attempt = 0; ; attempt++) {
-      try { const token = await this.Reconcile(base); await this.Apply(token); return; }
-      catch (error) { if (attempt < 3 && error && error.code === 'changed') continue; throw error; }
+      // JSC の structuredClone はJSON用なので、Setは明示して複製する。
+      const before = { ...JSON.parse(JSON.stringify(this.device)), derivedEdges: new Set(this.device.derivedEdges) };
+      const previousBase = this.base;
+      try { const token = await this.Reconcile(base); return await this.Apply(token); }
+      catch (error) {
+        this.device = before; this.base = previousBase;
+        if (attempt < 3 && error && error.code === 'changed') continue;
+        throw error;
+      }
     }
   }
   // 停止する。理由は同期状態へ保存し、再起動しても、利用者が選ぶまで解除しない（ファイルの消失・復旧の取り違えで、他の端末の内容を消さないため）。
@@ -85,8 +98,11 @@ class SyncSession {
     if (!['restore', 'keep'].includes(mode)) throw new Error('操作が正しくありません。');
     if (mode === 'restore') {
       E.Refresh(this.device, await this.adapter.Context());
-      await this.adapter.Apply(this.device.view);
-      this.base = Snapshot(this.device);
+      this.applying = true;
+      try {
+        await this.adapter.Apply(this.device.view);
+        this.base = Snapshot(this.device);
+      } finally { this.applying = false; }
     } else this.skipEmptyCheck = true;
     this.recoveredAck = true; this.blocked = '';
     await this.persist(this);
@@ -104,17 +120,27 @@ class SyncSession {
     if (!this.skipEmptyCheck && IsPristine(local) && HasContent(this.base.view)) {
       return this.Block('ライブラリが空の状態に見えるため、同期を停止しました（他の端末の内容を消さないためです）。意図した操作でなければ「サーバーの内容で復元」を、意図して空にした場合は「この端末の内容を正とする」を選んでください。');
     }
-    try { await this.Converge(); this.skipEmptyCheck = false; } catch (error) { return { ok: false, error: `ローカルの変更を同期用に変換・反映できません：${error.message}` }; }
+    let token;
+    try { token = await this.Converge(); this.skipEmptyCheck = false; } catch (error) { return { ok: false, error: `ローカルの変更を同期用に変換・反映できません：${error.message}` }; }
     try { await this.persist(this); } catch (error) { return { ok: false, error: `保存できません：${error.message}` }; }
     let repository;
     try { repository = this.makeRepository(); } catch (error) { return { ok: false, error: error.message }; }
     const base = this.base, version = this.version;
-    const result = await E.Sync(this.device, repository, this.now(), await this.adapter.Context());
+    const workingDevice = { ...JSON.parse(JSON.stringify(this.device)), derivedEdges: new Set(this.device.derivedEdges) };
+    const result = await E.Sync(workingDevice, repository, this.now(), await this.adapter.Context());
+    if (context.isAborted?.()) return { ok: false, aborted: true, error: '同期は中断されました。' };
+    this.device = workingDevice;
     try {
       // 同期中にローカルの編集があった：同期前のbaseとの差分として取り込んでから反映する。先にライブラリ、その後に同期の状態。
-      if (this.version !== version) await this.Converge(base); else await this.Apply(undefined);
+      if (this.version !== version) await this.Converge(base);
+      else {
+        try { await this.Apply(token); }
+        catch (error) { if (error?.code !== 'changed') throw error; await this.Converge(base); }
+      }
+      if (context.isAborted?.()) return { ok: false, aborted: true, error: '同期は中断されました。' };
       if (result.ok) this.lastSyncAt = this.now();
       if (result.ok && this.now() - this.lastCompactAt > DAY) { try { await repository.Compact(this.now()); this.lastCompactAt = this.now(); } catch { /* 整理は次回に回す */ } }
+      if (context.isAborted?.()) return { ok: false, aborted: true, error: '同期は中断されました。' };
       await this.persist(this);
     } catch (error) { return { ok: false, error: `反映できません：${error.message}` }; }
     return result.ok ? { ok: true, resynced: !!result.resynced } : { ok: false, error: result.error };

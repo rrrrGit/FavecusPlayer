@@ -32,6 +32,7 @@ function AddDestinations({ exclude = [], initialIds = null } = {}) {
   return get;
 }
 function CreateNestedPlaylist(onCreated, excludeId = null) {
+  const parentEpoch = modalEpoch;
   const dialog = Element('dialog', 'create-playlist-dialog'), form = Element('form');
   const nameLabel = Element('label', 'field', '名前'), name = Element('input'); name.name = 'playlistName'; name.maxLength = 60; name.required = true; nameLabel.append(name);
   const parents = Element('div'), notice = Element('p', 'status-detail'), footer = Element('div', 'modal-footer'); notice.setAttribute('role', 'status');
@@ -47,22 +48,30 @@ function CreateNestedPlaylist(onCreated, excludeId = null) {
     const previous = new Set(state.playlists.map(p => p.id));
     try {
       await Action({ type: 'create', name: name.value, parentId: picker.get(), select: false });
-      const created = state.playlists.find(p => !previous.has(p.id)); close(); if (created) await onCreated(created.id);
+      const created = state.playlists.find(p => !previous.has(p.id)); close(); if (created && parentEpoch === modalEpoch) await onCreated(created.id);
     } catch (error) { notice.textContent = error.message; submit.disabled = false; }
   };
   dialog.showModal(); name.focus();
 }
-async function ReviewAddition(plan, epoch) {
+async function ReviewAddition(plan, epoch, onComplete) {
   if (!plan) return false;
   if (epoch !== modalEpoch || !$('modal').open) { await api.cancelAdd(plan.id); return false; }
   let reviewEpoch = epoch;
   const finish = async allowedIds => {
-    const result = await api.commitAdd(plan.id, allowedIds);
-    if (reviewEpoch === modalEpoch) {
-      cancelModal = null; state = result.state; Render();
-      Toast(`${result.added}曲を追加しました。${result.skipped ? `重複候補${result.skipped}件は追加しませんでした。` : ''}${plan.warnings.join(' ')}`);
+    const prevCancel = cancelModal;
+    cancelModal = null;
+    try {
+      const result = await api.commitAdd(plan.id, allowedIds);
+      if (reviewEpoch === modalEpoch) {
+        state = result.state; Render();
+        onComplete?.(result);
+        Toast(`${result.added}曲を追加しました。${result.skipped ? `重複候補${result.skipped}件は追加しませんでした。` : ''}${plan.warnings.join(' ')}`);
+      }
+      return result;
+    } catch (error) {
+      if (reviewEpoch === modalEpoch && $('modal').open) cancelModal = prevCancel;
+      throw error;
     }
-    return result;
   };
   if (!plan.conflicts.length) {
     cancelModal = () => api.cancelAdd(plan.id);
@@ -91,11 +100,11 @@ async function ReviewAddition(plan, epoch) {
   for (const [id, checked] of [['duplicate-all', true], ['duplicate-none', false]]) $(id).onclick = () => { for (const input of $('duplicate-list').querySelectorAll('input')) input.checked = checked; updateCount(); };
   updateCount(); return false;
 }
-async function AddSelected(action, destinationIds) {
+async function AddSelected(action, destinationIds, onComplete) {
   const epoch = modalEpoch;
   Toast('追加する曲の名前と重複を確認しています…');
   const plan = await api.prepareAdd({ ...action, destinationIds });
-  return ReviewAddition(plan, epoch);
+  return ReviewAddition(plan, epoch, onComplete);
 }
 function AddURL(prefill = {}) {
   let destinations, resolved = null, readInput = '', request = 0;
@@ -109,6 +118,7 @@ function AddURL(prefill = {}) {
     return AddSelected({ type: 'add-videos', videos: [{ ...resolved.video, title: $('url-title').value }] }, destinations());
   }, '追加する');
   destinations = AddDestinations(); const epoch = modalEpoch;
+  const optionalDestinations = () => { try { return destinations(); } catch { return []; } };
   $('url-input').value = prefill.url || ''; $('url-title').value = prefill.title || ''; $('modal-submit').disabled = true;
   const analyze = async () => {
     const value = $('url-input').value.trim(), token = ++request; $('url-load').disabled = true; $('modal-submit').disabled = true;
@@ -117,18 +127,30 @@ function AddURL(prefill = {}) {
       const result = await api.resolveURL(value);
       if (epoch !== modalEpoch || token !== request || value !== $('url-input').value.trim()) return;
       resolved = result; readInput = value;
-      if (result.kind === 'playlist') { PlaylistURL({ url: value, sources: result.sources, destinationIds: destinations() }); return; }
+      if (result.kind === 'playlist') { PlaylistURL({ url: value, sources: result.sources, destinationIds: optionalDestinations() }); return; }
       if (result.kind === 'videos') { $('url-single').classList.add('hidden'); $('url-related').classList.add('hidden'); $('url-analysis').textContent = `単体動画 ${result.videos.length}件を読み込みました。`; $('modal-submit').disabled = false; return; }
       $('url-single').classList.remove('hidden'); $('url-analysis').textContent = `単体動画 · ${result.video.videoId} · P${result.video.part}`;
       if (!$('url-title').value) $('url-title').value = result.video.title || '';
       $('modal-submit').disabled = false; $('url-related').replaceChildren();
       $('url-related').classList.toggle('hidden', !result.sources.length);
-      if (result.sources.length) $('url-related').append(Button('この動画の全パート・再生リストを開く', 'button secondary', () => PlaylistURL({ url: value, sources: result.sources, destinationIds: destinations() })));
+      if (result.sources.length) $('url-related').append(Button('この動画の全パート・再生リストを開く', 'button secondary', () => PlaylistURL({ url: value, sources: result.sources, destinationIds: optionalDestinations() })));
     } catch (error) { if (epoch === modalEpoch && token === request) { resolved = null; $('url-analysis').textContent = error.message; } }
     finally { if (epoch === modalEpoch && token === request) $('url-load').disabled = false; }
   };
   $('url-load').onclick = () => Run(analyze);
-  $('url-get-title').onclick = () => Run(async () => { const token = request, url = readInput; const result = await api.resolveURL(url); if (epoch === modalEpoch && token === request && result.video) $('url-title').value = result.video.title || ''; });
+  $('url-get-title').onclick = () => Run(async () => {
+    const button = $('url-get-title'), token = request, url = readInput, initialTitle = $('url-title').value;
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const result = await api.resolveURL(url);
+      if (epoch === modalEpoch && token === request && result.video && $('url-title').value === initialTitle) {
+        $('url-title').value = result.video.title || '';
+      }
+    } finally {
+      if (epoch === modalEpoch && $('url-get-title')) $('url-get-title').disabled = false;
+    }
+  });
   $('url-input').oninput = () => { request++; resolved = null; $('modal-submit').disabled = true; $('url-load').disabled = false; $('url-single').classList.add('hidden'); $('url-related').classList.add('hidden'); };
   if (prefill.analyze) void analyze();
 }
@@ -166,8 +188,7 @@ function ExistingTracks() {
   let visible = [];
   const updateCount = () => { destinations.refresh(); $('existing-count').textContent = `${selected.size}曲を選択中`; $('modal-submit').disabled = !selected.size; if ($('existing-move')) $('existing-move').disabled = !selected.size; };
   const render = () => {
-    const filter = $('existing-filter').value.trim().toLowerCase(), source = sourcePicker?.get(), seen = new Set(); visible = [];
-    $('existing-tracks').replaceChildren();
+    const filter = $('existing-filter').value.trim().toLowerCase(), source = sourcePicker?.get(), seen = new Set(), nodes = []; visible = [];
     for (const p of state.playlists) if (!source || source === p.id) for (const entry of p.entries) {
       const key = `${p.id}:${entry.id}`;
       if (seen.has(key) || !`${EntryTitle(entry)} ${entry.videoId || ''}`.toLowerCase().includes(filter)) continue;
@@ -175,9 +196,10 @@ function ExistingTracks() {
       const label = Element('label', 'favorite-row'), input = Element('input'); input.type = 'checkbox'; input.checked = selected.has(key);
       input.onchange = () => { input.checked ? selected.set(key, ref) : selected.delete(key); updateCount(); };
       const title = Element('span', '', EntryTitle(entry)); title.append(Element('small', '', `${p.name} · ${entry.type === 'local' ? 'ローカルファイル' : entry.videoId}${entry.part > 1 ? ` · パート ${entry.part}` : ''}`));
-      label.append(input, title); $('existing-tracks').append(label);
+      label.append(input, title); nodes.push(label);
     }
-    if (!visible.length) $('existing-tracks').append(Element('p', 'form-note', '追加できる曲がありません。追加元や検索条件を変更してください。'));
+    if (!visible.length) nodes.push(Element('p', 'form-note', '追加できる曲がありません。追加元や検索条件を変更してください。'));
+    $('existing-tracks').replaceChildren(...nodes);
     updateCount();
   };
   sourcePicker = window.FavecusParentPicker($('existing-source'), state, { selected: state.playlists.find(p => p.id !== List().id && p.entries.length)?.id || null, rootLabel: 'ライブラリ全体', label: '追加元のプレイリストを検索', onChange: render });
@@ -192,13 +214,19 @@ function NewList(parentId = null) {
   }, '作成する'); picker = window.FavecusParentPicker($('new-parent'), state, { selected: parentId }); $('name-input').focus();
 }
 let existingPopup = null;
-function CloseExistingPopup() { if (existingPopup) { existingPopup.remove(); existingPopup = null; } }
+function CloseExistingPopup(restoreFocus = false) {
+  if (!existingPopup) return;
+  existingPopup.remove(); existingPopup = null;
+  if (typeof SendBounds === 'function') SendBounds();
+  if (restoreFocus) $('add-existing')?.focus();
+}
 function ExistingMenu() {
-  if (existingPopup) { CloseExistingPopup(); return; }
+  if (existingPopup) { CloseExistingPopup(true); return; }
   existingPopup = Element('div', 'existing-popup'); existingPopup.setAttribute('role', 'menu');
   existingPopup.append(Button('既存のプレイリストから楽曲を追加', 'popup-item', () => { CloseExistingPopup(); ExistingTracks(); }), Button('プレイリスト単位で取り込む', 'popup-item', () => { CloseExistingPopup(); AttachPlaylists(); }));
   $('add-existing').parentElement.append(existingPopup); const bounds = $('add-existing').getBoundingClientRect();
   existingPopup.style.top = `${bounds.bottom + 6}px`; existingPopup.style.left = `${Math.max(8, Math.min(bounds.left, window.innerWidth - 300))}px`;
+  if (typeof SendBounds === 'function') SendBounds();
 }
 function AttachPlaylists() {
   const parent = List(), expanded = new Set(); tree.ExpandTo(state, parent.id, expanded); let picker;
@@ -217,8 +245,8 @@ function DropPlaylist(item, targetId, mode, parentId) {
   if (mode === 'child') {
     if (!tree.CanParent(state, item.id, targetId)) { Toast('自分自身や子孫を親にはできません。'); return; }
     OpenModal('子プレイリストへ移動', '<p id="child-confirm" class="form-note"></p>', () => Action({ type: 'playlist-move', playlistId: item.id, parentId: targetId }), 'はい、子にする');
-    $('child-confirm').textContent = `このプレイリストを「${state.playlists.find(p => p.id === targetId).name}」の子プレイリストにしますか？`; $('modal-cancel').textContent = 'いいえ';
-  } else void Run(() => Action({ type: 'playlist-reorder', playlistId: item.id, parentId, targetId, after: mode === 'after' }));
+    $('child-confirm').textContent = `このプレイリストを「${state.playlists.find(p => p.id === targetId)?.name || ''}」の子プレイリストにしますか？`; $('modal-cancel').textContent = 'いいえ';
+  } else return Run(() => Action({ type: 'playlist-reorder', playlistId: item.id, parentId, targetId, after: mode === 'after' }));
 }
 function SortLists() {
   OpenModal('プレイリストの並べ替え', '<label class="field">順序<select id="playlist-sort"></select></label><p class="form-note">親子関係を保ち、同じ階層内で並べ替えます。全リスト一覧も同じ基準です。曲の手動順は保持します。古いリストに作成日時がない場合は登録順を使います。</p>', () => Action({ type: 'settings', settings: { playlistSort: $('playlist-sort').value } }));
