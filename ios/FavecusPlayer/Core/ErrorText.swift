@@ -49,4 +49,18 @@ enum Clipboard {
 enum MediaHeaders {
     static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
     static let referer = "https://www.bilibili.com/"
+    static let origin = "https://www.bilibili.com"
+    static let range = "bytes=0-"
+
+    static func fullContentRangeTotal(_ value: String?) -> Int64? {
+        guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.lowercased().hasPrefix("bytes 0-") else { return nil }
+        let parts = raw.dropFirst("bytes 0-".count).split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              let end = Int64(parts[0]),
+              let total = Int64(parts[1]),
+              total > 0,
+              end == total - 1 else { return nil }
+        return total
+    }
 }

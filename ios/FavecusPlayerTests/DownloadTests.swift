@@ -752,4 +752,25 @@ final class DownloadRegressionTests: XCTestCase {
         XCTAssertEqual(resolvedList, ["bili:BV1aaaaaaaaa:p1"])
         XCTAssertEqual(service.entryKeys["e-av"], "bili:BV1aaaaaaaaa:p1")
     }
+
+    func testMediaHeadersFullContentRangeAndDownloadHeaders() async throws {
+        XCTAssertEqual(MediaHeaders.fullContentRangeTotal("bytes 0-3/4"), 4)
+        XCTAssertNil(MediaHeaders.fullContentRangeTotal(nil))
+        XCTAssertNil(MediaHeaders.fullContentRangeTotal("bytes 1-3/4"))
+        XCTAssertNil(MediaHeaders.fullContentRangeTotal("bytes 0-1/4"))
+        XCTAssertNil(MediaHeaders.fullContentRangeTotal("bytes 0-0/0"))
+
+        StubProtocol.install { _ in (200, Data("good".utf8)) }
+        let downloader = MediaDownloader(configuration: StubProtocol.session().configuration)
+        let files = try await downloader.download(
+            streams: [ResolvedStream(urls: ["https://upos.bilivideo.com/a/test.m4s"], bandwidth: 64000, size: 4)],
+            into: directory,
+            progress: { _ in }
+        )
+        XCTAssertEqual(files.count, 1)
+        let capturedHeaders = StubProtocol.requests.last?.allHTTPHeaderFields
+        XCTAssertEqual(capturedHeaders?["Origin"], MediaHeaders.origin)
+        XCTAssertEqual(capturedHeaders?["Range"], MediaHeaders.range)
+        XCTAssertEqual(capturedHeaders?["Referer"], MediaHeaders.referer)
+    }
 }

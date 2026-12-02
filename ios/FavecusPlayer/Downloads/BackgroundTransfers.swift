@@ -138,6 +138,8 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
         guard stream.urlIndex < stream.urls.count, let url = URL(string: stream.urls[stream.urlIndex]), MediaHostPolicy.isAllowed(url) else { throw DownloadError.message("保存可能な配信先がありません。") }
         var request = URLRequest(url: url)
         request.setValue(MediaHeaders.referer, forHTTPHeaderField: "Referer")
+        request.setValue(MediaHeaders.origin, forHTTPHeaderField: "Origin")
+        request.setValue(MediaHeaders.range, forHTTPHeaderField: "Range")
         request.setValue(MediaHeaders.userAgent, forHTTPHeaderField: "User-Agent")
         request.httpShouldHandleCookies = false
         request.allowsCellularAccess = !wifiOnly()
@@ -295,6 +297,12 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
         }
         let size = (try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? NSNumber)?.int64Value ?? -1
         if size <= 0 { reject(id, index, "取得したデータが空です。", refused: false); return }
+        if response.statusCode == 206 {
+            guard let rangeTotal = MediaHeaders.fullContentRangeTotal(response.value(forHTTPHeaderField: "Content-Range")), size == rangeTotal else {
+                reject(id, index, "取得したサイズが想定と一致しません。", refused: false)
+                return
+            }
+        }
         if job.streams[index].size > 0, size != Int64(job.streams[index].size) { reject(id, index, "取得したサイズが想定と一致しません。", refused: false); return }
         let destination = streamFile(job, index)
         do {

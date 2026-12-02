@@ -4,6 +4,13 @@
 対象：v0.7.6（開発中） / `release/v0.7.6`（`main` の v0.7.5 マージ `8e6dd79` から作成）
 現在地：v0.7.5 は Release 公開・`main` 統合済み。`release/v0.7.6` にて全体検査（第4弾）に基づく全領域（共通コア・同期・PC Native/Main/IPC/UI・iPhone Swift/SwiftUI・Supabase・Scripts/CI/ルート設定）の是正および回帰テスト追加を実施。持ち越し：macOS/Xcode CI での Swift コンパイル・XCTest 確認、Windows実機での更新（特に0.6.6から）・動作の確認、iPhone実機の確認（アラーム・F1〜F5）、同期の見直し（D）、サムネイルの統一（E2）、E1（動画のみ保存の失敗3本。失敗の文待ち）、v0.7.6 リリース時のバージョン更新・配布物生成。
 
+## v0.7.6 ダウンロード不可（PC・iPhone）原因調査と修正（2026-12-03）
+- **症状**：v0.7.5 で PC・iPhone とも保存が失敗。PC の `download-diagnostics.jsonl` は `phase=transfer`・HTTP 403／567（メタデータ取得は成功）。
+- **原因**：アプリの退行ではない。`download-transfer.cjs`／`download-fetch.cjs` は v0.6.6 から v0.7.5 まで無変更で、監査修正（`4f043e5` 等）も原因ではない。Bilibili の配信 CDN（`bilivideo.com`）が `Range` なしの GET に HTTP 567 を返すようになった。実通信で、`Range: bytes=0-` を付けると 206（`Content-Range: bytes 0-N-1/N`）で全体が返ることを確認。従来コードは Range を送らず 206 を拒否していた。`akamaized.net`（海外配信）はこの検証PCでは Range 有無によらず 403（候補URLの次へ切り替わる）。
+- **修正（Gemini 案を精査して採用）**：PC `DownloadStream`、iPhone `BackgroundTransfers`／`MediaDownloader` で `Origin`・`Range: bytes=0-` を付与し、206 は「先頭から全体を指す `Content-Range`」かつ長さ一致のときだけ受理（途中までの 206 は不完全として拒否）。回帰テストを PC・iPhone に追加。
+- **戻しの要否**：不要と判断。監査修正を取り消す根拠は見つからなかった。
+- **検証**：`node --test test/*.test.cjs` 699成功・0失敗・13スキップ。実 CDN への直接GETで 567→206 を確認（音声ストリーム）。checker 検証で iPhone 追加テストの API 不一致（コンパイルエラー）を検出し修正済み。未検証：アプリ経由の実保存、iPhone 実機・Swift ビルド／XCTest（CI）。
+
 ## v0.7.6 全体検査（第4弾）是正記録（2026-12-01）
 - **対象**：共通コア・同期・shared、PC版 Native/Main/IPC/UI、iPhone版 Swift/SwiftUI、Supabase スキーマ・Scripts・CI・ルート設定。既存データ・互換性・並び順を維持。
 - **共通コア・同期**：`sync-clock.cjs` `Observe` の時刻進行漏れ是正、`queue.cjs` `available` 空＋`extra` 残存時のシャッフル全曲リピート `null` 返却防止、`sync-session.cjs` `Cycle` 中断時の未確定 `device` 反映防止、`favorites-core.cjs`/`list-views.cjs`/`loudness.cjs` の `Object.create(null)` と `__proto__` 拒否、`offline-library.cjs` `KeyOf`/`realpathSync` キャッシュ、`addition-review.cjs` コピー中 `StateKey` 計算軽減、`favorites.cjs` 一括 `SetMany` 1回ソート化＆`ResetSync` ロールバック、`library-archive.cjs`/`library-actions.cjs` 事前構築最適化、`bilibili-resolve.cjs`/`releases.cjs`/`store.cjs` null/URL ガード、`download-transfer.cjs` `segments.txt` クォート保護＆掃除、`sync-supabase.cjs` `deviceId` 検証・401二重リフレッシュ抑止・再同期2回目競合エラー化、`sync-service.cjs` `VerifyCode` vault事前確認・`Tick` `enabled` 確認、`zip.cjs` Overlapping ZIP 検出＆`Close` 後ガード、`thumbnail.cjs` タイマー解除、`taskbar-player.cjs` バッファ長判定位置是正、`mini-player.cjs` `&`→`&&` 等を実施。

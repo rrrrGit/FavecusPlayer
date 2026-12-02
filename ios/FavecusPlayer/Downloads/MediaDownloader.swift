@@ -82,6 +82,8 @@ final class MediaDownloader: @unchecked Sendable {
         defer { session.finishTasksAndInvalidate() }
         var request = URLRequest(url: url)
         request.setValue(MediaHeaders.referer, forHTTPHeaderField: "Referer")
+        request.setValue(MediaHeaders.origin, forHTTPHeaderField: "Origin")
+        request.setValue(MediaHeaders.range, forHTTPHeaderField: "Range")
         request.setValue(MediaHeaders.userAgent, forHTTPHeaderField: "User-Agent")
         request.httpShouldHandleCookies = false
         request.timeoutInterval = 30
@@ -101,6 +103,11 @@ final class MediaDownloader: @unchecked Sendable {
         }
         let size = (try? FileManager.default.attributesOfItem(atPath: received.0.path)[.size] as? NSNumber)?.int64Value ?? -1
         if size <= 0 { throw DownloadError.message("取得したデータが空です。") }
+        if received.1.statusCode == 206 {
+            guard let rangeTotal = MediaHeaders.fullContentRangeTotal(received.1.value(forHTTPHeaderField: "Content-Range")), size == rangeTotal else {
+                throw DownloadError.message("取得したサイズが想定と一致しません。")
+            }
+        }
         if expected > 0, size != Int64(expected) { throw DownloadError.message("取得したサイズが想定と一致しません。") }
         if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
         try FileManager.default.moveItem(at: received.0, to: destination)
