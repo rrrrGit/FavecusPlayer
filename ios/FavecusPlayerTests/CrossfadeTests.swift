@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import FavecusPlayer
 
@@ -36,5 +37,22 @@ final class CrossfadeTests: XCTestCase {
         XCTAssertEqual(Crossfade.seconds(stored: 7), 6)
         XCTAssertEqual(Crossfade.seconds(stored: 99), 10)
         XCTAssertEqual(Crossfade.choices, [0, 2, 4, 6, 8, 10])
+    }
+
+    @MainActor
+    func testSeekingDuringCrossfadeRestoresTheCurrentPlayersVolume() async throws {
+        let backend = AVPlayerBackend()
+        defer { backend.stop() }
+        let player = try XCTUnwrap(backend.videoPlayer)
+        backend.volume = 0.8
+        backend.gain = 0.5
+        backend.startCrossfadeForTesting(seconds: 4)
+        XCTAssertTrue(backend.hasActiveCrossfadeForTesting)
+        XCTAssertEqual(player.volume, 0, accuracy: 0.001)
+        backend.seek(to: 1)
+        XCTAssertFalse(backend.hasActiveCrossfadeForTesting)
+        XCTAssertEqual(player.volume, 0.4, accuracy: 0.001)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(player.volume, 0.4, accuracy: 0.001, "遅れて届くフェード処理で音量を戻さない")
     }
 }

@@ -78,7 +78,11 @@ final class ExportService: @unchecked Sendable {
             do {
                 try writer.add(name: "playlists.fvpa", data: container)
                 for local in locals where local.included {
-                    try writer.add(name: "media/\(local.fileName)", file: mediaDirectory.appendingPathComponent(local.fileName))
+                    let candidate = mediaDirectory.appendingPathComponent(local.fileName)
+                    guard candidate.lastPathComponent == local.fileName, !local.fileName.contains("/"), !local.fileName.contains("..") else {
+                        throw TransferError.message("不正なメディアファイル名が含まれています。")
+                    }
+                    try writer.add(name: "media/\(local.fileName)", file: candidate)
                     copied += 1
                 }
                 try writer.finish()

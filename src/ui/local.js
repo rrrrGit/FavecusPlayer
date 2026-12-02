@@ -4,14 +4,18 @@ const name = params.get('media');
 const video = document.getElementById('local-video'), offline = params.get('offline');
 const playback = params.get('playback');
 if (/^[a-f0-9]{64}\.(mp4|m4a)$/.test(offline || '') && /^[a-f0-9-]{36}$/.test(playback || '')) video.src = `favecus://offline/${offline}?playback=${playback}`;
-if (/^[a-f0-9-]{36}\.[a-z0-9]{2,5}$/.test(name || '')) video.src = `favecus://media/${name}`;
+else if (/^[a-f0-9-]{36}\.[a-z0-9]{2,5}$/.test(name || '')) video.src = `favecus://media/${name}`;
 video.addEventListener('error', () => { document.getElementById('local-error').textContent = '再生できません。ファイルの有無と形式を確認してください。MP4はH.264/AAC、WebMはVP8/VP9/Opusが目安です。'; });
 
 // ---- オリジナルの操作（ブラウザー標準のコントロールの代わり）。音量は下部の再生バーが担当する（preloadが全体の音量を管理するため、ここでは触れない）。
 const $ = id => document.getElementById(id);
 const controls = $('local-controls'), toggle = $('local-toggle'), seek = $('local-seek'), time = $('local-time');
 const bridge = window.favecusPlayer; // preloadが、この画面にだけ公開する（拡大・画質の要求）
-const format = seconds => { seconds = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0; return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`; };
+const format = seconds => {
+  seconds = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  const h = Math.floor(seconds / 3600), m = Math.floor((seconds % 3600) / 60), s = seconds % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+};
 let scrubbing = false, idleTimer = null;
 function Paint() {
   document.body.classList.toggle('is-paused', video.paused);
@@ -36,9 +40,9 @@ for (const event of ['play', 'pause', 'timeupdate', 'durationchange', 'loadedmet
 video.addEventListener('loadedmetadata', () => { controls.hidden = false; Paint(); Wake(); });
 seek.addEventListener('input', () => { scrubbing = true; if (video.duration > 0) { video.currentTime = Number(seek.value) / 1000 * video.duration; Paint(); } });
 seek.addEventListener('change', () => { scrubbing = false; seek.blur(); });
-seek.addEventListener('pointercancel', () => { scrubbing = false; Paint(); });
+for (const event of ['pointerup', 'pointercancel', 'blur']) seek.addEventListener(event, () => { if (scrubbing) { scrubbing = false; Paint(); } });
 for (const event of ['mousemove', 'pointerdown', 'touchstart']) document.addEventListener(event, Wake, { passive: true });
-document.addEventListener('mouseleave', () => { if (!video.paused) { document.body.classList.remove('is-active'); document.body.classList.add('is-idle'); } });
+document.addEventListener('mouseleave', () => { if (!video.paused && $('local-quality-menu').hidden) { document.body.classList.remove('is-active'); document.body.classList.add('is-idle'); } });
 
 // ---- 画質：保存済みの動画だけ。表示は保存済みの画質で、切り替えは「別の画質で保存し直す」（既存の保存画面）から行う。
 const kind = params.get('kind'), height = params.get('height');

@@ -79,17 +79,44 @@ struct ClearDrag: DropDelegate {
 struct SwipeBackEnabler: UIViewControllerRepresentable {
     /// 戻るスワイプを始めてよいのは、ページが2枚以上あるときだけ（ホームで始めると、画面が固まるため）。
     final class PopDelegate: NSObject, UIGestureRecognizerDelegate {
-        static let shared = PopDelegate()
         weak var navigationController: UINavigationController?
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool { (navigationController?.viewControllers.count ?? 0) > 1 }
     }
 
     final class Holder: UIViewController {
+        let popDelegate = PopDelegate()
+        private weak var originalDelegate: UIGestureRecognizerDelegate?
+        private weak var popGesture: UIGestureRecognizer?
+
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            PopDelegate.shared.navigationController = navigationController
-            navigationController?.interactivePopGestureRecognizer?.delegate = PopDelegate.shared
-            navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+            guard let gesture = navigationController?.interactivePopGestureRecognizer else { return }
+            if gesture.delegate !== popDelegate {
+                restorePopDelegate()
+                originalDelegate = gesture.delegate
+                popGesture = gesture
+            }
+            popDelegate.navigationController = navigationController
+            gesture.delegate = popDelegate
+            gesture.isEnabled = true
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            restorePopDelegate()
+            super.viewWillDisappear(animated)
+        }
+
+        private func restorePopDelegate() {
+            if let popGesture, popGesture.delegate === popDelegate { popGesture.delegate = originalDelegate }
+            popGesture = nil
+            originalDelegate = nil
+        }
+
+        deinit {
+            let gesture = popGesture, original = originalDelegate, own = popDelegate
+            Task { @MainActor in
+                if let gesture, gesture.delegate === own { gesture.delegate = original }
+            }
         }
     }
 

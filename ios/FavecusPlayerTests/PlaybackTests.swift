@@ -33,6 +33,7 @@ final class FakeProvider: MediaProvider {
     var delayed: Set<String> = []
     /// 保存済みの動画（曲名 → ファイル）。ない曲は nil。
     var videos: [String: URL] = [:]
+    var syncKeyByEntryId: [String: String] = [:]
 
     func playableFile(for entry: EntryItem) async throws -> URL {
         requested.append(entry.title)
@@ -42,6 +43,7 @@ final class FakeProvider: MediaProvider {
     }
 
     func savedVideoFile(for entry: EntryItem) async -> URL? { videos[entry.title] }
+    func syncKeys(for entries: [EntryItem]) async -> [String?] { entries.map { syncKeyByEntryId[$0.id] } }
 }
 
 /// 再生順は共通JS（Windows版と同じQueue）、再生の道具は偽物で確認する。実機のロック画面・割り込み・イヤホンの動作は、実機での確認項目。
@@ -446,5 +448,94 @@ final class PlaybackTests: XCTestCase {
         XCTAssertTrue(backend.isPlaying)
         await engine.goNext()
         XCTAssertEqual(engine.current?.title, "ローカルA", "一覧の順（B→A）に進む")
+    }
+
+    // MARK: v0.7.6 回帰確認（復元中の操作・末尾停止の再開・resync・重み付きシャッフル）
+
+    func testRestoredPendingAllowsPauseSeekAndEnqueueWithoutLosingPositionOrQueue() async throws {
+        let (store, engine, backend) = try await prepare()
+        let saved = resumeStore()
+        let a = try entry(store, "ローカルA"), b = try entry(store, "ローカルB")
+        let scope = try parentId(store)
+        saved.observe(ResumeRecord(entryId: a.id, playlistId: scope, scope: scope, position: 30, duration: 200), paused: true)
+        saved.flush()
+        engine.resumeStore = saved
+        engine.restoreLast()
+
+        engine.pause()
+        XCTAssertEqual(engine.position, 30)
+        XCTAssertEqual(engine.duration, 200)
+        engine.seek(to: 55)
+        XCTAssertEqual(engine.position, 55, "復元中もシーク位置を保持する")
+        XCTAssertEqual(engine.duration, 200)
+        XCTAssertTrue(engine.restoredPending)
+
+        let added = await engine.enqueue(b, listId: scope, where: "next")
+        XCTAssertTrue(added, "復元中も次に再生へ追加できる")
+        XCTAssertEqual(engine.upcoming.map(\.id), [b.id])
+
+        engine.resume()
+        try await waitFor { backend.isPlaying }
+        XCTAssertEqual(backend.position, 55)
+        XCTAssertEqual(engine.upcoming.map(\.id), [b.id], "追加したキューが再生開始後も維持される")
+    }
+
+    func testResumingAfterEndedAtTailSeeksToStartAndResyncUpdatesUpcoming() async throws {
+        let (store, engine, backend) = try await prepare()
+        let scope = try parentId(store)
+        let a = try entry(store, "ローカルA"), b = try entry(store, "ローカルB")
+        await engine.play(entryId: a.id, scope: scope)
+        try await waitFor { engine.upcoming.map(\.id) == [b.id] }
+
+        // リピートなしで最後まで再生停止 → 再開時は先頭へ戻る
+        await engine.goNext()
+        XCTAssertEqual(engine.current?.entryId, b.id)
+        backend.position = 10
+        backend.simulateEnd()
+        try await waitFor { !engine.isPlaying }
+        engine.resume()
+        XCTAssertTrue(backend.isPlaying)
+        XCTAssertEqual(backend.position, 0)
+        XCTAssertEqual(engine.position, 0)
+
+        // 再生中のライブラリ変更（b を削除）で resync が走り upcoming が追従する
+        await engine.play(entryId: a.id, scope: scope)
+        try await waitFor { !engine.upcoming.isEmpty }
+        let childId = try XCTUnwrap(store.document?.children(of: scope).first?.id)
+        store.perform(["type": "remove", "playlistId": childId, "entryId": b.id])
+        await store.waitUntilIdle()
+        try await waitFor { engine.upcoming.isEmpty }
+    }
+
+    func testEnablingShuffleAppliesPlayCountAndFavoriteWeights() async throws {
+        let provider = FakeProvider()
+        let (store, engine, _) = try await prepareWithProvider(provider)
+        let scope = try parentId(store)
+        let a = try entry(store, "ローカルA"), b = try entry(store, "ローカルB"), q1 = try entry(store, "曲1"), q4 = try entry(store, "曲4")
+        let countDir = directory.appendingPathComponent("counts-test", isDirectory: true)
+        let counts = PlayCountStore(core: try SharedCore(bundle: Bundle(for: SharedCore.self)), directory: countDir, defaults: UserDefaults(suiteName: "favecus-counts-\(UUID().uuidString)")!)
+        engine.counts = counts
+        // 再生可能曲を4曲にし、a と q4 に大量の再生回数・b にお気に入りを付与することで、順番再生→シャッフルON時に b が優先されることを検証する
+        let aKey = "local:" + (a.fileName ?? "")
+        let q4SyncKey = "bili:BV1q4test000:p1"
+        provider.syncKeyByEntryId[q4.id] = q4SyncKey
+        let syncRows: [[String: Any]] = [
+            ["device": "test-dev", "epoch": 0, "month": "2026-11", "key": aKey, "n": 10000],
+            ["device": "test-dev", "epoch": 0, "month": "2026-11", "key": q4SyncKey, "n": 10000]
+        ]
+        let syncJSON = String(decoding: try JSONSerialization.data(withJSONObject: ["rows": syncRows, "cursor": 0]), as: UTF8.self)
+        await counts.syncApply(syncJSON)
+        let aCount = await counts.count(for: aKey)
+        let q4Count = await counts.count(for: q4SyncKey)
+        XCTAssertEqual(aCount, 10000)
+        XCTAssertEqual(q4Count, 10000)
+        XCTAssertTrue(engine.favorites.set("local:" + (b.fileName ?? ""), true))
+
+        await engine.play(entryId: q1.id, scope: scope)
+        XCTAssertFalse(engine.shuffle)
+        try await waitFor { engine.upcoming.count == 3 }
+        XCTAssertEqual(engine.upcoming.first?.id, a.id, "シャッフル前は再生順どおり ローカルA が次")
+        engine.setShuffle(true)
+        try await waitFor { engine.shuffle && engine.upcoming.first?.id == b.id }
     }
 }

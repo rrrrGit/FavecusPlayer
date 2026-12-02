@@ -76,10 +76,11 @@ class TaskbarPlayer {
     child.stdout.on('data', chunk => {
       if (this.connection !== c) return;
       c.buffer += c.decoder.write(chunk);
-      if (c.buffer.length > 8192) { failed(new Error('埋め込み用プレイヤーの応答が大きすぎます。')); return; }
       let at;
       while ((at = c.buffer.indexOf('\n')) >= 0) {
-        const line = c.buffer.slice(0, at); c.buffer = c.buffer.slice(at + 1); if (!line) continue;
+        const line = c.buffer.slice(0, at); c.buffer = c.buffer.slice(at + 1);
+        if (line.length > 8192) { failed(new Error('埋め込み用プレイヤーの応答が大きすぎます。')); return; }
+        if (!line) continue;
         let message;
         try { message = JSON.parse(line); } catch { failed(new Error('埋め込み用プレイヤーの応答を読み取れません。')); return; }
         if (!message || typeof message !== 'object' || Array.isArray(message)) { failed(new Error(ERRORS['protocol-error'])); return; }
@@ -96,6 +97,7 @@ class TaskbarPlayer {
           Promise.resolve().then(() => this.connection === c && this.action('volume', message.value / 100)).catch(error => this.failure(error));
         }
       }
+      if (c.buffer.length > 8192) { failed(new Error('埋め込み用プレイヤーの応答が大きすぎます。')); return; }
     });
     child.stderr.on('data', chunk => this.Log({ nativeError: String(chunk).slice(0, 500) }));
     this.status('connecting', 'タスクバーへ接続しています'); this.Update();

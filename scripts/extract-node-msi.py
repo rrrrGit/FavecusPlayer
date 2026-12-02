@@ -15,7 +15,7 @@ def cabinet_from_msi(data):
     def chain(n):
         chunks=[];seen=set()
         while n<0xfffffffa:
-            if n in seen:raise ValueError('壊れたMSIです')
+            if n in seen or n>=len(fat):raise ValueError('壊れたMSIです')
             seen.add(n);chunks.append(sector(n));n=fat[n]
         return b''.join(chunks)
     directory=chain(u32(data,48))
@@ -56,7 +56,10 @@ def extract(cab):
     try:
         if lib.archive_read_open_memory(a,buffer,len(cab))!=0:raise ValueError('CABを開けません')
         entry=ctypes.c_void_p()
-        while lib.archive_read_next_header(a,ctypes.byref(entry))==0:
+        while True:
+            rc=lib.archive_read_next_header(a,ctypes.byref(entry))
+            if rc==1:break
+            if rc!=0:raise ValueError('CABのヘッダー読み取りに失敗しました')
             if lib.archive_entry_pathname(entry)!=b'node.exe':lib.archive_read_data_skip(a);continue
             expected=lib.archive_entry_size(entry);chunks=[]
             while True:

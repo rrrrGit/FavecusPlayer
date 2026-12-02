@@ -92,12 +92,17 @@ final class PlayHistoryStore: ObservableObject {
         return (created["text"] as? String) ?? "{\"version\":1,\"items\":[],\"clearedAt\":0,\"syncCursor\":0}"
     }
 
-    private func persist() {
-        guard !text.isEmpty else { return }
+    @discardableResult
+    private func persist(_ candidate: String? = nil) -> Bool {
+        let value = candidate ?? text
+        guard !value.isEmpty else { return false }
         do {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(text.utf8).write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        } catch {}
+            try Data(value.utf8).write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func enqueue(_ work: @escaping @MainActor () async -> Void) {
@@ -123,8 +128,8 @@ final class PlayHistoryStore: ObservableObject {
         await serialized { [self] in
             guard let reply = try? await core.callAsync("HistoryAddState", Self.json(["text": text, "key": key, "at": Self.nowMs()])),
                   let object = try? Self.object(reply), let next = object["text"] as? String else { return }
+            guard persist(next) else { return }
             text = next
-            persist()
             revision += 1
             if object["syncable"] as? Bool == true {
                 dirty.insert(key)
@@ -156,8 +161,8 @@ final class PlayHistoryStore: ObservableObject {
     private func clearSerialized() async {
         guard let reply = try? await core.callAsync("HistoryClear", Self.json(["text": text, "now": Self.nowMs()])),
               let object = try? Self.object(reply), let next = object["text"] as? String else { return }
+        guard persist(next) else { return }
         text = next
-        persist()
         dirty.removeAll()
         touched.removeAll()
         dirtyCleared = true
@@ -190,9 +195,8 @@ final class PlayHistoryStore: ObservableObject {
             var didItemsChange = false
             if let reply = try? await core.callAsync("HistoryMerge", Self.json(request)),
                let merged = try? Self.object(reply), let next = merged["text"] as? String {
-                if merged["changed"] as? Bool == true {
+                if merged["changed"] as? Bool == true, persist(next) {
                     text = next
-                    persist()
                     if merged["itemsChanged"] as? Bool == true { didItemsChange = true }
                 }
             }
@@ -214,8 +218,8 @@ final class PlayHistoryStore: ObservableObject {
         guard let reply = try? await core.callAsync("HistoryMigrateAliases", Self.json(["text": text, "aliases": aliases])),
               let obj = try? Self.object(reply), obj["changed"] as? Bool == true,
               let next = obj["text"] as? String else { return false }
+        guard persist(next) else { return false }
         text = next
-        persist()
         let migratedKeys = obj["migratedKeys"] as? [String] ?? []
         var syncable = false
         for key in migratedKeys {
@@ -243,8 +247,8 @@ final class PlayHistoryStore: ObservableObject {
         enqueue { [self] in
             if var obj = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] {
                 obj["syncCursor"] = 0
-                text = Self.json(obj)
-                persist()
+                let next = Self.json(obj)
+                if persist(next) { text = next }
             }
             dirty.removeAll()
             dirtyCleared = false
@@ -307,7 +311,7 @@ final class PlayTimeStore {
     static let maxElapsed: Double = 60
     static let maxMonths = 120
     static let flushInterval: TimeInterval = 10
-    private static let jst = TimeZone(secondsFromGMT: 9 * 3600)!
+    private static let jst = TimeZone(secondsFromGMT: 9 * 3600) ?? .current
 
     init(directory: URL? = nil) {
         fileURL = (directory ?? AtomicJsonFile.defaultDirectory()).appendingPathComponent("play-time.json")

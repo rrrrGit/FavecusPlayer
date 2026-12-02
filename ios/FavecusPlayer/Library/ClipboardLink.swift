@@ -21,7 +21,7 @@ enum ClipboardLink {
 
     /// 動画ページのURLか（www.bilibili.com / m.bilibili.com / bilibili.com の /video/）。
     static func isVideoPage(_ url: URL) -> Bool {
-        guard let host = url.host?.lowercased(), videoHosts.contains(host) else { return false }
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased(), videoHosts.contains(host) else { return false }
         return url.path.hasPrefix("/video/")
     }
 
@@ -34,6 +34,7 @@ enum ClipboardLink {
         configuration.timeoutIntervalForRequest = 15
         let capture = RedirectCapture()
         let used = session ?? URLSession(configuration: configuration)
+        defer { if session == nil { used.invalidateAndCancel() } }
         var request = URLRequest(url: url)
         request.httpShouldHandleCookies = false
         _ = try? await used.data(for: request, delegate: capture)

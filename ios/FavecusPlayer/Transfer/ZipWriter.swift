@@ -73,6 +73,7 @@ final class ZipWriter {
         guard !finished, !names.contains(name), records.count < ZipWriter.maxFiles else { throw ZipError.invalid("ZIP内のファイル名または件数が正しくありません。") }
         names.insert(name)
         let nameData = Data(name.utf8), wide = expected >= ZipWriter.u32max, offset = position
+        guard nameData.count <= 0xffff else { throw ZipError.invalid("ZIP内のファイル名が長すぎます。") }
         let extra = wide ? ZipWriter.extra64([expected, expected]) : Data()
         var header = ZipWriter.le32(0x04034b50) + ZipWriter.le16(wide ? 45 : 20) + ZipWriter.le16(0x808) + ZipWriter.le16(0)
         header += ZipWriter.le16(0) + ZipWriter.le16(0) + ZipWriter.le32(0)

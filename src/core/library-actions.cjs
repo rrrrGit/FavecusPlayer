@@ -42,17 +42,25 @@ function TransferEntries(data, ctx, { playlistId, entryIds, destinationIds, mode
   const source = Playlist(data, playlistId), ids = [...new Set(entryIds)], keyOf = LibraryMediaKey(data.videoAliases || []);
   const targets = [...new Set(destinationIds)].map(id => { if (id === playlistId) throw new Error('元のプレイリスト以外を選んでください。'); return Playlist(data, id); });
   const entries = ids.map(id => Entry(data, playlistId, id));
+  const entryKeys = entries.map(entry => keyOf(entry));
+  const targetMaps = targets.map(target => {
+    const map = new Map();
+    for (const e of target.entries) { const k = keyOf(e); if (!map.has(k)) map.set(k, e); }
+    return map;
+  });
   const count = data.playlists.reduce((n, p) => n + p.entries.length, 0);
   let planned = 0;
-  for (const entry of entries) for (const target of targets) if (!target.entries.some(e => keyOf(e) === keyOf(entry))) planned++;
+  for (const key of entryKeys) for (const map of targetMaps) if (!map.has(key)) planned++;
   if (count + planned - (mode === 'move' ? entries.length : 0) > MAX_ENTRIES) throw new Error('登録数の上限は10000件です。');
   let added = 0, skipped = 0; const moves = [];
-  for (const entry of entries) {
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i], key = entryKeys[i];
     let retainedId = false; const destinations = [];
-    for (const target of targets) {
-      const existing = target.entries.find(e => keyOf(e) === keyOf(entry));
+    for (let j = 0; j < targets.length; j++) {
+      const target = targets[j], map = targetMaps[j];
+      const existing = map.get(key);
       const item = existing || { ...structuredClone(entry), title: ctx.cleanTitle(entry.title), id: mode === 'move' && !retainedId ? entry.id : ctx.createId() };
-      if (existing) skipped++; else { retainedId = true; added++; target.entries.push(item); target.lastAddedAt = ctx.now(); }
+      if (existing) skipped++; else { retainedId = true; added++; target.entries.push(item); map.set(key, item); target.lastAddedAt = ctx.now(); }
       destinations.push({ playlistId: target.id, entryId: item.id });
     }
     moves.push({ entryId: entry.id, destinations });

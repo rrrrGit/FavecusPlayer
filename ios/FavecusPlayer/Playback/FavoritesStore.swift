@@ -130,7 +130,7 @@ final class FavoritesStore: ObservableObject {
                 applyDocument(document)
             } catch {
                 // 壊れた保存は、消さずに別名で残す
-                try? FileManager.default.moveItem(at: fileURL, to: fileURL.deletingLastPathComponent().appendingPathComponent("favorites.broken-\(Int(Date().timeIntervalSince1970)).json"))
+                try? FileManager.default.moveItem(at: fileURL, to: fileURL.deletingLastPathComponent().appendingPathComponent("favorites.broken-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8)).json"))
             }
             return
         }
@@ -230,7 +230,7 @@ final class FavoritesStore: ObservableObject {
                 rows = result["rows"] as? [[String: Any]] ?? []
             } else {
                 let filter = pushedOnce ? dirty : nil
-                rows = states.filter { Self.isSyncKey($0.key) && (filter == nil || filter!.contains($0.key)) }
+                rows = states.filter { Self.isSyncKey($0.key) && (filter?.contains($0.key) ?? true) }
                     .sorted { $0.key < $1.key }
                     .map { ["key": $0.key, "fav": $0.value.fav, "at": $0.value.at] as [String: Any] }
             }
@@ -280,7 +280,7 @@ final class FavoritesStore: ObservableObject {
                 let at = min(rawAt, maxAt)
                 guard at >= 1 else { continue }
                 let local = states[key]
-                let newer = local == nil || at > local!.at || (at == local!.at && fav && !local!.fav)
+                let newer = local.map { at > $0.at || (at == $0.at && fav && !$0.fav) } ?? true
                 guard newer else { continue }
                 if fav && !(local?.fav ?? false) {
                     guard favCount < Self.maxKeys else { continue }

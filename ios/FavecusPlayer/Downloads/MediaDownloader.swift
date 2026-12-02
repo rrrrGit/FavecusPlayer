@@ -82,6 +82,8 @@ final class MediaDownloader: @unchecked Sendable {
         defer { session.finishTasksAndInvalidate() }
         var request = URLRequest(url: url)
         request.setValue(MediaHeaders.referer, forHTTPHeaderField: "Referer")
+        request.setValue(MediaHeaders.origin, forHTTPHeaderField: "Origin")
+        request.setValue(MediaHeaders.range, forHTTPHeaderField: "Range")
         request.setValue(MediaHeaders.userAgent, forHTTPHeaderField: "User-Agent")
         request.httpShouldHandleCookies = false
         request.timeoutInterval = 30
@@ -94,12 +96,18 @@ final class MediaDownloader: @unchecked Sendable {
         } onCancel: { task.cancel() }
         defer { try? FileManager.default.removeItem(at: received.0) }
         guard received.1.statusCode == 200 || received.1.statusCode == 206 else {
-            let text = "配信先から取得できません（HTTP \(received.1.statusCode)）。時間を置いて再実行してください。"
+            let host = url.host.map { "・配信先 " + $0 } ?? ""
+            let text = "配信先から取得できません（HTTP \(received.1.statusCode)\(host)）。時間を置いて再実行してください。"
             if [401, 403, 412, 429].contains(received.1.statusCode) { throw DownloadError.refused(text) }
-            throw DownloadError.message("配信先から取得できません（HTTP \(received.1.statusCode)）。時間を置いて再実行してください。")
+            throw DownloadError.message(text)
         }
         let size = (try? FileManager.default.attributesOfItem(atPath: received.0.path)[.size] as? NSNumber)?.int64Value ?? -1
         if size <= 0 { throw DownloadError.message("取得したデータが空です。") }
+        if received.1.statusCode == 206 {
+            guard let rangeTotal = MediaHeaders.fullContentRangeTotal(received.1.value(forHTTPHeaderField: "Content-Range")), size == rangeTotal else {
+                throw DownloadError.message("取得したサイズが想定と一致しません。")
+            }
+        }
         if expected > 0, size != Int64(expected) { throw DownloadError.message("取得したサイズが想定と一致しません。") }
         if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
         try FileManager.default.moveItem(at: received.0, to: destination)
@@ -108,20 +116,46 @@ final class MediaDownloader: @unchecked Sendable {
     private final class Job: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
         private let progress: @Sendable (Double) -> Void
         private var continuation: CheckedContinuation<(URL, HTTPURLResponse), Error>?
+        private var pendingResult: Result<(URL, HTTPURLResponse), Error>?
+        private var finished = false
         private let lock = NSLock()
 
         init(progress: @escaping @Sendable (Double) -> Void) { self.progress = progress }
 
+        deinit {
+            if case let .success((url, _)) = pendingResult {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+
         func begin(_ continuation: CheckedContinuation<(URL, HTTPURLResponse), Error>) {
-            lock.lock(); self.continuation = continuation; lock.unlock()
+            lock.lock()
+            if let pending = pendingResult {
+                pendingResult = nil
+                lock.unlock()
+                continuation.resume(with: pending)
+                return
+            }
+            self.continuation = continuation
+            lock.unlock()
         }
 
         private func finish(_ result: Result<(URL, HTTPURLResponse), Error>) {
             lock.lock()
-            let current = continuation
-            continuation = nil
-            lock.unlock()
-            current?.resume(with: result)
+            if finished {
+                lock.unlock()
+                if case let .success((url, _)) = result { try? FileManager.default.removeItem(at: url) }
+                return
+            }
+            finished = true
+            if let current = continuation {
+                continuation = nil
+                lock.unlock()
+                current.resume(with: result)
+            } else {
+                pendingResult = result
+                lock.unlock()
+            }
         }
 
         func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {

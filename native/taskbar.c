@@ -15,7 +15,8 @@ static int frameDirty=1;
 static int readyReported=0,hitCount=0,surfaceCount=0;
 static H lastHit;
 static U64 coveredSince=0;
-static unsigned char incoming[1024];
+static union { TASKPACKET packet; unsigned char bytes[1024]; } incomingBuf;
+#define incoming (incomingBuf.bytes)
 static U32 incomingSize=0;
 static int Length(const W *s) { int n=0; while(s[n])n++; return n; }
 static int Equal(const W *a,const W *b) { int i=0; while(a[i]&&b[i]&&a[i]==b[i])i++; return a[i]==b[i]; }
@@ -109,7 +110,8 @@ static I64 BarProc(H h,U32 message,U64 w,I64 l) {
     if(message==0x21)return 3;
     if(message==0x10){Command("restore");return 0;}
     if(message==0x2){if(h==bar)bar=0;return 0;}
-    if(message==0x200){int button=ButtonAt((short)(l&0xffff),(short)((l>>16)&0xffff));if(button!=hover){hover=button;frameDirty=1;}if(button==5)OpenVolume();return 0;}
+    if(message==0x200){TASKTRACKMOUSE tracking={sizeof(tracking),2,h,0};if(TrackMouseEvent)TrackMouseEvent(&tracking);int button=ButtonAt((short)(l&0xffff),(short)((l>>16)&0xffff));if(button!=hover){hover=button;frameDirty=1;}if(button==5)OpenVolume();return 0;}
+    if(message==0x2a3){hover=-1;frameDirty=1;return 0;}
     if(message==0x201){pressedButton=ButtonAt((short)(l&0xffff),(short)((l>>16)&0xffff));return 0;}
     if(message==0x202){int b=ButtonAt((short)(l&0xffff),(short)((l>>16)&0xffff)),pressed=pressedButton;pressedButton=0;if(!b||b!=pressed||!Enabled(b))return 0;if(b==1)Command("previous");else if(b==2)Command("toggle");else if(b==3)Command("next");else if(b==4)Command("stop");else if(b==5)Volume(state.volume?0:previousVolume);else if(b==6)Command("restore");return 0;}
     if(message==0x205){POINT p;if(GetCursorPos(&p))MenuAt(p.x,p.y);return 0;}
@@ -186,7 +188,7 @@ static void ReadState(void) {
         U32 size=1024-incomingSize;if(size>available)size=available;
         if(!ReadFile(inputPipe,incoming+incomingSize,size,&read,0)||!read){closing=1;return;}incomingSize+=read;
         if(incomingSize==1024){
-            const TASKPACKET *packet=(const TASKPACKET*)incoming;
+            const TASKPACKET *packet=&incomingBuf.packet;
             if(!ValidPacket(packet)){Status("protocol-error",0);failed=1;return;}
             if(packet->opcode==2){closing=1;return;}
             int layoutChanged=packet->width!=state.width||packet->offset!=state.offset;
@@ -227,7 +229,7 @@ void Entry(void) {
         if(hasState&&now-lastCheck>=500){lastCheck=now;AttachOrPosition();}
         if((!hasState&&now-started>5000)||(missingSince&&now-missingSince>15000)){Status("timeout",0);failed=1;}
         if(bar&&frameDirty&&!DrawSurface()){Status("render-error",GetLastError());failed=1;}
-        PopupHover();Sleep(20);
+        PopupHover();Sleep((frameDirty||volumeDragging||(popup&&IsWindowVisible(popup)))?20:40);
     }
     Detach();if(titleFont)DeleteObject(titleFont);if(detailFont)DeleteObject(detailFont);CloseHandle(parentProcess);ExitProcess(failed?1:0);
 }

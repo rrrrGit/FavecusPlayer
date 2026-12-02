@@ -33,7 +33,7 @@ final class FileSource: ZipSource {
     deinit { try? handle.close() }
 
     func read(at offset: UInt64, count: Int) throws -> Data {
-        guard count >= 0, offset + UInt64(count) <= size else { throw ZipError.invalid("ZIPの途中でデータが途切れています。") }
+        guard count >= 0, offset <= size, UInt64(count) <= size - offset else { throw ZipError.invalid("ZIPの途中でデータが途切れています。") }
         if count == 0 { return Data() }
         try handle.seek(toOffset: offset)
         guard let data = try handle.read(upToCount: count), data.count == count else { throw ZipError.invalid("ZIPの途中でデータが途切れています。") }
@@ -48,7 +48,7 @@ final class DataSource: ZipSource {
     init(_ data: Data) { self.data = Data(data) }
 
     func read(at offset: UInt64, count: Int) throws -> Data {
-        guard count >= 0, offset + UInt64(count) <= UInt64(data.count) else { throw ZipError.invalid("ZIPの途中でデータが途切れています。") }
+        guard count >= 0, offset <= UInt64(data.count), UInt64(count) <= UInt64(data.count) - offset else { throw ZipError.invalid("ZIPの途中でデータが途切れています。") }
         let start = data.startIndex + Int(offset)
         return Data(data[start..<(start + count)])
     }

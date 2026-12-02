@@ -7,6 +7,7 @@ import SwiftUI
 /// 動画に切り替えられるのは、保存済みのBilibili動画、または映像のあるローカルファイル。
 struct FullPlayerView: View {
     @ObservedObject var player: PlaybackEngine
+    @ObservedObject private var progress: PlaybackProgress
     @ObservedObject private var artwork: ArtworkStore
     let services: Services
     @Binding var isPresented: Bool
@@ -23,6 +24,7 @@ struct FullPlayerView: View {
 
     init(player: PlaybackEngine, services: Services, isPresented: Binding<Bool>, reveal: @escaping (_ chain: [String], _ entryId: String?) -> Void = { _, _ in }) {
         self.player = player
+        _progress = ObservedObject(wrappedValue: player.progress)
         self.services = services
         self.reveal = reveal
         _isPresented = isPresented
@@ -36,7 +38,8 @@ struct FullPlayerView: View {
     }
 
     var body: some View {
-        let width = UIScreen.main.bounds.width
+        GeometryReader { geo in
+        let width = geo.size.width
         VStack(spacing: 0) {
             topBar
             if queueOpen {
@@ -52,14 +55,14 @@ struct FullPlayerView: View {
             }
             VStack(spacing: 18) {
                 VStack(spacing: 4) {
-                    Slider(value: Binding(get: { scrubbing ?? min(player.position, max(player.duration, 1)) }, set: { scrubbing = $0 }), in: 0...max(player.duration, 1)) { editing in
+                    Slider(value: Binding(get: { scrubbing ?? min(progress.position, max(progress.duration, 1)) }, set: { scrubbing = $0 }), in: 0...max(progress.duration, 1)) { editing in
                         if !editing, let value = scrubbing { player.seek(to: value); scrubbing = nil }
                     }
                     .tint(Theme.accent)
                     HStack {
-                        Text(formatTime(scrubbing ?? player.position))
+                        Text(formatTime(scrubbing ?? progress.position))
                         Spacer()
-                        Text(formatTime(player.duration))
+                        Text(formatTime(progress.duration))
                     }
                     .font(.system(size: 10)).foregroundStyle(Theme.muted)
                 }
@@ -91,11 +94,12 @@ struct FullPlayerView: View {
         }
         .onChange(of: player.current?.entryId) { _ in hint = nil; scrubbing = nil } // 曲が変わったら、前の曲の表示・操作状態を消す
         .task(id: (player.current?.entryId ?? "") + "/" + (player.current?.playlistId ?? "")) { location = await player.location() }
-        .alert("お知らせ", isPresented: Binding(get: { player.message != nil }, set: { if !$0 { player.message = nil } })) {
+        .alert("お知らせ", isPresented: Binding(get: { isPresented && player.message != nil }, set: { if !$0 && isPresented { player.message = nil } })) {
             Button("コピー") { Clipboard.copy(player.message ?? ""); player.message = nil }
             Button("閉じる", role: .cancel) { player.message = nil }
         } message: {
             Text(player.message ?? "")
+        }
         }
     }
 
@@ -223,7 +227,9 @@ struct FullPlayerView: View {
         ZStack {
             Color.black
             if player.videoMode {
-                VideoSurface(player: player.videoPlayer)
+                if !maximized {
+                    VideoSurface(player: player.videoPlayer)
+                }
                 VStack {
                     Spacer()
                     HStack {
@@ -385,7 +391,8 @@ struct QueuePanel: View {
                 .onMove { source, destination in
                     guard let from = source.first else { return }
                     let to = destination > from ? destination - 1 : destination
-                    guard from != to else { return }
+                    guard from != to, player.upcoming.indices.contains(from), player.upcoming.indices.contains(to) else { return }
+                    player.upcoming.move(fromOffsets: source, toOffset: destination)
                     Task { await player.moveQueued(from: from, to: to) }
                 }
                 if player.upcoming.isEmpty {

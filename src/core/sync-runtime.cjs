@@ -31,11 +31,12 @@ function Adapter(host) {
       const { text, data } = await load(), { changed, next } = MergeView(data, view);
       // 取り込みの後に編集が入っていたら、反映せずやり直させる（編集を黙って取り消さない）。
       if (token !== undefined && token !== text) throw Object.assign(new Error('同期中に保存データが変更されました。'), { code: 'changed' });
-      if (!changed) return false;
+      if (!changed) return { changed: false, token: text };
       const checked = ValidateLibrary({ version: 3, identityVersion: 2, ...next }); // 不正なら例外（ライブラリは変更しない）
-      try { await host.write(JSON.stringify({ base: text, text: Pretty(Compose(data, next, checked)) })); }
+      const written = Pretty(Compose(data, next, checked));
+      try { await host.write(JSON.stringify({ base: text, text: written })); }
       catch (error) { throw Object.assign(new Error(String(error && error.message || error)), { code: 'changed' }); } // 書き込み時に編集が入っていた場合も、やり直す
-      return true;
+      return { changed: true, token: written };
     }
   };
 }
@@ -71,7 +72,7 @@ async function Open(options) {
     const tokens = { value: options.session || null };
     const session = new SyncSession({
       adapter, now: () => Date.now(), deviceId: () => options.deviceId,
-      repository: () => new X.SupabaseSyncRepository({ config, request: Request(host), now: () => Date.now(), session: { get: () => tokens.value, set: value => { tokens.value = value; host.saveSession(JSON.stringify(value)); } } }),
+      repository: () => new X.SupabaseSyncRepository({ config, request: Request(host), now: () => Date.now(), refreshLock: tokens, session: { get: () => tokens.value, set: async value => { tokens.value = value; await host.saveSession(JSON.stringify(value)); } } }),
       persist: current => host.persist(SerializeState(current.device, current.Extra()))
     });
     runtime = { session, tokens, config };
@@ -95,18 +96,19 @@ async function Enable(options) {
 async function Cycle(options) {
   try {
     if (!runtime || !runtime.session.ready) throw new Error('同期が有効になっていません。');
-    const result = await runtime.session.Cycle(options || {});
+    const host = Host();
+    const isAborted = typeof host.isAborted === 'function' ? () => !!host.isAborted() : null;
+    const result = await runtime.session.Cycle({ ...(options || {}), ...(isAborted ? { isAborted } : {}) });
     // 再生回数・お気に入り・再生履歴の同期（ライブラリの同期が成功したあと。失敗・SQL未実行でも、ライブラリの同期には影響しない）
     let extras = null;
-    const host = Host();
     const hasCounts = typeof host.countsRead === 'function';
     const hasFavorites = typeof host.favoritesRead === 'function';
     const hasHistory = typeof host.historyRead === 'function';
-    if (result.ok && (hasCounts || hasFavorites || hasHistory)) {
+    if (result.ok && !isAborted?.() && (hasCounts || hasFavorites || hasHistory)) {
       const adapter = hasCounts ? CountsAdapter(host) : {};
       if (hasFavorites) adapter.favorites = FavoritesAdapter(host);
       if (hasHistory) adapter.history = HistoryAdapter(host);
-      extras = await SyncExtras(adapter, runtime.session.makeRepository());
+      extras = await SyncExtras(adapter, runtime.session.makeRepository(), isAborted ? { isAborted } : {});
     }
     return { ...result, ...(extras ? { extras } : {}), ...Status() };
   } catch (error) { return Fail(error); }
@@ -139,4 +141,24 @@ function ValidateConfig(options) {
   try { return { ok: true, config: X.SupabaseConfig(options.config || {}) }; }
   catch (error) { return Fail(error); }
 }
-module.exports = { Open, Enable, Cycle, Unblock, Changed, Reset, State, SendCode, VerifyCode, ValidateConfig };
+// 端末ごとの稼働履歴（日単位・7日分）を Supabase へ送信する。
+async function PushActivityLogs(options) {
+  try {
+    if (!runtime || !runtime.session) throw new Error('同期が開かれていません。');
+    const host = Host();
+    if (typeof host.isAborted === 'function' && host.isAborted()) return { ok: false, aborted: true, error: '同期は中断されました。' };
+    const origin = options?.origin;
+    const expected = runtime.session.origin;
+    if (expected?.url && origin && (expected.url !== origin.url || expected.userId !== origin.userId)) {
+      return { ok: false, mismatch: true, error: '接続先またはアカウントが異なります。' };
+    }
+    const deviceId = options?.deviceId || runtime.session.device?.id;
+    if (!deviceId) throw new Error('端末IDが特定できません。');
+    const repository = runtime.session.makeRepository();
+    const result = await repository.PushActivityLogs(deviceId, options?.days || [], options?.retentionBeforeDay);
+    return { ok: true, ...result };
+  } catch (error) {
+    return { ...Fail(error), ok: false, missing: error?.code === 'missing' };
+  }
+}
+module.exports = { Open, Enable, Cycle, Unblock, Changed, Reset, State, SendCode, VerifyCode, ValidateConfig, PushActivityLogs };

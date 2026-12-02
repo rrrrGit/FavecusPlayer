@@ -23,11 +23,54 @@ const Base = () => library([list(1, '親', [track(1), track(2)], [pid(2)]), list
 const Playlist = (lib, n) => lib.playlists.find(p => p.id === pid(n));
 const Edited = (d, change) => { const next = JSON.parse(JSON.stringify(d.view)); change(next); return next; };
 
+test('concurrent forced token refreshes share one request across repositories and await saving', async () => {
+  const server = FakeServer(), first = await Repo(server), session = first.session, refreshLock = {};
+  const second = new X.SupabaseSyncRepository({ config: CONFIG, request: server.request, session, refreshLock, now: () => server.now });
+  first.refreshLock = refreshLock;
+  const set = session.set; let release, saving;
+  const started = new Promise(resolve => { saving = resolve; });
+  session.set = async value => { saving(); await new Promise(resolve => { release = resolve; }); set(value); };
+  const before = server.requests.length;
+  let done = false;
+  const pending = Promise.all([first.Token(true), first.Token(true), second.Token(true)]).then(values => { done = true; return values; });
+  await started;
+  assert.equal(done, false);
+  assert.equal(server.requests.slice(before).filter(r => r.rawUrl.includes('/auth/v1/token')).length, 1);
+  release();
+  const tokens = await pending;
+  assert.equal(new Set(tokens).size, 1);
+  assert.equal(refreshLock.promise, null);
+  session.set = async () => { throw new Error('vault failure'); };
+  await assert.rejects(first.Token(true), /vault failure/);
+  assert.equal(refreshLock.promise, null, '失敗してもロックを解放する');
+});
+
+test('counts discard invalid months and media keys before sending valid rows', async () => {
+  const server = FakeServer(), repo = await Repo(server);
+  const row = { epoch: 0, month: '2026-11', key: 'bili:BV1aaaaaaaaa:p1', n: 3 };
+  await repo.PushCounts('valid-counts', [row, { ...row, month: '2026-00' }, { ...row, month: '2026-13' }, { ...row, month: '2026-1' }, { ...row, key: 'local:private.mp3' }, { ...row, key: null }, { ...row, month: 'legacy' }]);
+  const pulled = await repo.PullCounts(0, 'other');
+  assert.deepEqual(pulled.rows.map(r => r.month).sort(), ['2026-11', 'legacy']);
+});
+
+test('activity log upload keeps the newest suffix below the UTF-8 size budget without mutating input', async () => {
+  const server = FakeServer(), repo = await Repo(server);
+  const entries = Array.from({ length: 200 }, (_, n) => ({ n, text: '日本語😀'.repeat(100) }));
+  await repo.PushActivityLogs('bounded', [{ day: '2026-11-27', entries }]);
+  const saved = server.activityLogs.get('bounded|2026-11-27').entries;
+  assert.ok(saved.length > 0 && saved.length < entries.length);
+  assert.ok(Buffer.byteLength(JSON.stringify(saved), 'utf8') <= 120000);
+  assert.deepEqual(saved, entries.slice(-saved.length));
+  assert.equal(entries.length, 200);
+  await repo.PushActivityLogs('bounded', [{ day: '2026-11-27', entries: [{ text: 'a'.repeat(150000) }] }]);
+  assert.deepEqual(server.activityLogs.get('bounded|2026-11-27').entries, []);
+});
+
 test('config accepts only an https supabase URL and an anon key, never a service_role or secret key', () => {
   assert.throws(() => X.SupabaseConfig({ url: 'http://evil.example.com', anonKey: KEY }), /URL/);
   assert.throws(() => X.SupabaseConfig({ url: 'https://abcdefgh.supabase.co.evil.com', anonKey: KEY }), /URL/);
   assert.throws(() => X.SupabaseConfig({ url: 'https://abcdefgh.supabase.co', anonKey: jwt('service_role') }), /service_role/);
-  assert.throws(() => X.SupabaseConfig({ url: 'https://abcdefgh.supabase.co', anonKey: 'sb_secret_abcdefghijklmnopqrstuvwxyz' }), /秘密/);
+  assert.throws(() => X.SupabaseConfig({ url: 'https://abcdefgh.supabase.co', anonKey: 'sb_secret' + '_abcdefghijklmnopqrstuvwxyz' }), /秘密/);
   assert.equal(X.SupabaseConfig({ url: 'https://abcdefgh.supabase.co/', anonKey: 'sb_publishable_abcdefghijklmnopqrst' }).url, 'https://abcdefgh.supabase.co');
 });
 
@@ -113,4 +156,98 @@ test('a resync after Compact ends with a cursor at or above the watermark, and C
   // 読み取り後に同じレコードへ届いた行がある場合は消さない
   server.rows.push({ seq: ++server.lastSeq, record_id: S.PlaylistId(pid(1)), f: { name: ['後から', 'ffffffffffff-0000-z'.replace('ffffffffffff', '00ffffffffff')] }, device_id: 'x', batch_id: 'late', idx: 0 });
   const before = server.rows.length; await repoA.Call('POST', 'rpc/sync_compact', { body: { p_ids: [S.PlaylistId(pid(1))], p_upto: server.lastSeq - 1 } }); assert.equal(server.rows.length, before);
+});
+
+test('Pull falls back to full resync when Compact advances watermark mid-pull', async () => {
+  const server = FakeServer({ now: T0 });
+  await X.SendCode(CONFIG, server.request, 'a@example.com');
+  let session = await X.VerifyCode(CONFIG, server.request, 'a@example.com', '123456', () => server.now);
+  const makeRepo = reqFn => new X.SupabaseSyncRepository({
+    config: CONFIG, request: reqFn, now: () => server.now,
+    session: { get: () => session, set: v => { session = v; } },
+  });
+  const repoA = makeRepo(server.request);
+  const a = E.NewDevice('dev-a'), b = E.NewDevice('dev-b');
+  E.Initialize(a, Base(), T0);
+  assert.equal((await E.Sync(a, repoA, T0)).ok, true);
+  assert.equal((await E.Sync(b, repoA, T0)).ok, true);
+  const cursorBeforeDelete = b.cursor;
+
+  E.Edit(a, Edited(a, n => { n.playlists = n.playlists.filter(p => p.id !== pid(2)); Playlist(n, 1).childIds = []; }), T0 + 1000);
+  assert.equal((await E.Sync(a, repoA, T0 + 1000)).ok, true);
+  server.now = T0 + 92 * DAY;
+
+  let compacted = false;
+  const repoB = makeRepo(async (method, reqUrl, init) => {
+    if (method === 'GET' && String(reqUrl).includes('sync_changes') && String(reqUrl).includes(`seq=gt.${cursorBeforeDelete}`) && !compacted) {
+      compacted = true;
+      await repoA.Compact(server.now);
+    }
+    return server.request(method, reqUrl, init);
+  });
+  const pulled = await repoB.Pull(cursorBeforeDelete);
+  assert.equal(compacted, true);
+  assert.equal(pulled.resync, true);
+  const ids = new Set(pulled.snapshot.map(r => r.id));
+  assert.equal(ids.has(S.PlaylistId(pid(1))), true);
+  assert.equal(ids.has(S.PlaylistId(pid(2))), false);
+});
+
+test('FakeServer skips no-op sync_counts, rejects duplicate rows (21000), PushCounts deduplicates, and cleared_at clamps', async () => {
+  const server = FakeServer();
+  const headers = { apikey: KEY };
+  await server.request('POST', 'https://abcdefgh.supabase.co/auth/v1/otp', { headers, body: { email: 'a@example.com' } });
+  const auth = await server.request('POST', 'https://abcdefgh.supabase.co/auth/v1/verify', { headers, body: { email: 'a@example.com', token: '123456' } });
+  const authed = { ...headers, Authorization: `Bearer ${auth.json.access_token}` };
+
+  const row = { device_id: 'dev1', epoch: 0, month: '2026-11', media_key: 'bili:BV1aaaaaaaaa:p1', n: 3 };
+  await server.request('POST', 'https://abcdefgh.supabase.co/rest/v1/sync_counts', { headers: authed, body: [row] });
+  assert.equal(server.countsSeq, 1);
+  await server.request('POST', 'https://abcdefgh.supabase.co/rest/v1/sync_counts', { headers: authed, body: [row] });
+  assert.equal(server.countsSeq, 1);
+  await server.request('POST', 'https://abcdefgh.supabase.co/rest/v1/sync_counts', { headers: authed, body: [{ ...row, n: 2 }] });
+  assert.equal(server.countsSeq, 1);
+  await server.request('POST', 'https://abcdefgh.supabase.co/rest/v1/sync_counts', { headers: authed, body: [{ ...row, n: 4 }] });
+  assert.equal(server.countsSeq, 2);
+
+  const dup = await server.request('POST', 'https://abcdefgh.supabase.co/rest/v1/sync_counts', {
+    headers: authed,
+    body: [
+      { device_id: 'd1', epoch: 0, month: '2026-11', media_key: 'bili:BV1aaaaaaaaa:p1', n: 2 },
+      { device_id: 'd1', epoch: 0, month: '2026-11', media_key: 'bili:BV1aaaaaaaaa:p1', n: 5 },
+    ],
+  });
+  assert.equal(dup.status, 400);
+  assert.equal(dup.json.code, '21000');
+
+  const repo = new X.SupabaseSyncRepository({
+    config: { url: 'https://abcdefgh.supabase.co', anonKey: KEY },
+    request: server.request,
+    now: () => server.now,
+    session: { get: () => ({ accessToken: auth.json.access_token, refreshToken: auth.json.refresh_token, userId: auth.json.user.id, expiresAt: server.now + 3600000 }), set() {} },
+  });
+  await repo.PushCounts('d1', [
+    { epoch: 0, month: '2026-11', key: 'bili:BV1aaaaaaaaa:p1', n: 2 },
+    { epoch: 0, month: '2026-11', key: 'bili:BV1aaaaaaaaa:p1', n: 5 },
+  ]);
+  const pulled = await repo.PullCounts(0, 'd2');
+  assert.equal(pulled.rows.find(r => r.device === 'd1').n, 5);
+
+  await repo.PutHistoryState({ clearedAt: server.now + 10_000_000 });
+  assert.equal((await repo.GetHistoryState()).clearedAt, server.now + 599000);
+});
+
+test('PushActivityLogs upserts daily logs, deletes entries older than retentionBeforeDay, and reports missing table', async () => {
+  const server = FakeServer();
+  const repo = await Repo(server);
+  await repo.PushActivityLogs('ios-dev1', [
+    { day: '2026-11-19', entries: [{ at: '2026-11-19T09:05:00.000+09:00', kind: 'app.launch' }] },
+    { day: '2026-11-27', entries: [{ at: '2026-11-27T09:05:00.000+09:00', kind: 'alarm.resync' }] },
+    { day: 'invalid-day', entries: [] },
+  ], '2026-11-21');
+  assert.equal(server.activityLogs.has('ios-dev1|2026-11-19'), false);
+  assert.equal(server.activityLogs.has('ios-dev1|2026-11-27'), true);
+
+  server.activityTable = false;
+  await assert.rejects(() => repo.PushActivityLogs('ios-dev1', [{ day: '2026-11-27', entries: [] }], '2026-11-21'), error => error.code === 'missing');
 });

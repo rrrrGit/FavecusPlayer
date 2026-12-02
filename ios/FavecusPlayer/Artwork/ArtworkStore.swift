@@ -28,6 +28,7 @@ final class ArtworkStore: ObservableObject {
         copy.urlCache = nil
         copy.timeoutIntervalForRequest = 15
         self.configuration = copy
+        cache.countLimit = 120
     }
 
     /// 配信先（サムネイル）として許可するURL。
@@ -86,12 +87,24 @@ final class ArtworkStore: ObservableObject {
         guard let url = URL(string: cell.sheet), Self.isAllowed(url) else { return false }
         var request = URLRequest(url: url)
         request.httpShouldHandleCookies = false
-        guard let data = await Self.download(request, configuration: configuration, limit: Self.sheetLimit), let sheet = UIImage(data: data)?.cgImage else { return false }
-        let rect = CGRect(x: cell.x, y: cell.y, width: cell.width, height: cell.height)
-        guard rect.maxX <= CGFloat(sheet.width), rect.maxY <= CGFloat(sheet.height), let cropped = sheet.cropping(to: rect) else { return false }
-        let image = UIImage(cgImage: cropped)
-        guard !Self.isFlat(image) else { return false }
-        return store(frame: image, key: key)
+        let config = configuration
+        let target = frameFile(key)
+        let folder = frames
+        let saved = await Task.detached(priority: .utility) { () -> Bool in
+            guard let data = await Self.download(request, configuration: config, limit: Self.sheetLimit),
+                  let sheet = UIImage(data: data)?.cgImage else { return false }
+            let rect = CGRect(x: cell.x, y: cell.y, width: cell.width, height: cell.height)
+            guard rect.maxX <= CGFloat(sheet.width), rect.maxY <= CGFloat(sheet.height),
+                  let cropped = sheet.cropping(to: rect) else { return false }
+            let image = UIImage(cgImage: cropped)
+            guard !Self.isFlat(image) else { return false }
+            return Self.writeJPEG(image, side: 480, to: target, directory: folder)
+        }.value
+        if saved {
+            cache.removeObject(forKey: key as NSString)
+            revision += 1
+        }
+        return saved
     }
 
     private func markNoFrame(_ key: String) {
@@ -100,16 +113,21 @@ final class ArtworkStore: ObservableObject {
     }
 
     private func store(frame image: UIImage, key: String) -> Bool {
-        guard let jpeg = Self.shrink(image, side: 480).jpegData(compressionQuality: 0.8) else { return false }
+        guard Self.writeJPEG(image, side: 480, to: frameFile(key), directory: frames) else { return false }
+        cache.removeObject(forKey: key as NSString)
+        revision += 1
+        return true
+    }
+
+    nonisolated private static func writeJPEG(_ image: UIImage, side: CGFloat, to file: URL, directory: URL) -> Bool {
+        guard let jpeg = shrink(image, side: side).jpegData(compressionQuality: 0.8) else { return false }
         do {
-            try FileManager.default.createDirectory(at: frames, withIntermediateDirectories: true)
-            var folder = frames
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            var folder = directory
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try? folder.setResourceValues(values)
-            try jpeg.write(to: frameFile(key), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            cache.removeObject(forKey: key as NSString)
-            revision += 1
+            try jpeg.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             return true
         } catch { return false }
     }
@@ -165,31 +183,32 @@ final class ArtworkStore: ObservableObject {
         defer { inFlight.remove(key) }
         var request = URLRequest(url: url)
         request.httpShouldHandleCookies = false
-        guard let data = await Self.download(request, configuration: configuration, limit: Self.limit), let image = UIImage(data: data) else { return }
-        guard let jpeg = Self.shrink(image, side: 400).jpegData(compressionQuality: 0.8) else { return }
-        do {
-            try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
-            var folder = covers
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try? folder.setResourceValues(values)
-            try jpeg.write(to: coverFile(key), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        let config = configuration
+        let target = coverFile(key)
+        let folder = covers
+        let saved = await Task.detached(priority: .utility) { () -> Bool in
+            guard let data = await Self.download(request, configuration: config, limit: Self.limit),
+                  let image = UIImage(data: data) else { return false }
+            return Self.writeJPEG(image, side: 400, to: target, directory: folder)
+        }.value
+        if saved {
             cache.removeObject(forKey: key as NSString)
             revision += 1
-        } catch {}
+        }
     }
 
-    /// メインスレッドの外で読み込む。大きすぎるものは、全部を読み込まずに打ち切って通信も止める。
+    /// メインスレッドの外で読み込む。大きすぎるものはファイルサイズで弾いてメモリを圧迫しない。
     nonisolated private static func download(_ request: URLRequest, configuration: URLSessionConfiguration, limit: Int) async -> Data? {
         let session = URLSession(configuration: configuration, delegate: RefuseOtherHosts(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        guard let (bytes, response) = try? await session.bytes(for: request), let http = response as? HTTPURLResponse, http.statusCode == 200, http.expectedContentLength <= Int64(limit) else { return nil }
-        var data = Data()
-        do { for try await byte in bytes { data.append(byte); if data.count > limit { return nil } } } catch { return nil }
-        return data.isEmpty ? nil : data
+        guard let (fileURL, response) = try? await session.download(for: request), let http = response as? HTTPURLResponse, http.statusCode == 200 else { return nil }
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        let size = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? NSNumber)?.int64Value ?? -1
+        guard size > 0, size <= Int64(limit), let data = try? Data(contentsOf: fileURL), !data.isEmpty else { return nil }
+        return data
     }
 
-    private static func shrink(_ image: UIImage, side: CGFloat) -> UIImage {
+    nonisolated private static func shrink(_ image: UIImage, side: CGFloat) -> UIImage {
         let longest = max(image.size.width, image.size.height)
         guard longest > side else { return image }
         let scale = side / longest

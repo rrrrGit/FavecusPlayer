@@ -26,11 +26,12 @@ function Normalize(input) {
 }
 const IsEmpty = record => { const r = Normalize(record); return !r.artist && !r.tags.length && !r.memo && !r.chapters.length; };
 
-// 時刻の文字（「1:23」「01:02:03」「83」）を、秒にする。読めなければ null。
+// 時刻の文字（「1:23」「01:02:03」）を、秒にする。読めなければ null。
 function ParseTime(text) {
-  const match = /^(?:(\d{1,3}):)?(\d{1,2}):(\d{2})$/.exec(String(text).trim()) || /^(\d{1,2}):(\d{2})$/.exec(String(text).trim());
+  const trimmed = String(text).trim();
+  const match = /^(?:(\d{1,3}):)?(\d{1,2}):(\d{2})$/.exec(trimmed);
   if (!match) return null;
-  const parts = String(text).trim().split(':').map(Number);
+  const parts = trimmed.split(':').map(Number);
   if (parts.some(n => !Number.isFinite(n)) || parts.at(-1) >= 60 || (parts.length === 3 && parts[1] >= 60)) return null;
   return parts.length === 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : parts[0] * 60 + parts[1];
 }

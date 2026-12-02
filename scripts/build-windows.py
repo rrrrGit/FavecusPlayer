@@ -1,9 +1,40 @@
 """Windows用の小さなGUIランチャーと、自己展開セットアップを作る。"""
 from pathlib import Path
-import argparse, hashlib, json, struct, subprocess, tempfile, zipfile
+import argparse, sys, hashlib, json, re, struct, subprocess, tempfile, zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 ALIGN = lambda n, a=4: (n+a-1)//a*a
+
+LIBC_STUBS='''.text
+.globl memset
+memset:
+ push %rdi
+ mov %rcx,%r9
+ mov %rcx,%rdi
+ mov %edx,%eax
+ mov %r8,%rcx
+ rep stosb
+ mov %r9,%rax
+ pop %rdi
+ ret
+.globl memcpy
+memcpy:
+ push %rdi
+ push %rsi
+ mov %rcx,%rax
+ mov %rcx,%rdi
+ mov %rdx,%rsi
+ mov %r8,%rcx
+ rep movsb
+ pop %rsi
+ pop %rdi
+ ret
+'''
+
+def safe_relative(name):
+    # install-core.cjs の SafeRelative と同じASCIIの要素・長さ制約。
+    return (isinstance(name, str) and len(name) < 220 and not name.startswith('/') and '\\' not in name
+            and all(part not in ('', '.', '..') and re.fullmatch(r'[\w. -]+', part, re.ASCII) for part in name.split('/')))
 
 def run(*args):
     subprocess.run(args, check=True, cwd=ROOT)
@@ -79,7 +110,7 @@ def symbol_rvas(pe):
     return result
 
 
-def build_exe(destination, mode, payload, version, work, source=None):
+def build_exe(destination, mode, payload, version, work, source=None, electron_folder=None):
     resource,fixups=resources(ROOT/'build/icon.ico',version,destination.name,payload)
     (work/'resource.bin').write_bytes(resource)
     (work/'imports.s').write_text('''.section .idata,"aw"
@@ -94,11 +125,18 @@ ExitProcess: .quad 0
 .section .data,"aw"
 .quad Entry
 ''')
-    (work/'resource.s').write_text('.section .rsrc,"a"\n.incbin "'+str(work/'resource.bin')+'"\n')
+    (work/'resource.s').write_text('.section .rsrc,"a"\n.incbin "'+(work/'resource.bin').as_posix()+'"\n')
     flags=['-mabi=ms','-mno-red-zone','-fshort-wchar','-fpie','-ffreestanding','-fno-builtin','-fno-ident','-fno-stack-protector','-fno-asynchronous-unwind-tables','-fno-unwind-tables','-O2','-Wall','-Wextra','-Wno-unused-function','-Wno-unused-variable','-Wno-misleading-indentation']
-    run('gcc','-c',*flags,f'-DMODE={mode}',str(source or ROOT/'native/main.c'),'-o',str(work/'main.o'))
-    for name in ['imports','resource']:run('gcc','-c',str(work/f'{name}.s'),'-o',str(work/f'{name}.o'))
-    run('ld','-mi386pep','--subsystem','windows','--major-subsystem-version','6','--minor-subsystem-version','0','--image-base','0x140000000','--entry','Entry','--dynamicbase','--nxcompat','--stack','8388608,1048576',str(work/'main.o'),str(work/'imports.o'),str(work/'resource.o'),'-o',str(destination))
+    if sys.platform=='win32':flags.append('-mno-stack-arg-probe') # MinGW GCCが挿入する___chkstk_msを使わない（スタックは1MBコミット済み。LinuxのGCCは元々挿入しない）
+    defines=[f'-DMODE={mode}']
+    if electron_folder:defines.append(f'-DELECTRON_FOLDER=L"{electron_folder}"')
+    run('gcc','-c',*flags,*defines,str(source or ROOT/'native/main.c'),'-o',str(work/'main.o'))
+    names=['imports','resource']
+    if sys.platform=='win32':
+        # 新しいMinGW GCCは構造体の初期化等でmemset/memcpyを呼ぶ。フリースタンディングのため最小の実装を足す（Linuxの既定GCCでは呼ばれない）。
+        (work/'libc.s').write_text(LIBC_STUBS);names.append('libc')
+    for name in names:run('gcc','-c',str(work/f'{name}.s'),'-o',str(work/f'{name}.o'))
+    run('ld','-mi386pep','--subsystem','windows','--major-subsystem-version','6','--minor-subsystem-version','0','--image-base','0x140000000','--entry','Entry','--dynamicbase','--nxcompat','--stack','8388608,1048576',str(work/'main.o'),str(work/'imports.o'),str(work/'resource.o'),*([str(work/'libc.o')] if sys.platform=='win32' else []),'-o',str(destination))
     pe=bytearray(destination.read_bytes());optional,sec=sections(pe);base_rva,base_raw,_,_=sec['.idata']
     # リンカーが追加する領域を考慮し、実際のシンボル位置へ書き込む。
     symbols=symbol_rvas(pe);rva=symbols['Imports'];raw=base_raw+rva-base_rva
@@ -123,10 +161,10 @@ def main():
     node=args.node.read_bytes()
     if not node.startswith(b'MZ') or len(node)!=93381448 or hashlib.sha256(node).hexdigest()!='5c976096e04e5c2c1f091938926234cc9fbebfe9787ddd149351b3b0ecc707b5':raise ValueError('添付MSIから展開したNode.js v24.20.0 x64を指定してください')
     pkg=json.loads((ROOT/'package.json').read_text());version=pkg['version'];electron=json.loads((ROOT/'scripts/runtime-downloads.json').read_text())['electron']['version']
-    (ROOT/'native/config.h').write_text(f'#define ELECTRON_FOLDER L"runtime\\\\electron-{electron}"\n')
+    electron_folder=f'runtime\\\\electron-{electron}'
     args.output.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='favecus-windows-build-') as temporary:
-        work=Path(temporary);launcher=args.output/'FavecusPlayer.exe';build_exe(launcher,0,None,version,work)
+        work=Path(temporary);launcher=args.output/'FavecusPlayer.exe';build_exe(launcher,0,None,version,work,electron_folder=electron_folder)
         taskbar=args.output/'FavecusPlayerTaskbar.exe';build_exe(taskbar,0,None,version,work,ROOT/'native/taskbar.c')
         records={}
         for folder in ['src','docs','build']:
@@ -136,14 +174,18 @@ def main():
         for file in ['install.cjs','install-core.cjs','brand-runtime.cjs','brand-runtime.ps1','runtime-downloads.json']:records['scripts/'+file]=ROOT/'scripts'/file
         records['FavecusPlayer.exe']=launcher;records['bootstrap/node.exe']=args.node;records['bootstrap/NODE-LICENSE.txt']=args.node_license
         records['app/build/FavecusPlayerTaskbar.exe']=taskbar
+        for name in records:
+            if not safe_relative(name):
+                raise ValueError(f'インストーラーに対応しないファイル名です: {name}')
         manifest={'product':'favecus-player','version':version,'files':[{'path':name,'sha256':hashlib.sha256(file.read_bytes()).hexdigest()} for name,file in records.items()]}
         archive=work/'payload.zip'
         with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED,compresslevel=7) as z:
             for name,file in records.items():z.write(file,name)
             z.writestr('manifest.json',json.dumps(manifest,ensure_ascii=False,indent=2))
-        build_exe(args.output/'Setup.exe',1,archive,version,work)
-        build_exe(args.output/'Patch.exe',2,archive,version,work)
-    checksums={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in args.output.glob('*.exe')}
+        build_exe(args.output/'Setup.exe',1,archive,version,work,electron_folder=electron_folder)
+        build_exe(args.output/'Patch.exe',2,archive,version,work,electron_folder=electron_folder)
+    built_names=('FavecusPlayer.exe','FavecusPlayerTaskbar.exe','Setup.exe','Patch.exe')
+    checksums={name:hashlib.sha256((args.output/name).read_bytes()).hexdigest() for name in built_names if (args.output/name).is_file()}
     (args.output/'SHA256SUMS.txt').write_text('\n'.join(f'{value}  {name}' for name,value in checksums.items())+'\n')
     print(json.dumps({'version':version,'files':[{ 'file':str(p),'bytes':p.stat().st_size } for p in args.output.iterdir()]},ensure_ascii=False))
 if __name__=='__main__':main()

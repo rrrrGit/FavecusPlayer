@@ -26,7 +26,14 @@ struct AlarmSongCatalog {
         return result
     }
 
-    func file(forKey key: String) -> URL? { songs().first { $0.key == key }?.file }
+    func file(forKey key: String) -> URL? {
+        if key.hasPrefix("local:") {
+            let name = String(key.dropFirst(6))
+            guard store.mediaFiles.contains(name) else { return nil }
+            return store.mediaDirectory.appendingPathComponent(name)
+        }
+        return downloads?.savedFile(key: key) ?? downloads?.savedFile(key: key, kind: "video")
+    }
 
     /// ライブラリ全曲のメディアキー → 曲名（一覧の表示用。保存済みでなくても名前が引ける）。
     func titlesByKey() -> [String: String] {
@@ -72,9 +79,10 @@ struct AlarmSoundPicker: View {
     let onPick: (AlarmSound?) -> Void
     let onRandom: () -> Void
     @State private var query = ""
+    @State private var cachedSongs: [AlarmSong] = []
 
     var body: some View {
-        let songs = catalog.songs().filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
+        let songs = cachedSongs.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
         List {
             Button { onPick(nil) } label: {
                 HStack { Text("既定の音"); Spacer(); if current == nil && !randomSelected { Image(systemName: "checkmark") } }
@@ -103,6 +111,7 @@ struct AlarmSoundPicker: View {
         .navigationTitle("アラームの音")
         .navigationBarTitleDisplayMode(.inline)
         .tint(Theme.accent)
+        .task { cachedSongs = catalog.songs() }
     }
 }
 
@@ -135,10 +144,18 @@ struct AlarmRangeEditor: View {
             }
             if total > 0 {
                 Section("開始位置：\(Self.clock(start))（全体 \(Self.clock(total))）") {
-                    Slider(value: $start, in: 0...maxStart, step: 1) { _ in clampLength() }
+                    if maxStart > 0 {
+                        Slider(value: $start, in: 0...maxStart, step: 1) { _ in clampLength() }
+                    } else {
+                        Text("先頭（\(Self.clock(0))）から再生します").font(.system(size: 13)).foregroundStyle(Theme.muted)
+                    }
                 }
                 Section("長さ：\(Int(length))秒（最大\(Int(AlarmSound.maxDuration))秒）") {
-                    Slider(value: $length, in: AlarmSound.minDuration...maxLength, step: 1)
+                    if maxLength > AlarmSound.minDuration {
+                        Slider(value: $length, in: AlarmSound.minDuration...maxLength, step: 1)
+                    } else {
+                        Text("最短（\(Int(AlarmSound.minDuration))秒）に設定されます").font(.system(size: 13)).foregroundStyle(Theme.muted)
+                    }
                 }
                 Section {
                     Button { preview() } label: { Label("試聴", systemImage: "play.fill") }
@@ -161,6 +178,7 @@ struct AlarmRangeEditor: View {
             }
         }
         .task { await load() }
+        .onChange(of: start) { _ in clampLength() }
         .onDisappear { stopPreview() }
     }
 
@@ -176,6 +194,9 @@ struct AlarmRangeEditor: View {
 
     private func preview() {
         stopPreview()
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default)
+        try? session.setActive(true)
         guard let next = try? AVAudioPlayer(contentsOf: song.file) else { failed = true; return }
         next.currentTime = start
         next.play()

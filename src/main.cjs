@@ -133,17 +133,30 @@ const KeepCurrent = (scope, list) => {
   const raw = store.Entries(scope).find(entry => entry.id === current.entryId);
   return raw ? [raw, ...list] : list;
 };
+const AutoScopeEntries = scope => {
+  const idsByPlaylist = new Map(store.data.playlists.map(p => [p.id, new Set(p.entries.map(x => x.id))]));
+  return (autoSnapshots.get(scope) || []).filter(e => idsByPlaylist.get(e.playlistId)?.has(e.id));
+};
 const ScopeEntries = scope => AUTO_NAMES[scope]
-  ? (autoSnapshots.get(scope) || []).filter(e => store.data.playlists.some(p => p.id === e.playlistId && p.entries.some(x => x.id === e.id)))
+  ? AutoScopeEntries(scope)
   : KeepCurrent(scope, ArrangedEntries(scope));
 async function StartShuffled(scope, entries) {
   if (!entries.length) throw new Error('再生する曲がありません。');
   const nextQueue = new Queue(null, ShuffleWeight, randomInt), first = nextQueue.ShuffleStart(scope, entries), selected = entries.find(e => e.id === first);
   PlayableEntry(selected.playlistId, first);
+  const previousQueue = queue.Clone(), previousSettings = { shuffle: store.data.settings.shuffle, repeat: store.data.settings.repeat };
   const settings = { shuffle: true };
   if (store.data.settings.repeat === 'one') settings.repeat = 'off';
   const state = store.Apply({ type: 'settings', settings }); queue = nextQueue; Emit('state', state);
-  return LoadEntry(selected.playlistId, first);
+  const request = loadRequest;
+  try { return await LoadEntry(selected.playlistId, first); }
+  catch (error) {
+    if (loadRequest > request + 1) throw error;
+    queue = previousQueue;
+    try { const restored = store.Apply({ type: 'settings', settings: previousSettings }); Emit('state', restored); } catch {}
+    Emit('queue', QueueState());
+    throw error;
+  }
 }
 async function AutoPlay(kind, entryId, shuffled) {
   const entries = AutoEntries(kind), scope = `auto:${kind}`;
@@ -151,8 +164,11 @@ async function AutoPlay(kind, entryId, shuffled) {
   if (!entries.length) throw new Error('再生する曲がありません。');
   const selected = entries.find(e => e.id === entryId) || entries[0];
   PlayableEntry(selected.playlistId, selected.id);
+  const previousQueue = queue.Clone();
   queue.Start(scope, entries, selected.id, store.data.settings.shuffle);
-  return LoadEntry(selected.playlistId, selected.id);
+  const request = loadRequest;
+  try { return await LoadEntry(selected.playlistId, selected.id); }
+  catch (error) { if (loadRequest <= request + 1) { queue = previousQueue; Emit('queue', QueueState()); } throw error; }
 }
 // 最近削除に保管中の曲も、保存済みメディアの整理では「参照されている」ものとして数える（元に戻したときに、保存済みの動画・音声が残るように）。
 function WithTrashedEntries(data) {
@@ -175,7 +191,7 @@ function QueueState() {
   const timeline = queue.Timeline(store.data.settings.repeat);
   const byId = new Map(entries.map(e => [e.id, e]));
   const describe = id => { const e = byId.get(id) || queue.catalog.get(id); return e ? { id, playlistId: e.playlistId, title: e.title || e.videoId || 'ローカルファイル' } : { id, title: '一覧から削除された曲' }; };
-  return { playlistId: scope, name: scope === '*' ? '全プレイリスト' : AUTO_NAMES[scope] || store.Playlist(scope).name, shuffle: queue.shuffle, repeat: store.data.settings.repeat,
+  return { playlistId: scope, name: scope === '*' ? '全プレイリスト' : AUTO_NAMES[scope] || store.data.playlists.find(p => p.id === scope)?.name || '', shuffle: queue.shuffle, repeat: store.data.settings.repeat,
     timeline: { history: timeline.history.map(describe), current: timeline.current ? describe(timeline.current) : null, upcoming: timeline.upcoming.map(describe) },
     next: next ? { id: next.id, playlistId: next.playlistId, title: next.title || next.videoId || 'ローカルファイル', index: entries.indexOf(next) + 1 } : null };
 }
@@ -193,10 +209,16 @@ function SuspendPlayer() {
   if (wc) mediaChannels.get(wc)?.Suspend();
 }
 function SyncShortcuts() { SendToPlayer('media:shortcuts', { bindings: store?.data.settings.keybindings, enabled: Foreground() && !visibleBounds.modalOpen }); }
+const ensuredDiagnosticDirs = new Set();
+function EnsureDiagnosticDir(directory) {
+  if (ensuredDiagnosticDirs.has(directory)) return;
+  fs.mkdirSync(directory, { recursive: true });
+  ensuredDiagnosticDirs.add(directory);
+}
 function DownloadDiagnosticLog(record) {
   try {
     const directory = process.env.FAVECUS_INSTALL_ROOT ? path.join(process.env.FAVECUS_INSTALL_ROOT, 'runtime/logs') : app.getPath('userData');
-    fs.mkdirSync(directory, { recursive: true }); const file = path.join(directory, 'download-diagnostics.jsonl');
+    EnsureDiagnosticDir(directory); const file = path.join(directory, 'download-diagnostics.jsonl');
     if (fs.existsSync(file) && fs.statSync(file).size > 2 * 1024 * 1024) fs.renameSync(file, `${file}.previous`);
     fs.appendFileSync(file, JSON.stringify({ version: app.getVersion(), ...record }) + '\n');
   } catch {}
@@ -206,7 +228,7 @@ function PlayerDiagnostic(reason, details = {}) {
     nativeDiagnostics?.Annotate({ event: reason, generation, source: current?.source, video: current?.entry.videoId, part: current?.entry.part, command: lastPlayerCommand });
     const memory = process.memoryUsage?.();
     const logs = process.env.FAVECUS_INSTALL_ROOT ? path.join(process.env.FAVECUS_INSTALL_ROOT, 'runtime/logs') : app.getPath('userData');
-    fs.mkdirSync(logs, { recursive: true }); const file = path.join(logs, 'player-diagnostics.jsonl');
+    EnsureDiagnosticDir(logs); const file = path.join(logs, 'player-diagnostics.jsonl');
     if (fs.existsSync(file) && fs.statSync(file).size > 512 * 1024) fs.renameSync(file, `${file}.old`);
     fs.appendFileSync(file, JSON.stringify({ at: new Date().toISOString(), version: app.getVersion(), runId: process.env.FAVECUS_RUN_ID || null, eventCode: `FP-PLAYER-${reason.toUpperCase()}`, reason, generation, source: current?.source, saved: !!current?.offline, lastCommand: lastPlayerCommand, attempt: current?.recoveryAttempt || 0, videoId: current?.entry.videoId, part: current?.entry.part, official: !!current?.officialPlayer, memory, ...details }) + '\n');
   } catch {}
@@ -229,7 +251,7 @@ function ViewBounds() {
   if (!LivePlayer() || !win || win.isDestroyed()) return;
   const [width, height] = win.getContentSize();
   // 拡大中でも、モーダル・曲モード・音声のみ・再生なしのときは拡大を解除する（古い拡大状態を残さない）。
-  if (videoFullscreen && (visibleBounds.modalOpen || store?.data.settings.thumbnailMode || current?.offline?.kind === 'audio' || !current)) ExitVideoFullscreen();
+  if (videoFullscreen && (visibleBounds.modalOpen || store?.data.settings.thumbnailMode || current?.offline?.kind === 'audio' || !current)) { ExitVideoFullscreen(); return; }
   const b = videoFullscreen ? { x: 0, y: 0, width, height, visible: true } : visibleBounds;
   const x = Math.min(width, Math.max(0, Math.ceil(b.x))), y = Math.min(height, Math.max(0, Math.ceil(b.y)));
   const bounds = { x, y, width: Math.max(0, Math.min(width, Math.floor(b.x + b.width)) - x), height: Math.max(0, Math.min(height, Math.floor(b.y + b.height)) - y) };
@@ -292,7 +314,7 @@ function RefreshVideo() {
   wc.invalidate?.(); SendToPlayer('media:command', { type: 'refresh-display' });
   VerifyVideoFrames(view);
 }
-const retiredPlayers = new Map(), playbackRoutes = new Map(); let quitting = false, sessionEnding = false, sessionTimer = null;
+const retiredPlayers = new Map(), playbackRoutes = new Map(); let quitting = false, sessionEnding = false, sessionTimer = null, presenceTimer = null;
 let videoFullscreen = false, fullscreenByApp = false, fullscreenHtml = null;
 function DisposePlayer(view) {
   const retired = retiredPlayers.get(view);
@@ -303,13 +325,14 @@ function DisposePlayer(view) {
   try { if (wc && !wc.isDestroyed()) wc.close({ waitForBeforeUnload: false }); }
   catch (error) { retired.closing = false; PlayerDiagnostic('close-failed', { message: error.message }); }
   // close中にview.webContentsが消えるため、取得済みの参照だけを使う。
-  if (!wc || wc.isDestroyed()) { view.releaseOffline?.(); retiredPlayers.delete(view); }
+  if (!wc || wc.isDestroyed()) { const release = view.releaseOffline; view.releaseOffline = null; release?.(); retiredPlayers.delete(view); }
 }
 function CloseView() {
   ExitVideoFullscreen();
   generation++; viewVisible = false; recovery?.Cancel();
   const old = remoteView; remoteView = null;
   if (!old) return;
+  clearTimeout(frameChecks.get(old)); frameChecks.delete(old);
   old.navigationReady = false;
   const wc = old.webContents;
   if (wc && !wc.isDestroyed()) {
@@ -326,14 +349,16 @@ function UpdatePresence() {
   presence?.SetActivity(BuildActivity(internal ? { ...internal, source: entry?.type || internal.source, thumbnailURL: store.data.settings.discordThumbnail ? details?.pic || (current.offline && offline?.File(current.offline.token)?.thumbnailURL) : null, videoURL: store.data.settings.discordVideoLink && entry?.type === 'bilibili' ? entry.url : null } : null, store.data.settings.hideWhenPaused, Date.now(), store.data.settings.discordImageKey, store.data.settings.discordThumbnailSize));
 }
 async function LoadThumbnail() {
-  if (!current || (!store.data.settings.thumbnailMode && current.offline?.kind !== 'audio') || !thumbnails) return;
-  if (current.offline) { thumbnail = { entryId: current.entryId, image: offline?.Cover(current.offline.token), pending: false }; Emit('thumbnail', thumbnail); return; }
-  const gen = generation;
-  thumbnail = { entryId: current.entryId, image: null, pending: true }; Emit('thumbnail', thumbnail);
-  const active = () => !!current && generation === gen && store.data.settings.thumbnailMode;
-  const image = await thumbnails.Get(current.entry, active);
-  if (!active()) return;
-  thumbnail = { entryId: current.entryId, image, pending: false }; Emit('thumbnail', thumbnail);
+  try {
+    if (!current || (!store.data.settings.thumbnailMode && current.offline?.kind !== 'audio') || !thumbnails) return;
+    if (current.offline) { thumbnail = { entryId: current.entryId, image: offline?.Cover(current.offline.token), pending: false }; Emit('thumbnail', thumbnail); return; }
+    const gen = generation;
+    thumbnail = { entryId: current.entryId, image: null, pending: true }; Emit('thumbnail', thumbnail);
+    const active = () => !!current && generation === gen && store.data.settings.thumbnailMode;
+    const image = await thumbnails.Get(current.entry, active);
+    if (!active()) return;
+    thumbnail = { entryId: current.entryId, image, pending: false }; Emit('thumbnail', thumbnail);
+  } catch {}
 }
 function AcceptPlayback(data) {
   playback = data; playCounts?.Observe(data); playTimeStore?.Observe(data); Emit('playback', data); UpdatePresence();
@@ -360,15 +385,20 @@ function ResumeOffer() {
 function SetVolume(factor = 1) {
   // 曲ごとの自動調整（保存済み・ローカルの曲だけ。大きい曲を下げる。設定でオフにできる）
   const volume = store.data.settings.volume * factor * (store.data.settings.volumeLeveling === false ? 1 : songGain); biliBrowser?.SetVolume(volume);
-  for (const wc of [remoteView?.webContents, ...[...accountWindows.values()].map(w => w.webContents)].filter(Boolean)) {
+  for (const wc of [remoteView?.webContents, ...[...accountWindows.values()].filter(w => w && !w.isDestroyed()).map(w => w.webContents)].filter(Boolean)) {
     if (!wc.isDestroyed()) {
       const channel = mediaChannels.get(wc);
       wc.setAudioMuted(volume === 0 || !channel?.ready);
       channel?.Send('media:command', { type: 'volume', value: volume });
-      if (wc === remoteView?.webContents && String(wc.getURL?.() || '').startsWith('favecus://app/local.html')) channel?.Send('media:command', { type: 'sink', label: outputStore ? outputStore.Get() : '' }); // 出力デバイス（保存済み・ローカルの再生だけ）
-      if (wc === remoteView?.webContents) channel?.Send('media:command', { type: 'rate', value: speedStore ? speedStore.Get() : 1 }); // 再生速度も、読み込みのたびに合わせ直す
     }
   }
+}
+function SyncPlayerExtras() {
+  const wc = remoteView?.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  const channel = mediaChannels.get(wc);
+  if (String(wc.getURL?.() || '').startsWith('favecus://app/local.html')) channel?.Send('media:command', { type: 'sink', label: outputStore ? outputStore.Get() : '' }); // 出力デバイス（保存済み・ローカルの再生だけ）
+  channel?.Send('media:command', { type: 'rate', value: speedStore ? speedStore.Get() : 1 }); // 再生速度も、読み込み・変更時に合わせ直す
 }
 function ChangeVolume(value) {
   if (!Number.isFinite(value)) throw new Error('音量の値が正しくありません。');
@@ -415,6 +445,7 @@ function OpenAccount(source, favorites = false) {
   const open = async () => {
     let url = 'https://passport.bilibili.com/login';
     if (favorites) { const p = await biliAccount.Profile(); url = p.loggedIn ? `https://space.bilibili.com/${p.uid}/favlist` : url; }
+    if (account.isDestroyed() || wc.isDestroyed()) return;
     await wc.loadURL(url);
   };
   void open().catch(error => Notify(error.message));
@@ -433,6 +464,7 @@ function MatchesCurrentURL(raw) {
   } catch { return false; }
 }
 function MakeView(source, forceNew = false, officialPlayer = false) {
+  if (!win || win.isDestroyed()) return null;
   if (!forceNew && current?.source === source && !current.pageMode && current.officialPlayer === officialPlayer && LivePlayer()) {
     generation++; recovery?.Cancel();
     SuspendPlayer(); remoteView.pendingToggle = false;
@@ -441,6 +473,7 @@ function MakeView(source, forceNew = false, officialPlayer = false) {
     return remoteView;
   }
   CloseView();
+  if (!win || win.isDestroyed()) return null;
   const view = new WebContentsView({ webPreferences: {
     preload: path.join(__dirname, 'preloads/media.cjs'),
     additionalArguments: ['--favecus-start-at-zero', ...(source === 'bilibili' ? ['--favecus-quality-360p'] : []), ...(officialPlayer ? ['--favecus-official-player'] : [])],
@@ -457,7 +490,7 @@ function MakeView(source, forceNew = false, officialPlayer = false) {
   });
   mediaChannels.set(wc, channel);
   wc.once('destroyed', () => {
-    view.releaseOffline?.();
+    const release = view.releaseOffline; view.releaseOffline = null; release?.();
     retiredPlayers.delete(view);
     if (remoteView !== view) return;
     view.navigationReady = false; viewVisible = false;
@@ -479,33 +512,35 @@ function MakeView(source, forceNew = false, officialPlayer = false) {
     }
     return { action: 'deny' };
   });
-  wc.on('will-navigate', (event, url) => {
-    if (source === 'local' || !IsAllowedRemote(url, source)) event.preventDefault();
-    else if (source === 'bilibili') {
+  const allowedNavigation = url => {
+    if (source === 'local' || !IsAllowedRemote(url, source)) return false;
+    if (source === 'bilibili') {
       try {
-        const target = ParseBilibili(url);
-        if (!MatchesCurrentURL(target.url)) { event.preventDefault(); Notify('別の動画はURLを再生リストへ追加して再生してください。'); }
-      } catch {
-        try {
-          const host = new URL(url).hostname;
-          if (host !== 'passport.bilibili.com' && host !== 'player.bilibili.com') event.preventDefault();
-        } catch { event.preventDefault(); }
-      }
+        const host = new URL(url).hostname;
+        return MatchesCurrentURL(url) || host === 'passport.bilibili.com' || host === 'player.bilibili.com';
+      } catch { return false; }
     }
+    return true;
+  };
+  wc.on('will-navigate', (event, url) => {
+    if (!allowedNavigation(event.url || url)) { event.preventDefault(); if (source === 'bilibili') Notify('別の動画はURLを再生リストへ追加して再生してください。'); }
   });
   wc.on('will-redirect', (event, url, _inPlace, mainFrame) => {
-    if (source !== 'local' && !IsAllowedRemote(url, source)) event.preventDefault();
-    else if (mainFrame && remoteView === view) view.requestedURL = url;
+    url = event.url || url;
+    if (!allowedNavigation(url)) event.preventDefault();
+    else if ((event.isMainFrame ?? mainFrame) && remoteView === view) view.requestedURL = url;
   });
   wc.on('dom-ready', () => {
-    if (remoteView !== view || wc.isDestroyed() || wc.getURL() !== view.requestedURL) return;
+    if (remoteView !== view || wc.isDestroyed() || !view.requestedURL) return;
+    const currentURL = wc.getURL();
+    if (currentURL !== view.requestedURL && !(source === 'bilibili' && MatchesCurrentURL(currentURL))) return;
     channel.Ready(); view.navigationReady = true;
     PlayerDiagnostic('document-ready');
-    SetVolume(); UpdateForeground(); RefreshVideo();
+    SetVolume(); SyncPlayerExtras(); UpdateForeground(); RefreshVideo();
     if (view.resume) { SendToPlayer('media:command', { type: 'restore', ...view.resume }); view.resume = null; }
     if (view.pendingToggle) { view.pendingToggle = false; SendToPlayer('media:command', { type: 'toggle' }); }
   });
-  wc.on('did-finish-load', () => { if (remoteView === view && view.navigationReady) { SetVolume(); Emit('loaded', true); } });
+  wc.on('did-finish-load', () => { if (remoteView === view && view.navigationReady) { SetVolume(); SyncPlayerExtras(); Emit('loaded', true); } });
   wc.on('did-fail-load', (_event, code, description, url, mainFrame) => {
     if (mainFrame && code !== -3 && remoteView === view && url === view.requestedURL) {
       PlayerDiagnostic('load-error', { code, description }); recovery?.Trigger(generation, 'load-error'); UpdatePresence(); Notify(`[FP-PLAYER-LOAD-ERROR] ページを開けませんでした（${code}: ${description}）。`);
@@ -559,7 +594,7 @@ async function LoadEntry(playlistId, entryId, pageMode = false, { allowRecovery 
   if (remoteView) { remoteView.requestedURL = null; remoteView.pendingToggle = false; }
   // ended等の通知中に同じネイティブ画面を操作せず、連打では最後の要求を採用する。
   await new Promise(resolve => setImmediate(resolve));
-  if (quitting || request !== loadRequest) return current;
+  if (quitting || request !== loadRequest) return { cancelled: true };
   const entry = PlayableEntry(playlistId, entryId);
   const saved = useSaved && !pageMode && offline?.preferSaved ? offline.Find(entry, store.data.settings.thumbnailMode ? 'audio' : 'video') : null;
   const source = saved ? 'local' : entry.type;
@@ -568,6 +603,7 @@ async function LoadEntry(playlistId, entryId, pageMode = false, { allowRecovery 
   const release = saved ? offline.Pin(saved) : null; let view;
   try { view = MakeView(source, forceNew || pageMode || !!saved || !!remoteView?.offlineRoute, officialPlayer); }
   catch (error) { release?.(); throw error; }
+  if (!view) { release?.(); return { cancelled: true }; }
   if (saved) {
     const id = randomUUID(); view.offlineRoute = id; playbackRoutes.set(id, { record: saved });
     view.releaseOffline = () => { playbackRoutes.delete(id); release(); };
@@ -580,7 +616,7 @@ async function LoadEntry(playlistId, entryId, pageMode = false, { allowRecovery 
   PlayerDiagnostic('track-change', { source, saved: !!saved });
   playback = null; thumbnail = null; UpdatePresence(); UpdateForeground(); Emit('current', current); void LoadThumbnail(); backgroundMode?.Refresh();
   recovery?.Begin(gen, source === 'bilibili' && !pageMode && allowRecovery);
-  const url = saved ? `favecus://app/local.html?offline=${saved.token}&playback=${view.offlineRoute}&kind=${saved.kind === 'audio' ? 'audio' : 'video'}${Number.isInteger(saved.height) && saved.height > 0 && saved.height < 10000 ? `&height=${saved.height}` : ''}` : entry.type === 'local' ? `favecus://app/local.html?media=${entry.fileName}` : pageMode ? entry.url : officialPlayer ? `${entry.url}${entry.url.includes('?') ? '&' : '?'}autoplay=1` : PlayerURL(entry, details);
+  const url = saved ? `favecus://app/local.html?offline=${saved.token}&playback=${view.offlineRoute}&kind=${saved.kind === 'audio' ? 'audio' : 'video'}${Number.isInteger(saved.height) && saved.height > 0 && saved.height < 10000 ? `&height=${saved.height}` : ''}` : entry.type === 'local' ? `favecus://app/local.html?media=${encodeURIComponent(entry.fileName)}` : pageMode ? entry.url : officialPlayer ? `${entry.url}${entry.url.includes('?') ? '&' : '?'}autoplay=1` : PlayerURL(entry, details);
   view.requestedURL = url;
   if (source === 'bilibili') { void WarmMetadata(entry); const upcoming = queue.Timeline(store.data.settings.repeat).upcoming.slice(0, 2); for (const id of upcoming) void WarmMetadata(queue.catalog.get(id)); }
   PlayerDiagnostic('navigation-start'); nativeDiagnostics?.Annotate({ operation: 'load-url' });
@@ -595,8 +631,11 @@ async function Step(direction, automatic = false) {
   if (!id) { if (automatic) { StopPlayer(); Notify('再生リストの最後まで再生しました。'); } return; }
   const next = ScopeEntries(nextQueue.playlistId).find(e => e.id === id) || nextQueue.catalog.get(id); // 「次に再生」で足した、ほかのリストの曲も
   if (!next) return;
-  PlayableEntry(next.playlistId, id); queue = nextQueue;
-  await LoadEntry(next.playlistId, id);
+  PlayableEntry(next.playlistId, id);
+  const previousQueue = queue.Clone(); queue = nextQueue;
+  const request = loadRequest;
+  try { await LoadEntry(next.playlistId, id); }
+  catch (error) { if (loadRequest <= request + 1) { queue = previousQueue; Emit('queue', QueueState()); } throw error; }
 }
 function SyncPlayingQueue(notify = true) {
   if (!current?.playlistId) return;
@@ -639,8 +678,11 @@ async function Play(playlistId, entryId, resume = null) {
   const entries = ArrangedEntries(playlistId), selected = entries.find(e => e.id === entryId) || (!entryId ? entries[0] : null);
   if (!selected) throw new Error('再生する曲がありません。');
   PlayableEntry(selected.playlistId, selected.id);
+  const previousQueue = queue.Clone();
   queue.Start(playlistId, entries, selected.id, store.data.settings.shuffle);
-  return LoadEntry(selected.playlistId, selected.id, false, resume ? { resume } : {});
+  const request = loadRequest;
+  try { return await LoadEntry(selected.playlistId, selected.id, false, resume ? { resume } : {}); }
+  catch (error) { if (loadRequest <= request + 1) { queue = previousQueue; Emit('queue', QueueState()); } throw error; }
 }
 async function ShufflePlay(playlistId) {
   const entries = ArrangedEntries(playlistId);
@@ -648,11 +690,23 @@ async function ShufflePlay(playlistId) {
 }
 async function AllPlay(shuffle) {
   if (shuffle) return ShufflePlay('*');
-  const state = store.Apply({ type: 'settings', settings: { shuffle: false } }); Emit('state', state); return Play('*');
+  const previousShuffle = store.data.settings.shuffle, request = loadRequest;
+  const state = store.Apply({ type: 'settings', settings: { shuffle: false } }); Emit('state', state);
+  try { return await Play('*'); }
+  catch (error) {
+    if (loadRequest <= request + 1) {
+      try { Emit('state', store.Apply({ type: 'settings', settings: { shuffle: previousShuffle } })); } catch {}
+    }
+    throw error;
+  }
+}
+function CloseChildWindows() {
+  for (const window of [...accountWindows.values(), helpWindow]) if (window && !window.isDestroyed()) window.close();
+  accountWindows.clear(); helpWindow = null;
 }
 function OpenHelp(page = 'GUIDE.html') {
   if (!['GUIDE.html', 'TASKBAR.html', 'DISCORD.html'].includes(page)) return;
-  if (helpWindow && !helpWindow.isDestroyed()) { void helpWindow.loadFile(path.join(Resources('docs'), page)); helpWindow.show(); helpWindow.focus(); return; }
+  if (helpWindow && !helpWindow.isDestroyed()) { void helpWindow.loadFile(path.join(Resources('docs'), page)).catch(() => {}); helpWindow.show(); helpWindow.focus(); return; }
   helpWindow = new BrowserWindow({ width: 1000, height: 780, parent: win, title: 'Favecus Player · 使い方', autoHideMenuBar: true,
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true } });
   const window = helpWindow, wc = window.webContents;
@@ -696,6 +750,7 @@ function MakeContext() {
     get biliAccount() { return biliAccount; },
     get biliBrowser() { return biliBrowser; },
     get current() { return current; },
+    get loadRequest() { return loadRequest; },
     get favorites() { return favorites; },
     get mini() { return mini; },
     get notesStore() { return notesStore; },
@@ -708,7 +763,7 @@ function MakeContext() {
     get thumbnails() { return thumbnails; },
     get trashStore() { return trashStore; },
     get win() { return win; },
-    AcceptPlayback, Accounts, ScanFolder, ReadTags, AutoEntries, AutoPlay, BuildAutoLists, Configure, CoverImage, DriveURL, Emit, FavoriteIds, Handle, LoadEntry, LoadThumbnail, LocalDuration, MEDIA_EXTENSIONS, OpenAccount, OpenHelp, ParseBilibili, PlayableEntry, QueueState, RefreshVideo, Resources, ScopeEntries, ShareMode, SmallImage, SyncPlayingQueue, SyncShortcuts, ViewBounds, dialog, fs, nativeImage, path, shell
+    AcceptPlayback, Accounts, ScanFolder, ReadTags, AutoEntries, AutoPlay, BuildAutoLists, Configure, CoverImage, DriveURL, Emit, FavoriteIds, Handle, LoadEntry, LoadThumbnail, LocalDuration, MEDIA_EXTENSIONS, Notify, OpenAccount, OpenHelp, ParseBilibili, PlayableEntry, QueueState, RefreshVideo, Resources, ScopeEntries, ShareMode, SmallImage, SyncPlayingQueue, SyncShortcuts, ViewBounds, dialog, fs, nativeImage, path, shell
   };
 }
 async function Start() {
@@ -847,7 +902,7 @@ async function Start() {
   });
   win.on('query-session-end', () => { sessionEnding = true; clearTimeout(sessionTimer); sessionTimer = setTimeout(() => { sessionEnding = false; }, 30000); sessionTimer.unref?.(); });
   win.on('session-end', () => { clearTimeout(sessionTimer); sessionEnding = true; });
-  win.on('closed', () => { offline?.Cancel(); biliBrowser?.Destroy(); backgroundMode?.Dispose(); mini?.Destroy(); mini = null; StopPlayer(); win = null; presence?.Stop(); app.quit(); });
+  win.on('closed', () => { sleepTimer?.Reset(); CloseChildWindows(); offline?.Cancel(); biliBrowser?.Destroy(); backgroundMode?.Dispose(); mini?.Destroy(); mini = null; StopPlayer(); win = null; presence?.Stop(); app.quit(); });
   presence = new DiscordPresence((code, text) => Status('discord', code, text));
   mini = new MiniPlayer(win, MiniState, Command, ChangeVolume, Notify, { settings: () => store.data.settings, status: (code, text) => Status('taskbar', code, text) });
   biliBrowser = new BilibiliBrowser({ BrowserWindow, WebContentsView, ipcMain }, {
@@ -859,7 +914,8 @@ async function Start() {
     }
   });
   Handle('sync:run', async command => {
-    const kind = command?.action;
+    if (!command || typeof command !== 'object' || Array.isArray(command) || typeof command.action !== 'string') throw new Error('対応していない操作です。');
+    const kind = command.action;
     if (kind === 'status') return sync.Status();
     if (kind === 'configure') sync.Configure({ url: command.url, anonKey: command.anonKey });
     else if (kind === 'send-code') await sync.SendCode(command.email);
@@ -930,8 +986,10 @@ async function Start() {
     return { identified: !!key, record: record ? { ...record, chapterText: SongNotes.FormatChapters(record.chapters) } : null };
   });
   Handle('notes:set', (playlistId, entryId, input) => {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('曲の情報が正しくありません。');
     const key = playCounts?.KeyOf(store.Entry(String(playlistId), String(entryId)));
-    const record = { ...input, chapters: input && typeof input.chapterText === 'string' ? SongNotes.ParseChapters(input.chapterText) : input?.chapters };
+    if (!key) throw new Error('この曲は、まだ識別できないため、情報を保存できません。');
+    const record = { ...input, chapters: typeof input.chapterText === 'string' ? SongNotes.ParseChapters(input.chapterText) : input.chapters };
     const saved = notesStore.Set(key, record);
     Emit('notes', { entryId: String(entryId) });
     return saved;
@@ -939,7 +997,7 @@ async function Start() {
   // 音声の出力デバイス（保存済み・ローカルの曲の再生だけ。デバイスの名前で覚える。空は既定）
   outputStore = new OutputDeviceStore(path.join(app.getPath('userData'), 'output-device.json'));
   Handle('output:get', () => outputStore.Get());
-  Handle('output:set', label => { const saved = outputStore.Set(label); SetVolume(); return saved; });
+  Handle('output:set', label => { const saved = outputStore.Set(label); SyncPlayerExtras(); return saved; });
   // 曲の並べ替え・絞り込み：選択の保存と、画面の表示に使う材料（そのリストの曲ごとの、再生回数・お気に入り・保存済み）
   Handle('list:view-set', (playlistId, view) => { store.Playlist(String(playlistId)); const saved = listViews.Set(String(playlistId), view); Emit('list-views', listViews.All()); SyncPlayingQueue(); return saved; }); // 再生中のキューにも、すぐ反映する
   Handle('list:stats', playlistId => {
@@ -949,7 +1007,7 @@ async function Start() {
   });
   // 再生速度（0.5〜2.0倍。この端末内だけに保存）。再生中の画面へ、すぐ反映する。
   speedStore = new PlaybackSpeed.SpeedStore(path.join(app.getPath('userData'), 'playback-speed.json'));
-  Handle('player:speed', value => { const speed = speedStore.Set(value); SetVolume(); Emit('speed', speed); return speed; });
+  Handle('player:speed', value => { const speed = speedStore.Set(value); SyncPlayerExtras(); Emit('speed', speed); return speed; });
   Handle('player:sleep', command => {
     if (command?.cancel) sleepTimer.Cancel();
     else if (command?.song) sleepTimer.StartEndOfSong();
@@ -971,7 +1029,8 @@ async function Start() {
     if (!SecureIPC(event) || !bounds || !['x', 'y', 'width', 'height'].every(k => Number.isFinite(bounds[k]) && Math.abs(bounds[k]) < 20000)) return;
     // 画面側が動画を表示しないと報告したとき（モーダル・ホーム・曲モード等）は、拡大を残さない。
     if (videoFullscreen && !bounds.visible) ExitVideoFullscreen();
-    visibleBounds = bounds; ViewBounds(); SyncShortcuts();
+    visibleBounds = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height, visible: !!bounds.visible, modalOpen: !!bounds.modalOpen };
+    ViewBounds(); SyncShortcuts();
   });
   // ローカル再生画面（favecus://app/local.html）の拡大・画質ボタン。Bilibiliなど外部ページには公開しない（preload側でも同じ条件）。引数は受け取らず、mainの現在の曲を使う。
   const TrustedLocalPlayer = event => TrustedMediaEvent(event) && /^favecus:\/\/app\/local\.html(?:\?|$)/.test(String(event.senderFrame?.url || ''));
@@ -1004,7 +1063,16 @@ async function Start() {
       } catch {}
     }
     if (data.duration > 0 && current?.playlistId && Math.abs((current.entry.duration || 0) - data.duration) > 1) {
-      try { store.Entry(current.playlistId, current.entryId).duration = data.duration; current.entry.duration = data.duration; store.Save(); Emit('duration', { entryId: current.entryId, duration: data.duration }); } catch {}
+      let target = null, prevDuration;
+      try {
+        target = store.Entry(current.playlistId, current.entryId);
+        prevDuration = target.duration;
+        target.duration = data.duration; current.entry.duration = data.duration;
+        store.Save(); Emit('duration', { entryId: current.entryId, duration: data.duration });
+      } catch {
+        if (target) target.duration = prevDuration;
+        if (current?.entry) current.entry.duration = prevDuration;
+      }
     }
     AcceptPlayback(data);
     if (data.ended && current.playlistId) {
@@ -1017,7 +1085,7 @@ async function Start() {
   sync.Start();
   if (store.warning) Notify(store.warning);
   if (taskbarWarning) Notify(taskbarWarning);
-  const timer = setInterval(UpdatePresence, 5000); timer.unref();
+  presenceTimer = setInterval(UpdatePresence, 5000); presenceTimer.unref();
   if (isSmoke) setTimeout(() => { process.stdout.write('FAVECUS_SMOKE_READY\n'); app.quit(); }, 1500);
 }
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -1031,8 +1099,12 @@ else {
 app.on('child-process-gone', (_event, details = {}) => PlayerDiagnostic('child-process-exited', { processType: details.type, exitReason: details.reason, exitCode: details.exitCode }));
 process.on?.('uncaughtExceptionMonitor', (error, origin) => PlayerDiagnostic('uncaught-exception', { origin, name: error.name, code: error.code, message: String(error.message).slice(0, 240), stack: String(error.stack || '').split('\n').slice(0, 8).join('\n').slice(0, 3000) }));
 app.on('before-quit', () => {
+  if (quitting) return;
+  quitting = true;
+  sleepTimer?.Reset(); CloseChildWindows();
+  if (presenceTimer) { if (typeof clearInterval === 'function') clearInterval(presenceTimer); presenceTimer = null; }
   mediaKeys?.Dispose(); mediaKeys = null;
-  quitting = true; resumeStore?.Flush(); playTimeStore?.Flush(); loadRequest++; sync?.Dispose(); offline?.CancelEstimate();
+  resumeStore?.Flush(); playTimeStore?.Flush(); loadRequest++; sync?.Dispose(); offline?.CancelEstimate();
   offline?.Cancel();
   if (volumeSaveTimer) { clearTimeout(volumeSaveTimer); volumeSaveTimer = null; try { store?.Save(); } catch {} }
   biliBrowser?.Destroy(); backgroundMode?.Dispose(); mini?.Destroy(); mini = null; presence?.Stop(); CloseView(); for (const view of retiredPlayers.keys()) DisposePlayer(view); offline?.cleanup.Dispose();
