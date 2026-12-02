@@ -283,3 +283,9 @@ test('CI workflows, build script, and documentation invariants stay consistent',
   assert.doesNotMatch(read('docs/BUILD.md'), /今回のリリースは0\.6\.6/);
   assert.equal(fs.readFileSync(path.join(root, 'docs/DEVELOPMENT-STATUS.md')).includes(0), false);
 });
+
+test('branding passes the script body with -Command so a restrictive execution policy or mark-of-the-web cannot block the update', () => {
+  const source = fs.readFileSync(path.join(root, 'scripts/brand-runtime.cjs'), 'utf8');
+  assert.match(source, /'-Command', command/);
+  assert.doesNotMatch(source, /'-File'/);
+});
