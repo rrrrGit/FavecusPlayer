@@ -1,9 +1,35 @@
 """Windows用の小さなGUIランチャーと、自己展開セットアップを作る。"""
 from pathlib import Path
-import argparse, hashlib, json, re, struct, subprocess, tempfile, zipfile
+import argparse, sys, hashlib, json, re, struct, subprocess, tempfile, zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 ALIGN = lambda n, a=4: (n+a-1)//a*a
+
+LIBC_STUBS='''.text
+.globl memset
+memset:
+ push %rdi
+ mov %rcx,%r9
+ mov %rcx,%rdi
+ mov %edx,%eax
+ mov %r8,%rcx
+ rep stosb
+ mov %r9,%rax
+ pop %rdi
+ ret
+.globl memcpy
+memcpy:
+ push %rdi
+ push %rsi
+ mov %rcx,%rax
+ mov %rcx,%rdi
+ mov %rdx,%rsi
+ mov %r8,%rcx
+ rep movsb
+ pop %rsi
+ pop %rdi
+ ret
+'''
 
 def safe_relative(name):
     # install-core.cjs の SafeRelative と同じASCIIの要素・長さ制約。
@@ -101,11 +127,16 @@ ExitProcess: .quad 0
 ''')
     (work/'resource.s').write_text('.section .rsrc,"a"\n.incbin "'+(work/'resource.bin').as_posix()+'"\n')
     flags=['-mabi=ms','-mno-red-zone','-fshort-wchar','-fpie','-ffreestanding','-fno-builtin','-fno-ident','-fno-stack-protector','-fno-asynchronous-unwind-tables','-fno-unwind-tables','-O2','-Wall','-Wextra','-Wno-unused-function','-Wno-unused-variable','-Wno-misleading-indentation']
+    if sys.platform=='win32':flags.append('-mno-stack-arg-probe') # MinGW GCCが挿入する___chkstk_msを使わない（スタックは1MBコミット済み。LinuxのGCCは元々挿入しない）
     defines=[f'-DMODE={mode}']
     if electron_folder:defines.append(f'-DELECTRON_FOLDER=L"{electron_folder}"')
     run('gcc','-c',*flags,*defines,str(source or ROOT/'native/main.c'),'-o',str(work/'main.o'))
-    for name in ['imports','resource']:run('gcc','-c',str(work/f'{name}.s'),'-o',str(work/f'{name}.o'))
-    run('ld','-mi386pep','--subsystem','windows','--major-subsystem-version','6','--minor-subsystem-version','0','--image-base','0x140000000','--entry','Entry','--dynamicbase','--nxcompat','--stack','8388608,1048576',str(work/'main.o'),str(work/'imports.o'),str(work/'resource.o'),'-o',str(destination))
+    names=['imports','resource']
+    if sys.platform=='win32':
+        # 新しいMinGW GCCは構造体の初期化等でmemset/memcpyを呼ぶ。フリースタンディングのため最小の実装を足す（Linuxの既定GCCでは呼ばれない）。
+        (work/'libc.s').write_text(LIBC_STUBS);names.append('libc')
+    for name in names:run('gcc','-c',str(work/f'{name}.s'),'-o',str(work/f'{name}.o'))
+    run('ld','-mi386pep','--subsystem','windows','--major-subsystem-version','6','--minor-subsystem-version','0','--image-base','0x140000000','--entry','Entry','--dynamicbase','--nxcompat','--stack','8388608,1048576',str(work/'main.o'),str(work/'imports.o'),str(work/'resource.o'),*([str(work/'libc.o')] if sys.platform=='win32' else []),'-o',str(destination))
     pe=bytearray(destination.read_bytes());optional,sec=sections(pe);base_rva,base_raw,_,_=sec['.idata']
     # リンカーが追加する領域を考慮し、実際のシンボル位置へ書き込む。
     symbols=symbol_rvas(pe);rva=symbols['Imports'];raw=base_raw+rva-base_rva

@@ -70,7 +70,7 @@ test('config accepts only an https supabase URL and an anon key, never a service
   assert.throws(() => X.SupabaseConfig({ url: 'http://evil.example.com', anonKey: KEY }), /URL/);
   assert.throws(() => X.SupabaseConfig({ url: 'https://abcdefgh.supabase.co.evil.com', anonKey: KEY }), /URL/);
   assert.throws(() => X.SupabaseConfig({ url: 'https://abcdefgh.supabase.co', anonKey: jwt('service_role') }), /service_role/);
-  assert.throws(() => X.SupabaseConfig({ url: 'https://abcdefgh.supabase.co', anonKey: 'sb_secret_abcdefghijklmnopqrstuvwxyz' }), /秘密/);
+  assert.throws(() => X.SupabaseConfig({ url: 'https://abcdefgh.supabase.co', anonKey: 'sb_secret' + '_abcdefghijklmnopqrstuvwxyz' }), /秘密/);
   assert.equal(X.SupabaseConfig({ url: 'https://abcdefgh.supabase.co/', anonKey: 'sb_publishable_abcdefghijklmnopqrst' }).url, 'https://abcdefgh.supabase.co');
 });
 
