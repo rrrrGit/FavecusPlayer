@@ -388,7 +388,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         refresh()
         if restarted {
             position = 0
-            system?.update(title: current?.title, position: 0, duration: duration, playing: isPlaying, artwork: currentArtwork(), rate: speed)
+            pushSystem(position: 0, playing: isPlaying)
         }
         playTime.observe(position: position, paused: false, rate: speed)
     }
@@ -396,7 +396,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     func pause() {
         if restoredPending {
             isPlaying = false
-            system?.update(title: current?.title, position: position, duration: duration, playing: false, artwork: currentArtwork(), rate: speed)
+            pushSystem(position: position, playing: false)
             return
         }
         backend.pause()
@@ -417,14 +417,14 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         if restoredPending {
             let clamped = duration > 0 ? min(max(0, seconds), duration) : max(0, seconds)
             position = clamped
-            system?.update(title: current?.title, position: clamped, duration: duration, playing: false, artwork: currentArtwork(), rate: speed)
+            pushSystem(position: clamped, playing: false)
             return
         }
         backend.seek(to: seconds)
         refresh()
         let clamped = duration > 0 ? min(max(0, seconds), duration) : max(0, seconds)
         position = clamped
-        system?.update(title: current?.title, position: clamped, duration: duration, playing: isPlaying, artwork: currentArtwork(), rate: speed)
+        pushSystem(position: clamped, playing: isPlaying)
     }
 
     func stop() {
@@ -912,19 +912,23 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         return nil
     }
 
-    func refresh() {
-        isPlaying = backend.isPlaying
-        position = backend.position
-        duration = backend.duration
+    private func pushSystem(position: Double, playing: Bool) {
         system?.update(
             title: current?.title,
             subtitle: currentPlaylistName(),
             position: position,
             duration: duration,
-            playing: isPlaying,
+            playing: playing,
             artwork: currentArtwork(),
             rate: speed,
             favorite: currentFavoriteState()
         )
+    }
+
+    func refresh() {
+        isPlaying = backend.isPlaying
+        position = backend.position
+        duration = backend.duration
+        pushSystem(position: position, playing: isPlaying)
     }
 }
