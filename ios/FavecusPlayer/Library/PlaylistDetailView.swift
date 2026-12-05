@@ -318,7 +318,7 @@ struct PlaylistDetail: View {
                             Button { showView = true } label: { Label(viewSetting != nil ? "曲の並べ替え・絞り込み（選択中）" : "曲の並べ替え・絞り込み", systemImage: "line.3.horizontal.decrease.circle") }
                             if services.downloads != nil { Button { showSave = true } label: { Label("このプレイリストの曲を保存", systemImage: "arrow.down.circle") } }
                             if services.downloads != nil { Button { Task { await services.downloads?.ensureFrames(entries: entries) } } label: { Label("サムネイルを取得", systemImage: "photo") } }
-                            if services.downloads != nil { Button { let target = offlineTarget; let saved = services.downloads?.savedSummary(keys: target.keys) ?? (0, 0); offlineRemovalDialogTitle = offlineRemovalTitle(for: target, saved: saved); offlineRemovalKeys = saved.count > 0 ? target.keys : []; confirmRemoveOffline = true } label: { Label("このプレイリストのオフライン用データを削除", systemImage: "trash.slash") } }
+                            if services.downloads != nil { Button { let target = offlineTarget; let saved: (count: Int, bytes: Int64) = services.downloads?.savedSummary(keys: target.keys) ?? (0, 0); offlineRemovalDialogTitle = offlineRemovalTitle(for: target, saved: saved); offlineRemovalKeys = saved.count > 0 ? target.keys : []; confirmRemoveOffline = true } label: { Label("このプレイリストのオフライン用データを削除", systemImage: "trash.slash") } }
                             Button { renameText = parent?.name ?? ""; renaming = true } label: { Label("名前を変更", systemImage: "textformat") }
                             Button(role: .destructive) { confirmDelete = true } label: { Label("プレイリストを削除", systemImage: "trash") }
                         } label: {

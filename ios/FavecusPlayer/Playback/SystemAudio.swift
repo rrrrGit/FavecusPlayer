@@ -38,9 +38,7 @@ final class SystemAudio: SystemAudioHooks {
         observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] notification in
             let type = (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init(rawValue:))
             let options = (notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt).map(AVAudioSession.InterruptionOptions.init(rawValue:))
-            let reason = (notification.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt).flatMap(AVAudioSession.InterruptionReason.init(rawValue:))
-            let suspended = reason == .appWasSuspended
-            Task { @MainActor in self?.interruption(type: type, options: options, wasSuspended: suspended) }
+            Task { @MainActor in self?.interruption(type: type, options: options) }
         })
         observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] notification in
             let reason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
@@ -70,11 +68,11 @@ final class SystemAudio: SystemAudioHooks {
         configureCommands()
     }
 
-    private func interruption(type: AVAudioSession.InterruptionType?, options: AVAudioSession.InterruptionOptions?, wasSuspended: Bool) {
+    private func interruption(type: AVAudioSession.InterruptionType?, options: AVAudioSession.InterruptionOptions?) {
         switch type {
         case .began:
             // 再生中だったときだけ、終わったあとに再開する（利用者が止めていた曲を勝手に鳴らさない）。
-            resumeAfterInterruption = !wasSuspended && controls?.isPlayingNow == true
+            resumeAfterInterruption = controls?.isPlayingNow == true
             controls?.pause()
         case .ended:
             if resumeAfterInterruption, options?.contains(.shouldResume) == true { controls?.resume() }

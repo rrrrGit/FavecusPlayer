@@ -112,7 +112,7 @@ struct LibraryTab: View {
 
     private var searchResults: some View {
         let currentResults = results
-        List {
+        return List {
             HStack(spacing: 8) {
                 SectionLabel(text: "検索結果")
                 Text("\(services.player == nil ? currentResults.count : hitTotal)件").font(.system(size: 12)).foregroundStyle(Theme.mint)
