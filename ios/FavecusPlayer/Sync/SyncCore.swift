@@ -1,5 +1,5 @@
 import Foundation
-import JavaScriptCore
+@preconcurrency import JavaScriptCore
 
 /// 同期用のJavaScriptCore。再生順などの SharedCore とは別の JSVirtualMachine で動かす（同期の重い処理が、再生の曲送りを止めないため。
 /// 同じVMのコンテキストはロックを共有し、並列に動けない）。同期の規則は共通JS（FavecusCore.Sync*）。
@@ -80,30 +80,37 @@ final class SyncCore: @unchecked Sendable {
     private func installHost(_ host: SyncHost) {
         let object = JSValue(newObjectIn: context)
         let ctx = context
-        let library: @convention(block) () -> JSValue = { [weak self, weak ctx] in self?.promise { await host.library() } ?? JSValue(undefinedIn: ctx) }
-        let write: @convention(block) (String) -> JSValue = { [weak self, weak ctx] json in self?.promise { try await host.write(json); return nil } ?? JSValue(undefinedIn: ctx) }
-        let persist: @convention(block) (String) -> JSValue = { [weak self, weak ctx] text in self?.promise { try await host.persist(text); return nil } ?? JSValue(undefinedIn: ctx) }
-        let backup: @convention(block) () -> JSValue = { [weak self, weak ctx] in self?.promise { try await host.backup() } ?? JSValue(undefinedIn: ctx) }
-        let recovered: @convention(block) () -> JSValue = { [weak self, weak ctx] in self?.promise { await host.recovered() } ?? JSValue(undefinedIn: ctx) }
+        func block0(_ work: @escaping @Sendable () async throws -> Any?) -> @convention(block) () -> JSValue {
+            { [weak self, weak ctx] in self?.promise(work) ?? JSValue(undefinedIn: ctx) }
+        }
+        func block1(_ work: @escaping @Sendable (String) async throws -> Any?) -> @convention(block) (String) -> JSValue {
+            { [weak self, weak ctx] arg in self?.promise { try await work(arg) } ?? JSValue(undefinedIn: ctx) }
+        }
         let request: @convention(block) (String, String, String) -> JSValue = { [weak self, weak ctx] method, url, json in self?.promise { try await host.request(method: method, url: url, json: json) } ?? JSValue(undefinedIn: ctx) }
         let saveSession: @convention(block) (String) -> JSValue = { [weak self, weak ctx] json in host.saveSession(json); return self?.promise { nil } ?? JSValue(undefinedIn: ctx) }
         let isAborted: @convention(block) () -> Bool = { host.isAborted() }
-        let countsRead: @convention(block) () -> JSValue = { [weak self, weak ctx] in self?.promise { await host.countsRead() } ?? JSValue(undefinedIn: ctx) }
-        let countsApply: @convention(block) (String) -> JSValue = { [weak self, weak ctx] json in self?.promise { await host.countsApply(json); return nil } ?? JSValue(undefinedIn: ctx) }
-        let countsPushed: @convention(block) () -> JSValue = { [weak self, weak ctx] in self?.promise { await host.countsPushed(); return nil } ?? JSValue(undefinedIn: ctx) }
-        let favoritesRead: @convention(block) () -> JSValue = { [weak self, weak ctx] in self?.promise { await host.favoritesRead() } ?? JSValue(undefinedIn: ctx) }
-        let favoritesApply: @convention(block) (String) -> JSValue = { [weak self, weak ctx] json in self?.promise { await host.favoritesApply(json); return nil } ?? JSValue(undefinedIn: ctx) }
-        let favoritesPushed: @convention(block) () -> JSValue = { [weak self, weak ctx] in self?.promise { await host.favoritesPushed(); return nil } ?? JSValue(undefinedIn: ctx) }
-        let historyRead: @convention(block) () -> JSValue = { [weak self, weak ctx] in self?.promise { await host.historyRead() } ?? JSValue(undefinedIn: ctx) }
-        let historyApply: @convention(block) (String) -> JSValue = { [weak self, weak ctx] json in self?.promise { await host.historyApply(json); return nil } ?? JSValue(undefinedIn: ctx) }
-        let historyPushed: @convention(block) () -> JSValue = { [weak self, weak ctx] in self?.promise { await host.historyPushed(); return nil } ?? JSValue(undefinedIn: ctx) }
-        let titleWordsRead: @convention(block) () -> JSValue = { [weak self, weak ctx] in self?.promise { await host.titleWordsRead() } ?? JSValue(undefinedIn: ctx) }
-        let titleWordsApply: @convention(block) (String) -> JSValue = { [weak self, weak ctx] json in self?.promise { await host.titleWordsApply(json); return nil } ?? JSValue(undefinedIn: ctx) }
-        for (name, block) in [("library", library as Any), ("write", write), ("persist", persist), ("backup", backup), ("recovered", recovered), ("request", request), ("saveSession", saveSession), ("isAborted", isAborted),
-                              ("countsRead", countsRead), ("countsApply", countsApply), ("countsPushed", countsPushed),
-                              ("favoritesRead", favoritesRead), ("favoritesApply", favoritesApply), ("favoritesPushed", favoritesPushed),
-                              ("historyRead", historyRead), ("historyApply", historyApply), ("historyPushed", historyPushed),
-                              ("titleWordsRead", titleWordsRead), ("titleWordsApply", titleWordsApply)] {
+        let entries: [(String, Any)] = [
+            ("library", block0 { await host.library() }),
+            ("write", block1 { try await host.write($0); return nil }),
+            ("persist", block1 { try await host.persist($0); return nil }),
+            ("backup", block0 { try await host.backup() }),
+            ("recovered", block0 { await host.recovered() }),
+            ("request", request),
+            ("saveSession", saveSession),
+            ("isAborted", isAborted),
+            ("countsRead", block0 { await host.countsRead() }),
+            ("countsApply", block1 { await host.countsApply($0); return nil }),
+            ("countsPushed", block0 { await host.countsPushed(); return nil }),
+            ("favoritesRead", block0 { await host.favoritesRead() }),
+            ("favoritesApply", block1 { await host.favoritesApply($0); return nil }),
+            ("favoritesPushed", block0 { await host.favoritesPushed(); return nil }),
+            ("historyRead", block0 { await host.historyRead() }),
+            ("historyApply", block1 { await host.historyApply($0); return nil }),
+            ("historyPushed", block0 { await host.historyPushed(); return nil }),
+            ("titleWordsRead", block0 { await host.titleWordsRead() }),
+            ("titleWordsApply", block1 { await host.titleWordsApply($0); return nil })
+        ]
+        for (name, block) in entries {
             object?.setObject(block, forKeyedSubscript: name as NSString)
         }
         context.setObject(object, forKeyedSubscript: "__favecusHost" as NSString)

@@ -6,12 +6,12 @@ import UIKit
 enum ClipboardLink {
     static let shortHosts: Set<String> = ["b23.tv", "bili2233.cn"]
     static let videoHosts: Set<String> = ["www.bilibili.com", "bilibili.com", "m.bilibili.com"]
+    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
     /// テキストの中の、最初のhttps（またはhttp）のリンク。
     static func firstURL(in text: String) -> URL? {
-        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
         let range = NSRange(text.startIndex..., in: text)
-        for match in detector?.matches(in: text, options: [], range: range) ?? [] {
+        for match in linkDetector?.matches(in: text, options: [], range: range) ?? [] {
             if let url = match.url, let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" { return url }
         }
         return nil
@@ -53,11 +53,8 @@ enum ClipboardLink {
     /// クリップボードに、Webのリンクらしいものがあるか。内容を読まないため、「他のAppからペースト」の許可を求められない。
     @MainActor
     static func pasteboardHasLink() async -> Bool {
-        await withCheckedContinuation { continuation in
-            UIPasteboard.general.detectPatterns(for: [.probableWebURL]) { result in
-                if case .success(let patterns) = result { continuation.resume(returning: patterns.contains(.probableWebURL)) } else { continuation.resume(returning: false) }
-            }
-        }
+        let patterns = try? await UIPasteboard.general.detectPatterns(for: [.probableWebURL])
+        return patterns?.contains(.probableWebURL) ?? false
     }
 }
 

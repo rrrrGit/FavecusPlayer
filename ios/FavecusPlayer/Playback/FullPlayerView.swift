@@ -42,6 +42,10 @@ struct FullPlayerView: View {
         return player.current.flatMap { artwork.image(for: services.downloads?.entryKeys[$0.entryId]) }
     }
 
+    private var fullscreenDragProgress: CGFloat {
+        maximized ? min(1, max(0, fullscreenDragOffset / 240)) : 0
+    }
+
     var body: some View {
         ZStack {
             // 1. 通常プレイヤー画面（画面サイズ内へ収め、全画面・回転中は隠して横向き崩れを見せない）
@@ -95,10 +99,9 @@ struct FullPlayerView: View {
 
             // 2. 全画面・回転中の黒背景（縦向きへ戻る途中も維持し、裏の崩れたUIを隠す）
             if maximized || transitionBackdrop {
-                let dragProgress = maximized ? min(1, max(0, fullscreenDragOffset / 240)) : 0
                 Color.black
                     .ignoresSafeArea()
-                    .opacity(1 - dragProgress * 0.45)
+                    .opacity(1 - fullscreenDragProgress * 0.45)
                     .allowsHitTesting(false)
             }
 
@@ -121,7 +124,6 @@ struct FullPlayerView: View {
                 .zIndex(2)
             }
         }
-        .coordinateSpace(name: "fullPlayerRoot")
         .onPreferenceChange(MediaSlotFrameKey.self) { frame in
             // 縦向き通常表示中の枠だけを記憶し、横向き回転中の値は採用しない
             if !maximized && !transitionBackdrop && frame.width > 0 && frame.height > 0 {
@@ -137,6 +139,7 @@ struct FullPlayerView: View {
         .onChange(of: player.current?.entryId) { _ in hint = nil; scrubbing = nil } // 曲が変わったら、前の曲の表示・操作状態を消す
         .onDisappear {
             transitionTask?.cancel()
+            toggleNoteTask?.cancel()
             if maximized || transitionBackdrop { OrientationLock.set(.portrait) }
         }
         .task(id: (player.current?.entryId ?? "") + "/" + (player.current?.playlistId ?? "")) { location = await player.location() }
@@ -158,7 +161,7 @@ struct FullPlayerView: View {
             let targetHeight = maximized ? fullGeo.size.height : (slotReady ? mediaSlotFrame.height : fallbackHeight)
             let targetX = maximized ? fullGeo.size.width / 2 : (slotReady ? (mediaSlotFrame.midX - fullFrame.minX) : fullGeo.size.width / 2)
             let targetY = maximized ? fullGeo.size.height / 2 : (slotReady ? (mediaSlotFrame.midY - fullFrame.minY) : fullGeo.size.height * 0.34)
-            let dragProgress = maximized ? min(1, max(0, fullscreenDragOffset / 240)) : 0
+            let dragProgress = fullscreenDragProgress
             let dragScale = 1 - dragProgress * 0.22
             let dragCorner = dragProgress * 20
 

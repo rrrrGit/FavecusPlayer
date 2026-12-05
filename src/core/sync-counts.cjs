@@ -90,24 +90,20 @@ async function SyncTitleWordsBlock(wordsAdapter, repository, isAborted) {
   const localAt = Number.isFinite(local.at) && local.at >= 0 ? Math.floor(local.at) : 0;
   const remote = await repository.GetTitleWords();
   if (isAborted?.()) return null;
-  const remoteWins = !!remote && remote.at > localAt;
-  if (remoteWins) {
+  let result = { pushed: 0, pulled: 0, at: localAt };
+  if (remote && remote.at > localAt) {
     await wordsAdapter.Apply({ words: remote.words, at: remote.at });
     if (isAborted?.()) return null;
-    if (typeof wordsAdapter.Pushed === 'function') await wordsAdapter.Pushed();
-    return { pushed: 0, pulled: remote.words.length, at: remote.at };
-  }
-  const shouldPush = (!remote && (localAt > 0 || localWords.length > 0)) || (!!remote && localAt > remote.at);
-  if (shouldPush) {
+    result = { pushed: 0, pulled: remote.words.length, at: remote.at };
+  } else if ((!remote && (localAt > 0 || localWords.length > 0)) || (!!remote && localAt > remote.at)) {
     const sendAt = localAt > 0 ? localAt : 1;
     await repository.PutTitleWords({ words: localWords, at: sendAt });
     if (isAborted?.()) return null;
     if (sendAt !== localAt) await wordsAdapter.Apply({ words: localWords, at: sendAt });
-    if (typeof wordsAdapter.Pushed === 'function') await wordsAdapter.Pushed();
-    return { pushed: localWords.length, pulled: 0, at: sendAt };
+    result = { pushed: localWords.length, pulled: 0, at: sendAt };
   }
   if (typeof wordsAdapter.Pushed === 'function') await wordsAdapter.Pushed();
-  return { pushed: 0, pulled: 0, at: localAt };
+  return result;
 }
 
 async function SyncExtras(adapter, repository, options = {}) {

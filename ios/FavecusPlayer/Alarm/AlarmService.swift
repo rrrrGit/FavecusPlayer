@@ -150,9 +150,6 @@ final class AlarmService: ObservableObject {
         guard let live = liveIDs else { return }
         let ready = isLibraryReady()
         let pending = pendingPlayAlarmId?() ?? AlarmPlayRequest.peek()
-        var retiredCount = 0
-        var rescheduledCount = 0
-        var rerolledCount = 0
         for item in alarms where item.enabled && !live.contains(item.id) {
             if item.weekdays.isEmpty {
                 var done = item
@@ -162,7 +159,6 @@ final class AlarmService: ObservableObject {
                 do {
                     try store.save(next)
                     alarms = next
-                    retiredCount += 1
                     if let url = soundURL(id: item.id) { try? FileManager.default.removeItem(at: url) }
                 } catch {
                     notice = "アラームの状態を保存できませんでした：\(error.localizedDescription)"
@@ -178,7 +174,6 @@ final class AlarmService: ObservableObject {
                 do {
                     let songTitle = item.sound.flatMap { soundTitle?($0.mediaKey) }
                     try await scheduler.schedule(item, soundName: soundName, songTitle: songTitle)
-                    rescheduledCount += 1
                 } catch { notice = error.localizedDescription }
             }
         }
@@ -186,7 +181,6 @@ final class AlarmService: ObservableObject {
             // 「ランダム」：鳴る時刻を過ぎていたら、次の1回の曲を抽選し直す（「曲を再生」で開かれる途中の曲は、変えない）
             for item in alarms where item.enabled && item.randomSound && (item.rolledFor ?? .distantPast) <= now() && item.id.uuidString != pending {
                 await performSave(item, rollRandom: true, clearNotice: false)
-                rerolledCount += 1
             }
             cleanupOrphanSounds()
         }

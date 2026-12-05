@@ -51,18 +51,23 @@ struct AddSongSheet: View {
         allowPlaylistSelection ? selectedPlaylistId : playlistId
     }
 
+    private var canAdd: Bool {
+        !working && !resolvingLink && !effectivePlaylistId.isEmpty && !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
+        let choices = allowPlaylistSelection ? playlistChoices : []
         NavigationStack {
             Form {
                 Section {
                     if allowPlaylistSelection {
-                        if playlistChoices.isEmpty {
+                        if choices.isEmpty {
                             Text("追加先のプレイリストがありません。先にライブラリでプレイリストを作成してください。")
                                 .font(.footnote)
                                 .foregroundStyle(Theme.warning)
                         } else {
                             Picker("追加先", selection: $selectedPlaylistId) {
-                                ForEach(playlistChoices) { choice in
+                                ForEach(choices) { choice in
                                     Text(choice.label).tag(choice.id)
                                 }
                             }
@@ -108,7 +113,7 @@ struct AddSongSheet: View {
                         HStack { Spacer(); if working { ProgressView() } else { Label("このリストへ追加", systemImage: "plus") }; Spacer() }
                     }
                     .buttonStyle(PrimaryButtonStyle())
-                    .disabled(working || resolvingLink || effectivePlaylistId.isEmpty || url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!canAdd)
                     .listRowBackground(Color.clear)
                     if let message { Text(message).font(.footnote).foregroundStyle(Theme.warning) }
                 }
@@ -128,12 +133,15 @@ struct AddSongSheet: View {
                 ToolbarItem(placement: .navigationBarLeading) { Button("閉じる") { isPresented = false } }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("追加") { add() }
-                        .disabled(working || resolvingLink || effectivePlaylistId.isEmpty || url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(!canAdd)
                 }
             }
             .task(id: initialText) {
-                if allowPlaylistSelection, selectedPlaylistId.isEmpty || !playlistChoices.contains(where: { $0.id == selectedPlaylistId }) {
-                    selectedPlaylistId = resolveInitialPlaylistId()
+                if allowPlaylistSelection {
+                    let choices = playlistChoices
+                    if selectedPlaylistId.isEmpty || !choices.contains(where: { $0.id == selectedPlaylistId }) {
+                        selectedPlaylistId = resolveInitialPlaylistId(in: choices)
+                    }
                 }
                 guard let initialText else { return }
                 let trimmed = initialText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -146,8 +154,11 @@ struct AddSongSheet: View {
                 if !userEditedURL { url = normalized }
             }
             .onChange(of: store.document) { _ in
-                if allowPlaylistSelection, !playlistChoices.contains(where: { $0.id == selectedPlaylistId }) {
-                    selectedPlaylistId = resolveInitialPlaylistId()
+                if allowPlaylistSelection {
+                    let choices = playlistChoices
+                    if !choices.contains(where: { $0.id == selectedPlaylistId }) {
+                        selectedPlaylistId = resolveInitialPlaylistId(in: choices)
+                    }
                 }
             }
         }
@@ -155,8 +166,7 @@ struct AddSongSheet: View {
         .preferredColorScheme(.dark)
     }
 
-    private func resolveInitialPlaylistId() -> String {
-        let choices = playlistChoices
+    private func resolveInitialPlaylistId(in choices: [PlaylistChoice]) -> String {
         if !playlistId.isEmpty, choices.contains(where: { $0.id == playlistId }) { return playlistId }
         if let saved = UserDefaults.standard.string(forKey: Self.lastPlaylistDefaultsKey),
            choices.contains(where: { $0.id == saved }) { return saved }

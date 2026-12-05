@@ -38,7 +38,8 @@ final class SystemAudio: SystemAudioHooks {
         observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] notification in
             let type = (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init(rawValue:))
             let options = (notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt).map(AVAudioSession.InterruptionOptions.init(rawValue:))
-            let suspended = (notification.userInfo?[AVAudioSessionInterruptionWasSuspendedKey] as? Bool) ?? false
+            let reason = (notification.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt).flatMap(AVAudioSession.InterruptionReason.init(rawValue:))
+            let suspended = reason == .appWasSuspended
             Task { @MainActor in self?.interruption(type: type, options: options, wasSuspended: suspended) }
         })
         observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] notification in
@@ -138,13 +139,10 @@ final class SystemAudio: SystemAudioHooks {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
 
         let like = MPRemoteCommandCenter.shared().likeCommand
-        if let favorite {
-            like.isEnabled = true
-            like.isActive = favorite
-        } else {
-            like.isEnabled = false
-            like.isActive = false
-        }
+        let enabled = favorite != nil
+        let active = favorite ?? false
+        if like.isEnabled != enabled { like.isEnabled = enabled }
+        if like.isActive != active { like.isActive = active }
     }
 
     func clear() {

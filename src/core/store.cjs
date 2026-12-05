@@ -235,17 +235,20 @@ class Store {
     }
     else if (action.type === 'settings') {
       // 「再生回数が少ない曲を優先する」「自動消去単語」を利用者が変えたときは変更時刻を付ける（同期から反映するときは時刻が含まれる）
-      let stamped = action.settings;
-      if (Object.hasOwn(stamped || {}, 'weightedShuffle') && !Object.hasOwn(stamped, 'weightedShuffleAt') && stamped.weightedShuffle !== this.data.settings.weightedShuffle) {
-        stamped = { ...stamped, weightedShuffleAt: Date.now() };
-      }
-      const fromSyncTitleWords = Object.hasOwn(stamped || {}, 'titleCleanupWordsUpdatedAt');
-      if (Object.hasOwn(stamped || {}, 'titleCleanupWords') && !fromSyncTitleWords) {
-        stamped = { ...stamped, titleCleanupWordsUpdatedAt: Date.now() };
+      const incoming = action.settings && typeof action.settings === 'object' ? action.settings : null;
+      let stamped = incoming || action.settings;
+      const fromSyncTitleWords = !!incoming && Object.hasOwn(incoming, 'titleCleanupWordsUpdatedAt');
+      if (incoming) {
+        if (Object.hasOwn(incoming, 'weightedShuffle') && !Object.hasOwn(incoming, 'weightedShuffleAt') && incoming.weightedShuffle !== this.data.settings.weightedShuffle) {
+          stamped = { ...stamped, weightedShuffleAt: Date.now() };
+        }
+        if (Object.hasOwn(incoming, 'titleCleanupWords') && !fromSyncTitleWords) {
+          stamped = { ...stamped, titleCleanupWordsUpdatedAt: Date.now() };
+        }
       }
       const settings = ValidateSettings({ ...this.data.settings, ...stamped });
       this.data.settings = settings;
-      if (Object.hasOwn(action.settings || {}, 'titleCleanupWords') && !fromSyncTitleWords) {
+      if (incoming && Object.hasOwn(incoming, 'titleCleanupWords') && !fromSyncTitleWords) {
         const cleanTitle = TitleCleaner(settings.titleCleanupWords);
         for (const list of this.data.playlists) for (const entry of list.entries) entry.title = cleanTitle(entry.title);
       }
