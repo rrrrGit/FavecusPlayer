@@ -23,6 +23,8 @@ protocol SyncHost: AnyObject, Sendable {
     func historyRead() async -> String?
     func historyApply(_ json: String) async
     func historyPushed() async
+    func titleWordsRead() async -> String?
+    func titleWordsApply(_ json: String) async
 }
 
 extension SyncHost {
@@ -36,6 +38,8 @@ extension SyncHost {
     func historyRead() async -> String? { nil }
     func historyApply(_ json: String) async {}
     func historyPushed() async {}
+    func titleWordsRead() async -> String? { nil }
+    func titleWordsApply(_ json: String) async {}
 }
 
 final class SyncCore: @unchecked Sendable {
@@ -93,10 +97,13 @@ final class SyncCore: @unchecked Sendable {
         let historyRead: @convention(block) () -> JSValue = { [weak self, weak ctx] in self?.promise { await host.historyRead() } ?? JSValue(undefinedIn: ctx) }
         let historyApply: @convention(block) (String) -> JSValue = { [weak self, weak ctx] json in self?.promise { await host.historyApply(json); return nil } ?? JSValue(undefinedIn: ctx) }
         let historyPushed: @convention(block) () -> JSValue = { [weak self, weak ctx] in self?.promise { await host.historyPushed(); return nil } ?? JSValue(undefinedIn: ctx) }
+        let titleWordsRead: @convention(block) () -> JSValue = { [weak self, weak ctx] in self?.promise { await host.titleWordsRead() } ?? JSValue(undefinedIn: ctx) }
+        let titleWordsApply: @convention(block) (String) -> JSValue = { [weak self, weak ctx] json in self?.promise { await host.titleWordsApply(json); return nil } ?? JSValue(undefinedIn: ctx) }
         for (name, block) in [("library", library as Any), ("write", write), ("persist", persist), ("backup", backup), ("recovered", recovered), ("request", request), ("saveSession", saveSession), ("isAborted", isAborted),
                               ("countsRead", countsRead), ("countsApply", countsApply), ("countsPushed", countsPushed),
                               ("favoritesRead", favoritesRead), ("favoritesApply", favoritesApply), ("favoritesPushed", favoritesPushed),
-                              ("historyRead", historyRead), ("historyApply", historyApply), ("historyPushed", historyPushed)] {
+                              ("historyRead", historyRead), ("historyApply", historyApply), ("historyPushed", historyPushed),
+                              ("titleWordsRead", titleWordsRead), ("titleWordsApply", titleWordsApply)] {
             object?.setObject(block, forKeyedSubscript: name as NSString)
         }
         context.setObject(object, forKeyedSubscript: "__favecusHost" as NSString)

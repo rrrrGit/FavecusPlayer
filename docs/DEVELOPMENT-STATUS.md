@@ -4,6 +4,15 @@
 対象：v0.7.7（開発中） / `release/v0.7.7`
 現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にて iPhone 版の共有シート連携（URL スキーム `favecus://add?url=…` ＋ iOS「ショートカット」連携、App Extension なし／App ID 追加消費なし）を実装。
 
+## v0.7.7 稼働履歴の削除と自動消去単語（titleCleanupWords）の同期追加（2026-12-05）
+- **稼働履歴の削除**：v0.7.6 で追加した iPhone 版アプリ稼働履歴（Supabase 未反映のため）を削除。`ActivityLogStore.swift`・`ActivityLogTests.swift` を削除し、`supabase/schema.sql`（`sync_activity_logs`）・`sync-supabase.cjs`・`sync-runtime.cjs`・`fixture-runner.js`・`build-shared-bundle.cjs`・`fake-supabase.cjs`・`sync-supabase.test.cjs`・`ios/project.yml`（`fetch` / `BGTaskSchedulerPermittedIdentifiers`）・`FavecusPlayerApp.swift`・`SyncCoordinator.swift`・`AlarmService.swift` から関連コードを除去。
+- **自動消去単語（`titleCleanupWords`）の同期追加**：
+  - `supabase/schema.sql`：新テーブル `public.sync_title_words`（`words jsonb`・`updated_at bigint`・LWW トリガー・未来時刻クランプ・RLS）を追加（既存テーブル無変更・再実行安全）。
+  - 共通 JS：`sync-supabase.cjs`（`GetTitleWords` / `PutTitleWords`）・`sync-counts.cjs`（`SyncTitleWordsBlock`、既存 PC の `at=0` 登録語句も初回同期で自動送信）・`sync-runtime.cjs`・`library-actions.cjs`（`title-cleanup-words`）・`library-app.cjs`（`Apply` で `settings.titleCleanupWords` の `TitleCleaner` を自動適用）を追加。
+  - PC 版：`store.cjs` に `titleCleanupWordsUpdatedAt` を追加し、`main.cjs` の `SyncService.extras.titleWords` と `ipc-library.cjs` の `ScheduleExtras()` を接続。
+  - iPhone 版：`LibraryModel.swift`・`LibraryStore.swift`・`SyncCore.swift`・`StoreSyncHost.swift`・`FavecusPlayerApp.swift` を接続し、設定タブ「データ」に「自動消去単語」（`TitleCleanupWordsView`）を追加。
+- **検証**：`node scripts/build-shared-bundle.cjs`・`node scripts/check.cjs`・同期／ライブラリ Node テストで確認。未検証：macOS/Xcode での Swift ビルド・XCTest（Push 後の CI 待ち）、実 Supabase への `supabase/schema.sql` 再実行と PC⇔iPhone 実機同期。
+
 ## v0.7.7 iPhone 下部UIがミニプレイヤーに隠れる不具合の修正（2026-12-05）
 - **症状**：再生中に設定画面の「バージョン」やアラーム一覧の末尾など、各画面の最下部 UI がミニプレイヤー（`MiniPlayerBar`）の裏に隠れてスクロールしても止まらない状態になっていた。
 - **原因**：各タブの `NavigationStack` の外側に `.safeAreaInset(edge: .bottom)` で `MiniPlayerBar` を重ねていたため、内部の `List` / `ScrollView` の下部スクロール余白へミニプレイヤーの高さが反映されなかった。

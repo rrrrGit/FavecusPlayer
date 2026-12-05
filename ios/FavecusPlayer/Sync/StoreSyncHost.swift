@@ -166,4 +166,20 @@ final class StoreSyncHost: SyncHost, @unchecked Sendable {
     }
     func historyApply(_ json: String) async { await history?.syncApply(json) }
     func historyPushed() async { await history?.syncPushed() }
+
+    func titleWordsRead() async -> String? {
+        let payload: [String: Any] = await MainActor.run {
+            let words = store.document?.settings?.titleCleanupWords ?? []
+            let at = Int(store.document?.settings?.titleCleanupWordsUpdatedAt ?? 0)
+            return ["words": words, "at": max(0, at)]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    func titleWordsApply(_ json: String) async {
+        struct Payload: Decodable { let words: [String]; let at: Int }
+        guard let payload = try? JSONDecoder().decode(Payload.self, from: Data(json.utf8)) else { return }
+        await store.applyTitleCleanupWords(payload.words, updatedAt: max(0, payload.at), bySync: true, applyExisting: false)
+    }
 }

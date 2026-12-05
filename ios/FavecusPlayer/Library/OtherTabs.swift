@@ -248,6 +248,7 @@ struct SettingsTab: View {
                 Section("データ") {
                     if hasImporter { Button { openPicker() } label: { Label("ZIPを取り込む", systemImage: "square.and.arrow.down") } }
                     if hasExporter { Button { openExport() } label: { Label("ZIPへ出力する", systemImage: "square.and.arrow.up") } }
+                    NavigationLink { TitleCleanupWordsView(store: store) } label: { Label("自動消去単語", systemImage: "text.badge.minus") }
                     NavigationLink { ShareShortcutGuideView() } label: { Label("共有シートから曲を追加", systemImage: "arrow.up.right.square") }
                 }
                 Section {
@@ -366,5 +367,69 @@ struct ShareShortcutGuideView: View {
         .background(Theme.background)
         .navigationTitle("共有シートから曲を追加")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 曲名から自動で取り除く語句の設定（PC版と同期。最大200語句）。
+struct TitleCleanupWordsView: View {
+    @ObservedObject var store: LibraryStore
+    @State private var draft = ""
+
+    private var words: [String] { store.document?.settings?.titleCleanupWords ?? [] }
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 8) {
+                    TextField("例：ニコカラ、純k投屏", text: $draft)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .onSubmit { addWord() }
+                    Button("追加") { addWord() }
+                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || words.count >= 200)
+                }
+            } header: {
+                Text("自動消去する語句（\(words.count) / 200）")
+            } footer: {
+                Text("登録した語句に一致する部分を曲名から自動で取り除きます。PC版と同期されます。追加した語句は既存の曲名にも適用されます。")
+            }
+            Section("登録済みの語句") {
+                if words.isEmpty {
+                    Text("登録されている語句はありません").font(.footnote).foregroundStyle(Theme.muted)
+                } else {
+                    ForEach(words, id: \.self) { word in
+                        HStack {
+                            Text(word)
+                            Spacer()
+                            Button(role: .destructive) { removeWord(word) } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.muted)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(word)を削除")
+                        }
+                    }
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .navigationTitle("自動消去単語")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func addWord() {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, words.count < 200 else { return }
+        let lower = trimmed.lowercased()
+        if words.contains(where: { $0.lowercased() == lower }) { draft = ""; return }
+        let next = words + [trimmed]
+        draft = ""
+        Task { await store.applyTitleCleanupWords(next, updatedAt: Int(Date().timeIntervalSince1970 * 1000), bySync: false, applyExisting: true) }
+    }
+
+    private func removeWord(_ word: String) {
+        let next = words.filter { $0 != word }
+        Task { await store.applyTitleCleanupWords(next, updatedAt: Int(Date().timeIntervalSince1970 * 1000), bySync: false, applyExisting: false) }
     }
 }

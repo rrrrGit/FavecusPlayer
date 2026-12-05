@@ -4,6 +4,7 @@
 const Actions = require('./library-actions.cjs');
 const Tree = require('../ui/library-tree.js');
 const { ValidateLibrary, CleanText } = require('./library-data.cjs');
+const { TitleCleaner } = require('./title-cleanup.cjs');
 const { ValidateIdentityVersion, LibrarySyncKey, CanonicalMediaKey } = require('./library-identity.cjs');
 const Transfer = require('./library-transfer.cjs');
 const { Queue } = require('./queue.cjs');
@@ -19,12 +20,13 @@ const AutoListSettings = require('./auto-list-settings.cjs');
 const Trash = require('./trash.cjs');
 
 const ID = /^[a-f0-9-]{36}$/;
-function Context(options) {
+function Context(options, library = null) {
   const pool = Array.isArray(options?.ids) ? [...options.ids] : [];
+  const words = library && library.settings && Array.isArray(library.settings.titleCleanupWords) ? library.settings.titleCleanupWords : [];
   return {
     createId: () => { const id = pool.shift(); if (!ID.test(id || '')) throw new Error('新しい識別番号を用意できません。'); return id; },
     now: () => (typeof options?.now === 'string' && Number.isFinite(Date.parse(options.now)) ? new Date(options.now).toISOString() : '1970-01-01T00:00:00.000Z'),
-    cleanTitle: value => CleanText(value)
+    cleanTitle: words.length ? TitleCleaner(words) : value => CleanText(value)
   };
 }
 function EmptyLibrary(ctx) {
@@ -61,7 +63,7 @@ function Open(options) {
 // 編集操作を1つ適用する。失敗したときは { error } を返し、元のライブラリは変えない（呼び出し側は保存しない）。
 function Apply(options) {
   try {
-    const library = JSON.parse(options.text), ctx = Context(options), before = options.keepTrash === true ? JSON.parse(options.text) : null;
+    const library = JSON.parse(options.text), ctx = Context(options, library), before = options.keepTrash === true ? JSON.parse(options.text) : null;
     if (!Actions.Apply(library, options.action, ctx)) throw new Error('対応していない操作です。');
     Tree.ValidateGraph(library.playlists, library.rootPlaylistIds);
     if (!library.playlists.some(p => p.id === library.activePlaylistId)) library.activePlaylistId = library.rootPlaylistIds[0] || library.playlists[0].id;

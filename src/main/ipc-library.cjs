@@ -30,6 +30,7 @@ module.exports = function RegisterLibrary(ctx) {
       await Configure();
       ViewBounds(); SyncShortcuts();
       if (Object.hasOwn(action.settings || {}, 'thumbnailMode')) { void LoadThumbnail().catch(() => {}); if (!state.settings.thumbnailMode) RefreshVideo(); }
+      if (Object.hasOwn(action.settings || {}, 'titleCleanupWords')) S.sync?.ScheduleExtras();
       S.backgroundMode?.Refresh();
     }
     state = S.store.Snapshot();

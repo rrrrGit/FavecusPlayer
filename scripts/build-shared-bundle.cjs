@@ -39,6 +39,7 @@ const MODULES = {
   'core/song-notes.cjs': 'src/core/song-notes.cjs',
   'core/auto-list-settings.cjs': 'src/core/auto-list-settings.cjs',
   'core/trash.cjs': 'src/core/trash.cjs',
+  'core/title-cleanup.cjs': 'src/core/title-cleanup.cjs',
   'core/queue.cjs': 'src/core/queue.cjs',
   'ui/library-tree.js': 'src/ui/library-tree.js',
   'ui/library-search.js': 'src/ui/library-search.js',
@@ -147,7 +148,6 @@ ${parts.join(',\n')}
     SyncValidate: function (json) { return runner().SyncValidate(json); },
     SyncSendCode: function (json) { return runner().SyncSendCode(json); },
     SyncVerifyCode: function (json) { return runner().SyncVerifyCode(json); },
-    SyncPushActivityLogs: function (json) { return runner().SyncPushActivityLogs(json); },
     TransferPrepare: function (json) { return runner().TransferPrepare(json); },
     TransferImport: function (json) { return runner().TransferImport(json); },
     TransferExport: function (json) { return runner().TransferExport(json); }

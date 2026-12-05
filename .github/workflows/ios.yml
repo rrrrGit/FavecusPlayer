@@ -58,6 +58,7 @@ on:
       - "src/core/song-notes.cjs"
       - "src/core/auto-list-settings.cjs"
       - "src/core/trash.cjs"
+      - "src/core/title-cleanup.cjs"
       - "src/core/queue.cjs"
       - "src/ui/library-tree.js"
       - "src/ui/library-search.js"

@@ -6,11 +6,12 @@
 const Tree = require('../ui/library-tree.js');
 const { ValidateIcon } = require('./playlist-icon-data.cjs');
 const { MAX_PLAYLISTS, MAX_ENTRIES, CleanText, ValidatePlaylistCount } = require('./library-data.cjs');
+const { ValidateTitleWords, TitleCleaner } = require('./title-cleanup.cjs');
 const { LibraryMediaKey, PlanMediaIds } = require('./library-identity.cjs');
 const { ParseBilibili } = require('./urls.cjs');
 const Trash = require('./trash.cjs');
 
-const TYPES = new Set(['create', 'select', 'rename', 'playlist-properties', 'delete', 'playlist-move', 'playlist-attach', 'playlist-reorder', 'remove', 'title', 'move', 'reorder', 'add-video', 'restore', 'remove-many', 'entries-transfer']);
+const TYPES = new Set(['create', 'select', 'rename', 'playlist-properties', 'delete', 'playlist-move', 'playlist-attach', 'playlist-reorder', 'remove', 'title', 'move', 'reorder', 'add-video', 'restore', 'remove-many', 'entries-transfer', 'title-cleanup-words']);
 
 function Playlist(data, id) {
   const result = data.playlists.find(p => p.id === id);
@@ -73,6 +74,18 @@ function Apply(data, action, ctx) {
   if (!action || typeof action !== 'object' || !TYPES.has(action.type)) return false;
   // 最近削除からの復元（規則は trash.cjs）。全部成功か、例外（呼び出し側が操作前へ戻す）。
   if (action.type === 'restore') { Trash.Restore(data, action.item); return true; }
+  if (action.type === 'title-cleanup-words') {
+    const words = ValidateTitleWords(action.words);
+    data.settings = { ...(data.settings && typeof data.settings === 'object' ? data.settings : {}), titleCleanupWords: words };
+    if (Number.isFinite(action.updatedAt) && action.updatedAt >= 0) {
+      data.settings.titleCleanupWordsUpdatedAt = Math.floor(action.updatedAt);
+    }
+    if (action.applyExisting === true) {
+      const cleanTitle = TitleCleaner(words);
+      for (const list of data.playlists) for (const entry of list.entries) entry.title = cleanTitle(entry.title);
+    }
+    return true;
+  }
   if (action.type === 'entries-transfer') { TransferEntries(data, ctx, action); return true; }
   if (action.type === 'remove-many') {
     // 複数の曲を、このリストから外す（最近削除には、曲ごとに保管する）。見つかった曲だけ外し、1つも見つからなければ例外。

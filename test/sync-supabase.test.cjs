@@ -53,19 +53,6 @@ test('counts discard invalid months and media keys before sending valid rows', a
   assert.deepEqual(pulled.rows.map(r => r.month).sort(), ['2026-11', 'legacy']);
 });
 
-test('activity log upload keeps the newest suffix below the UTF-8 size budget without mutating input', async () => {
-  const server = FakeServer(), repo = await Repo(server);
-  const entries = Array.from({ length: 200 }, (_, n) => ({ n, text: '日本語😀'.repeat(100) }));
-  await repo.PushActivityLogs('bounded', [{ day: '2026-11-27', entries }]);
-  const saved = server.activityLogs.get('bounded|2026-11-27').entries;
-  assert.ok(saved.length > 0 && saved.length < entries.length);
-  assert.ok(Buffer.byteLength(JSON.stringify(saved), 'utf8') <= 120000);
-  assert.deepEqual(saved, entries.slice(-saved.length));
-  assert.equal(entries.length, 200);
-  await repo.PushActivityLogs('bounded', [{ day: '2026-11-27', entries: [{ text: 'a'.repeat(150000) }] }]);
-  assert.deepEqual(server.activityLogs.get('bounded|2026-11-27').entries, []);
-});
-
 test('config accepts only an https supabase URL and an anon key, never a service_role or secret key', () => {
   assert.throws(() => X.SupabaseConfig({ url: 'http://evil.example.com', anonKey: KEY }), /URL/);
   assert.throws(() => X.SupabaseConfig({ url: 'https://abcdefgh.supabase.co.evil.com', anonKey: KEY }), /URL/);
@@ -237,17 +224,40 @@ test('FakeServer skips no-op sync_counts, rejects duplicate rows (21000), PushCo
   assert.equal((await repo.GetHistoryState()).clearedAt, server.now + 599000);
 });
 
-test('PushActivityLogs upserts daily logs, deletes entries older than retentionBeforeDay, and reports missing table', async () => {
+test('title cleanup words sync via SyncExtras with LWW and migrate initial words when remote is empty', async () => {
+  const { SyncExtras } = require('../src/core/sync-counts.cjs');
   const server = FakeServer();
   const repo = await Repo(server);
-  await repo.PushActivityLogs('ios-dev1', [
-    { day: '2026-11-19', entries: [{ at: '2026-11-19T09:05:00.000+09:00', kind: 'app.launch' }] },
-    { day: '2026-11-27', entries: [{ at: '2026-11-27T09:05:00.000+09:00', kind: 'alarm.resync' }] },
-    { day: 'invalid-day', entries: [] },
-  ], '2026-11-21');
-  assert.equal(server.activityLogs.has('ios-dev1|2026-11-19'), false);
-  assert.equal(server.activityLogs.has('ios-dev1|2026-11-27'), true);
+  // PCに既存18語句相当があり at=0 の初回同期でもクラウドへ上がる
+  let pc = { words: ['ニコカラ', '純k投屏'], at: 0 };
+  let ios = { words: [], at: 0 };
+  const adapter = state => ({
+    titleWords: {
+      Read: async () => ({ ...state }),
+      Apply: async next => { state.words = next.words; state.at = next.at; }
+    }
+  });
+  const res1 = await SyncExtras(adapter(pc), repo);
+  assert.equal(res1.ok, true);
+  assert.equal(res1.titleWords.pushed, 2);
+  assert.equal(pc.at, 1);
 
-  server.activityTable = false;
-  await assert.rejects(() => repo.PushActivityLogs('ios-dev1', [{ day: '2026-11-27', entries: [] }], '2026-11-21'), error => error.code === 'missing');
+  const res2 = await SyncExtras(adapter(ios), repo);
+  assert.equal(res2.ok, true);
+  assert.deepEqual(ios.words, ['ニコカラ', '純k投屏']);
+  assert.equal(ios.at, 1);
+
+  // 新しい更新時刻の方が勝つ（LWW）
+  ios.words = ['ニコカラ', '【', '】'];
+  ios.at = server.now + 1000;
+  await SyncExtras(adapter(ios), repo);
+  await SyncExtras(adapter(pc), repo);
+  assert.deepEqual(pc.words, ['ニコカラ', '【', '】']);
+  assert.equal(pc.at, server.now + 1000);
+
+  // テーブル未作成時は missing=true でエラーを返し、他ブロックを壊さない
+  server.titleWordsTable = false;
+  const resMissing = await SyncExtras(adapter(pc), repo);
+  assert.equal(resMissing.ok, false);
+  assert.equal(resMissing.missing, true);
 });

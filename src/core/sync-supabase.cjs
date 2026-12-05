@@ -8,6 +8,7 @@ const { Records, RETENTION_MS } = require('./sync-engine.cjs');
 const { DerivedId } = require('./sync-library.cjs');
 const FavCore = require('./favorites-core.cjs');
 const History = require('./play-history.cjs');
+const { ValidateTitleWords } = require('./title-cleanup.cjs');
 
 class SyncError extends Error {
   constructor(code, message) { super(message); this.code = code; } // code: offline | auth | paused | server | bad
@@ -273,35 +274,16 @@ class SupabaseSyncRepository {
     const at = Number.isFinite(clearedAt) && clearedAt >= 0 ? Math.floor(clearedAt) : 0;
     await this.Extra('POST', 'sync_history_state?on_conflict=user_id', { body: [{ cleared_at: at }], prefer: 'resolution=merge-duplicates,return=minimal' });
   }
-  // 端末ごとの稼働履歴（日単位・7日保持）。送信前に day で一意化・ソートし、保持期限より古い行を削除する。
-  async PushActivityLogs(deviceId, days, retentionBeforeDay) {
-    CheckDeviceId(deviceId);
-    const dayPattern = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/;
-    const byDay = new Map();
-    for (const row of days || []) {
-      if (!row || typeof row.day !== 'string' || !dayPattern.test(row.day) || !Array.isArray(row.entries)) continue;
-      // JSONBの配列管理領域も見込み、128KiBより余裕を持たせる。末尾の新しい記録を優先。
-      const fits = entries => {
-        let bytes = entries.length * 16;
-        for (const c of JSON.stringify(entries)) { const cp = c.codePointAt(0); bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4; }
-        return bytes <= 120000;
-      };
-      let start = 0, end = row.entries.length;
-      while (start < end) {
-        const mid = Math.floor((start + end) / 2);
-        if (fits(row.entries.slice(mid))) end = mid; else start = mid + 1;
-      }
-      byDay.set(row.day, row.entries.slice(start));
-    }
-    const body = [...byDay.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
-      .map(([day, entries]) => ({ device_id: deviceId, day, entries, updated_at: new Date(this.now()).toISOString() }));
-    for (let i = 0; i < body.length; i += this.chunk) {
-      await this.Extra('POST', 'sync_activity_logs?on_conflict=user_id,device_id,day', { body: body.slice(i, i + this.chunk), prefer: 'resolution=merge-duplicates,return=minimal' });
-    }
-    if (typeof retentionBeforeDay === 'string' && dayPattern.test(retentionBeforeDay)) {
-      await this.Extra('DELETE', `sync_activity_logs?device_id=eq.${encodeURIComponent(deviceId)}&day=lt.${retentionBeforeDay}`, {});
-    }
-    return { pushedDays: body.length };
+  async GetTitleWords() {
+    const got = await this.Extra('GET', 'sync_title_words?select=words,updated_at');
+    if (!Array.isArray(got)) throw new SyncError('bad', FRIENDLY.bad);
+    const row = got[0];
+    return row ? { words: ValidateTitleWords(row.words), at: Number(row.updated_at) || 0 } : null;
+  }
+  async PutTitleWords({ words, at }) {
+    const clean = ValidateTitleWords(words);
+    const updatedAt = Number.isFinite(at) && at >= 0 ? Math.floor(at) : 0;
+    await this.Extra('POST', 'sync_title_words?on_conflict=user_id', { body: [{ words: clean, updated_at: updatedAt }], prefer: 'resolution=merge-duplicates,return=minimal' });
   }
   // 保持期間を過ぎたTombstoneの整理。どのレコードを消すかは共通の規則（S.Compact：復旧に使われるTombstoneは残す）で決め、サーバーは指定されたIDの行を消すだけ。
   async Compact(now = this.now(), retentionMs = RETENTION_MS) {

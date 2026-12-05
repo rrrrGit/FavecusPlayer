@@ -804,6 +804,12 @@ async function Start() {
           if (histChanged || aliasChanged) { SyncPlayingQueue(); Emit('extras-updated', { history: true }); }
         },
         Pushed: async () => historyStore.SyncPushed()
+      },
+      titleWords: {
+        Read: async () => ({ words: store.data.settings.titleCleanupWords || [], at: store.data.settings.titleCleanupWordsUpdatedAt || 0 }),
+        Apply: async ({ words, at }) => {
+          Emit('state', sync.SuppressChanged(() => store.Apply({ type: 'settings', settings: { titleCleanupWords: words, titleCleanupWordsUpdatedAt: at } })));
+        }
       }
     }),
     onResetExtras: () => { playCounts?.ResetSync(); favorites?.ResetSync(); historyStore?.ResetSync(); },
