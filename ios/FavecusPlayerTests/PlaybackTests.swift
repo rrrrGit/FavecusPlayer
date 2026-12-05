@@ -538,4 +538,42 @@ final class PlaybackTests: XCTestCase {
         engine.setShuffle(true)
         try await waitFor { engine.shuffle && engine.upcoming.first?.id == b.id }
     }
+
+    func testLockScreenPublishesPlaylistSubtitleAndTogglesFavorite() async throws {
+        @MainActor
+        final class FakeSystemAudio: SystemAudioHooks {
+            var lastTitle: String?
+            var lastSubtitle: String?
+            var lastFavorite: Bool?
+            func activate() {}
+            func update(title: String?, subtitle: String?, position: Double, duration: Double, playing: Bool, artwork: UIImage?, rate: Double, favorite: Bool?) {
+                lastTitle = title
+                lastSubtitle = subtitle
+                lastFavorite = favorite
+            }
+            func clear() { lastTitle = nil; lastSubtitle = nil; lastFavorite = nil }
+        }
+
+        let core = try SharedCore(bundle: Bundle(for: SharedCore.self))
+        let (storeReady, _, _) = try await prepare()
+        let system = FakeSystemAudio()
+        let backend = FakeBackend()
+        let favorites = FavoritesStore(directory: directory.appendingPathComponent("fav-lock-test", isDirectory: true), core: core)
+        let engine = PlaybackEngine(core: core, store: storeReady, backend: backend, favorites: favorites, makeSystem: { _ in system })
+        let scope = try parentId(storeReady)
+        let a = try entry(storeReady, "ローカルA")
+        let expectedPlaylist = try XCTUnwrap(storeReady.document?.playlists.first { $0.entries.contains(where: { $0.id == a.id }) }?.name)
+
+        await engine.play(entryId: a.id, scope: scope)
+        try await waitFor { system.lastTitle == "ローカルA" && system.lastFavorite == false }
+        XCTAssertEqual(system.lastSubtitle, expectedPlaylist, "ロック画面2行目にプレイリスト名が出る")
+
+        engine.toggleFavorite()
+        try await waitFor { system.lastFavorite == true }
+        XCTAssertTrue(engine.isFavorite(key: "local:" + (a.fileName ?? "")))
+
+        engine.toggleFavorite()
+        try await waitFor { system.lastFavorite == false }
+        XCTAssertFalse(engine.isFavorite(key: "local:" + (a.fileName ?? "")))
+    }
 }

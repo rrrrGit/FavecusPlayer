@@ -4,6 +4,14 @@
 対象：v0.7.7（開発中） / `release/v0.7.7`
 現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にて iPhone 版の共有シート連携（URL スキーム `favecus://add?url=…` ＋ iOS「ショートカット」連携、App Extension なし／App ID 追加消費なし）を実装。
 
+## v0.7.7 iPhone ロック画面プレイヤーにお気に入りボタン・プレイリスト名表示を追加（2026-12-05）
+- **目的**：ロック画面の Now Playing（拡大・コンパクト両表示）の 2 行目にプレイリスト名を表示し、再生ボタン付近にお気に入りボタン（`MPRemoteCommandCenter.likeCommand`）を追加する（アーティスト名・アートワーク比率・前後ボタンは現状維持）。
+- **変更内容**：
+  - `ios/FavecusPlayer/Playback/SystemAudio.swift`：`SystemAudioHooks.update` に `subtitle`（`MPMediaItemPropertyArtist` として 2 行目にプレイリスト名を設定）と `favorite`（`likeCommand.isEnabled` / `isActive` を同期）を追加し、`PlaybackControls` に `toggleFavorite()` を追加。
+  - `ios/FavecusPlayer/Playback/PlaybackEngine.swift`：再生中の曲のプレイリスト名取得・メディアキーキャッシュによるお気に入り状態同期・`toggleFavorite()`・アプリ内お気に入り変更時の即時 `refresh()` 連動を追加。
+  - `ios/FavecusPlayerTests/PlaybackTests.swift`：`FakeSystemAudio` でプレイリスト名配信とお気に入りトグルの双方向同期を検証するテストを追加。
+- **検証**：HTML プレビューで仕様確認。Swift ビルド・XCTest は `release/v0.7.7` Push 後の GitHub Actions（`iOS build`）で確認予定。未検証：iPhone 実機ロック画面での `likeCommand` 表示・タップ動作。
+
 ## v0.7.7 iPhone アラーム鳴動画面のタイトル曲名表示（2026-12-05）
 - **目的**：iOS 26 `AlarmKit` のフルスクリーンアラーム画面（時刻の上のタイトル欄）に、設定した曲の曲名を表示する（ラベル設定時は「ラベル・曲名」、未設定時は「曲名」、曲なし時は「アラーム」）。
 - **変更内容**：

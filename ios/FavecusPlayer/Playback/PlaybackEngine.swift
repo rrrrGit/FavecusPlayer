@@ -133,6 +133,9 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     let provider: MediaProvider?
     /// ロック画面に出す、曲のサムネイル（アプリが設定する）。
     var artworkProvider: ((EntryItem) -> UIImage?)?
+    private var favoriteKeyCache: (entryId: String, key: String)?
+    private var favoriteKeyLookupId: String?
+    private var favoriteKeyLookupTask: Task<Void, Never>?
     private var artworkCache: (id: String, image: UIImage)?
     private var lastArtworkLookup = Date.distantPast
     private var lastArtworkEntry: String?
@@ -181,6 +184,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         favorites.$revision.dropFirst().sink { [weak self] _ in
             self?.favoriteRevision += 1
             self?.extrasRevision += 1
+            self?.refresh()
         }.store(in: &extrasObservers)
         counts?.$revision.dropFirst().sink { [weak self] _ in
             self?.extrasRevision += 1
@@ -306,6 +310,22 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         return await countKeys(for: [target]).first ?? nil
     }
 
+    /// ロック画面のお気に入りボタンから、再生中の曲のお気に入りを切り替える。
+    func toggleFavorite() {
+        guard let entryId = current?.entryId else { return }
+        if let cached = favoriteKeyCache, cached.entryId == entryId {
+            _ = setFavorite(key: cached.key, !isFavorite(key: cached.key))
+            refresh()
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self, self.current?.entryId == entryId, let key = await self.currentFavoriteKey() else { return }
+            self.favoriteKeyCache = (entryId, key)
+            _ = self.setFavorite(key: key, !self.isFavorite(key: key))
+            self.refresh()
+        }
+    }
+
     /// 曲の行・メニューの「お気に入り」の操作。
     func favoriteAction(key: String?) -> RowAction? {
         guard let key else { return nil }
@@ -414,6 +434,10 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         levelingTask = nil
         countsBeginTask?.cancel()
         countsBeginTask = nil
+        favoriteKeyLookupTask?.cancel()
+        favoriteKeyLookupTask = nil
+        favoriteKeyLookupId = nil
+        favoriteKeyCache = nil
         restoringPlayTask?.cancel()
         restoringPlayTask = nil
         restoredQueueTask?.cancel()
@@ -520,6 +544,10 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         levelingTask = nil
         countsBeginTask?.cancel()
         countsBeginTask = nil
+        favoriteKeyLookupTask?.cancel()
+        favoriteKeyLookupTask = nil
+        favoriteKeyLookupId = nil
+        favoriteKeyCache = nil
         restoringPlayTask?.cancel()
         restoringPlayTask = nil
         restoredQueueTask?.cancel()
@@ -853,10 +881,50 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         return image
     }
 
+    private func currentPlaylistName() -> String? {
+        guard let current, let name = store.document?.playlist(current.playlistId)?.name.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+        return name
+    }
+
+    /// ロック画面のお気に入りボタン用の状態（キー未解決の間は非同期で1回だけ引いて refresh する）。
+    private func currentFavoriteState() -> Bool? {
+        guard let current else {
+            favoriteKeyCache = nil
+            favoriteKeyLookupId = nil
+            favoriteKeyLookupTask?.cancel()
+            favoriteKeyLookupTask = nil
+            return nil
+        }
+        if let cached = favoriteKeyCache, cached.entryId == current.entryId {
+            return isFavorite(key: cached.key)
+        }
+        if favoriteKeyLookupId != current.entryId {
+            favoriteKeyLookupTask?.cancel()
+            let targetId = current.entryId
+            favoriteKeyLookupId = targetId
+            favoriteKeyLookupTask = Task { @MainActor [weak self] in
+                guard let self, let key = await self.currentFavoriteKey() else { return }
+                guard !Task.isCancelled, self.current?.entryId == targetId else { return }
+                self.favoriteKeyCache = (targetId, key)
+                self.refresh()
+            }
+        }
+        return nil
+    }
+
     func refresh() {
         isPlaying = backend.isPlaying
         position = backend.position
         duration = backend.duration
-        system?.update(title: current?.title, position: position, duration: duration, playing: isPlaying, artwork: currentArtwork(), rate: speed)
+        system?.update(
+            title: current?.title,
+            subtitle: currentPlaylistName(),
+            position: position,
+            duration: duration,
+            playing: isPlaying,
+            artwork: currentArtwork(),
+            rate: speed,
+            favorite: currentFavoriteState()
+        )
     }
 }
