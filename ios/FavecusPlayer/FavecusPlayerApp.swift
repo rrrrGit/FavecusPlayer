@@ -259,6 +259,7 @@ final class AppEnvironment: ObservableObject {
             }
             let catalog = AlarmSongCatalog(store: store, downloads: downloadService)
             alarmService.soundSource = { catalog.file(forKey: $0) }
+            alarmService.soundTitle = { catalog.title(forKey: $0) }
             // アラームの「ランダム」：保存済みの曲から抽選（お気に入りは、少しだけ選ばれやすい）。音は、最初の30秒
             alarmService.randomPicker = { [weak engine] in
                 AlarmRandom.pick(catalog.songs(), favorites: engine?.favorites.keys ?? [], rng: { Double.random(in: 0..<1) }).map(AlarmRandom.sound(for:))

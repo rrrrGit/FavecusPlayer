@@ -10,7 +10,7 @@ enum AlarmDemoMode: String, Identifiable {
 
 private struct DemoScheduler: AlarmScheduling {
     func requestAuthorization() async -> AlarmAuthorization { .authorized }
-    func schedule(_ item: AlarmItem, soundName: String?) async throws {}
+    func schedule(_ item: AlarmItem, soundName: String?, songTitle: String?) async throws {}
     func cancel(id: UUID) async {}
     func scheduledIDs() async -> Set<UUID>? { nil }
 }

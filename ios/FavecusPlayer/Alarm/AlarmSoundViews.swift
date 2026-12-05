@@ -35,6 +35,22 @@ struct AlarmSongCatalog {
         return downloads?.savedFile(key: key) ?? downloads?.savedFile(key: key, kind: "video")
     }
 
+    /// メディアキーの曲の曲名（鳴動画面のタイトル表示用。空なら nil）。
+    func title(forKey key: String) -> String? {
+        for playlist in store.document?.playlists ?? [] {
+            for entry in playlist.entries {
+                let matches: Bool
+                if entry.type == "bilibili" { matches = downloads?.entryKeys[entry.id] == key }
+                else { matches = entry.fileName.map { "local:" + $0 } == key }
+                if matches {
+                    let trimmed = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return trimmed.isEmpty ? nil : trimmed
+                }
+            }
+        }
+        return nil
+    }
+
     /// ライブラリ全曲のメディアキー → 曲名（一覧の表示用。保存済みでなくても名前が引ける）。
     func titlesByKey() -> [String: String] {
         var result: [String: String] = [:]

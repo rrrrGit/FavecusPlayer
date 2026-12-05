@@ -9,6 +9,8 @@ final class AlarmService: ObservableObject {
     private let scheduler: AlarmScheduling
     /// 音の曲のファイルを探す（メディアキー→ファイル）と、作った音の置き場（Library/Sounds）。どちらかがなければ、既定の音。
     var soundSource: ((String) -> URL?)?
+    /// 鳴動画面のタイトル欄に表示する曲名を探す（メディアキー→曲名）。
+    var soundTitle: ((String) -> String?)?
     var soundsDirectory: URL?
     /// 「ランダム」の抽選（保存済みの曲から1曲選び、最初の30秒の音にして返す）。曲がなければ nil。
     var randomPicker: (() -> AlarmSound?)?
@@ -51,7 +53,8 @@ final class AlarmService: ObservableObject {
         guard item.isValid else { notice = AlarmError.invalid.localizedDescription; return }
         if item.randomSound && rollRandom { roll(&item) }
         if item.enabled {
-            do { try await scheduler.schedule(item, soundName: await prepareSound(item)) } catch {
+            let songTitle = item.sound.flatMap { soundTitle?($0.mediaKey) }
+            do { try await scheduler.schedule(item, soundName: await prepareSound(item), songTitle: songTitle) } catch {
                 // 予約できなかったアラームは、無効のまま保存し、理由を知らせる
                 item.enabled = false
                 notice = error.localizedDescription
@@ -185,7 +188,8 @@ final class AlarmService: ObservableObject {
                     soundName = await prepareSound(item)
                 }
                 do {
-                    try await scheduler.schedule(item, soundName: soundName)
+                    let songTitle = item.sound.flatMap { soundTitle?($0.mediaKey) }
+                    try await scheduler.schedule(item, soundName: soundName, songTitle: songTitle)
                     rescheduledCount += 1
                 } catch { notice = error.localizedDescription }
             }

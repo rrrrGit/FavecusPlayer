@@ -4,6 +4,14 @@
 対象：v0.7.7（開発中） / `release/v0.7.7`
 現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にて iPhone 版の共有シート連携（URL スキーム `favecus://add?url=…` ＋ iOS「ショートカット」連携、App Extension なし／App ID 追加消費なし）を実装。
 
+## v0.7.7 iPhone アラーム鳴動画面のタイトル曲名表示（2026-12-05）
+- **目的**：iOS 26 `AlarmKit` のフルスクリーンアラーム画面（時刻の上のタイトル欄）に、設定した曲の曲名を表示する（ラベル設定時は「ラベル・曲名」、未設定時は「曲名」、曲なし時は「アラーム」）。
+- **変更内容**：
+  - `ios/FavecusPlayer/Alarm/AlarmScheduler.swift`：`AlarmAlertTitle.make(label:songTitle:)` を追加し、`AlarmScheduling.schedule` に `songTitle` 引数を追加して `AlarmKitScheduler` の `AlarmPresentation.Alert.title` へ反映。
+  - `ios/FavecusPlayer/Alarm/AlarmSoundViews.swift` / `AlarmService.swift` / `FavecusPlayerApp.swift` / `AlarmDemo.swift`：`AlarmSongCatalog.title(forKey:)` と `AlarmService.soundTitle` を接続し、保存時・再同期時（ランダム再抽選含む）に曲名を渡すようにした。
+  - `ios/FavecusPlayerTests/AlarmTests.swift`：`AlarmAlertTitle.make` の 4 パターンと `AlarmService.save` からの曲名受け渡しテストを追加。
+- **検証**：HTML プレビューで確認。Swift ビルド・XCTest は `release/v0.7.7` Push 後の GitHub Actions（`iOS build`）で確認予定。未検証：iPhone 実機での AlarmKit 鳴動時の曲名表示（長い曲名の折り返し／省略含む）。
+
 ## v0.7.7 iPhone 動画全画面の表示ズレ修正・シームレス遷移改善（2026-12-05）
 - **症状**：iPhone 版で動画を全画面にすると上 1/3 が黒く動画が下にズレて見切れ、全画面から戻るときに横向きで崩れた縦 UI が一瞬見えてから回転する違和感があった。
 - **原因**：`FullPlayerView` の通常 UI 用 `VStack`（横画面で高さ 600pt 超へ膨らむ）に `.overlay` で全画面を重ねていたこと、通常画面と全画面で `VideoSurface` を別インスタンスで切り替えていたこと、`OrientationLock.set(.portrait)` がフェードアウト完了後の `onDisappear` で呼ばれていたこと。
