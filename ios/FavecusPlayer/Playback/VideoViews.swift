@@ -19,83 +19,196 @@ enum OrientationLock {
     }
 }
 
-/// 動画の最大化（横画面）：映像だけを大きく映す。タップで操作の表示を切り替え、画面を上から下へスワイプする（または左上の ✕）と、元の大きさへ戻る。
-/// 向きは、出ている間だけ横。ステータスバーとホームバーは隠す。
-struct FullscreenVideoView: View {
+/// 動画の全画面（横画面）オーバーレイ：操作UI・シークバー・ダブルタップ/ピンチ拡大・下スワイプ縮小を担う。
+/// 映像本体（VideoSurface）は FullPlayerView 側で1つだけ共有し、切り替え時のちらつきと位置ズレを防ぐ。
+struct FullscreenVideoOverlay: View {
     @ObservedObject var player: PlaybackEngine
-    @Binding var isPresented: Bool
+    @ObservedObject var progress: PlaybackProgress
+    @Binding var fillMode: Bool
+    @Binding var dragOffset: CGFloat
+    let onClose: () -> Void
+
     @State private var controlsVisible = true
-    @State private var dragOffset: CGFloat = 0
+    @State private var scrubbing: Double?
+    @State private var hideTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
-            VideoSurface(player: player.videoPlayer).ignoresSafeArea()
+            // タップ（操作表示切替）・ダブルタップ（全体表示/画面いっぱい切替）の全面受け口
             Color.clear
                 .contentShape(Rectangle())
-                .onTapGesture { withAnimation { controlsVisible.toggle() } }
+                .ignoresSafeArea()
+                .onTapGesture(count: 2) {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { fillMode.toggle() }
+                    scheduleAutoHide()
+                }
+                .onTapGesture(count: 1) {
+                    withAnimation(.easeInOut(duration: 0.2)) { controlsVisible.toggle() }
+                    if controlsVisible { scheduleAutoHide() } else { hideTask?.cancel() }
+                }
+
             if controlsVisible {
-                VStack {
-                    HStack {
-                        Button { close() } label: {
-                            Image(systemName: "xmark").font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
-                                .frame(width: 44, height: 44).background(Circle().fill(Color.black.opacity(0.55)))
+                VStack(spacing: 0) {
+                    // 上段：閉じる・曲名・全体表示/画面いっぱい切替
+                    HStack(spacing: 12) {
+                        Button { onClose() } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .background(Circle().fill(Color.black.opacity(0.55)))
                         }
                         .accessibilityLabel("最大化を終わる")
-                        Spacer()
+
+                        if let title = player.current?.title, !title.isEmpty {
+                            Text(title)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .shadow(color: .black.opacity(0.75), radius: 3, y: 1)
+                        }
+                        Spacer(minLength: 8)
+                        Button {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { fillMode.toggle() }
+                            scheduleAutoHide()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: fillMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 12, weight: .bold))
+                                Text(fillMode ? "全体に戻す" : "画面いっぱい")
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .frame(height: 36)
+                            .background(Capsule().fill(Color.black.opacity(0.55)))
+                        }
+                        .accessibilityLabel(fillMode ? "動画全体を表示" : "画面いっぱいに拡大")
                     }
+
                     Spacer()
+
+                    // 中央：前曲・再生/一時停止・次曲
                     HStack(spacing: 36) {
-                        Button { player.previous() } label: {
+                        Button {
+                            player.previous()
+                            scheduleAutoHide()
+                        } label: {
                             Image(systemName: "backward.end.fill").font(.system(size: 24)).foregroundStyle(.white)
                                 .frame(width: 56, height: 56).background(Circle().fill(Color.black.opacity(0.55)))
                         }
                         .accessibilityLabel("前の曲")
-                        Button { player.toggle() } label: {
+                        Button {
+                            player.toggle()
+                            scheduleAutoHide()
+                        } label: {
                             Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 28)).foregroundStyle(.white)
-                                .frame(width: 64, height: 64).background(Circle().fill(Color.black.opacity(0.55)))
+                                .frame(width: 64, height: 64).background(Circle().fill(Color.black.opacity(0.6)))
                         }
                         .accessibilityLabel(player.isPlaying ? "一時停止" : "再生")
-                        Button { player.next() } label: {
+                        Button {
+                            player.next()
+                            scheduleAutoHide()
+                        } label: {
                             Image(systemName: "forward.end.fill").font(.system(size: 24)).foregroundStyle(.white)
                                 .frame(width: 56, height: 56).background(Circle().fill(Color.black.opacity(0.55)))
                         }
                         .accessibilityLabel("次の曲")
                     }
+
                     Spacer()
-                    Text("画面を上から下へスワイプすると、元に戻ります").font(.system(size: 11)).foregroundStyle(.white.opacity(0.7))
+
+                    // 下段：シークバーと操作ヒント
+                    VStack(spacing: 6) {
+                        HStack(spacing: 10) {
+                            Text(formatTime(scrubbing ?? progress.position))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.9))
+                                .frame(minWidth: 36, alignment: .leading)
+                            Slider(
+                                value: Binding(
+                                    get: { scrubbing ?? min(progress.position, max(progress.duration, 1)) },
+                                    set: { scrubbing = $0 }
+                                ),
+                                in: 0...max(progress.duration, 1)
+                            ) { editing in
+                                if editing {
+                                    hideTask?.cancel()
+                                } else if let value = scrubbing {
+                                    player.seek(to: value)
+                                    scrubbing = nil
+                                    scheduleAutoHide()
+                                }
+                            }
+                            .tint(Theme.accent)
+                            Text(formatTime(progress.duration))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.9))
+                                .frame(minWidth: 36, alignment: .trailing)
+                        }
+                        Text("下へスワイプで戻る ・ ダブルタップやピンチで拡大切替")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color.black.opacity(0.5))
+                    )
                 }
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
                 .transition(.opacity)
             }
         }
-        .offset(y: dragOffset)
         .gesture(
             DragGesture(minimumDistance: 20)
                 .onChanged { value in
-                    // 縦の動きが主のときだけ、下へ引く動きに追従する
-                    if abs(value.translation.height) > abs(value.translation.width) { dragOffset = max(0, value.translation.height) }
+                    // 縦の動きが主のときだけ、下へ引く動きに映像を縮小追従させる
+                    if abs(value.translation.height) > abs(value.translation.width) {
+                        hideTask?.cancel()
+                        dragOffset = max(0, value.translation.height)
+                    }
                 }
                 .onEnded { value in
                     let vertical = abs(value.translation.height) > abs(value.translation.width)
-                    if vertical && value.translation.height > 100 { close() } else { withAnimation { dragOffset = 0 } }
+                    if vertical && (value.translation.height > 90 || value.predictedEndTranslation.height > 160) {
+                        onClose()
+                    } else {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { dragOffset = 0 }
+                        if controlsVisible { scheduleAutoHide() }
+                    }
                 }
         )
-        .statusBarHidden(true)
-        .persistentSystemOverlays(.hidden)
-        .onAppear { OrientationLock.set(.landscape) }
-        .onDisappear { OrientationLock.set(.portrait) }
+        .simultaneousGesture(
+            MagnificationGesture()
+                .onEnded { scale in
+                    if scale > 1.12 && !fillMode {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { fillMode = true }
+                    } else if scale < 0.88 && fillMode {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { fillMode = false }
+                    }
+                }
+        )
+        .onAppear { scheduleAutoHide() }
+        .onDisappear { hideTask?.cancel() }
     }
 
-    /// 元の大きさへ戻す（ゆっくり消える）。
-    private func close() {
-        withAnimation(.easeInOut(duration: 0.25)) { isPresented = false }
+    private func scheduleAutoHide() {
+        hideTask?.cancel()
+        hideTask = Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled, scrubbing == nil, dragOffset == 0 else { return }
+            withAnimation(.easeInOut(duration: 0.25)) { controlsVisible = false }
+        }
     }
 }
 
 /// 動画の映像（AVPlayerのプレイヤー層）。
 struct VideoSurface: UIViewRepresentable {
     let player: AVPlayer?
+    var videoGravity: AVLayerVideoGravity = .resizeAspect
 
     final class LayerView: UIView {
         weak var currentPlayer: AVPlayer?
@@ -129,7 +242,7 @@ struct VideoSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> LayerView {
         let view = LayerView()
         view.backgroundColor = .black
-        view.playerLayer.videoGravity = .resizeAspect
+        view.playerLayer.videoGravity = videoGravity
         view.updatePlayer(player)
         // 画面が見えなくなる間（ロック・ホームへ戻る）は、映像の層をプレイヤーから外す。つないだままだと、iOSが映像の再生を止めるため。
         view.observeApplicationState()
@@ -137,6 +250,9 @@ struct VideoSurface: UIViewRepresentable {
     }
 
     func updateUIView(_ view: LayerView, context: Context) {
+        if view.playerLayer.videoGravity != videoGravity {
+            view.playerLayer.videoGravity = videoGravity
+        }
         view.updatePlayer(player)
     }
 }

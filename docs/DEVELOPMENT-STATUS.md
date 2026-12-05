@@ -4,6 +4,14 @@
 対象：v0.7.7（開発中） / `release/v0.7.7`
 現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にて iPhone 版の共有シート連携（URL スキーム `favecus://add?url=…` ＋ iOS「ショートカット」連携、App Extension なし／App ID 追加消費なし）を実装。
 
+## v0.7.7 iPhone 動画全画面の表示ズレ修正・シームレス遷移改善（2026-12-05）
+- **症状**：iPhone 版で動画を全画面にすると上 1/3 が黒く動画が下にズレて見切れ、全画面から戻るときに横向きで崩れた縦 UI が一瞬見えてから回転する違和感があった。
+- **原因**：`FullPlayerView` の通常 UI 用 `VStack`（横画面で高さ 600pt 超へ膨らむ）に `.overlay` で全画面を重ねていたこと、通常画面と全画面で `VideoSurface` を別インスタンスで切り替えていたこと、`OrientationLock.set(.portrait)` がフェードアウト完了後の `onDisappear` で呼ばれていたこと。
+- **変更内容**：
+  - `ios/FavecusPlayer/Playback/FullPlayerView.swift`：ルート `ZStack` で通常 UI を画面枠内に収め、単一の `VideoSurface`（`sharedVideoLayer`）を通常表示枠（`.global` 座標基準）と全画面（`.ignoresSafeArea()` 100%）の間でスプリングアニメーション共有する構成へ変更。終了時は黒背景（`transitionBackdrop`）を維持したまま即座に `OrientationLock.set(.portrait)` を呼ぶことで、戻り時の横 UI 映り込みとガクつきを解消。
+  - `ios/FavecusPlayer/Playback/VideoViews.swift`：`VideoSurface` に `videoGravity`（`.resizeAspect` ⇔ `.resizeAspectFill`）を追加し、`FullscreenVideoOverlay`（シークバー、3 秒自動非表示、ダブルタップ／ピンチ／ボタンでの全体表示⇔画面いっぱい切替、下スワイプ縮小追従戻り）を実装。
+- **検証**：インタラクティブ HTML プレビューで挙動案を比較・確定。Swift ビルド・XCTest は `release/v0.7.7` Push 後の GitHub Actions（`iOS build`）で確認予定。未検証：iPhone 実機での動画全画面・回転・スワイプ・ピンチ動作。
+
 ## v0.7.7 iPhone 共有シートからの楽曲追加対応（2026-12-05）
 - **目的**：iPhone 版 Bilibili アプリの「共有」→「もっと」（iOS 標準共有シート）から、App ID を追加消費せずに FavecusPlayer の楽曲追加画面へ移動できるようにする。
 - **変更内容**：
