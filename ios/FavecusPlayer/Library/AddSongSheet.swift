@@ -73,6 +73,7 @@ struct AddSongSheet: View {
                     }
                     TextField("https://www.bilibili.com/video/BV…", text: Binding(get: { url }, set: { url = $0; userEditedURL = true }))
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.done)
+                        .onSubmit { add() }
                         .foregroundStyle(Theme.text)
                     if resolvingLink {
                         HStack(spacing: 8) {
@@ -123,7 +124,13 @@ struct AddSongSheet: View {
             .background(Theme.background)
             .navigationTitle("曲を追加")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .navigationBarLeading) { Button("閉じる") { isPresented = false } } }
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) { Button("閉じる") { isPresented = false } }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("追加") { add() }
+                        .disabled(working || resolvingLink || effectivePlaylistId.isEmpty || url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
             .task(id: initialText) {
                 if allowPlaylistSelection, selectedPlaylistId.isEmpty || !playlistChoices.contains(where: { $0.id == selectedPlaylistId }) {
                     selectedPlaylistId = resolveInitialPlaylistId()
@@ -165,11 +172,14 @@ struct AddSongSheet: View {
 
     private func add() {
         let targetPlaylistId = effectivePlaylistId
-        let text = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !targetPlaylistId.isEmpty, !text.isEmpty else { return }
+        let rawText = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !working, !resolvingLink, !targetPlaylistId.isEmpty, !rawText.isEmpty else { return }
         working = true
         message = nil
         Task {
+            // URL欄へ直接貼り付けた共有文（題名つき・b23.tv短縮リンク）も、PasteButton経由と同じく正規化してから追加する。
+            let text = await ClipboardLink.normalized(rawText)
+            if text != rawText { url = text }
             var title = "", duration = 0.0, thumbnail: String?
             var note: String?
             if let downloads {

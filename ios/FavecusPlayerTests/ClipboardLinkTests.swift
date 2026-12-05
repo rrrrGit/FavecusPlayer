@@ -77,6 +77,10 @@ final class ClipboardLinkTests: XCTestCase {
         let value = await ClipboardLink.normalized("  https://www.bilibili.com/video/BV1aaaaaaaaa/  ", session: ShortLinkStub.session())
         XCTAssertEqual(value, "https://www.bilibili.com/video/BV1aaaaaaaaa/")
         XCTAssertTrue(ShortLinkStub.requested.isEmpty)
+        let titled = "【【ニコカラ/KTV字幕】サンプル曲——Without You】 https://www.bilibili.com/video/BV1FLUnBCEgo/?share_source=copy_web&vd_source=77e8127b2cf6eec30d0de670dce03c5f"
+        let extracted = await ClipboardLink.normalized(titled, session: ShortLinkStub.session())
+        XCTAssertEqual(extracted, "https://www.bilibili.com/video/BV1FLUnBCEgo/?share_source=copy_web&vd_source=77e8127b2cf6eec30d0de670dce03c5f")
+        XCTAssertTrue(ShortLinkStub.requested.isEmpty)
         let plain = await ClipboardLink.normalized(" BV1aaaaaaaaa ")
         XCTAssertEqual(plain, "BV1aaaaaaaaa", "リンクでないテキスト（BV番号）は、そのまま")
     }

@@ -9,7 +9,8 @@
 - **変更内容**：
   - `ios/project.yml`：`CFBundleURLTypes` に URL スキーム `favecus` を追加（App Extension は増やさず AltStore の App ID 上限を消費しない）。
   - `ios/FavecusPlayer/Library/ClipboardLink.swift`：`IncomingAddLink` を追加し、`favecus://add?url=…`（`text`/`u`・未エンコードの `&` を含む URL・パラメータなし含む）を解析。意図しない自動追加を防ぐため、解析結果の自動登録は行わず確認画面へ渡す。
-  - `ios/FavecusPlayer/Library/AddSongSheet.swift`：`initialText` と `allowPlaylistSelection` を追加。外部共有から開いたときは階層付きプレイリスト選択（前回選択リストを記憶）を表示し、`ClipboardLink.normalized` で `b23.tv` 短縮リンクを展開してから確認・追加できる。
+  - `ios/FavecusPlayer/Library/AddSongSheet.swift`：`initialText` と `allowPlaylistSelection` を追加。外部共有から開いたときは階層付きプレイリスト選択（前回選択リストを記憶）を表示し、`ClipboardLink.normalized` で `b23.tv` 短縮リンクを展開してから確認・追加できる。また URL 欄へ直接貼り付けた場合も `add()` 内で `ClipboardLink.normalized` を通し、キーボードの完了（`.onSubmit`）およびナビゲーションバー右上の「追加」ボタンから実行できるようにした。
+  - `ios/FavecusPlayer/Library/BulkViews.swift`：`BulkAddSheet`（URL をまとめて追加）でも各行を `ClipboardLink.normalized` に通してから追加するようにした。
   - `ios/FavecusPlayer/Library/LibraryViews.swift`：`.onOpenURL` で `IncomingAddLink.parse` を受け取り、他モーダルや起動直後の読み込み中（`.loading`）との競合を避けて `AddSongSheet` を表示。
   - `ios/FavecusPlayer/Library/OtherTabs.swift`：設定タブの「データ」へ `ShareShortcutGuideView`（「共有シートから曲を追加」）を追加し、iOS ショートカットの作成手順・テンプレートコピー・ショートカットアプリ起動導線を設置。
   - `ios/FavecusPlayerTests/ClipboardLinkTests.swift`：`IncomingAddLink` の正常系・未エンコード救済・対象外 URL 拒否のテストを追加。
