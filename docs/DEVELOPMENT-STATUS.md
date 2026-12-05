@@ -4,6 +4,14 @@
 対象：v0.7.7（開発中） / `release/v0.7.7`
 現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にて iPhone 版の共有シート連携（URL スキーム `favecus://add?url=…` ＋ iOS「ショートカット」連携、App Extension なし／App ID 追加消費なし）を実装。
 
+## v0.7.7 iPhone 下部UIがミニプレイヤーに隠れる不具合の修正（2026-12-05）
+- **症状**：再生中に設定画面の「バージョン」やアラーム一覧の末尾など、各画面の最下部 UI がミニプレイヤー（`MiniPlayerBar`）の裏に隠れてスクロールしても止まらない状態になっていた。
+- **原因**：各タブの `NavigationStack` の外側に `.safeAreaInset(edge: .bottom)` で `MiniPlayerBar` を重ねていたため、内部の `List` / `ScrollView` の下部スクロール余白へミニプレイヤーの高さが反映されなかった。
+- **変更内容**：
+  - `ios/FavecusPlayer/Library/LibraryViews.swift`：`.miniPlayer(...)` を `safeAreaInset(edge: .bottom)` から `VStack(spacing: 0)` に変更し、`NavigationStack` と `MiniPlayerBar` の領域を上下に分離。どのタブ・遷移先でも末尾がミニプレイヤーの上端で確実に止まるようにした。
+  - `ios/FavecusPlayer/Library/LibraryComponents.swift`：`AddSongButton` に入れていたミニプレイヤー回避用の固定持ち上げ（`lift: 72`）を除去し、二重に浮くのを防いだ。
+- **検証**：画面録画で原因箇所を特定・差分確認。Swift ビルド・XCTest は `release/v0.7.7` Push 後の GitHub Actions（`iOS build`）で確認予定。未検証：iPhone 実機での各タブ末尾スクロールと `+` ボタン位置。
+
 ## v0.7.7 iPhone ロック画面プレイヤーにお気に入りボタン・プレイリスト名表示を追加（2026-12-05）
 - **目的**：ロック画面の Now Playing（拡大・コンパクト両表示）の 2 行目にプレイリスト名を表示し、再生ボタン付近にお気に入りボタン（`MPRemoteCommandCenter.likeCommand`）を追加する（アーティスト名・アートワーク比率・前後ボタンは現状維持）。
 - **変更内容**：

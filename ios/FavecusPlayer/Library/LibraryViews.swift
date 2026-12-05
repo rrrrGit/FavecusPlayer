@@ -292,10 +292,16 @@ private struct BlockedView: View {
 }
 
 /// 各タブの下に出す、ミニプレイヤー。
+/// NavigationStackの外側にsafeAreaInsetを付けると内部List/ScrollViewの下余白へ反映されず末尾が隠れるため、
+/// VStackで領域を上下に分けて、どのタブ・遷移先でも下端がミニプレイヤーの上端で終わるようにする。
 extension View {
     func miniPlayer(_ services: Services, showPlayer: Binding<Bool>) -> some View {
-        safeAreaInset(edge: .bottom, spacing: 0) {
-            if let player = services.player { MiniPlayerBar(player: player, services: services, showPlayer: showPlayer) }
+        VStack(spacing: 0) {
+            self
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let player = services.player {
+                MiniPlayerBar(player: player, services: services, showPlayer: showPlayer)
+            }
         }
     }
 }
