@@ -75,3 +75,47 @@ final class RedirectCapture: NSObject, URLSessionTaskDelegate, @unchecked Sendab
         completionHandler(nil)
     }
 }
+
+/// 外部（iOSの「ショートカット」アプリ等）から `favecus://add?url=…` で渡されたリンクを解釈する。
+/// 意図しない自動登録を防ぐため、ここでは文字列を取り出すだけにし、必ず「曲を追加」画面で確認してから追加する。
+enum IncomingAddLink {
+    static let scheme = "favecus"
+    static let host = "add"
+    static let templateURL = "favecus://add?url="
+
+    /// `favecus://add`（または `favecus:///add`）であれば渡された文字列（未指定時は空文字）を返す。対象外URLなら nil。
+    static func parse(_ url: URL) -> String? {
+        guard url.scheme?.lowercased() == scheme else { return nil }
+        let normalizedHost = url.host?.lowercased() ?? ""
+        let normalizedPath = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        guard normalizedHost == host || (normalizedHost.isEmpty && normalizedPath == host) else { return nil }
+
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return "" }
+        let items = components.queryItems ?? []
+        let keys = ["url", "text", "u"]
+        guard let first = items.first(where: { keys.contains($0.name.lowercased()) }) else { return "" }
+        let value = (first.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        // ショートカット側でURLエンコードを省いた場合、`&` を含む動画URLが複数クエリに分断されるため生文字列から救済する。
+        if items.count > 1, let raw = rawQueryValue(in: url.absoluteString, keys: keys) {
+            let trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedRaw.lowercased().hasPrefix("http://") || trimmedRaw.lowercased().hasPrefix("https://") {
+                return trimmedRaw
+            }
+        }
+        return value
+    }
+
+    private static func rawQueryValue(in absoluteString: String, keys: [String]) -> String? {
+        guard let qIndex = absoluteString.firstIndex(of: "?") else { return nil }
+        let query = String(absoluteString[absoluteString.index(after: qIndex)...])
+        let lower = query.lowercased()
+        for key in keys {
+            let prefix = "\(key)="
+            if lower.hasPrefix(prefix) {
+                let raw = String(query.dropFirst(prefix.count))
+                return raw.removingPercentEncoding ?? raw
+            }
+        }
+        return nil
+    }
+}

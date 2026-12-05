@@ -80,4 +80,30 @@ final class ClipboardLinkTests: XCTestCase {
         let plain = await ClipboardLink.normalized(" BV1aaaaaaaaa ")
         XCTAssertEqual(plain, "BV1aaaaaaaaa", "リンクでないテキスト（BV番号）は、そのまま")
     }
+
+    func testIncomingAddLinkParsesEncodedAndUnencodedQueries() throws {
+        let encoded = try XCTUnwrap(URL(string: "favecus://add?url=https%3A%2F%2Fb23.tv%2FAbCdEf1"))
+        XCTAssertEqual(IncomingAddLink.parse(encoded), "https://b23.tv/AbCdEf1")
+
+        let shareText = try XCTUnwrap(URL(string: "favecus://add?url=%E3%80%90%E9%A1%8C%E5%90%8D%E3%80%91%20https%3A%2F%2Fb23.tv%2FAbCdEf1"))
+        XCTAssertEqual(IncomingAddLink.parse(shareText), "【題名】 https://b23.tv/AbCdEf1")
+
+        let unencodedWithAmpersand = try XCTUnwrap(URL(string: "favecus://add?url=https://www.bilibili.com/video/BV1aaaaaaaaa/?p=2&share_source=copy"))
+        XCTAssertEqual(IncomingAddLink.parse(unencodedWithAmpersand), "https://www.bilibili.com/video/BV1aaaaaaaaa/?p=2&share_source=copy")
+
+        let altKey = try XCTUnwrap(URL(string: "favecus://add?text=BV1aaaaaaaaa"))
+        XCTAssertEqual(IncomingAddLink.parse(altKey), "BV1aaaaaaaaa")
+
+        let empty = try XCTUnwrap(URL(string: "favecus://add"))
+        XCTAssertEqual(IncomingAddLink.parse(empty), "")
+
+        let pathRoute = try XCTUnwrap(URL(string: "favecus:///add?u=BV1aaaaaaaaa"))
+        XCTAssertEqual(IncomingAddLink.parse(pathRoute), "BV1aaaaaaaaa")
+    }
+
+    func testIncomingAddLinkIgnoresUnrelatedSchemesAndRoutes() throws {
+        XCTAssertNil(IncomingAddLink.parse(try XCTUnwrap(URL(string: "https://example.com/add?url=https://b23.tv/x"))))
+        XCTAssertNil(IncomingAddLink.parse(try XCTUnwrap(URL(string: "favecus://other?url=https://b23.tv/x"))))
+        XCTAssertNil(IncomingAddLink.parse(try XCTUnwrap(URL(string: "file:///tmp/archive.zip"))))
+    }
 }

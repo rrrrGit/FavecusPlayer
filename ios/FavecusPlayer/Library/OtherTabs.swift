@@ -248,6 +248,7 @@ struct SettingsTab: View {
                 Section("データ") {
                     if hasImporter { Button { openPicker() } label: { Label("ZIPを取り込む", systemImage: "square.and.arrow.down") } }
                     if hasExporter { Button { openExport() } label: { Label("ZIPへ出力する", systemImage: "square.and.arrow.up") } }
+                    NavigationLink { ShareShortcutGuideView() } label: { Label("共有シートから曲を追加", systemImage: "arrow.up.right.square") }
                 }
                 Section {
                     Toggle("Wi-Fi接続時のみ保存", isOn: $wifiOnly)
@@ -310,5 +311,60 @@ struct SettingsTab: View {
             }
         }
         .miniPlayer(services, showPlayer: $showPlayer)
+    }
+}
+
+/// iOS標準の「ショートカット」アプリから、Bilibiliの「共有」→「もっと」で楽曲追加画面を開くための案内。
+/// App Extensionを増やさずAltStoreのApp ID上限を消費しない構成。
+struct ShareShortcutGuideView: View {
+    @Environment(\.openURL) private var openURL
+    @State private var copied = false
+
+    var body: some View {
+        List {
+            Section {
+                Text("Bilibiliアプリの「共有」→「もっと」から FavecusPlayer の楽曲追加画面を開けます。iOS標準の「ショートカット」アプリで1回だけ設定してください（App IDは消費しません）。")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+            }
+            Section("ショートカットの作り方") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("1. 「ショートカット」アプリを開き、右上の「＋」で新規作成（名前例：FavecusPlayerに追加）")
+                    Text("2. 画面下の「i」（詳細）→「共有シートに表示」をオンにし、受け入れる種類を「URL・テキスト」にする")
+                    Text("3. アクション「URLをエンコード」を追加し、入力に「ショートカットの入力」を選ぶ")
+                    Text("4. アクション「URL」を追加し、下の文字列の後ろに「URLエンコードされたテキスト」を繋げる")
+                    Text("5. アクション「URLを開く」を追加し、手順4の「URL」を指定する")
+                }
+                .font(.footnote)
+                .foregroundStyle(Theme.text)
+                .padding(.vertical, 4)
+            }
+            Section("手順4で使うURLの先頭") {
+                Text(IncomingAddLink.templateURL)
+                    .font(.system(.footnote, design: .monospaced))
+                    .foregroundStyle(Theme.accent)
+                    .textSelection(.enabled)
+                Button {
+                    Clipboard.copy(IncomingAddLink.templateURL)
+                    copied = true
+                } label: {
+                    Label(copied ? "コピーしました" : "URLの先頭をコピー", systemImage: copied ? "checkmark" : "doc.on.doc")
+                }
+                Button {
+                    if let url = URL(string: "shortcuts://") { openURL(url) }
+                } label: {
+                    Label("「ショートカット」アプリを開く", systemImage: "arrow.up.forward.app")
+                }
+            }
+            Section("使い方") {
+                Text("Bilibiliの動画画面で「共有」→「もっと」を押し、下側の一覧から作成したショートカットを選ぶと、URLが入った状態で FavecusPlayer の楽曲追加画面が開きます。よく使う場合は「アクションを編集」から上部に固定できます。")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .navigationTitle("共有シートから曲を追加")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
