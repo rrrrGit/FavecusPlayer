@@ -111,16 +111,17 @@ struct LibraryTab: View {
     }
 
     private var searchResults: some View {
+        let currentResults = results
         List {
             HStack(spacing: 8) {
                 SectionLabel(text: "検索結果")
-                Text("\(services.player == nil ? results.count : hitTotal)件").font(.system(size: 12)).foregroundStyle(Theme.mint)
+                Text("\(services.player == nil ? currentResults.count : hitTotal)件").font(.system(size: 12)).foregroundStyle(Theme.mint)
             }
             .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 0, trailing: 16))
             .listRowSeparator(.hidden)
             .listRowBackground(Theme.background)
-            if results.isEmpty { Text("見つかりませんでした").font(.system(size: 13)).foregroundStyle(Theme.muted).listRowBackground(Theme.background) }
-            ForEach(results, id: \.key) { item in
+            if currentResults.isEmpty { Text("見つかりませんでした").font(.system(size: 13)).foregroundStyle(Theme.muted).listRowBackground(Theme.background) }
+            ForEach(currentResults, id: \.key) { item in
                 SongRow(entry: item.entry, scope: item.list.id, services: services, context: item.list.name)
             }
             if services.player != nil, hitPage + 1 < hitPages {

@@ -55,7 +55,6 @@ final class SyncCoordinator: ObservableObject {
     private var chain: Task<Void, Never>?
     private var pendingReset: Task<Void, Never>?
     private var debounce: Task<Void, Never>?
-    private var observer: AnyCancellable?
     private nonisolated(unsafe) var foreground: NSObjectProtocol?
     var onResetExtras: (() -> Void)?
 
@@ -82,8 +81,7 @@ final class SyncCoordinator: ObservableObject {
     }
 
     private func writeConfig() throws {
-        try FileManager.default.createDirectory(at: store.syncDirectory, withIntermediateDirectories: true)
-        try JSONEncoder().encode(config).write(to: configURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try AtomicJsonFile.write(config, to: configURL)
     }
 
     private func session() -> (json: [String: Any], userId: String)? {

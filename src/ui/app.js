@@ -36,7 +36,7 @@ function Time(seconds) {
   const n = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
   return n >= 3600 ? `${Math.floor(n / 3600)}:${String(Math.floor(n / 60) % 60).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}` : `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`;
 }
-function Transport() { return TransportState({ current, playback, entries: PlaybackEntries() }); }
+function Transport() { return TransportState({ current, playback, entries: HasView() ? [] : PlaybackEntries() }); }
 function PlayingPath() {
   const queued = queueInfo?.timeline?.current;
   const scope = queued && queued.id === current.entryId && queued.playlistId === current.playlistId ? queueInfo.playlistId : current.queuePlaylistId || '*';
@@ -82,12 +82,16 @@ function UpdateDuration(id, duration) {
   for (const p of state.playlists) for (const e of p.entries) if (e.id === id) { e.duration = duration; target = e; }
   if (!target) return;
   const text = target.type === 'bilibili' ? `${EntryDuration(target)} · ${target.videoId} · P${target.part || 1}` : `${EntryDuration(target)} · このPCに保存したファイル`;
-  for (const info of $('entries').querySelectorAll('.entry-info')) if (info.dataset.durationEntry === id) info.querySelector('small').textContent = text;
+  for (const info of $('entries').querySelectorAll('.entry-info')) if (info.dataset.durationEntry === id) {
+    info.querySelector('small').textContent = text;
+    const row = info.closest?.('.entry');
+    if (row) { delete row.durationEntry; durationObserver?.unobserve(row); }
+  }
 }
 function PumpDurations() {
   while (foreground && durationPending < 2 && durationQueue.size && api.entryDuration) {
     const [id, entry] = durationQueue.entries().next().value; durationQueue.delete(id); if (durationFailures.has(id)) continue; durationPending++;
-    api.entryDuration(entry.playlistId, id).then(value => { if (value > 0) UpdateDuration(id, value); else durationFailures.add(id); }).catch(() => durationFailures.add(id)).finally(() => { durationPending--; PumpDurations(); });
+    api.entryDuration(entry.playlistId, id).then(value => { if (value > 0) { entry.duration = value; UpdateDuration(id, value); } else durationFailures.add(id); }).catch(() => durationFailures.add(id)).finally(() => { durationPending--; PumpDurations(); });
   }
 }
 function BackgroundInteractive(enabled) {
@@ -106,7 +110,11 @@ function BackgroundInteractive(enabled) {
   if (resumed) { RenderPlayer(); RenderSleep(); RenderSpeed(); }
 }
 if (typeof IntersectionObserver !== 'undefined') durationObserver = new IntersectionObserver(changes => {
-  for (const { target, isIntersecting } of changes) if (target.durationEntry) { const e = target.durationEntry; if (isIntersecting && !durationFailures.has(e.id)) durationQueue.set(e.id, e); else durationQueue.delete(e.id); }
+  for (const { target, isIntersecting } of changes) if (target.durationEntry) {
+    const e = target.durationEntry;
+    if (e.duration > 0) { delete target.durationEntry; durationObserver.unobserve(target); continue; }
+    if (isIntersecting && !durationFailures.has(e.id)) durationQueue.set(e.id, e); else durationQueue.delete(e.id);
+  }
   PumpDurations();
 }, { root: $('entries'), rootMargin: '60px' });
 document.addEventListener('pointerdown', event => {

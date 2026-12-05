@@ -46,8 +46,7 @@ final class StoreSyncHost: SyncHost, @unchecked Sendable {
     // MARK: 同期の状態ファイル（原子的に置き換える。ロック中のバックグラウンドからも読めるよう、初回ロック解除までの保護）
 
     func persist(_ text: String) async throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Data(text.utf8).write(to: stateURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try AtomicJsonFile.writeData(Data(text.utf8), to: stateURL)
     }
 
     func readState() -> String? {

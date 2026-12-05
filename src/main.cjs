@@ -108,9 +108,11 @@ function BuildAutoLists() {
 function AutoEntries(kind) {
   const scope = `auto:${kind}`;
   if (!AUTO_NAMES[scope]) throw new Error('自動リストの種類が正しくありません。');
-  const owners = new Map();
-  for (const list of store.data.playlists) for (const entry of list.entries) if (!owners.has(entry.id)) owners.set(entry.id, { ...entry, playlistId: list.id });
-  const entries = (BuildAutoLists()[kind] || []).map(item => owners.get(item.id)).filter(Boolean);
+  const selected = BuildAutoLists()[kind] || [];
+  if (!selected.length) { autoSnapshots.set(scope, []); return []; }
+  const wanted = new Set(selected.map(item => item.id)), owners = new Map();
+  for (const list of store.data.playlists) for (const entry of list.entries) if (wanted.has(entry.id) && !owners.has(entry.id)) owners.set(entry.id, { ...entry, playlistId: list.id });
+  const entries = selected.map(item => owners.get(item.id)).filter(Boolean);
   autoSnapshots.set(scope, entries);
   return entries;
 }
@@ -158,6 +160,11 @@ async function StartShuffled(scope, entries) {
     throw error;
   }
 }
+async function RunWithQueueRollback(previousQueue, fn) {
+  const request = loadRequest;
+  try { return await fn(); }
+  catch (error) { if (loadRequest <= request + 1) { queue = previousQueue; Emit('queue', QueueState()); } throw error; }
+}
 async function AutoPlay(kind, entryId, shuffled) {
   const entries = AutoEntries(kind), scope = `auto:${kind}`;
   if (shuffled) return StartShuffled(scope, entries);
@@ -166,9 +173,7 @@ async function AutoPlay(kind, entryId, shuffled) {
   PlayableEntry(selected.playlistId, selected.id);
   const previousQueue = queue.Clone();
   queue.Start(scope, entries, selected.id, store.data.settings.shuffle);
-  const request = loadRequest;
-  try { return await LoadEntry(selected.playlistId, selected.id); }
-  catch (error) { if (loadRequest <= request + 1) { queue = previousQueue; Emit('queue', QueueState()); } throw error; }
+  return RunWithQueueRollback(previousQueue, () => LoadEntry(selected.playlistId, selected.id));
 }
 // 最近削除に保管中の曲も、保存済みメディアの整理では「参照されている」ものとして数える（元に戻したときに、保存済みの動画・音声が残るように）。
 function WithTrashedEntries(data) {
@@ -441,7 +446,7 @@ function OpenAccount(source, favorites = false) {
   for (const event of ['will-navigate', 'will-redirect']) wc.on(event, (e, url) => { if (!IsAllowedRemote(url, source)) e.preventDefault(); });
   wc.on('dom-ready', () => { channel.Ready(); SetVolume(); });
   wc.on('did-finish-load', SetVolume);
-  account.on('closed', () => { accountWindows.delete(source); void Accounts().then(value => Emit('accounts', value)).catch(() => {}); });
+  account.on('closed', () => { accountWindows.delete(source); void Accounts().catch(() => {}); });
   const open = async () => {
     let url = 'https://passport.bilibili.com/login';
     if (favorites) { const p = await biliAccount.Profile(); url = p.loggedIn ? `https://space.bilibili.com/${p.uid}/favlist` : url; }
@@ -633,9 +638,7 @@ async function Step(direction, automatic = false) {
   if (!next) return;
   PlayableEntry(next.playlistId, id);
   const previousQueue = queue.Clone(); queue = nextQueue;
-  const request = loadRequest;
-  try { await LoadEntry(next.playlistId, id); }
-  catch (error) { if (loadRequest <= request + 1) { queue = previousQueue; Emit('queue', QueueState()); } throw error; }
+  await RunWithQueueRollback(previousQueue, () => LoadEntry(next.playlistId, id));
 }
 function SyncPlayingQueue(notify = true) {
   if (!current?.playlistId) return;
@@ -680,9 +683,7 @@ async function Play(playlistId, entryId, resume = null) {
   PlayableEntry(selected.playlistId, selected.id);
   const previousQueue = queue.Clone();
   queue.Start(playlistId, entries, selected.id, store.data.settings.shuffle);
-  const request = loadRequest;
-  try { return await LoadEntry(selected.playlistId, selected.id, false, resume ? { resume } : {}); }
-  catch (error) { if (loadRequest <= request + 1) { queue = previousQueue; Emit('queue', QueueState()); } throw error; }
+  return RunWithQueueRollback(previousQueue, () => LoadEntry(selected.playlistId, selected.id, false, resume ? { resume } : {}));
 }
 async function ShufflePlay(playlistId) {
   const entries = ArrangedEntries(playlistId);
@@ -759,6 +760,7 @@ function MakeContext() {
     get playback() { return playback; },
     get queue() { return queue; }, set queue(value) { queue = value; },
     get store() { return store; },
+    get sync() { return sync; },
     get thumbnail() { return thumbnail; },
     get thumbnails() { return thumbnails; },
     get trashStore() { return trashStore; },

@@ -206,7 +206,7 @@ private struct RowLayout: View {
     /// 保存済み（PC版と同じ「DL済み」の印）。
     let saved: Bool
     let progress: Double?
-    let actions: [RowAction]
+    let actions: () -> [RowAction]
     let tap: () -> Void
     @State private var showActions = false
 
@@ -254,7 +254,7 @@ private struct RowLayout: View {
         .listRowBackground(current ? Theme.currentRow : Theme.background)
         .listRowSeparatorTint(Theme.rowLine)
         .sheet(isPresented: $showActions) {
-            SongActionSheet(title: title, subtitle: meta, image: image, actions: actions)
+            SongActionSheet(title: title, subtitle: meta, image: image, actions: actions())
         }
         .onAppear { if DemoMenu.take() { showActions = true } }
     }
@@ -283,18 +283,23 @@ private struct LocalSongRow: View {
     var onRemove: (() -> Void)?
     var extra: [RowAction] = []
 
-    var body: some View {
-        _ = artwork.revision
-        let playable = player.canPlay(entry)
+    private func buildActions(playable: Bool) -> [RowAction] {
         var actions: [RowAction] = []
         if playable { actions.append(RowAction(icon: "play.fill", title: "再生") { OpenPlayer.request(after: 0.45); Task { await player.play(entryId: entry.id, scope: scope) } }) }
         if playable { actions.append(contentsOf: queueActions(entry: entry, scope: scope, player: player)) }
-        _ = player.favoriteRevision // お気に入りが変わったら、表示を更新する
         if let favorite = player.favoriteAction(key: key) { actions.append(favorite) }
         actions.append(contentsOf: extra)
         if let onRemove { actions.append(RowAction(icon: "minus.circle", title: "このリストから外す", destructive: true, run: onRemove)) }
+        return actions
+    }
+
+    var body: some View {
+        _ = artwork.revision
+        _ = player.favoriteRevision // お気に入りが変わったら、表示を更新する
+        let playable = player.canPlay(entry)
         return RowLayout(number: number, title: entry.title, meta: metaText(for: entry) + (context.map { " · " + $0 } ?? ""), status: playable ? nil : "この端末にファイルがありません", image: artwork.image(for: key),
-                         current: player.current?.entryId == entry.id, playing: player.isPlaying, dimmed: !playable, saved: false, progress: nil, actions: actions,
+                         current: player.current?.entryId == entry.id, playing: player.isPlaying, dimmed: !playable, saved: false, progress: nil,
+                         actions: { buildActions(playable: playable) },
                          tap: { Task { await player.play(entryId: entry.id, scope: scope) } })
     }
 }
@@ -313,16 +318,14 @@ private struct BiliSongRow: View {
     private var key: String? { downloads.entryKeys[entry.id] }
     private func record(_ kind: String) -> DeviceMediaRecord? { key.flatMap { downloads.record(key: $0, kind: kind) } }
 
-    private var status: String? {
-        let audio = record("audio"), video = record("video")
+    private func statusText(key: String?, audio: DeviceMediaRecord?, video: DeviceMediaRecord?) -> String? {
         if audio?.state.inProgress == true || video?.state.inProgress == true { return "保存中" }
         return key.flatMap { downloads.problemStatus(key: $0) }
     }
 
-    private var actions: [RowAction] {
+    private func buildActions() -> [RowAction] {
         var result = [RowAction(icon: "play.fill", title: "再生") { OpenPlayer.request(after: 0.45); Task { await player.play(entryId: entry.id, scope: scope) } }]
         if player.canPlay(entry) { result.append(contentsOf: queueActions(entry: entry, scope: scope, player: player)) }
-        _ = player.favoriteRevision // お気に入りが変わったら、表示を更新する
         if let favorite = player.favoriteAction(key: key) { result.append(favorite) }
         if let key {
             for (kind, label) in [("audio", "音声"), ("video", "動画")] {
@@ -343,12 +346,16 @@ private struct BiliSongRow: View {
 
     var body: some View {
         _ = artwork.revision // 画像が増えたら描き直す
-        let saved = record("audio")?.state == .completed || record("video")?.state == .completed
-        let activeKind = record("audio")?.state.inProgress == true ? "audio" : (record("video")?.state.inProgress == true ? "video" : nil)
-        return RowLayout(number: number, title: entry.title, meta: metaText(for: entry) + (context.map { " · " + $0 } ?? ""), status: status, image: artwork.image(for: key),
+        _ = player.favoriteRevision // お気に入りが変わったら、表示を更新する
+        let entryKey = key
+        let audio = entryKey.flatMap { downloads.record(key: $0, kind: "audio") }
+        let video = entryKey.flatMap { downloads.record(key: $0, kind: "video") }
+        let saved = audio?.state == .completed || video?.state == .completed
+        let activeKind = audio?.state.inProgress == true ? "audio" : (video?.state.inProgress == true ? "video" : nil)
+        return RowLayout(number: number, title: entry.title, meta: metaText(for: entry) + (context.map { " · " + $0 } ?? ""), status: statusText(key: entryKey, audio: audio, video: video), image: artwork.image(for: entryKey),
                          current: player.current?.entryId == entry.id, playing: player.isPlaying, dimmed: false, saved: saved,
-                         progress: activeKind.flatMap { kind in key.flatMap { downloads.progress["\($0)|\(kind)"] } },
-                         actions: actions,
+                         progress: activeKind.flatMap { kind in entryKey.flatMap { downloads.progress["\($0)|\(kind)"] } },
+                         actions: { buildActions() },
                          tap: { Task { await player.play(entryId: entry.id, scope: scope) } })
     }
 }

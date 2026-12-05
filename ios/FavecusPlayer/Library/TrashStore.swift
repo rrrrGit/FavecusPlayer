@@ -19,7 +19,7 @@ struct TrashEntry: Identifiable, Equatable {
 
 @MainActor
 final class TrashStore: ObservableObject {
-    static let retentionDays = 30
+    nonisolated static let retentionDays = 30
     static let maxItems = 200
 
     @Published private(set) var items: [TrashEntry] = []
@@ -32,12 +32,20 @@ final class TrashStore: ObservableObject {
         load()
     }
 
-    nonisolated private static func date(_ text: String) -> Date? {
+    private static let fractionalDateFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let value = formatter.date(from: text) { return value }
+        return formatter
+    }()
+
+    private static let basicDateFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: text)
+        return formatter
+    }()
+
+    private static func date(_ text: String) -> Date? {
+        fractionalDateFormatter.date(from: text) ?? basicDateFormatter.date(from: text)
     }
 
     /// 項目のJSON文字列を、表示用の形にする。形が正しくなければ nil。

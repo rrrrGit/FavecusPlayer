@@ -281,16 +281,20 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        handleFinishedDownload(taskDescription: downloadTask.taskDescription, response: downloadTask.response, originalURL: downloadTask.originalRequest?.url, location: location)
+    }
+
+    func handleFinishedDownload(taskDescription: String?, response rawResponse: URLResponse?, originalURL: URL?, location: URL) {
         // このメソッドを抜けると一時ファイルが消えるため、確認と移動をここで終える。
-        guard let (id, index) = Self.parse(downloadTask.taskDescription) else { return }
+        guard let (id, index) = Self.parse(taskDescription) else { return }
         let activeJob: DownloadJob? = lock.withLock {
             guard !removed.contains(id) else { return nil }
             return job(id)
         }
         guard let job = activeJob, job.streams.indices.contains(index) else { return }
-        guard let response = downloadTask.response as? HTTPURLResponse else { reject(id, index, "配信先の応答を確認できません。", refused: false); return }
+        guard let response = rawResponse as? HTTPURLResponse else { reject(id, index, "配信先の応答を確認できません。", refused: false); return }
         guard response.statusCode == 200 || response.statusCode == 206 else {
-            let host = downloadTask.originalRequest?.url?.host.map { "・配信先 " + $0 } ?? ""
+            let host = originalURL?.host.map { "・配信先 " + $0 } ?? ""
             let text = "配信先から取得できません（HTTP \(response.statusCode)\(host)）。時間を置いて再実行してください。"
             reject(id, index, text, refused: [401, 403, 412, 429].contains(response.statusCode))
             return

@@ -13,11 +13,13 @@
       const query = options.query?.trim() || '';
       const entryCountCache = new Map();
       const matchCache = new Map();
-      const parentsByChild = new Map();
-      for (const p of data.playlists) for (const child of p.childIds || []) {
-        let list = parentsByChild.get(child);
-        if (!list) { list = []; parentsByChild.set(child, list); }
-        list.push(p.id);
+      const parentsByChild = options.checkboxes && options.selectChildren ? new Map() : null;
+      if (parentsByChild) {
+        for (const p of data.playlists) for (const child of p.childIds || []) {
+          let list = parentsByChild.get(child);
+          if (!list) { list = []; parentsByChild.set(child, list); }
+          list.push(p.id);
+        }
       }
       const hasMatch = (id, seen = new Set()) => {
         if (matchCache.has(id)) return matchCache.get(id);

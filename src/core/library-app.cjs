@@ -63,12 +63,14 @@ function Open(options) {
 // 編集操作を1つ適用する。失敗したときは { error } を返し、元のライブラリは変えない（呼び出し側は保存しない）。
 function Apply(options) {
   try {
-    const library = JSON.parse(options.text), ctx = Context(options, library), before = options.keepTrash === true ? JSON.parse(options.text) : null;
+    const library = JSON.parse(options.text), ctx = Context(options, library);
+    const needsTrash = options.keepTrash === true && ['remove', 'remove-many', 'delete'].includes(options.action?.type);
+    const before = needsTrash ? JSON.parse(options.text) : null;
     if (!Actions.Apply(library, options.action, ctx)) throw new Error('対応していない操作です。');
     Tree.ValidateGraph(library.playlists, library.rootPlaylistIds);
     if (!library.playlists.some(p => p.id === library.activePlaylistId)) library.activePlaylistId = library.rootPlaylistIds[0] || library.playlists[0].id;
     // 削除（プレイリスト・曲）は、最近削除へ保管する内容を添える（保管は、保存に成功したあとに、呼び出し側が行う）。JSON文字列で返す。
-    const trashItems = options.keepTrash === true ? Trash.CaptureMany(before, library, options.action, ctx.now()) : [], trash = trashItems[0] || null; // keepTrash を渡した呼び出し（iPhone版）だけ。共通テストデータの出力は変えない
+    const trashItems = needsTrash ? Trash.CaptureMany(before, library, options.action, ctx.now()) : [], trash = trashItems[0] || null; // keepTrash を渡した呼び出し（iPhone版）だけ。共通テストデータの出力は変えない
     // trash：1件目（従来の形）。trashItems：すべて（複数の曲を外したときは、曲ごと）。
     return trash ? { text: Pretty(library), trash: JSON.stringify(trash), trashItems: trashItems.map(item => JSON.stringify(item)) } : { text: Pretty(library) };
   } catch (error) { return { error: error instanceof TypeError || error instanceof SyntaxError ? '編集を適用できません（保存データの形式が正しくありません）。' : String(error && error.message || error) }; }

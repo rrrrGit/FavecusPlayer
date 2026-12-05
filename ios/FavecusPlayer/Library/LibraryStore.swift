@@ -286,7 +286,12 @@ final class LibraryStore: ObservableObject {
         return min(needed, 20500)
     }
 
-    nonisolated static func now() -> String { ISO8601DateFormatter().string(from: Date()) }
+    nonisolated private static let isoFormatterLock = NSLock()
+    nonisolated(unsafe) private static let isoFormatter = ISO8601DateFormatter()
+
+    nonisolated static func now() -> String {
+        isoFormatterLock.withLock { isoFormatter.string(from: Date()) }
+    }
 
     static func json(_ object: [String: Any]) throws -> String {
         let data = try JSONSerialization.data(withJSONObject: object)

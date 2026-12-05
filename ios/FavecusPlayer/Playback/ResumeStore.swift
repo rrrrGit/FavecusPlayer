@@ -14,7 +14,7 @@ struct ResumeRecord: Codable, Equatable {
 
 @MainActor
 final class ResumeStore {
-    static let edgeSeconds: Double = 5
+    nonisolated static let edgeSeconds: Double = 5
     static let interval: TimeInterval = 10
 
     /// 再開の位置（秒）。

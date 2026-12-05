@@ -1,8 +1,16 @@
 # FavecusPlayer 開発状況
 
-更新日：2026-12-05（日本時間）
+更新日：2026-12-06（日本時間）
 対象：v0.7.7（開発中） / `release/v0.7.7`
-現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にて iPhone 版の共有シート連携（URL スキーム `favecus://add?url=…` ＋ iOS「ショートカット」連携、App Extension なし／App ID 追加消費なし）を実装。
+現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にて iPhone 版の共有シート連携・全画面/アラーム/ロック画面/ミニプレイヤー改修・稼働履歴削除と自動消去単語同期・アプリ全体の挙動不変最適化を実施。
+
+## v0.7.7 アプリ全体のコード最適化（`simplify-code` 4観点・2026-12-06）
+- **目的**：既存データ・保存形式・UI・操作挙動を完全に保ったまま、v0.7.7 差分・共通JS/コア層・Windows Main/UI 層・iOS Swift 層の重複・$O(N^2)$・不要再計算・コンパイラ警告・テスト不整合を整理。
+- **v0.7.7 差分＋CI修正（`771e09e`）**：`NativeConcurrencyTests.swift` から削除済み `BackgroundRefreshCancellation` のテストを除去し、`AlarmService.swift`（未使用カウンタ）・`ClipboardLink.swift`（`NSDataDetector` 静的キャッシュ化）・`AddSongSheet.swift`（`canAdd` 集約・`playlistChoices` 重複走査削減）・`FullPlayerView.swift`（未使用 `coordinateSpace` 削除・`fullscreenDragProgress` 集約・`toggleNoteTask` キャンセル）・`SystemAudio.swift`（`AVAudioSessionInterruptionReasonKey` 置換・`likeCommand` 変化時のみ反映）・`SyncCore.swift`（`@preconcurrency import JavaScriptCore`・`installHost` 整理）・`store.cjs`・`sync-counts.cjs` を整理。
+- **共通JS・コア層（12件）**：`sync-library.cjs`（`Materialize` エイリアス検証の $O(M^2) \to O(M)$ 化・`Set` 化）・`sync-state.cjs`（`ParseId` 逆引きテーブル化）・`sync-engine.cjs`（`MemorySyncRepository.PushNow` の毎回全レコード複製解消）・`library-identity.cjs`（`LibrarySyncKeyForms` 二重計算解消）・`library-app.cjs`（削除以外での二重 `JSON.parse` 抑止）・`library-actions.cjs`／`store.cjs`（`keyOf` 括り出し・`TransferMany` マップ化）・`library-archive.cjs`（`Prepare`/`Commit` の URL/ID `Set` 化）・`trash.cjs`（`Restore` 1パス集計）・`offline-cleanup.cjs`（`Flush` 内の毎回全体再検証解消）・`offline-library.cjs`（`ReadIndex` 1回読込・`Reuse` `Cover` 重複回避・`Snapshot` エイリアス未登録時の再計算回避）・`bilibili-download.cjs`（`ViewQuery` 再利用）。
+- **Windows Main/UI 層（12件＋バグ修正1件）**：`ui/library-tree.js`（`ids.length <= 1` 早期リターン・`Intl.Collator` 遅延キャッシュ・`WalkFromMap` 共有）・`ui/app.js`（再生中の不要な `PlaybackEntries()` 回避・長さ取得済み行の `durationObserver.unobserve`）・`ui/app/01-core.js`／`04-settings.js`（`SetTitle` の前面時 `closest` 走査回避と同値スキップ・`SetIcon` 同値スキップ）・`ui/app/05-bulk.js`（`BulkRemove` $O(N^2)$ 解消）・`ui/app/06-list-view.js`（`PlayingRow` `RawWalk` 化・`Render` 重複集計削減）・`ui/tree-view.js`（`parentsByChild` 必要時のみ構築）・`main.cjs`（`AutoEntries` 必要分のみ複製・`RunWithQueueRollback` 共通化・`OpenAccount` 二重 `accounts` 送信解消・`MakeContext()` への `get sync()` 追加で `titleCleanupWords` 変更時の即時 `ScheduleExtras()` 契約を修復）・`main/ipc-library.cjs`（`PublishLibraryUpdate` 共通化）。
+- **iOS Swift 層（12件＋補足）**：`ClipboardLink.swift`（`pasteboardHasLink` の `withCheckedContinuation` 復元）・`MediaProcessor.swift`／`TrashStore.swift`／`ResumeStore.swift`／`BackgroundTransfers.swift`＋`DownloadTests.swift`（Swift 6 / 非推奨 API 警告 4種解消）・`LibraryTab.swift`／`PlaylistDetailView.swift`／`Components.swift`／`OtherTabs.swift`（SwiftUI `body` 内の重複走査・メニュー配列先行生成の削減、`DownloadsList`/`SleepTimer` のキャンセル後ガード）・`FavoritesStore.swift`（正規表現静的キャッシュ）・`TrashStore.swift`／`LibraryStore.swift`（`ISO8601DateFormatter` 再利用）・`SyncCoordinator.swift`（未使用 `observer` 削除）・`SyncCoordinator`/`StoreSyncHost`/`PlayCountStore`/`Insights` の `AtomicJsonFile` 統一。
+- **検証**：`node scripts/build-shared-bundle.cjs`・`node scripts/check.cjs`・全 Node テスト（`test/*.test.cjs`）および GitHub Actions（`iOS build`・`Windows build`）で確認。未検証：iPhone 実機・Windows 実 GUI・実 Supabase/Bilibili 通信。
 
 ## v0.7.7 稼働履歴の削除と自動消去単語（titleCleanupWords）の同期追加（2026-12-05）
 - **稼働履歴の削除**：v0.7.6 で追加した iPhone 版アプリ稼働履歴（Supabase 未反映のため）を削除。`ActivityLogStore.swift`・`ActivityLogTests.swift` を削除し、`supabase/schema.sql`（`sync_activity_logs`）・`sync-supabase.cjs`・`sync-runtime.cjs`・`fixture-runner.js`・`build-shared-bundle.cjs`・`fake-supabase.cjs`・`sync-supabase.test.cjs`・`ios/project.yml`（`fetch` / `BGTaskSchedulerPermittedIdentifiers`）・`FavecusPlayerApp.swift`・`SyncCoordinator.swift`・`AlarmService.swift` から関連コードを除去。

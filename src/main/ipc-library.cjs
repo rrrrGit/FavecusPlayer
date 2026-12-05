@@ -63,12 +63,13 @@ module.exports = function RegisterLibrary(ctx) {
     const selected = await dialog.showOpenDialog(S.win, { title: '動画・音楽ファイルを追加', properties: ['openFile', 'multiSelections'], filters: [{ name: '動画・音楽', extensions: [...MEDIA_EXTENSIONS].map(x => x.slice(1)) }] });
     return selected.canceled ? null : S.additionReview.PrepareFiles(destinationIds, selected.filePaths);
   });
+  const PublishLibraryUpdate = state => { SyncPlayingQueue(false); Emit('state', state); if (S.favorites) Emit('favorites', FavoriteIds()); };
   Handle('library:commit-add', async (id, allowedIds) => {
     const result = await S.additionReview.Commit(id, allowedIds);
     // フォルダから追加した曲のアーティスト（タグ）を、曲の情報へ。追加された曲（ファイルがある）だけ。失敗しても、追加は成功のまま。
     const artists = pendingArtists.get(id); pendingArtists.delete(id);
     for (const item of artists || []) { try { if (fs.existsSync(path.join(S.store.media, item.fileName))) S.notesStore?.Set('local:' + item.fileName, { artist: item.artist }); } catch { /* 曲の情報は、なくても追加は成功 */ } }
-    SyncPlayingQueue(false); Emit('state', result.state); if (S.favorites) Emit('favorites', FavoriteIds()); return result;
+    PublishLibraryUpdate(result.state); return result;
   });
   Handle('library:cancel-add', id => { pendingArtists.delete(id); S.additionReview.Cancel(id); return true; });
   const SyncMovedCurrent = target => {
@@ -81,14 +82,13 @@ module.exports = function RegisterLibrary(ctx) {
   Handle('library:transfer', action => {
     const result = S.store.Transfer(action);
     if (result.moved && S.current?.playlistId === action.playlistId && S.current?.entryId === action.entryId) SyncMovedCurrent(result.destinations[0]);
-    SyncPlayingQueue(false);
-    Emit('state', result.state); if (S.favorites) Emit('favorites', FavoriteIds()); return result;
+    PublishLibraryUpdate(result.state); return result;
   });
   Handle('library:move-tracks', action => {
     const result = S.store.TransferMany(action);
     const moved = result.mappings.find(m => m.playlistId === S.current?.playlistId && m.entryId === S.current?.entryId);
     if (moved) SyncMovedCurrent(moved.destinations[0]);
-    SyncPlayingQueue(false); Emit('state', result.state); if (S.favorites) Emit('favorites', FavoriteIds()); return result;
+    PublishLibraryUpdate(result.state); return result;
   });
   let exporting = false;
   Handle('library:export', async (options = {}) => {
@@ -106,7 +106,7 @@ module.exports = function RegisterLibrary(ctx) {
     const result = await dialog.showOpenDialog(S.win, { title: 'プレイリストのJSON・ZIPを選択', properties: ['openFile'], filters: [{ name: 'Favecus Playerのプレイリスト', extensions: ['zip', 'json'] }] });
     return result.canceled || !result.filePaths?.[0] ? null : S.archive.Prepare(result.filePaths[0]);
   });
-  Handle('library:import-commit', async (id, ids, options) => { const result = await S.archive.Commit(id, ids, options); SyncPlayingQueue(false); Emit('state', result.state); if (S.favorites) Emit('favorites', FavoriteIds()); return result; });
+  Handle('library:import-commit', async (id, ids, options) => { const result = await S.archive.Commit(id, ids, options); PublishLibraryUpdate(result.state); return result; });
   Handle('library:import-cancel', id => S.archive.Cancel(id));
   Handle('library:duration', async (playlistId, entryId) => {
     const entry = S.store.Entry(playlistId, entryId); if (entry.duration) return entry.duration;

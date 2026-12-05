@@ -50,8 +50,8 @@ function ValidateCleanup(library, input) {
 }
 class OfflineCleanup {
   constructor(library, referenceData) { this.library = library; this.referenceData = referenceData; this.enabled = typeof referenceData === 'function'; this.leases = new Map(); this.waiting = new Set(); }
-  Retire(pending, record, reason = 'replaced') {
-    if (pending.some(p => p.record.token === record.token && p.record.file === record.file && p.record.thumbnail?.file === record.thumbnail?.file)) return pending;
+  RetireKey(record) { return `${record.token}\n${record.file}\n${record.thumbnail?.file || ''}`; }
+  BuildRetireItem(record, reason = 'replaced') {
     const { path: _path, ...saved } = record, files = [];
     for (const [name, bytes] of [[saved.file, saved.bytes], [saved.thumbnail?.file, saved.thumbnail?.bytes]]) if (typeof name === 'string' && !files.some(f => f.file === name)) {
       try {
@@ -59,7 +59,11 @@ class OfflineCleanup {
         files.push({ file: name, ...(!stamp.missing && (stamp.blocked || stamp.bytes !== bytes) ? { blocked: true } : stamp) });
       } catch { this.library.ResolvePath(name); files.push({ file: name, blocked: true }); }
     }
-    const next = [...pending, { reason, record: saved, files }]; ValidateCleanup(this.library, next); return next;
+    return { reason, record: saved, files };
+  }
+  Retire(pending, record, reason = 'replaced') {
+    if (pending.some(p => p.record.token === record.token && p.record.file === record.file && p.record.thumbnail?.file === record.thumbnail?.file)) return pending;
+    const next = [...pending, this.BuildRetireItem(record, reason)]; ValidateCleanup(this.library, next); return next;
   }
   Pin(record) {
     const paths = [record.file, record.thumbnail?.file].filter(Boolean).map(name => this.library.ResolvePath(name));
@@ -94,11 +98,17 @@ class OfflineCleanup {
       const index = library.ResolvePath('index.json');
       if (library.indexBytes === null ? fs.existsSync(index) : !fs.existsSync(index) || fs.readFileSync(index, 'utf8') !== library.indexBytes) throw new Error('保存一覧の先行変更を検出しました。');
       this.warning = '';
-      const records = new Map(library.records); let pending = library.cleanupRecords, planned = 0;
+      const records = new Map(library.records), pending = [...library.cleanupRecords], seenPending = new Set(pending.map(p => this.RetireKey(p.record))); let planned = 0;
       for (const record of records.values()) {
         if (pending.length >= 40000) break;
         if (Referenced(record, references) || this.Held(record)) continue;
-        pending = this.Retire(pending, record, 'unused'); records.delete(record.token);
+        const key = this.RetireKey(record);
+        if (!seenPending.has(key)) {
+          const item = this.BuildRetireItem(record, 'unused');
+          ValidateCleanup(this.library, [item]);
+          pending.push(item); seenPending.add(key);
+        }
+        records.delete(record.token);
         if (++planned >= 100) { more = true; break; }
       }
       if (planned) library.CommitRecords(records, { cleanup: pending });

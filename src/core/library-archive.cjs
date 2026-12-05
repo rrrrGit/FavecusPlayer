@@ -99,7 +99,16 @@ class LibraryArchive {
       const identity = Object.hasOwn(input, 'identityVersion') ? { identityVersion: input.identityVersion, ...(input.identityVersion === 2 ? { videoAliases: VideoAliases(input.videoAliases) } : {}) } : {};
       const skipped = input.playlists.reduce((n, p) => n + p.entries.filter(e => e?.type === 'youtube').length, 0);
       this.plans.set(id, { id, input: { version: 3, ...identity, playlists, rootPlaylistIds: roots }, skipped, file, zip, downloads, share, folder, at: Date.now(), busy: false });
-      return { id, mode: share.mode, playlists: playlists.map(p => ({ id: p.id, name: p.name, count: p.entries.length, downloaded: downloads.filter(r => p.entries.some(e => DownloadMatches(r, e))).length, childIds: p.childIds, sameName: this.store.data.playlists.some(q => q.name === p.name) })), rootPlaylistIds: roots };
+      const existingNames = new Set(this.store.data.playlists.map(q => q.name));
+      return { id, mode: share.mode, playlists: playlists.map(p => {
+        let downloaded = 0;
+        if (downloads.length) {
+          const entryUrls = new Set();
+          for (const e of p.entries) if (e.type === 'bilibili') entryUrls.add(e.url);
+          if (entryUrls.size) downloaded = downloads.filter(r => entryUrls.has(r.url) || (r.aliases || []).some(a => entryUrls.has(a))).length;
+        }
+        return { id: p.id, name: p.name, count: p.entries.length, downloaded, childIds: p.childIds, sameName: existingNames.has(p.name) };
+      }), rootPlaylistIds: roots };
     } catch (error) { await zip?.Close(); await fs.promises.rm(folder, { recursive: true, force: true }); throw error; }
   }
   Prune() { for (const [id, p] of this.plans) if (!p.busy && (Date.now() - p.at > 30 * 60000 || this.plans.size >= 3)) void this.Cancel(id).catch(() => {}); }
@@ -107,7 +116,8 @@ class LibraryArchive {
   async Commit(id, ids, options = {}) {
     const plan = this.plans.get(id);
     if (!plan || plan.busy || Date.now() - plan.at > 30 * 60000) throw new Error('取り込み一覧を読み込み直してください。');
-    if (!Array.isArray(ids) || !ids.length || ids.length > MAX_PLAYLISTS || ids.some(id => !plan.input.playlists.some(p => p.id === id))) throw new Error('取り込むプレイリストを選んでください。');
+    const validIds = new Set(plan.input.playlists.map(p => p.id));
+    if (!Array.isArray(ids) || !ids.length || ids.length > MAX_PLAYLISTS || ids.some(id => !validIds.has(id))) throw new Error('取り込むプレイリストを選んでください。');
     if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('取り込み先の指定が正しくありません。');
     const parentId = options.parentId || null; if (parentId) this.store.Playlist(parentId);
     const selection = Tree.Selection(plan.input, ids), chosen = structuredClone(selection.playlists), roots = selection.rootPlaylistIds;

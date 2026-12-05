@@ -138,8 +138,8 @@ function Apply(data, action, ctx) {
     if (index >= 0 && target >= 0 && target < p.entries.length) [p.entries[index], p.entries[target]] = [p.entries[target], p.entries[index]];
   } else if (action.type === 'add-video') {
     // Bilibiliの動画1件を、このリストの末尾へ追加（iPhone版の「曲を追加」）。同じ動画（av/BVの別表記を含む）がこのリストにあれば追加しない。
-    const item = ParseBilibili(action.url), keyOf = LibraryMediaKey(data.videoAliases || []);
-    if (p.entries.some(e => keyOf(e) === keyOf(item))) throw new Error('この動画は、このリストにすでにあります。');
+    const item = ParseBilibili(action.url), keyOf = LibraryMediaKey(data.videoAliases || []), itemKey = keyOf(item);
+    if (p.entries.some(e => keyOf(e) === itemKey)) throw new Error('この動画は、このリストにすでにあります。');
     if (data.playlists.reduce((n, q) => n + q.entries.length, 0) >= MAX_ENTRIES) throw new Error('登録数の上限は全リスト合計10000件です。');
     const duration = Number.isFinite(action.duration) && action.duration > 0 ? { duration: Math.min(action.duration, 604800) } : {};
     p.entries.push({ ...item, title: ctx.cleanTitle(action.title) || item.videoId, ...duration, id: ctx.createId(), addedAt: ctx.now() });

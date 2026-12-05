@@ -8,7 +8,7 @@ const Clock = require('./sync-clock.cjs');
 const Order = require('./sync-order.cjs');
 const S = require('./sync-state.cjs');
 const { ParseBilibili, MEDIA_EXTENSIONS } = require('./urls.cjs');
-const { VideoAliases } = require('./library-identity.cjs');
+const { VideoIdentity } = require('./media-identity.cjs');
 
 const MAX_PLAYLISTS = 999, MAX_ENTRIES = 10000;
 const Less = (a, b) => a < b ? -1 : a > b ? 1 : 0;
@@ -105,8 +105,8 @@ function Diff(previous, next, state, tick, derivedEdges = new Set()) {
   const effectiveKey = (id, field) => { const record = records[id]; return S.IsLive(record) ? S.Value(record, field) : undefined; };
   const edgeDiff = (parent, before, after) => {
     const real = child => !derivedEdges.has(S.EdgeId(parent, child));
-    const wanted = after.filter(real), had = new Set(before.filter(real));
-    for (const child of had) if (!after.includes(child)) { const id = S.EdgeId(parent, child); if (records[id] && S.IsLive(records[id])) change(id, { deleted: true }); }
+    const wanted = after.filter(real), had = new Set(before.filter(real)), afterSet = new Set(after);
+    for (const child of had) if (!afterSet.has(child)) { const id = S.EdgeId(parent, child); if (records[id] && S.IsLive(records[id])) change(id, { deleted: true }); }
     const assigned = AssignKeys(wanted, child => effectiveKey(S.EdgeId(parent, child), 'order'));
     wanted.forEach((child, i) => {
       const id = S.EdgeId(parent, child), record = records[id], live = S.IsLive(record);
@@ -196,13 +196,13 @@ function Materialize(state, context = {}) {
   const derived = { edges: [], playlists: [] };
   for (const id of [...kept.keys()].sort((a, b) => Less(born(kept.get(a)), born(kept.get(b))) || Less(a, b))) if (!hasParent.has(id)) { childIds.get(S.ROOT).push(id); derived.edges.push(S.EdgeId(S.ROOT, id)); }
   // 5) 登録曲
-  const rescued = new Map(), pending = [], candidates = [];
+  const rescued = new Map(), pending = [], candidates = [], heldPlaylists = new Set(held.playlists);
   const trackBorn = t => S.Value(t.record, 'born') || S.Stamp(t.record, 'playlist');
   for (const t of at.tracks) {
     if (!S.IsLive(t.record) || ['playlist', 'order', 'type'].some(name => S.Value(t.record, name) === undefined)) continue;
     const owner = S.Value(t.record, 'playlist'), ownerRecord = at.playlists.get(owner);
     if (kept.has(owner)) candidates.push({ ...t, owner });
-    else if (held.playlists.includes(owner)) held.tracks.push(t.id);
+    else if (heldPlaylists.has(owner)) held.tracks.push(t.id);
     else if (!ownerRecord) pending.push(t.id);
     else if (!S.IsLive(ownerRecord) && S.Stamp(t.record, 'playlist') > S.Stamp(ownerRecord, 'deleted')) { if (!rescued.has(owner)) rescued.set(owner, []); rescued.get(owner).push(t); }
     // それ以外（リストの削除より前にそのリストへ置かれた曲）は、リストとともに削除済み
@@ -222,10 +222,17 @@ function Materialize(state, context = {}) {
   candidates.sort((a, b) => Less(trackBorn(a), trackBorn(b)) || Less(a.id, b.id));
   const accepted = candidates.slice(0, maxEntries); for (const t of candidates.slice(maxEntries)) held.tracks.push(t.id);
   // 6) 確認済みのav/BV対応：矛盾する対応は、bornの古い方を採用して、新しい方を使わない
-  const aliases = [];
+  const aliases = [], byAv = new Map(), byBV = new Map();
   for (const a of at.aliases.filter(x => S.IsLive(x.record) && S.Value(x.record, 'bvid')).sort((x, y) => Less(S.Value(x.record, 'born') || '', S.Value(y.record, 'born') || '') || Less(x.aid, y.aid))) {
+    if (aliases.length >= 10000) break;
     const pair = { aid: a.aid, bvid: S.Value(a.record, 'bvid') };
-    try { VideoAliases([...aliases, pair]); aliases.push(pair); } catch { /* 矛盾する対応は使わない */ }
+    if (typeof pair.aid !== 'string' || !/^[1-9]\d{0,17}$/.test(pair.aid)) continue;
+    let media;
+    try { media = VideoIdentity(`av${pair.aid}`, pair); } catch { continue; }
+    if (!media.verified) continue;
+    if ((byAv.has(pair.aid) && byAv.get(pair.aid) !== pair.bvid) || (byBV.has(pair.bvid) && byBV.get(pair.bvid) !== pair.aid)) continue;
+    if (!byAv.has(pair.aid)) aliases.push(pair);
+    byAv.set(pair.aid, pair.bvid); byBV.set(pair.bvid, pair.aid);
   }
   // 照合キー（LibraryMediaKeyと同じ値）。検証済みのvideoId/partから直接作り、URLを何度も解析しない（約1万件で数倍速い。同じ値になることはテストで確認する）。
   const aliasOf = new Map(); for (const pair of aliases) { aliasOf.set(`av${pair.aid}`, pair.bvid); aliasOf.set(pair.bvid, pair.bvid); }

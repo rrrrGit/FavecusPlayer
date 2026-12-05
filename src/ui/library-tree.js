@@ -7,17 +7,27 @@
   const SortModes = ['manual', 'name', 'count-desc', 'count-asc', 'added', 'created-desc', 'created-asc'];
   const Normalize = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60));
   const Matches = (value, query) => Normalize(value).includes(Normalize(query).trim());
-  function RawWalk(data, start) {
-    const map = new Map(data.playlists.map(p => [p.id, p])), result = [], seen = new Set();
+  let jaCollator = null;
+  const JaCollator = () => jaCollator || (jaCollator = new Intl.Collator('ja', { numeric: true, sensitivity: 'base' }));
+  function WalkFromMap(map, start) {
+    const result = [], seen = new Set();
     const visit = id => { const p = map.get(id); if (!p || seen.has(id)) return; seen.add(id); result.push(p); for (const child of p.childIds || []) visit(child); };
     for (const id of start) visit(id); return result;
   }
+  function RawWalk(data, start) {
+    return WalkFromMap(new Map(data.playlists.map(p => [p.id, p])), start);
+  }
   function Ordered(data, ids, mode = data.settings?.playlistSort || 'manual') {
-    if (mode === 'manual') return [...ids];
-    const map = new Map(data.playlists.map((p, index) => [p.id, { p, index }])), collator = new Intl.Collator('ja', { numeric: true, sensitivity: 'base' });
+    if (mode === 'manual' || ids.length <= 1) return [...ids];
+    const map = new Map(data.playlists.map((p, index) => [p.id, { p, index }]));
+    const collator = mode === 'name' ? JaCollator() : null;
     const number = date => Date.parse(date) || 0, category = name => /^\d/.test(name) ? 0 : /^[a-z]/.test(name) ? 1 : /^[ぁ-ん]/.test(name) ? 2 : 3;
-    const stats = id => { const lists = RawWalk(data, [id]); return { count: lists.reduce((n, p) => n + p.entries.length, 0), added: Math.max(0, ...lists.flatMap(p => [number(p.lastAddedAt), ...p.entries.map(e => number(e.addedAt))])) }; };
-    const cache = new Map(mode.startsWith('count') || mode === 'added' ? ids.map(id => [id, stats(id)]) : []);
+    let cache = null;
+    if (mode.startsWith('count') || mode === 'added') {
+      const playlistMap = new Map(data.playlists.map(p => [p.id, p]));
+      const stats = id => { const lists = WalkFromMap(playlistMap, [id]); return { count: lists.reduce((n, p) => n + p.entries.length, 0), added: Math.max(0, ...lists.flatMap(p => [number(p.lastAddedAt), ...p.entries.map(e => number(e.addedAt))])) }; };
+      cache = new Map(ids.map(id => [id, stats(id)]));
+    }
     return [...ids].sort((a, b) => {
       const x = map.get(a), y = map.get(b); if (!x || !y) return 0;
       if (mode === 'name') { const n = Normalize(x.p.name), m = Normalize(y.p.name); return category(n) - category(m) || collator.compare(n, m) || x.index - y.index; }

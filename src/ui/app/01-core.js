@@ -7,9 +7,12 @@ const { HasPlayback, TransportState } = window.FavecusTransport;
 const api = window.favecusApp;
 let backgroundTitlesEnabled = true;
 function SetTitle(node, text) {
-  if (Object.hasOwn(node.dataset, 'savedTitle') || (node.closest?.('.sidebar, main, .transport, .titlebar') && (!backgroundTitlesEnabled || !foreground || $('modal').open))) {
-    node.dataset.savedTitle = text; node.removeAttribute('title');
-  } else node.title = text;
+  if (Object.hasOwn(node.dataset, 'savedTitle') || ((!backgroundTitlesEnabled || !foreground || $('modal').open) && node.closest?.('.sidebar, main, .transport, .titlebar'))) {
+    if (node.dataset.savedTitle !== text) node.dataset.savedTitle = text;
+    if (node.hasAttribute?.('title')) node.removeAttribute('title');
+  } else if (node.title !== text) {
+    node.title = text;
+  }
 }
 // おやすみタイマー（規則は core/sleep-timer.cjs。ここは表示と、押したときの次の指定だけ）。
 let sleepState = { mode: 'off' };

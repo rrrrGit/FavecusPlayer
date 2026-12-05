@@ -67,12 +67,13 @@ function CanonicalMediaKey(values = []) {
 }
 // 同じ動画を指す形（確認済みのav/BV対応があれば両方）。Step6の同期で、片方の端末だけが対応を確認した場合の照合に使う。
 function LibrarySyncKeyForms(values = []) {
-  const map = new Map(), key = LibrarySyncKey(values);
+  const map = new Map();
   for (const record of VideoAliases(values)) { map.set(`av${record.aid}`, record); map.set(record.bvid, record); }
   return entry => {
-    const primary = key(entry); if (!primary) return [];
+    if (!entry || entry.type === 'local') return [];
     const { videoId, part } = SyncKeyParts(entry), alias = map.get(videoId);
-    return alias ? [primary, `bili-av:${alias.aid}:p${part}`] : [primary];
+    if (alias) return [`bili:${alias.bvid}:p${part}`, `bili-av:${alias.aid}:p${part}`];
+    return [videoId.startsWith('BV') ? `bili:${videoId}:p${part}` : `bili-av:${videoId.slice(2)}:p${part}`];
   };
 }
 // 識別番号の点検（読み取り専用）。UUID（版1〜8・RFC 4122の変種）でないものの件数だけを返す。値は返さない。

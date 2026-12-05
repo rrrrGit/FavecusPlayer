@@ -53,8 +53,11 @@ enum ClipboardLink {
     /// クリップボードに、Webのリンクらしいものがあるか。内容を読まないため、「他のAppからペースト」の許可を求められない。
     @MainActor
     static func pasteboardHasLink() async -> Bool {
-        let patterns = try? await UIPasteboard.general.detectPatterns(for: [.probableWebURL])
-        return patterns?.contains(.probableWebURL) ?? false
+        await withCheckedContinuation { continuation in
+            UIPasteboard.general.detectPatterns(for: [.probableWebURL]) { result in
+                if case .success(let patterns) = result { continuation.resume(returning: patterns.contains(.probableWebURL)) } else { continuation.resume(returning: false) }
+            }
+        }
     }
 }
 

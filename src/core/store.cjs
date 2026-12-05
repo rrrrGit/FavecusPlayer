@@ -302,7 +302,7 @@ class Store {
       return this.Playlist(id);
     });
     if (targetId !== undefined && (targets.length !== 1 || !targets[0].entries.some(e => e.id === targetId) || typeof after !== 'boolean')) throw new Error('挿入先の楽曲が見つかりません。挿入位置を選び直してください。');
-    const keyOf = this.IdentityKey(), same = e => keyOf(e) === keyOf(entry);
+    const keyOf = this.IdentityKey(), entryKey = keyOf(entry), same = e => keyOf(e) === entryKey;
     const operations = targets.map(p => ({ p, existing: p.entries.find(same) }));
     const added = operations.filter(o => !o.existing).length;
     const count = this.data.playlists.reduce((n, p) => n + p.entries.length, 0);
@@ -337,12 +337,18 @@ class Store {
         const source = this.Playlist(ref.playlistId);
         source.entries = source.entries.filter(e => e.id !== ref.entryId);
       }
+      const targetByKey = new Map(targets.map(p => {
+        const map = new Map();
+        for (const e of p.entries) { const k = keyOf(e); if (!map.has(k)) map.set(k, e); }
+        return [p.id, map];
+      }));
       for (const ref of sources) {
-        const destinations = []; let retainedId = false;
+        const destinations = [], refKey = keyOf(ref.entry); let retainedId = false;
         for (const p of targets) {
           if (p.id === ref.playlistId) continue;
-          let item = p.entries.find(e => keyOf(e) === keyOf(ref.entry));
-          if (!item) { item = { ...ref.entry, id: retainedId ? randomUUID() : ref.entry.id }; retainedId = true; p.entries.push(item); p.lastAddedAt = new Date().toISOString(); added++; }
+          const map = targetByKey.get(p.id);
+          let item = map.get(refKey);
+          if (!item) { item = { ...ref.entry, id: retainedId ? randomUUID() : ref.entry.id }; retainedId = true; p.entries.push(item); map.set(refKey, item); p.lastAddedAt = new Date().toISOString(); added++; }
           destinations.push({ playlistId: p.id, entryId: item.id });
         }
         mappings.push({ playlistId: ref.playlistId, entryId: ref.entryId, destinations });

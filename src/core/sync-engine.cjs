@@ -21,7 +21,25 @@ class MemorySyncRepository {
   PushNow(deviceId, changes) {
     this.Check();
     const clean = changes.map(S.CleanChange); // 1件でも不正なら、何も取り込まない
-    for (const change of clean) { const merged = S.Merge(this.state, [change]); if (merged.changed) { this.state = merged.state; this.log.push({ seq: ++this.seq, deviceId, change }); } }
+    if (!clean.length) return { cursor: this.seq };
+    const records = { ...this.state.records };
+    let anyChanged = false;
+    for (const change of clean) {
+      const existing = records[change.id];
+      let fields = existing ? existing.f : null, copied = false;
+      for (const name of Object.keys(change.f)) {
+        const incoming = change.f[name];
+        if (fields && Object.hasOwn(fields, name) && !S.Newer(incoming, fields[name])) continue;
+        if (!copied) { fields = { ...(fields || {}) }; copied = true; }
+        fields[name] = incoming;
+      }
+      if (copied) {
+        records[change.id] = { f: fields };
+        anyChanged = true;
+        this.log.push({ seq: ++this.seq, deviceId, change });
+      }
+    }
+    if (anyChanged) this.state = { records };
     return { cursor: this.seq };
   }
   PullNow(cursor) {

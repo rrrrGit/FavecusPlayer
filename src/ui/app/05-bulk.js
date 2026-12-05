@@ -106,7 +106,11 @@ async function BulkRemove() {
   const refs = SelectedRefs(); if (!refs.length) return;
   if (!confirm(`選んだ${refs.length}曲を、リストから外します。「最近削除」から、30日間、元に戻せます。`)) return;
   const byList = new Map();
-  for (const ref of refs) byList.set(ref.playlistId, [...(byList.get(ref.playlistId) || []), ref.entryId]);
+  for (const ref of refs) {
+    let list = byList.get(ref.playlistId);
+    if (!list) { list = []; byList.set(ref.playlistId, list); }
+    list.push(ref.entryId);
+  }
   let removed = 0;
   try {
     for (const [playlistId, entryIds] of byList) {

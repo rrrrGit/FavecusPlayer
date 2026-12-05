@@ -97,8 +97,7 @@ final class PlayHistoryStore: ObservableObject {
         let value = candidate ?? text
         guard !value.isEmpty else { return false }
         do {
-            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(value.utf8).write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try AtomicJsonFile.writeData(Data(value.utf8), to: fileURL)
             return true
         } catch {
             return false

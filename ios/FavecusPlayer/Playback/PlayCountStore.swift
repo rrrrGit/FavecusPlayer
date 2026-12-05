@@ -80,8 +80,7 @@ final class PlayCountStore: ObservableObject {
         let value = candidate ?? text
         guard !value.isEmpty else { return false }
         do {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(value.utf8).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try AtomicJsonFile.writeData(Data(value.utf8), to: file)
             return true
         } catch {
             notice = "再生回数を保存できませんでした。"

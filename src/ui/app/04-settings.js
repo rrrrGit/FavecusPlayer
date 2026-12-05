@@ -4,7 +4,11 @@ function UpdateAccounts() {
   if ($('browse-bilibili')) { $('browse-bilibili').disabled = !accounts.bilibili?.loggedIn; $('browse-bilibili').title = accounts.bilibili?.loggedIn ? 'アプリ内で動画を検索し、表示中の動画を追加します' : '設定・連携からBilibiliにログインしてください'; }
   if ($('bili-account-state')) $('bili-account-state').textContent = accounts.bilibili?.loggedIn ? `ログイン済み: ${accounts.bilibili.name}` : accounts.bilibili?.error || '未ログイン';
 }
-function SetIcon(button, name) { button.querySelector('use').setAttribute('href', `icons.svg#${name}`); }
+function SetIcon(button, name) {
+  const use = button.querySelector('use');
+  const href = `icons.svg#${name}`;
+  if (use && use.getAttribute?.('href') !== href) use.setAttribute('href', href);
+}
 function SyncVolume(volume) {
   if (!state) return;
   state.settings.volume = volume; if (volume > 0) lastVolume = volume;

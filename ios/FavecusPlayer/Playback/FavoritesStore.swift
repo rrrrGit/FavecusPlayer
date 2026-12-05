@@ -62,12 +62,17 @@ final class FavoritesStore: ObservableObject {
         AtomicJsonFile.defaultDirectory()
     }
 
+    nonisolated private static let validKeyRegex = try? NSRegularExpression(pattern: "^[A-Za-z0-9:._-]{1,200}$")
+    nonisolated private static let syncKeyRegex = try? NSRegularExpression(pattern: "^(?:bili:BV[A-Za-z0-9]{10}:p[1-9][0-9]{0,5}|bili-av:[1-9][0-9]{0,17}:p[1-9][0-9]{0,5})$")
+
     nonisolated static func isValid(_ key: String) -> Bool {
-        key.range(of: "^[A-Za-z0-9:._-]{1,200}$", options: .regularExpression) != nil
+        let range = NSRange(location: 0, length: key.utf16.count)
+        return validKeyRegex?.firstMatch(in: key, range: range) != nil
     }
 
     nonisolated static func isSyncKey(_ key: String) -> Bool {
-        key.range(of: "^(?:bili:BV[A-Za-z0-9]{10}:p[1-9][0-9]{0,5}|bili-av:[1-9][0-9]{0,17}:p[1-9][0-9]{0,5})$", options: .regularExpression) != nil
+        let range = NSRange(location: 0, length: key.utf16.count)
+        return syncKeyRegex?.firstMatch(in: key, range: range) != nil
     }
 
     private func deriveKeys() {

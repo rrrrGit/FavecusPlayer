@@ -4,7 +4,7 @@ function PlayingRow() {
   if (!current) return null;
   const own = entryRows.get(current.entryId); if (own) return own;
   const playlist = playlistRows.get(current.playlistId); if (playlist) return playlist;
-  for (const [id, row] of [...playlistRows].reverse()) if (tree.Walk(state, [id]).some(p => p.id === current.playlistId)) return row;
+  for (const [id, row] of [...playlistRows].reverse()) if (tree.RawWalk(state, [id]).some(p => p.id === current.playlistId)) return row;
   return null;
 }
 function UpdateCurrentRows() {
@@ -266,7 +266,8 @@ function Render() {
   if (!state) return;
   document.body.style.setProperty('--sidebar-width', `${state.settings.sidebarWidth || 218}px`);
   window.FavecusTreeView($('playlists'), state, { expanded: expandedLists, activeId: allListsView ? null : state.activePlaylistId, drag: playlistDrag, onSelect: id => { allListsView = false; return Run(() => Action({ type: 'select', playlistId: id })); }, onDrop: !state.settings.playlistSort || state.settings.playlistSort === 'manual' ? DropPlaylist : null });
-  $('all-count').textContent = `${state.playlists.reduce((n, p) => n + p.entries.length, 0)}曲`;
+  const totalEntries = state.playlists.reduce((n, p) => n + p.entries.length, 0);
+  $('all-count').textContent = `${totalEntries}曲`;
   $('all-count').title = `${state.playlists.length}リストの登録曲数（重複登録を含む）`;
   $('all-lists').setAttribute('aria-pressed', String(allListsView));
   $('home').classList.toggle('hidden', !allListsView);
@@ -278,9 +279,10 @@ function Render() {
   const parentId = allListsView || !p ? null : tree.Parent(state, p.id);
   $('playlist-up').classList.toggle('hidden', !parentId);
   $('playlist-up').title = parentId ? `親「${state.playlists.find(list => list.id === parentId)?.name || ''}」へ戻る` : '親プレイリストへ戻る';
-  $('shuffle-play').disabled = !count; $('play-all').disabled = !count; $('list-title').textContent = allListsView ? 'ホーム' : (p?.name || ''); $('list-menu').classList.toggle('hidden', allListsView || !p); $('entry-count').textContent = allListsView ? `${state.playlists.length} リスト · ${state.playlists.reduce((n, list) => n + list.entries.length, 0)} 曲（再生対象 ${count} 曲）` : `${count} 曲`; $('queue-count').textContent = count;
+  $('shuffle-play').disabled = !count; $('play-all').disabled = !count; $('list-title').textContent = allListsView ? 'ホーム' : (p?.name || ''); $('list-menu').classList.toggle('hidden', allListsView || !p); $('entry-count').textContent = allListsView ? `${state.playlists.length} リスト · ${totalEntries} 曲（再生対象 ${count} 曲）` : `${count} 曲`; $('queue-count').textContent = count;
   $('new-child-list').classList.toggle('hidden', allListsView);
-  $('all-normal').disabled = $('all-shuffle').disabled = !tree.Entries(state, '*').length;
+  const hasAnyPlayable = allListsView && p ? count > 0 : tree.Walk(state, tree.Roots(state), true).some(list => list.entries.length > 0);
+  $('all-normal').disabled = $('all-shuffle').disabled = !hasAnyPlayable;
   $('shuffle').setAttribute('aria-pressed', String(state.settings.shuffle));
   const repeatLabel = `リピート ${ { off: 'オフ', all: '全体', one: '1曲' }[state.settings.repeat] }`;
   $('repeat').textContent = state.settings.repeat === 'one' ? '↻¹' : '↻';

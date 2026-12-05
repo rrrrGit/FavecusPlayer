@@ -57,8 +57,8 @@ private struct DownloadsList: View {
         return result
     }
 
-    private var summary: String {
-        let saved = ByteCountFormatter.string(fromByteCount: downloads.savedBytes, countStyle: .file)
+    private func summaryText(savedBytes: Int64) -> String {
+        let saved = ByteCountFormatter.string(fromByteCount: savedBytes, countStyle: .file)
         guard let free else { return "保存済み \(saved)" }
         return "保存済み \(saved)・空き \(ByteCountFormatter.string(fromByteCount: free, countStyle: .file))"
     }
@@ -82,13 +82,22 @@ private struct DownloadsList: View {
         let active = grouped.active
         let problems = grouped.problems
         let saved = grouped.saved
-        let savedCount = downloads.records.values.filter { $0.state == .completed }.count
-        let busy = downloads.records.values.contains { $0.state.inProgress }
-        List {
+        var savedCount = 0
+        var savedBytes: Int64 = 0
+        var busy = false
+        for record in downloads.records.values {
+            if record.state == .completed {
+                savedCount += 1
+                savedBytes += record.bytes
+            } else if record.state.inProgress {
+                busy = true
+            }
+        }
+        return List {
             Section {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(summary).font(.caption).foregroundStyle(Theme.muted)
+                        Text(summaryText(savedBytes: savedBytes)).font(.caption).foregroundStyle(Theme.muted)
                         if busy && savedCount > 0 { Text("保存中のものがあるため、削除できません。").font(.caption2).foregroundStyle(Theme.muted) }
                     }
                     Spacer()
@@ -149,7 +158,7 @@ private struct DownloadsList: View {
             }
         }
         .confirmationDialog(
-            "保存した音声・動画 \(savedCount)件（\(ByteCountFormatter.string(fromByteCount: downloads.savedBytes, countStyle: .file))）を、この端末から削除します。曲やプレイリストは消えません。再生を停止します。元に戻せません。",
+            "保存した音声・動画 \(savedCount)件（\(ByteCountFormatter.string(fromByteCount: savedBytes, countStyle: .file))）を、この端末から削除します。曲やプレイリストは消えません。再生を停止します。元に戻せません。",
             isPresented: $confirmDeleteAll, titleVisibility: .visible
         ) {
             Button("すべて削除", role: .destructive) {
@@ -168,6 +177,7 @@ private struct DownloadsList: View {
             // 一定時間を過ぎた失敗の表示を消す。この画面を開いている間は、受信が止まった取得も検知する
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 30_000_000_000)
+                guard !Task.isCancelled else { break }
                 now = Date()
                 free = downloads.freeBytes()
                 await downloads.reconcile()

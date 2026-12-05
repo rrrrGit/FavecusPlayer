@@ -78,6 +78,7 @@ struct PlaylistDetail: View {
     private var cover: UIImage? { parent.flatMap { firstCover(of: $0, document: store.document, services: services) } }
 
     var body: some View {
+        let shownEntries = shown
         ScrollViewReader { proxy in
         List {
             hero
@@ -106,10 +107,10 @@ struct PlaylistDetail: View {
             ForEach(children) { list in childCard(list) }
             if entries.isEmpty { Text("曲はありません。右下の ＋ から追加できます。").font(.system(size: 13)).foregroundStyle(Theme.muted).listRowBackground(Theme.background) }
             if viewSetting != nil {
-                Text("並べ替え・絞り込みを選んでいます（\(shown.count)/\(entries.count)曲）。選んだ順で再生します。").font(.system(size: 12)).foregroundStyle(Theme.accent).listRowBackground(Theme.background)
+                Text("並べ替え・絞り込みを選んでいます（\(shownEntries.count)/\(entries.count)曲）。選んだ順で再生します。").font(.system(size: 12)).foregroundStyle(Theme.accent).listRowBackground(Theme.background)
             }
             let numbers = originalNumbers
-            ForEach(shown) { entry in
+            ForEach(shownEntries) { entry in
                 HStack(spacing: 8) {
                     if selecting {
                         Image(systemName: selection.contains(entry.id) ? "checkmark.circle.fill" : "circle").font(.system(size: 20)).foregroundStyle(selection.contains(entry.id) ? Theme.accent : Theme.faint)
@@ -249,13 +250,11 @@ struct PlaylistDetail: View {
         return DownloadService.exclusiveKeys(target: entries, all: all) { services.downloads?.entryKeys[$0.id] }
     }
 
-    private var offlineRemovalTitle: String {
-        let target = offlineTarget
-        let saved = services.downloads?.savedSummary(keys: target.keys) ?? (0, 0)
-        if saved.0 == 0 { return "このプレイリストに、削除できるオフライン用データはありません。" + (target.shared > 0 ? "（他のプレイリストにもある動画 \(target.shared)件は、削除の対象外です）" : "") }
-        let size = ByteCountFormatter.string(fromByteCount: saved.1, countStyle: .file)
+    private func offlineRemovalTitle(for target: (keys: [String], shared: Int), saved: (count: Int, bytes: Int64)) -> String {
+        if saved.count == 0 { return "このプレイリストに、削除できるオフライン用データはありません。" + (target.shared > 0 ? "（他のプレイリストにもある動画 \(target.shared)件は、削除の対象外です）" : "") }
+        let size = ByteCountFormatter.string(fromByteCount: saved.bytes, countStyle: .file)
         let sharedNote = target.shared > 0 ? "他のプレイリストにもある動画 \(target.shared)件は、残します。" : ""
-        return "「\(parent?.name ?? "")」の保存した音声・動画 \(saved.0)件（\(size)）を、この端末から削除します。曲は消えません。\(sharedNote)元に戻せません。"
+        return "「\(parent?.name ?? "")」の保存した音声・動画 \(saved.count)件（\(size)）を、この端末から削除します。曲は消えません。\(sharedNote)元に戻せません。"
     }
 
     /// 再生画面から曲の位置を指定されたとき、このリストの曲まで動かす（画面が出そろってから）。ほかのリストの指定は、何もしない。
@@ -319,7 +318,7 @@ struct PlaylistDetail: View {
                             Button { showView = true } label: { Label(viewSetting != nil ? "曲の並べ替え・絞り込み（選択中）" : "曲の並べ替え・絞り込み", systemImage: "line.3.horizontal.decrease.circle") }
                             if services.downloads != nil { Button { showSave = true } label: { Label("このプレイリストの曲を保存", systemImage: "arrow.down.circle") } }
                             if services.downloads != nil { Button { Task { await services.downloads?.ensureFrames(entries: entries) } } label: { Label("サムネイルを取得", systemImage: "photo") } }
-                            if services.downloads != nil { Button { let target = offlineTarget; offlineRemovalDialogTitle = offlineRemovalTitle; offlineRemovalKeys = (services.downloads?.savedSummary(keys: target.keys).count ?? 0) > 0 ? target.keys : []; confirmRemoveOffline = true } label: { Label("このプレイリストのオフライン用データを削除", systemImage: "trash.slash") } }
+                            if services.downloads != nil { Button { let target = offlineTarget; let saved = services.downloads?.savedSummary(keys: target.keys) ?? (0, 0); offlineRemovalDialogTitle = offlineRemovalTitle(for: target, saved: saved); offlineRemovalKeys = saved.count > 0 ? target.keys : []; confirmRemoveOffline = true } label: { Label("このプレイリストのオフライン用データを削除", systemImage: "trash.slash") } }
                             Button { renameText = parent?.name ?? ""; renaming = true } label: { Label("名前を変更", systemImage: "textformat") }
                             Button(role: .destructive) { confirmDelete = true } label: { Label("プレイリストを削除", systemImage: "trash") }
                         } label: {

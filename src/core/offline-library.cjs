@@ -43,12 +43,15 @@ class OfflineLibrary {
     this.realDir = null;
     this.records = new Map(); this.cleanupRecords = []; this.indexBytes = null; this.indexError = '';
     try {
-      const data = ReadJSON(path.join(this.directory, 'index.json'), { version: 1, files: [] });
+      const indexFile = path.join(this.directory, 'index.json');
+      let raw = null, data = { version: 1, files: [] };
+      try { raw = fs.readFileSync(indexFile, 'utf8'); data = JSON.parse(raw); }
+      catch (e) { if (e.code !== 'ENOENT') throw e; }
       if (data.version !== 1 || !Array.isArray(data.files) || data.files.length > 20000) throw new Error('invalid index');
       if (Object.hasOwn(data, 'cleanupVersion') && data.cleanupVersion !== 1 || Object.hasOwn(data, 'cleanup') && data.cleanupVersion !== 1) throw new Error('invalid cleanup version');
       for (const r of data.files) { this.ValidateRecord(r); this.records.set(r.token, r); }
       this.cleanupRecords = ValidateCleanup(this, Object.hasOwn(data, 'cleanup') ? data.cleanup : []);
-      this.indexBytes = fs.existsSync(path.join(this.directory, 'index.json')) ? fs.readFileSync(path.join(this.directory, 'index.json'), 'utf8') : null;
+      this.indexBytes = raw;
     } catch { this.records.clear(); this.indexError = '保存一覧を読み込めません。index.jsonを保持したまま、別の保存先を選択してください。'; }
   }
   ValidateRecord(r) {
@@ -130,7 +133,7 @@ class OfflineLibrary {
     const aliases = new Map();
     for (const pair of this.libraryData()?.videoAliases || []) { aliases.set(`av${pair.aid}`, pair); aliases.set(pair.bvid, pair); }
     const available = [...this.records.values()].filter(r => this.File(r.token)).flatMap(r => {
-      const video = VideoIdentity(r), urls = VideoIdentity(r, aliases.get(video.videoId)).aliases;
+      const video = VideoIdentity(r), alias = aliases.get(video.videoId), urls = alias ? VideoIdentity(r, alias).aliases : video.aliases;
       return [...new Set([r.url, ...(r.aliases || []), ...urls])].map(url => ({ url, kind: r.kind, height: r.height }));
     });
     return { directory: this.directory, preferSaved: this.preferSaved, warning: this.indexError || this.cleanup?.warning || this.warning || '', job: JobTiming(this.job), available };
@@ -203,8 +206,9 @@ class OfflineLibrary {
   }
   Cancel() { if (this.controller && !this.controller.signal.aborted) { this.cancelRequested = true; this.job.status = 'cancelling'; this.controller.abort(new Error('保存を中止しました。')); this.Notify(); } return this.Snapshot(); }
   async Reuse(entry, cached, signal, task) {
-    this.liveEstimate?.Saved(entry, cached, !!this.Cover(cached.token));
-    if (!this.Cover(cached.token)) {
+    const hasCover = !!this.Cover(cached.token);
+    this.liveEstimate?.Saved(entry, cached, hasCover);
+    if (!hasCover) {
       task.phase = '保存済みのサムネイルを補完中'; task.stage = 'cover'; this.Notify();
       let updated;
       try {
