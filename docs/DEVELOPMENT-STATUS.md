@@ -1,8 +1,19 @@
 # FavecusPlayer 開発状況
 
-更新日：2026-12-03（日本時間）
-対象：v0.7.6（開発中） / `release/v0.7.6`（`main` の v0.7.5 マージ `8e6dd79` から作成）
-現在地：v0.7.5 は Release 公開・`main` 統合済み。`release/v0.7.6` にて全体検査（第4弾）に基づく全領域（共通コア・同期・PC Native/Main/IPC/UI・iPhone Swift/SwiftUI・Supabase・Scripts/CI/ルート設定）の是正および回帰テスト追加を実施。持ち越し：macOS/Xcode CI での Swift コンパイル・XCTest 確認、Windows実機での更新（特に0.6.6から）・動作の確認、iPhone実機の確認（アラーム・F1〜F5）、同期の見直し（D）、サムネイルの統一（E2）、E1（動画のみ保存の失敗3本。失敗の文待ち）、v0.7.6 リリース時のバージョン更新・配布物生成。
+更新日：2026-12-05（日本時間）
+対象：v0.7.7（開発中） / `release/v0.7.7`
+現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にて iPhone 版の共有シート連携（URL スキーム `favecus://add?url=…` ＋ iOS「ショートカット」連携、App Extension なし／App ID 追加消費なし）を実装。
+
+## v0.7.7 iPhone 共有シートからの楽曲追加対応（2026-12-05）
+- **目的**：iPhone 版 Bilibili アプリの「共有」→「もっと」（iOS 標準共有シート）から、App ID を追加消費せずに FavecusPlayer の楽曲追加画面へ移動できるようにする。
+- **変更内容**：
+  - `ios/project.yml`：`CFBundleURLTypes` に URL スキーム `favecus` を追加（App Extension は増やさず AltStore の App ID 上限を消費しない）。
+  - `ios/FavecusPlayer/Library/ClipboardLink.swift`：`IncomingAddLink` を追加し、`favecus://add?url=…`（`text`/`u`・未エンコードの `&` を含む URL・パラメータなし含む）を解析。意図しない自動追加を防ぐため、解析結果の自動登録は行わず確認画面へ渡す。
+  - `ios/FavecusPlayer/Library/AddSongSheet.swift`：`initialText` と `allowPlaylistSelection` を追加。外部共有から開いたときは階層付きプレイリスト選択（前回選択リストを記憶）を表示し、`ClipboardLink.normalized` で `b23.tv` 短縮リンクを展開してから確認・追加できる。
+  - `ios/FavecusPlayer/Library/LibraryViews.swift`：`.onOpenURL` で `IncomingAddLink.parse` を受け取り、他モーダルや起動直後の読み込み中（`.loading`）との競合を避けて `AddSongSheet` を表示。
+  - `ios/FavecusPlayer/Library/OtherTabs.swift`：設定タブの「データ」へ `ShareShortcutGuideView`（「共有シートから曲を追加」）を追加し、iOS ショートカットの作成手順・テンプレートコピー・ショートカットアプリ起動導線を設置。
+  - `ios/FavecusPlayerTests/ClipboardLinkTests.swift`：`IncomingAddLink` の正常系・未エンコード救済・対象外 URL 拒否のテストを追加。
+- **検証**：`release/v0.7.7` Push 後の GitHub Actions（`iOS build`：XcodeGen・Swift ビルド・XCTest）で確認予定。未検証：iPhone 実機でのショートカット経由起動・Bilibili アプリからの共有遷移。
 
 ## v0.7.6 ダウンロード不可（PC・iPhone）原因調査と修正（2026-12-03）
 - **症状**：v0.7.5 で PC・iPhone とも保存が失敗。PC の `download-diagnostics.jsonl` は `phase=transfer`・HTTP 403／567（メタデータ取得は成功）。
