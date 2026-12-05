@@ -98,7 +98,7 @@ enum IncomingAddLink {
         // ショートカット側でURLエンコードを省いた場合、`&` を含む動画URLが複数クエリに分断されるため生文字列から救済する。
         if items.count > 1, let raw = rawQueryValue(in: url.absoluteString, keys: keys) {
             let trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmedRaw.lowercased().hasPrefix("http://") || trimmedRaw.lowercased().hasPrefix("https://") {
+            if ClipboardLink.firstURL(in: trimmedRaw) != nil {
                 return trimmedRaw
             }
         }

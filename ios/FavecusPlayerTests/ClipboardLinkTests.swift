@@ -95,6 +95,9 @@ final class ClipboardLinkTests: XCTestCase {
         let unencodedWithAmpersand = try XCTUnwrap(URL(string: "favecus://add?url=https://www.bilibili.com/video/BV1aaaaaaaaa/?p=2&share_source=copy"))
         XCTAssertEqual(IncomingAddLink.parse(unencodedWithAmpersand), "https://www.bilibili.com/video/BV1aaaaaaaaa/?p=2&share_source=copy")
 
+        let titledUnencodedAmpersand = try XCTUnwrap(URL(string: "favecus://add?url=%E3%80%90%E9%A1%8C%E5%90%8D%E3%80%91%20https://www.bilibili.com/video/BV1FLUnBCEgo/?share_source=copy_web&p=2"))
+        XCTAssertEqual(IncomingAddLink.parse(titledUnencodedAmpersand), "【題名】 https://www.bilibili.com/video/BV1FLUnBCEgo/?share_source=copy_web&p=2")
+
         let altKey = try XCTUnwrap(URL(string: "favecus://add?text=BV1aaaaaaaaa"))
         XCTAssertEqual(IncomingAddLink.parse(altKey), "BV1aaaaaaaaa")
 
