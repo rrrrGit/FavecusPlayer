@@ -1,8 +1,16 @@
 # FavecusPlayer 開発状況
 
-更新日：2026-12-06（日本時間）
+更新日：2026-12-07（日本時間）
 対象：v0.7.7（開発中） / `release/v0.7.7`
 現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にて iPhone 版の共有シート連携・全画面/アラーム/ロック画面/ミニプレイヤー改修・稼働履歴削除と自動消去単語同期・アプリ全体の挙動不変最適化・サムネイル共通LBP顔検出と案A・アラーム音質改善を実施。
+
+## v0.7.7 プレイリストのカスタム画像機能を削除（PC・共通コア・iPhone・2026-12-07）
+- **方針**：サムネイル高画質化＋共通スマートクロップへ統一したため、残存していたプレイリストのカスタム画像機能（`icon` 検証・保存・iPhone 側デコード表示）を機能ごと削除。既存の `library.json` や旧バックアップに `icon` フィールドが残っていても読み込みエラーにせず安全に無視し、次回保存時に除去する後方互換を維持。
+- **変更内容**：
+  - 削除：`src/core/playlist-icon.cjs`、`src/core/playlist-icon-data.cjs`。
+  - 共通・PC：`src/core/library-data.cjs`・`library-actions.cjs`・`store.cjs`・`sync-library.cjs`・`sync-merge.cjs`・`sync-session.cjs`・`scripts/build-shared-bundle.cjs`・`shared/runtime/fixture-runner.js`・`shared/fixtures/cases.json` から `icon` / `ValidateIcon` 処理を除去（`test/infra.test.cjs`・`test/new-core-060.test.cjs`・`test/sync-service.test.cjs` を更新し、旧データ `icon` の安全な無視テストを追加）。
+  - iPhone：`ios/FavecusPlayer/Library/Components.swift`（`PlaylistIcon` と `firstCoverInfo` のカスタム画像優先分岐を削除）・`ios/FavecusPlayer/Library/LibraryModel.swift`（`PlaylistItem.icon` を削除）。
+- **検証**：`node scripts/build-shared-bundle.cjs`・`node scripts/check.cjs`（220 JS ファイル OK）・全 Node テスト（722 件中 709 pass / 0 fail / 13 環境スキップ）・GitHub Actions（`Windows build` / `iOS build`）で確認。
 
 ## v0.7.7 第3優先：共通 プレイリスト単位の自動オフライン保存（端末ごと独立設定・2026-12-07）
 - **方針**：端末ごとに独立して設定を保持（同期スキーマ変更なし・既存データ無破壊）。プレイリストごとに「オフ / 音声を自動保存 / 動画を自動保存」＋「子リストも含める」を選べ、起動時・曲追加時・同期反映時・設定変更時（iPhone は Wi-Fi 復帰時も）に未保存の Bilibili 曲だけを自動で保存キューへ投入。手動 DL 進行中や手動キャンセル後は割り込まず、オフにしても保存済みファイルは削除しない。

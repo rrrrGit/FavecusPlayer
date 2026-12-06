@@ -254,7 +254,7 @@ function Materialize(state, context = {}) {
   }
   const playlists = [...kept].map(([id, record]) => {
     const synthetic = record.synthetic === true, entries = entriesOf.get(id).sort((a, b) => Less(a.order, b.order) || Less(a.born, b.born) || Less(a.entry.id, b.entry.id)).map(x => x.entry);
-    return { id, name: synthetic ? record.name : (S.Value(record, 'name') || '無題のリスト'), icon: '', entries, childIds: childIds.get(id), createdAt: synthetic ? '' : (S.Value(record, 'createdAt') || ''), lastAddedAt: '', includeInAll: synthetic ? true : S.Value(record, 'includeInAll') !== false };
+    return { id, name: synthetic ? record.name : (S.Value(record, 'name') || '無題のリスト'), entries, childIds: childIds.get(id), createdAt: synthetic ? '' : (S.Value(record, 'createdAt') || ''), lastAddedAt: '', includeInAll: synthetic ? true : S.Value(record, 'includeInAll') !== false };
   }).sort((a, b) => Less(a.id, b.id));
   return { library: { version: 3, identityVersion: 2, videoAliases: aliases, rootPlaylistIds: childIds.get(S.ROOT), playlists },
     held: { playlists: held.playlists.sort(), tracks: held.tracks.sort() }, pending: pending.sort(), recovered, derived, cut: cut.sort(), skipped: skipped.sort() };

@@ -1,6 +1,6 @@
 'use strict';
 // 同期後の表示（view）を、端末のライブラリへ合成する規則（端末APIなし。Windows版・iPhone版で共通）。
-// 同期しない端末固有の情報（アイコン、ローカルファイルの名前、既存のmediaId、設定、選択中のリスト）は、受信の反映でも保持する。
+// 同期しない端末固有の情報（ローカルファイルの名前、既存のmediaId、設定、選択中のリスト）は、受信の反映でも保持する。
 const { LibraryMediaKey, VideoAliases } = require('./library-identity.cjs');
 const { DerivedId } = require('./sync-library.cjs');
 
@@ -19,8 +19,8 @@ function MergeView(current, view) {
   const byList = new Map(current.playlists.map(p => [p.id, p])), byEntry = new Map();
   for (const p of current.playlists) for (const e of p.entries) byEntry.set(e.id, e);
   const playlists = view.playlists.map(v => {
-    const old = byList.get(v.id);
-    return { ...(old || {}), ...v, icon: old ? old.icon : v.icon, lastAddedAt: old?.lastAddedAt || v.lastAddedAt, entries: v.entries.map(e => {
+    const old = byList.get(v.id), { icon: _legacyIcon, ...oldRest } = old || {};
+    return { ...oldRest, ...v, lastAddedAt: old?.lastAddedAt || v.lastAddedAt, entries: v.entries.map(e => {
       const prior = byEntry.get(e.id);
       if (!prior) return e;
       return { ...prior, ...e, ...(e.type === 'local' && prior.type === 'local' ? { fileName: prior.fileName } : {}), mediaId: prior.mediaId || e.mediaId };

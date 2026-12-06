@@ -102,7 +102,6 @@ struct SquareCover: View {
 @MainActor
 func firstCoverInfo(of list: PlaylistItem, document: LibraryDocument?, services: Services, depth: Int = 0) -> (image: UIImage, focus: ArtworkFocus?)? {
     _ = services.artwork.revision
-    if let custom = PlaylistIcon.image(from: list.icon) { return (custom, nil) } // 自分で設定した画像を先に使う
     for entry in list.entries {
         if let key = services.downloads?.entryKeys[entry.id], let image = services.artwork.image(for: key) {
             return (image, services.artwork.focus(for: key))
@@ -426,23 +425,5 @@ enum OpenPlayer {
     static func request(after delay: TimeInterval = 0) {
         if delay <= 0 { NotificationCenter.default.post(name: .openFullPlayer, object: nil); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { NotificationCenter.default.post(name: .openFullPlayer, object: nil) }
-    }
-}
-
-/// プレイリストの画像（PC版で設定した、PNGのdata URL）。形式が正しくなければ使わない（nil）。
-enum PlaylistIcon {
-    private static let cache: NSCache<NSString, UIImage> = {
-        let c = NSCache<NSString, UIImage>()
-        c.countLimit = 64
-        return c
-    }()
-
-    static func image(from value: String?) -> UIImage? {
-        guard let value, value.hasPrefix("data:image/png;base64,"), value.count <= 180_000 else { return nil }
-        let key = value as NSString
-        if let cached = cache.object(forKey: key) { return cached }
-        guard let data = Data(base64Encoded: String(value.dropFirst("data:image/png;base64,".count))), let image = UIImage(data: data) else { return nil }
-        cache.setObject(image, forKey: key)
-        return image
     }
 }

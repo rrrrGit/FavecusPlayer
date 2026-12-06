@@ -18,7 +18,7 @@ function IsPristine(library) {
   const lists = library.playlists || [];
   if (lists.length !== 1) return false;
   const only = lists[0];
-  return only.name === DEFAULT_NAME && !only.icon && (only.entries || []).length === 0 && (only.childIds || []).length === 0 && (library.rootPlaylistIds || []).length === 1 && (library.videoAliases || []).length === 0;
+  return only.name === DEFAULT_NAME && (only.entries || []).length === 0 && (only.childIds || []).length === 0 && (library.rootPlaylistIds || []).length === 1 && (library.videoAliases || []).length === 0;
 }
 const HasContent = library => (library.playlists || []).length > 1 || (library.playlists || []).some(p => (p.entries || []).length > 0);
 const Snapshot = device => ({ view: device.view, derivedEdges: new Set(device.derivedEdges) });

@@ -127,13 +127,6 @@ test('common modules (validation, share, identity, search, queue, icon) run with
   assert.ok(calls.length > 0);
   assert.equal(queue.Clone().Index(7), 6);
   assert.equal(calls.at(-1), 7);
-
-  const { ValidateIcon } = commonRuntime().load('core/playlist-icon-data.cjs');
-  const icon = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aYl8AAAAASUVORK5CYII=';
-  assert.equal(ValidateIcon(icon), icon);
-  assert.equal(ValidateIcon(''), '');
-  assert.throws(() => ValidateIcon('data:image/png;base64,AAAA'), /画像/);
-  assert.throws(() => ValidateIcon('data:image/png;base64,AAA=='), /画像/);
 });
 
 test('UI app scripts and main IPC modules follow loading order, protocol allowlist, and ctx contracts', () => {

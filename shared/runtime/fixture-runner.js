@@ -18,7 +18,6 @@ const syncRuntime = require('../core/sync-runtime.cjs');
 const biliRuntime = require('../core/bilibili-runtime.cjs');
 const share = require('../core/library-share.cjs');
 const importIdentity = require('../core/import-identity.cjs');
-const iconData = require('../core/playlist-icon-data.cjs');
 const actions = require('../core/library-actions.cjs');
 const libraryApp = require('../core/library-app.cjs');
 const favCore = require('../core/favorites-core.cjs');
@@ -57,7 +56,6 @@ const CALLS = {
     const plan = importIdentity.PlanImportIdentity(existing, lists, roots, { keyOf: KeyOf, createId: Counter(), ...(options || {}) });
     return { playlists: plan.playlists, rootPlaylistIds: plan.rootPlaylistIds, idMap: [...plan.idMap.entries()] };
   },
-  ValidateIcon: value => iconData.ValidateIcon(value),
   SyncMediaKey: (entry, aliases) => libraryIdentity.LibrarySyncKey(aliases || [])(entry),
   SyncKeyForms: (entry, aliases) => libraryIdentity.LibrarySyncKeyForms(aliases || [])(entry),
   AuditIds: playlists => libraryIdentity.AuditIds(playlists),

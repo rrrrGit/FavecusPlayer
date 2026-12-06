@@ -4,7 +4,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Tree = require('../ui/library-tree.js');
 const Keys = require('../ui/keybindings.js');
-const { ValidateIcon } = require('./playlist-icon.cjs');
 const { randomUUID } = require('node:crypto');
 const { ParseBilibili, ParseVideo, ShareTitle, MEDIA_EXTENSIONS } = require('./urls.cjs');
 const { ReadJSON, ExportJSON } = require('./library-json.cjs');
@@ -19,7 +18,7 @@ const { MAX_PLAYLISTS, MAX_ENTRIES, MEDIA_NAME, CleanText, ValidatePlaylistCount
 const MAX_JSON = 32 * 1024 * 1024;
 const DEFAULT_SETTINGS = { releaseRepository: '', discordThumbnailSize: 'small', weightedShuffle: true, volumeLeveling: true, trackChangeNotice: false, mediaKeysEnabled: true, discordThumbnail: true, discordVideoLink: true, discordEnabled: false, discordClientId: '', discordImageKey: 'favecus_player_music', hideWhenPaused: true, thumbnailMode: false, autoThumbnailEnabled: true, autoThumbnailMinutes: 5, taskbarEmbed: true, taskbarWidth: 500, taskbarOffset: 0, repeat: 'off', shuffle: false, volume: 1, sidebarWidth: 218 };
 
-function NewPlaylist(name = 'お気に入り') { return { id: randomUUID(), name: CleanText(name, 60) || '無題のリスト', icon: '', entries: [], childIds: [], createdAt: new Date().toISOString(), lastAddedAt: '', includeInAll: true }; }
+function NewPlaylist(name = 'お気に入り') { return { id: randomUUID(), name: CleanText(name, 60) || '無題のリスト', entries: [], childIds: [], createdAt: new Date().toISOString(), lastAddedAt: '', includeInAll: true }; }
 function Defaults() {
   const first = NewPlaylist();
   return { version: 3, activePlaylistId: first.id, rootPlaylistIds: [first.id], playlists: [first], settings: ValidateSettings({}) };

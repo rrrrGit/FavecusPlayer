@@ -2,7 +2,7 @@
 const { test } = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
 const { PlayCounts } = require('../src/core/play-counts.cjs'), { Queue } = require('../src/core/queue.cjs'), { PlayerRecovery } = require('../src/core/player-recovery.cjs');
-const { Store, ValidateLibrary } = require('../src/core/store.cjs'), { ValidateIcon } = require('../src/core/playlist-icon.cjs');
+const { Store, ValidateLibrary } = require('../src/core/store.cjs');
 const { PlayerURL, ParseBilibili } = require('../src/core/urls.cjs'), { BuildActivity } = require('../src/core/discord.cjs');
 function Temp(t) { const p = fs.mkdtempSync(path.join(os.tmpdir(),'favecus-060-')); t.after(() => fs.rmSync(p,{recursive:true,force:true})); return p; }
 test('play counts require real progression, survive restart, share canonical songs across lists and reset independently of playlists', t => {
@@ -26,12 +26,15 @@ test('watchdog watches progress after ready, respects a deliberate pause, and ca
  r.Observe(1,{ready:true,paused:true,position:3,errorCode:0});assert.equal(timers.size,0);r.Observe(1,{ready:true,paused:false,position:3,errorCode:0});assert.equal(timers.size,1);
  [...timers.values()][0]();await Promise.resolve();assert.deepEqual(calls,[[1,'stalled']]);r.Begin(2,true);old();await Promise.resolve();assert.equal(calls.length,1);r.Cancel();
 });
-test('playlist PNG icon is constrained, persists on a playlist and survives fresh-ID import', t => {
- const s=new Store(Temp(t)),id=s.data.activePlaylistId, bytes=fs.readFileSync(path.join(__dirname,'../build/music.png'));
- const small=Buffer.alloc(24);bytes.copy(small,0,0,8);small.writeUInt32BE(64,16);small.writeUInt32BE(64,20);const icon='data:image/png;base64,'+small.toString('base64');
- assert.equal(ValidateIcon(icon),icon);s.Apply({type:'playlist-properties',playlistId:id,includeInAll:true,icon});assert.equal(new Store(s.directory).Playlist(id).icon,icon);assert.equal(ValidateLibrary(s.Snapshot(),true)[0].icon,icon);
- assert.throws(()=>ValidateIcon('data:image/svg+xml,<svg>'));small.writeUInt32BE(5000,16);assert.throws(()=>ValidateIcon('data:image/png;base64,'+small.toString('base64')));
- const before=s.Snapshot();assert.throws(()=>s.Apply({type:'playlist-properties',playlistId:id,includeInAll:true,icon:'https://bad.test/a.png'}));assert.deepEqual(s.Snapshot(),before);
+test('legacy playlist icon field is safely ignored on load, import, and properties update', t => {
+ const dir=Temp(t), s=new Store(dir), id=s.data.activePlaylistId;
+ const raw=JSON.parse(fs.readFileSync(path.join(dir,'library.json'),'utf8'));
+ raw.playlists[0].icon='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aYl8AAAAASUVORK5CYII=';
+ fs.writeFileSync(path.join(dir,'library.json'),JSON.stringify(raw));
+ const loaded=new Store(dir); assert.equal(Object.hasOwn(loaded.Playlist(id),'icon'),false);
+ assert.equal(Object.hasOwn(ValidateLibrary(raw,true)[0],'icon'),false);
+ loaded.Apply({type:'playlist-properties',playlistId:id,includeInAll:true,icon:'https://ignored.test/a.png'});
+ assert.equal(Object.hasOwn(loaded.Playlist(id),'icon'),false);
 });
 test('Bilibili embedded URL specifies the matching part CID and still defaults to 360p',()=>{
  const e=ParseBilibili('https://www.bilibili.com/video/av123/?p=2');const u=new URL(PlayerURL(e,{pages:[{page:1,cid:100},{page:2,cid:200}]}));assert.equal(u.searchParams.get('cid'),'200');assert.equal(u.searchParams.get('p'),'2');assert.equal(u.searchParams.get('qn'),'16');

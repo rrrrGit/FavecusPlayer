@@ -31,7 +31,6 @@ const MODULES = {
   'core/bilibili-runtime.cjs': 'src/core/bilibili-runtime.cjs',
   'core/library-share.cjs': 'src/core/library-share.cjs',
   'core/import-identity.cjs': 'src/core/import-identity.cjs',
-  'core/playlist-icon-data.cjs': 'src/core/playlist-icon-data.cjs',
   'core/auto-lists.cjs': 'src/core/auto-lists.cjs',
   'core/favorites-core.cjs': 'src/core/favorites-core.cjs',
   'core/play-history.cjs': 'src/core/play-history.cjs',

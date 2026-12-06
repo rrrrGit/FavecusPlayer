@@ -4,7 +4,6 @@
 // ctx：{ createId(), now()（ISO文字列）, cleanTitle(text) }。乱数・時刻・曲名の整形は注入する。
 // URLからの追加・移動/コピー（Transfer）・ZIP・設定は端末ごとの処理のため、ここには含めない。
 const Tree = require('../ui/library-tree.js');
-const { ValidateIcon } = require('./playlist-icon-data.cjs');
 const { MAX_PLAYLISTS, MAX_ENTRIES, CleanText, ValidatePlaylistCount } = require('./library-data.cjs');
 const { ValidateTitleWords, TitleCleaner } = require('./title-cleanup.cjs');
 const { LibraryMediaKey, PlanMediaIds } = require('./library-identity.cjs');
@@ -24,7 +23,7 @@ function Entry(data, playlistId, entryId) {
   return result;
 }
 function NewPlaylist(ctx, name = 'お気に入り') {
-  return { id: ctx.createId(), name: CleanText(name, 60) || '無題のリスト', icon: '', entries: [], childIds: [], createdAt: ctx.now(), lastAddedAt: '', includeInAll: true };
+  return { id: ctx.createId(), name: CleanText(name, 60) || '無題のリスト', entries: [], childIds: [], createdAt: ctx.now(), lastAddedAt: '', includeInAll: true };
 }
 // idを親（parentId、なければ最上位）の子にする。move=trueなら元の親から外す。
 function Parent(data, ctx, id, parentId, move) {
@@ -112,7 +111,6 @@ function Apply(data, action, ctx) {
   else if (action.type === 'playlist-properties') {
     if (typeof action.includeInAll !== 'boolean') throw new Error('全体再生の設定が正しくありません。');
     p.name = CleanText(action.name, 60) || p.name; p.includeInAll = action.includeInAll;
-    if (Object.hasOwn(action, 'icon')) p.icon = ValidateIcon(action.icon);
   } else if (action.type === 'delete') {
     if (data.playlists.length === 1) throw new Error('最後の再生リストは削除できません。');
     const parent = Tree.Parent(data, p.id);
