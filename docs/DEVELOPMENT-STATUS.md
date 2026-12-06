@@ -10,7 +10,7 @@
   - `ios/FavecusPlayer/Alarm/AlarmSoundMaker.swift`：
     - 元トラックのサンプルレート（32〜48 kHz、主に 48 kHz / 44.1 kHz）をそのまま維持し、44.1 kHz 強制ダウンサンプリングを廃止（変換が必要なときも `AVSampleRateConverterAlgorithm_Mastering` を指定）。
     - `AVChannelLayoutKey`（`kAudioChannelLayoutTag_Stereo`）を CAF 出力へ明示。
-    - アラーム専用 `.caf` 書き出し時のみ（元の保存曲ファイルは不変）、純 Swift の2次 IIR バイクワッドフィルタ `ClarityEQ`（120 Hz ハイパス＋3.5 kHz / +3.5 dB ハイシェルフ）を適用し、EQ 後の真のピークを −0.5 dBFS へ 2 パス正規化して音割れなく明瞭度を補正。
+    - アラーム専用 `.caf` 書き出し時のみ（元の保存曲ファイルは不変）、純 Swift の2次 IIR バイクワッドフィルタ `ClarityEQ`（120 Hz ハイパス＋3.5 kHz / +3.5 dB ハイシェルフ）を適用し、EQ＋フェードイン後の真のピークを −0.7 dBFS（0.92）へ 2 パス正規化して音割れなく明瞭度を補正。
   - `ios/FavecusPlayer/Alarm/AlarmService.swift`：`formatVersion = 2` と `Sounds/.sound-format-version` マーカーを導入し、アプリ起動後の `resync()` で旧フォーマットの既存アラーム音声（`.caf`）を 1 回だけ自動再生成・再予約するようにした。
   - `ios/FavecusPlayerTests/AlarmSoundTests.swift`：`ClarityEQ` の周波数応答・48 kHz 維持と音割れ防止正規化・`resync()` での 1 回限り自動移行テストを追加。
 - **検証**：GitHub Actions `iOS build`（XcodeGen・Swift ビルド・シミュレーター XCTest・unsigned IPA）で確認。未検証：iPhone 実機での AlarmKit 実鳴動による聴感確認。

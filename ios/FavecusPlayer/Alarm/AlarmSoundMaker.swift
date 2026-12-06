@@ -12,8 +12,8 @@ import Foundation
 enum AlarmSoundMaker {
     /// 出力フォーマット仕様の版番（既存アラームの自動再生成の判定に使用）。
     static let formatVersion = 2
-    /// 音量を揃える：EQ適用後のピークを −0.5 dBFS へ（小さい音を上げるのは、最大 +12 dB まで）。最初の0.2秒はなめらかに立ち上げる。
-    static let targetPeak: Float = 0.944
+    /// 音量を揃える：EQ＋フェードイン適用後のピークを −0.7 dBFS（0.92）へ（小さい音を上げるのは、最大 +12 dB まで）。最初の0.2秒はなめらかに立ち上げる。
+    static let targetPeak: Float = 0.92
     static let maxBoost: Float = 4
     static let fadeInSeconds = 0.2
     /// アラーム用の明瞭化EQ設定（原本の曲ファイルは変更しない）。
@@ -154,8 +154,8 @@ enum AlarmSoundMaker {
         return withUnsafeBytes(of: &layout) { Data($0) }
     }
 
-    /// 1パス目：EQ 適用後の真のピーク振幅を計測する（EQ による高域持ち上げ後の音割れを防ぐため）。
-    private static func filteredPeakOf(asset: AVURLAsset, track: AVAssetTrack, range: CMTimeRange, settings: [String: Any], sampleRate: Double) throws -> Double {
+    /// 1パス目：EQ＋フェードイン適用後の真のピーク振幅を計測する（切り出し先頭の過渡応答による音量低下と、EQ後の音割れを両方防ぐ）。
+    private static func filteredPeakOf(asset: AVURLAsset, track: AVAssetTrack, range: CMTimeRange, settings: [String: Any], sampleRate: Double, fadeFrames: Int) throws -> Double {
         let reader = try AVAssetReader(asset: asset)
         reader.timeRange = range
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
@@ -164,17 +164,21 @@ enum AlarmSoundMaker {
         guard reader.startReading() else { throw AlarmError.sound("音声を読み込めません") }
         var eq = ClarityEQ(sampleRate: sampleRate)
         var peak: Double = 0
+        var framesDone = 0
         while let buffer = output.copyNextSampleBuffer() {
             if Task.isCancelled { reader.cancelReading(); throw CancellationError() }
             guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
             guard PCM16Buffer.withSamples(in: block, { values in
                 let frames = values.count / 2
                 for f in 0..<frames {
+                    let frame = framesDone + f
+                    let fade = frame < fadeFrames ? Double(frame) / Double(fadeFrames) : 1.0
                     let i = f * 2
-                    let l = eq.processLeft(Double(values[i]) / 32768.0)
-                    let r = eq.processRight(Double(values[i + 1]) / 32768.0)
+                    let l = eq.processLeft(Double(values[i]) / 32768.0) * fade
+                    let r = eq.processRight(Double(values[i + 1]) / 32768.0) * fade
                     peak = max(peak, abs(l), abs(r))
                 }
+                framesDone += frames
             }) else { throw AlarmError.sound("音声を読み込めません") }
         }
         guard reader.status == .completed else { throw AlarmError.sound("音声を読み込めません") }
@@ -227,9 +231,9 @@ enum AlarmSoundMaker {
         readerPCM[AVSampleRateConverterAlgorithmKey] = AVSampleRateConverterAlgorithm_Mastering
 
         let range = CMTimeRange(start: CMTime(seconds: from, preferredTimescale: 600), duration: CMTime(seconds: length, preferredTimescale: 600))
-        let peak = try filteredPeakOf(asset: asset, track: track, range: range, settings: readerPCM, sampleRate: sampleRate)
-        let gain: Double = peak > 1e-6 ? min(Double(maxBoost), Double(targetPeak) / peak) : 1.0
         let fadeFrames = Int(fadeInSeconds * sampleRate)
+        let peak = try filteredPeakOf(asset: asset, track: track, range: range, settings: readerPCM, sampleRate: sampleRate, fadeFrames: fadeFrames)
+        let gain: Double = peak > 1e-6 ? min(Double(maxBoost), Double(targetPeak) / peak) : 1.0
         let state = ProcessState(sampleRate: sampleRate)
 
         let reader = try AVAssetReader(asset: asset)
