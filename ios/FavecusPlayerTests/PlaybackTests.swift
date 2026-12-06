@@ -612,8 +612,8 @@ final class PlaybackTests: XCTestCase {
     func testPlaybackShortcutLogicResolvesPlaylistsAndNestedFirstPlayableEntry() {
         let e1 = EntryItem(id: "e1", title: "再生不可", type: "local", fileName: "missing.m4a", url: nil, videoId: nil, part: nil, duration: nil, addedAt: nil)
         let e2 = EntryItem(id: "e2", title: "子リストの曲", type: "local", fileName: "ok.m4a", url: nil, videoId: nil, part: nil, duration: nil, addedAt: nil)
-        let parent = PlaylistItem(id: "p-root", name: "アニソン", childIds: ["p-child"], entries: [e1], includeInAll: true, icon: nil)
-        let child = PlaylistItem(id: "p-child", name: "OP集", childIds: ["p-root"], entries: [e2], includeInAll: true, icon: nil)
+        let parent = PlaylistItem(id: "p-root", name: "アニソン", childIds: ["p-child"], entries: [e1], includeInAll: true)
+        let child = PlaylistItem(id: "p-child", name: "OP集", childIds: ["p-root"], entries: [e2], includeInAll: true)
         let doc = LibraryDocument(rootPlaylistIds: ["p-root"], playlists: [parent, child], activePlaylistId: "p-root")
 
         let entities = PlaybackShortcutLogic.playlists(from: doc)

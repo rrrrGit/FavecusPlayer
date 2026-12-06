@@ -46,8 +46,8 @@ final class AutoDownloadTests: XCTestCase {
         let eLocal = EntryItem(id: "e3", title: "ローカル", type: "local", fileName: "a.m4a", url: nil, videoId: nil, part: nil, duration: 100, addedAt: nil)
         let eChild = EntryItem(id: "e4", title: "子リスト曲", type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/BV1zz411c7mD/", videoId: "BV1zz411c7mD", part: 1, duration: 100, addedAt: nil)
 
-        let root = PlaylistItem(id: "p-root", name: "親", childIds: ["p-child"], entries: [eSaved, eNew, eLocal], includeInAll: true, icon: nil)
-        let child = PlaylistItem(id: "p-child", name: "子", childIds: ["p-root"], entries: [eChild], includeInAll: true, icon: nil)
+        let root = PlaylistItem(id: "p-root", name: "親", childIds: ["p-child"], entries: [eSaved, eNew, eLocal], includeInAll: true)
+        let child = PlaylistItem(id: "p-child", name: "子", childIds: ["p-root"], entries: [eChild], includeInAll: true)
         let doc = LibraryDocument(rootPlaylistIds: ["p-root"], playlists: [root, child], activePlaylistId: "p-root")
 
         let store = AutoDownloadStore(directory: directory)
