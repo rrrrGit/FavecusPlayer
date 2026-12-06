@@ -251,7 +251,7 @@ struct AlarmTab: View {
 
     var body: some View {
         NavigationStack {
-            AlarmListView(service: AppEnvironment.shared.alarms, catalog: AlarmSongCatalog(store: store, downloads: services.downloads))
+            AlarmListView(service: AppEnvironment.shared.alarms, catalog: AlarmSongCatalog(store: store, downloads: services.downloads, artwork: services.artwork))
         }
         .miniPlayer(services, showPlayer: $showPlayer)
     }

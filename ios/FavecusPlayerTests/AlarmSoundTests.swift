@@ -238,4 +238,69 @@ final class AlarmSoundTests: XCTestCase {
         let mtime2 = try FileManager.default.attributesOfItem(atPath: cafURL.path)[.modificationDate] as? Date
         XCTAssertEqual(mtime1, mtime2, "移行完了後の resync では再生成しない")
     }
+
+    func testAudioWaveformExtractsAmplitudeContrastFromWAV() async throws {
+        // 前半は小音量（0.1）、後半は大音量（0.8）の WAV を作成し、波形の強弱が正しく反映されることを確認
+        let url = directory.appendingPathComponent("contrast-\(UUID().uuidString).wav")
+        let rate = 16000.0
+        let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false]
+        let file = try AVAudioFile(forWriting: url, settings: settings)
+        let frames = AVAudioFrameCount(4.0 * rate)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames))
+        buffer.frameLength = frames
+        let ch0 = try XCTUnwrap(buffer.floatChannelData)[0]
+        let half = Int(frames) / 2
+        for i in 0..<Int(frames) {
+            let amp: Float = i < half ? 0.1 : 0.8
+            ch0[i] = amp * sin(Float(2.0 * Double.pi * 440.0 * Double(i) / rate))
+        }
+        try file.write(from: buffer)
+
+        let peaks = await AudioWaveform.extract(from: url, buckets: 40)
+        XCTAssertEqual(peaks.count, 40)
+        XCTAssertTrue(peaks.allSatisfy { $0 >= 0.08 && $0 <= 1.0 })
+        let firstHalfAvg = peaks[0..<18].reduce(0, +) / 18
+        let secondHalfAvg = peaks[22..<40].reduce(0, +) / 18
+        XCTAssertGreaterThan(secondHalfAvg, firstHalfAvg * 2.0, "後半の大音量パートが前半より明確に高く抽出される")
+    }
+
+    func testAlarmRangeStateScrollHandlesMinimapAndShortSongs() {
+        // 1) 通常曲（240秒）: 波形を左へ引くと時間が進み、選択幅30秒を維持する
+        let initial = AlarmRangeState(totalDuration: 240, startSeconds: 30, durationSeconds: 30)
+        XCTAssertTrue(initial.isScrollable)
+        XCTAssertEqual(initial.startSeconds, 30, accuracy: 0.01)
+        XCTAssertEqual(initial.endSeconds, 60, accuracy: 0.01)
+
+        let pps = initial.pixelsPerSecond(viewportWidth: 390)
+        let scrolled = initial.scrolling(byPixelDelta: -10 * pps, viewportWidth: 390)
+        XCTAssertEqual(scrolled.startSeconds, 40, accuracy: 0.01)
+        XCTAssertEqual(scrolled.endSeconds, 70, accuracy: 0.01)
+        XCTAssertEqual(scrolled.durationSeconds, 30, accuracy: 0.01)
+
+        // 2) 左右ハンドルドラッグ: 最小1秒〜最大30秒に必ず収まる
+        let narrowedLeft = initial.draggingLeft(byPixelDelta: 40 * pps, viewportWidth: 390)
+        XCTAssertEqual(narrowedLeft.endSeconds, 60, accuracy: 0.01)
+        XCTAssertEqual(narrowedLeft.durationSeconds, AlarmSound.minDuration, accuracy: 0.01)
+
+        let stretchedRight = AlarmRangeState(totalDuration: 240, startSeconds: 30, durationSeconds: 15)
+            .draggingRight(byPixelDelta: 50 * pps, viewportWidth: 390)
+        XCTAssertEqual(stretchedRight.startSeconds, 30, accuracy: 0.01)
+        XCTAssertEqual(stretchedRight.durationSeconds, AlarmSound.maxDuration, accuracy: 0.01)
+
+        // 3) 全体ミニマップジャンプと −1秒/+1秒 微調整
+        let jumped = initial.jumpingToMinimap(ratio: 0.75)
+        XCTAssertEqual(jumped.durationSeconds, 30, accuracy: 0.01)
+        XCTAssertEqual(jumped.startSeconds, 165, accuracy: 1.0)
+        let nudged = jumped.nudged(by: -1)
+        XCTAssertEqual(nudged.startSeconds, jumped.startSeconds - 1, accuracy: 0.01)
+        XCTAssertEqual(nudged.durationSeconds, 30, accuracy: 0.01)
+
+        // 4) 短い曲（24秒）: スクロール不要・右ドラッグで枠が直接右へ移動
+        let short = AlarmRangeState(totalDuration: 24, startSeconds: 0, durationSeconds: 10)
+        XCTAssertFalse(short.isScrollable)
+        let shortPps = short.pixelsPerSecond(viewportWidth: 390)
+        let movedShort = short.scrolling(byPixelDelta: 5 * shortPps, viewportWidth: 390)
+        XCTAssertEqual(movedShort.startSeconds, 5, accuracy: 0.01)
+        XCTAssertEqual(movedShort.endSeconds, 15, accuracy: 0.01)
+    }
 }
