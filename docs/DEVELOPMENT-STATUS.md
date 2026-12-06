@@ -4,6 +4,16 @@
 対象：v0.7.7（開発中） / `release/v0.7.7`
 現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にて iPhone 版の共有シート連携・全画面/アラーム/ロック画面/ミニプレイヤー改修・稼働履歴削除と自動消去単語同期・アプリ全体の挙動不変最適化・サムネイル共通LBP顔検出と案A・アラーム音質改善を実施。
 
+## v0.7.7 第3優先：共通 プレイリスト単位の自動オフライン保存（端末ごと独立設定・2026-12-07）
+- **方針**：端末ごとに独立して設定を保持（同期スキーマ変更なし・既存データ無破壊）。プレイリストごとに「オフ / 音声を自動保存 / 動画を自動保存」＋「子リストも含める」を選べ、起動時・曲追加時・同期反映時・設定変更時（iPhone は Wi-Fi 復帰時も）に未保存の Bilibili 曲だけを自動で保存キューへ投入。手動 DL 進行中や手動キャンセル後は割り込まず、オフにしても保存済みファイルは削除しない。
+- **PC 版**：
+  - `src/core/auto-downloads.cjs`（新規）：`userData/auto-downloads.json` の原子保存（`.bak`・破損時退避）と未保存バッチ抽出（`NextPendingBatch`・セッション内重複試行防止）を実装。
+  - `src/main.cjs` / `src/main/ipc-downloads.cjs` / `src/main/ipc-library.cjs` / `src/preloads/ui.cjs` / `src/ui/app/02-add.js`：スケジューラ（`ScheduleAutoDownload`）を起動・曲追加・同期反映・設定変更へ接続し、プレイリスト編集モーダル（`ListMenu`）に自動オフライン保存設定（形式・画質・子リスト含む）を追加。`test/auto-downloads.test.cjs` を追加。
+- **iPhone 版**：
+  - `ios/FavecusPlayer/Downloads/AutoDownloadStore.swift`（新規）：`Application Support/FavecusPlayer/auto-downloads.json` の原子保存、`NWPathMonitor` による Wi-Fi 監視（`WiFiStatusMonitor`）、`PlaylistAutoDownloadSheet` を実装。
+  - `ios/FavecusPlayer/Downloads/DownloadService.swift` / `FavecusPlayerApp.swift` / `PlaylistDetailView.swift`：`scheduleAutoDownload` を起動・前面復帰・曲追加・同期反映・Wi-Fi 復帰へ接続（「Wi-Fi 接続時のみ保存」と「動画の画質」設定を厳守）し、プレイリスト右上メニューへ「自動オフライン保存」を追加。`ios/FavecusPlayerTests/AutoDownloadTests.swift` を追加。
+- **検証**：`node scripts/check.cjs`・全 Node テスト（`test/*.test.cjs`）・GitHub Actions（`Windows build` / `iOS build`）で確認。未検証：Windows 実 GUI・iPhone 実機での実 Bilibili 通信を伴う自動保存・Wi-Fi 切替挙動。
+
 ## v0.7.7 第2優先パック：PCタスクバーボタン＆曲変更通知・iPhone動画PiP・ショートカット再生アクション（2026-12-06）
 - **PC 版：タスクバーホバー時のサムネイルツールバー ＆ 曲変更デスクトップ通知（既定 OFF）**：
   - `src/core/thumbar.cjs`（新規）：Windows タスクバーのサムネイルホバー時に「前の曲 / 再生・一時停止 / 次の曲」を表示する `ThumbarController` を追加（20×20 BGRA ビットマップアイコンをコード生成し、状態変化時のみ `win.setThumbarButtons` を更新）。

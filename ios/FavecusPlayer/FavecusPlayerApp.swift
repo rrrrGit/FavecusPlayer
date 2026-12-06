@@ -46,7 +46,7 @@ struct FavecusPlayerApp: App {
             LibraryRootView(store: environment.store, importer: environment.importer, exporter: environment.exporter, player: environment.player, sync: environment.sync, bilibili: environment.bilibili, downloads: environment.downloads, artwork: environment.artwork, observer: environment.observer, onLibraryLoaded: { await environment.onLibraryLoaded() }, onDocumentChanged: { await environment.migrateAliases() })
                 .onChange(of: scenePhase) { phase in
                     if phase == .active {
-                        Task { await environment.downloads?.resume(); await environment.alarms.resync(); await environment.playPendingAlarm() }
+                        Task { await environment.downloads?.resume(); await environment.alarms.resync(); await environment.playPendingAlarm(); environment.downloads?.scheduleAutoDownload(delayNanoseconds: 2_000_000_000) }
                         environment.player?.sleepTimer.tick() // 画面ロック中に期限を過ぎていれば、すぐ止める
                     } else {
                         environment.player?.flushResume() // 背面へ移るとき、前回の続きの位置を確定する
@@ -79,6 +79,7 @@ final class AppEnvironment: ObservableObject {
     func migrateAliases() async {
         let aliases = (store.document?.videoAliases ?? []).map { ["aid": $0.aid, "bvid": $0.bvid] }
         await player?.migrateAliases(aliases)
+        downloads?.scheduleAutoDownload(resetPause: true, delayNanoseconds: 1_500_000_000)
     }
 
     func onLibraryLoaded() async {
@@ -86,6 +87,7 @@ final class AppEnvironment: ObservableObject {
         libraryReady = true
         await alarms.resync()
         await playPendingAlarm()
+        downloads?.scheduleAutoDownload(delayNanoseconds: 2_500_000_000)
     }
 
     /// ショートカット（App Intents）がバックグラウンド起動された際、ライブラリと保存済み一覧を準備する。
@@ -169,6 +171,8 @@ final class AppEnvironment: ObservableObject {
             }
             let artworkStore = ArtworkStore(directory: downloadsDirectory.deletingLastPathComponent().appendingPathComponent("thumbnails", isDirectory: true))
             downloadService?.artwork = artworkStore
+            let autoDownloadStore = AutoDownloadStore(directory: store.syncDirectory.deletingLastPathComponent())
+            downloadService?.bindAutoDownloads(autoDownloadStore) { [weak store] in store?.document }
             artwork = artworkStore
             downloads = downloadService
             if let downloadService { importer?.downloadImporter = { zip, records, entries in await downloadService.importDownloaded(from: zip, records: records, entries: entries) } }

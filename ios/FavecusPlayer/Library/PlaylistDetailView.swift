@@ -19,6 +19,7 @@ struct PlaylistDetail: View {
     @State private var addFromClipboard = false
     @State private var clipboardLink = false
     @State private var showSave = false
+    @State private var showAutoDownload = false
     @State private var creatingChild = false
     @State private var childName = ""
     @State private var renaming = false
@@ -232,6 +233,15 @@ struct PlaylistDetail: View {
                 PlaylistSaveSheet(store: store, downloads: downloads, playlistId: parentId, playlistName: parent?.name ?? "", isPresented: $showSave)
             }
         }
+        .sheet(isPresented: $showAutoDownload) {
+            if let downloads = services.downloads, let autoStore = downloads.autoDownloads {
+                PlaylistAutoDownloadSheet(playlistId: parentId, playlistName: parent?.name ?? "", store: autoStore) { rule in
+                    if rule != nil {
+                        downloads.scheduleAutoDownload(resetPause: true, clearAttempted: true, delayNanoseconds: 400_000_000)
+                    }
+                }
+            }
+        }
         .alert("子のプレイリストを作る", isPresented: $creatingChild) {
             TextField("名前", text: $childName)
             Button("作成") { store.perform(["type": "create", "name": childName, "parentId": parentId, "select": false]) }
@@ -352,6 +362,11 @@ struct PlaylistDetail: View {
                             Button { showBulkAdd = true } label: { Label("URLをまとめて追加", systemImage: "link.badge.plus") }
                             Button { showView = true } label: { Label(viewSetting != nil ? "曲の並べ替え・絞り込み（選択中）" : "曲の並べ替え・絞り込み", systemImage: "line.3.horizontal.decrease.circle") }
                             if services.downloads != nil { Button { showSave = true } label: { Label("このプレイリストの曲を保存", systemImage: "arrow.down.circle") } }
+                            if let autoStore = services.downloads?.autoDownloads {
+                                let rule = autoStore.rule(for: parentId)
+                                let autoLabel = rule == nil ? "自動オフライン保存" : (rule?.kind == "video" ? "自動オフライン保存（動画）" : "自動オフライン保存（音声）")
+                                Button { showAutoDownload = true } label: { Label(autoLabel, systemImage: "arrow.triangle.2.circlepath.circle") }
+                            }
                             if services.downloads != nil { Button { Task { await services.downloads?.ensureFrames(entries: entries) } } label: { Label("サムネイルを取得", systemImage: "photo") } }
                             if services.downloads != nil { Button { let target = offlineTarget; let saved: (count: Int, bytes: Int64) = services.downloads?.savedSummary(keys: target.keys) ?? (0, 0); offlineRemovalDialogTitle = offlineRemovalTitle(for: target, saved: saved); offlineRemovalKeys = saved.count > 0 ? target.keys : []; confirmRemoveOffline = true } label: { Label("このプレイリストのオフライン用データを削除", systemImage: "trash.slash") } }
                             Button { renameText = parent?.name ?? ""; renaming = true } label: { Label("名前を変更", systemImage: "textformat") }

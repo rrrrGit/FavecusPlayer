@@ -3,8 +3,16 @@
 // main.cjs から分けたもの（動作は同じ）。状態（store・current など）は、ctx 経由で、その都度読む（S.store など）。
 module.exports = function RegisterDownloads(ctx) {
   const S = ctx;
-  const { Handle, ParseBilibili, dialog, fs, path, shell } = ctx;
+  const { Handle, ParseBilibili, ScheduleAutoDownload, dialog, fs, path, shell } = ctx;
   Handle('downloads:state', () => S.offline.Snapshot());
+  Handle('downloads:auto-get', () => S.autoDownloads ? S.autoDownloads.All() : {});
+  Handle('downloads:auto-set', (playlistId, rule) => {
+    const id = String(playlistId || '');
+    S.store.Playlist(id);
+    const saved = S.autoDownloads.Set(id, rule);
+    if (saved) ScheduleAutoDownload('setting', 400, true);
+    return { rule: saved, rules: S.autoDownloads.All() };
+  });
   const downloadTarget = options => {
     if (!options || typeof options.includeChildren !== 'boolean') throw new Error('保存対象を指定してください。');
     const list = S.store.Playlist(options.playlistId), selected = { kind: options.kind, height: options.height, playlistId: list.id, playlistName: list.name, estimateId: options.estimateId };

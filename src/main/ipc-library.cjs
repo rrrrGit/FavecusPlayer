@@ -3,7 +3,7 @@
 // main.cjs から分けたもの（動作は同じ）。状態（store・current など）は、ctx 経由で、その都度読む（S.store など）。
 module.exports = function RegisterLibrary(ctx) {
   const S = ctx;
-  const { fs, ScanFolder, ReadTags, AcceptPlayback, Configure, CoverImage, Emit, ExpandShortBilibiliURLs, FavoriteIds, Handle, LoadThumbnail, LocalDuration, MEDIA_EXTENSIONS, RefreshVideo, ShareMode, SmallImage, SyncPlayingQueue, SyncShortcuts, ViewBounds, dialog, nativeImage, path } = ctx;
+  const { fs, ScanFolder, ReadTags, AcceptPlayback, Configure, CoverImage, Emit, ExpandShortBilibiliURLs, FavoriteIds, Handle, LoadThumbnail, LocalDuration, MEDIA_EXTENSIONS, RefreshVideo, ScheduleAutoDownload, ShareMode, SmallImage, SyncPlayingQueue, SyncShortcuts, ViewBounds, dialog, nativeImage, path } = ctx;
   Handle('library:thumbnail', async (playlistId, entryId, scope = S.store.data.activePlaylistId, variant = 'small') => {
     const entry = structuredClone(S.store.Entry(playlistId, entryId)); variant = variant === 'cover' ? 'cover' : 'small';
     const saved = S.offline.Find(entry);
@@ -70,7 +70,7 @@ module.exports = function RegisterLibrary(ctx) {
     const selected = await dialog.showOpenDialog(S.win, { title: '動画・音楽ファイルを追加', properties: ['openFile', 'multiSelections'], filters: [{ name: '動画・音楽', extensions: [...MEDIA_EXTENSIONS].map(x => x.slice(1)) }] });
     return selected.canceled ? null : S.additionReview.PrepareFiles(destinationIds, selected.filePaths);
   });
-  const PublishLibraryUpdate = state => { SyncPlayingQueue(false); Emit('state', state); if (S.favorites) Emit('favorites', FavoriteIds()); };
+  const PublishLibraryUpdate = state => { SyncPlayingQueue(false); Emit('state', state); if (S.favorites) Emit('favorites', FavoriteIds()); ScheduleAutoDownload?.('library', 1500, true); };
   Handle('library:commit-add', async (id, allowedIds) => {
     const result = await S.additionReview.Commit(id, allowedIds);
     // フォルダから追加した曲のアーティスト（タグ）を、曲の情報へ。追加された曲（ファイルがある）だけ。失敗しても、追加は成功のまま。

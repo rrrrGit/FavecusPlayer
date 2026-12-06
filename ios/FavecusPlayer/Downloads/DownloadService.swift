@@ -44,6 +44,13 @@ final class DownloadService: ObservableObject, MediaProvider {
     private var batchStopped = false
     /// プレイリスト単位の保存の進み具合（保存を始めた曲数／全体）。実行していなければnil。
     @Published private(set) var batch: (done: Int, total: Int)?
+    /// プレイリスト単位の自動オフライン保存（端末内専用）。
+    var autoDownloads: AutoDownloadStore?
+    private var autoDownloadAttempted: Set<String> = []
+    private var autoDownloadPaused = false
+    private var autoDownloadTask: Task<Void, Never>?
+    private var autoDownloadDocumentProvider: (() -> LibraryDocument?)?
+    private let wifiMonitor = WiFiStatusMonitor()
     private var served: [URL] = []                // 直近に再生へ渡した一時ファイル（容量の整理で消さない）
     private static let cacheLimit: Int64 = 500 * 1024 * 1024
 
@@ -499,12 +506,64 @@ final class DownloadService: ObservableObject, MediaProvider {
                 await self.chain?.value
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
-            if self.batchID == mine { self.batch = nil; self.batchTargets = [] } // 新しいまとめての保存が始まっていたら、その表示を消さない
+            if self.batchID == mine {
+                self.batch = nil
+                self.batchTargets = []
+                if !Task.isCancelled && !self.batchStopped {
+                    self.scheduleAutoDownload(delayNanoseconds: 2_000_000_000)
+                }
+            } // 新しいまとめての保存が始まっていたら、その表示を消さない
+        }
+    }
+
+    /// 自動オフライン保存ストアとライブラリ参照を接続し、Wi-Fi 復帰時の自動トリガーを有効化する。
+    func bindAutoDownloads(_ store: AutoDownloadStore, documentProvider: @escaping () -> LibraryDocument?) {
+        autoDownloads = store
+        autoDownloadDocumentProvider = documentProvider
+        wifiMonitor.onWiFiConnected = { [weak self] in
+            self?.scheduleAutoDownload(delayNanoseconds: 1_500_000_000)
+        }
+    }
+
+    /// 起動時・曲追加時・同期反映時・設定変更時に、未保存の自動保存対象曲だけを静かにキューへ投入する。
+    func scheduleAutoDownload(resetPause: Bool = false, clearAttempted: Bool = false, delayNanoseconds: UInt64 = 1_500_000_000) {
+        if resetPause { autoDownloadPaused = false }
+        if clearAttempted { autoDownloadAttempted.removeAll() }
+        guard !autoDownloadPaused, autoDownloads != nil else { return }
+        autoDownloadTask?.cancel()
+        autoDownloadTask = Task { [weak self] in
+            if delayNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: delayNanoseconds)
+            }
+            guard let self, !Task.isCancelled, !self.autoDownloadPaused else { return }
+            guard self.batch == nil, self.running.isEmpty, self.transfers.jobs().isEmpty else { return }
+            if UserDefaults.standard.bool(forKey: "downloadWiFiOnly"), self.wifiMonitor.hasKnownStatus, !self.wifiMonitor.isOnWiFi {
+                return
+            }
+            guard let store = self.autoDownloads, let doc = self.autoDownloadDocumentProvider?() else { return }
+            store.prune(validPlaylistIds: Set(doc.playlists.map(\.id)))
+            let pending = store.collectPending(
+                document: doc,
+                isSaved: { [weak self] entry, kind in
+                    guard let self, let key = self.entryKeys[entry.id] else { return false }
+                    if let rec = self.record(key: key, kind: kind),
+                       rec.state.inProgress || (rec.state == .completed && self.savedFile(key: key, kind: kind) != nil) {
+                        return true
+                    }
+                    return false
+                },
+                attempted: self.autoDownloadAttempted
+            )
+            guard let first = pending.first, !first.entries.isEmpty else { return }
+            self.autoDownloadAttempted.formUnion(first.attemptKeys)
+            self.saveAll(entries: first.entries, kind: first.kind)
         }
     }
 
     /// まとめての保存を止め、取得中のものも取り消す（entries：対象の曲）。
     func cancelAll() {
+        autoDownloadPaused = true
+        autoDownloadTask?.cancel()
         batchTask?.cancel()
         batch = nil
         let targets = batchTargets

@@ -23,6 +23,7 @@ const { AdditionReview } = require('./core/addition-review.cjs');
 const { ExpandShortBilibiliURLs } = require('./core/short-url.cjs');
 const { ThumbarController } = require('./core/thumbar.cjs');
 const { TrackNotice } = require('./core/track-notice.cjs');
+const { AutoDownloadStore } = require('./core/auto-downloads.cjs');
 const { BilibiliBrowser } = require('./core/bilibili-browser.cjs');
 const { PlayerRecovery } = require('./core/player-recovery.cjs');
 const { StartCrashDiagnostics } = require('./core/crash-diagnostics.cjs');
@@ -64,7 +65,8 @@ const isSmoke = process.argv.includes('--smoke-test');
 const dataDirectory = isSmoke && process.env.FAVECUS_TEST_DIRECTORY ? process.env.FAVECUS_TEST_DIRECTORY : require('./core/data-migration.cjs').PrepareDataDirectory(app.getPath('appData'));
 app.setPath('userData', dataDirectory);
 app.setPath('sessionData', dataDirectory);
-let win, store, presence, remoteView, mini, volumeSaveTimer, backgroundMode, sync, thumbar, trackNotice;
+let win, store, presence, remoteView, mini, volumeSaveTimer, backgroundMode, sync, thumbar, trackNotice, autoDownloads, autoDownloadTimer = null, autoDownloadPaused = false;
+const autoDownloadAttempted = new Set();
 let viewVisible = false;
 let current = null, playback = null;
 let thumbnails, thumbnail = null, sleepTimer = null, resumeStore = null, trashStore = null, loudness = null, songGain = 1, favorites = null, speedStore = null, mediaKeys = null, listViews = null, historyStore = null, playTimeStore = null, autoListSettings = null, notesStore = null, outputStore = null;
@@ -376,6 +378,28 @@ async function LoadThumbnail() {
     if (!active()) return;
     thumbnail = { entryId: current.entryId, image, pending: false }; Emit('thumbnail', thumbnail);
   } catch {}
+}
+function ScheduleAutoDownload(reason = 'auto', delayMs = 1500, resetPause = false) {
+  if (isSmoke || quitting || !autoDownloads || !offline || !store) return;
+  if (resetPause) {
+    autoDownloadPaused = false;
+    if (reason === 'setting') autoDownloadAttempted.clear();
+  }
+  if (autoDownloadPaused) return;
+  if (autoDownloadTimer) { clearTimeout(autoDownloadTimer); autoDownloadTimer = null; }
+  autoDownloadTimer = setTimeout(() => {
+    autoDownloadTimer = null;
+    if (isSmoke || quitting || autoDownloadPaused || !autoDownloads || !offline || !store) return;
+    if (offline.controller || offline.estimateController) return;
+    autoDownloads.Prune(store.data.playlists.map(p => p.id));
+    const batch = autoDownloads.NextPendingBatch(store, offline, autoDownloadAttempted);
+    if (!batch || !batch.entries.length) return;
+    for (const key of batch.attemptKeys) autoDownloadAttempted.add(key);
+    try {
+      offline.Start(batch.entries, { kind: batch.kind, height: batch.height, playlistId: batch.playlistId, playlistName: `自動保存：${batch.playlistName}` });
+    } catch { /* 手動保存の直後や競合時は次トリガーへ委ねる */ }
+  }, Math.max(100, delayMs));
+  autoDownloadTimer.unref?.();
 }
 function UpdateThumbar() {
   if (!thumbar || !win || !store) return;
@@ -768,6 +792,7 @@ function MakeContext() {
   return {
     get additionReview() { return additionReview; },
     get archive() { return archive; },
+    get autoDownloads() { return autoDownloads; },
     get backgroundMode() { return backgroundMode; },
     get biliAccount() { return biliAccount; },
     get biliBrowser() { return biliBrowser; },
@@ -786,7 +811,7 @@ function MakeContext() {
     get thumbnails() { return thumbnails; },
     get trashStore() { return trashStore; },
     get win() { return win; },
-    AcceptPlayback, Accounts, ScanFolder, ReadTags, AutoEntries, AutoPlay, BuildAutoLists, Configure, CoverImage, DriveURL, Emit, ExpandShortBilibiliURLs, FavoriteIds, Handle, LoadEntry, LoadThumbnail, LocalDuration, MEDIA_EXTENSIONS, Notify, OpenAccount, OpenHelp, ParseBilibili, PlayableEntry, QueueState, RefreshVideo, Resources, ScopeEntries, ShareMode, SmallImage, SyncPlayingQueue, SyncShortcuts, ViewBounds, dialog, fs, nativeImage, path, shell
+    AcceptPlayback, Accounts, ScanFolder, ReadTags, AutoEntries, AutoPlay, BuildAutoLists, Configure, CoverImage, DriveURL, Emit, ExpandShortBilibiliURLs, FavoriteIds, Handle, LoadEntry, LoadThumbnail, LocalDuration, MEDIA_EXTENSIONS, Notify, OpenAccount, OpenHelp, ParseBilibili, PlayableEntry, QueueState, RefreshVideo, Resources, ScheduleAutoDownload, ScopeEntries, ShareMode, SmallImage, SyncPlayingQueue, SyncShortcuts, ViewBounds, dialog, fs, nativeImage, path, shell
   };
 }
 async function Start() {
@@ -843,6 +868,7 @@ async function Start() {
       if (favorites) Emit('favorites', FavoriteIds());
       if (histChanged) Emit('extras-updated', { history: true });
       Emit('extras-updated', { counts: true });
+      ScheduleAutoDownload('sync');
     }
   });
 
@@ -868,7 +894,17 @@ async function Start() {
     try { biliSession.preconnect({ url, numSockets: 1 }); } catch {}
   }
   biliAccount = new BilibiliAccount((...args) => biliSession.fetch(...args));
-  offline = new OfflineLibrary({ directory: path.join(process.env.FAVECUS_INSTALL_ROOT || (app.isPackaged ? path.dirname(app.getPath('exe')) : app.getAppPath()), 'downloads'), previousDirectories: process.env.FAVECUS_INSTALL_ROOT ? PreviousInstallRoots(process.env.FAVECUS_INSTALL_ROOT).map(p => path.join(p, 'downloads')) : [], settingsFile: path.join(app.getPath('userData'), 'download-settings.json'), fetch: DownloadFetch(biliSession), ffmpeg, libraryData: () => store.data, referenceData: () => WithTrashedEntries(store.SavedData()), identify: RememberVideo, diagnostic: DownloadDiagnosticLog, changed: value => Emit('downloads', value) });
+  let lastDownloadStatus = null;
+  offline = new OfflineLibrary({ directory: path.join(process.env.FAVECUS_INSTALL_ROOT || (app.isPackaged ? path.dirname(app.getPath('exe')) : app.getAppPath()), 'downloads'), previousDirectories: process.env.FAVECUS_INSTALL_ROOT ? PreviousInstallRoots(process.env.FAVECUS_INSTALL_ROOT).map(p => path.join(p, 'downloads')) : [], settingsFile: path.join(app.getPath('userData'), 'download-settings.json'), fetch: DownloadFetch(biliSession), ffmpeg, libraryData: () => store.data, referenceData: () => WithTrashedEntries(store.SavedData()), identify: RememberVideo, diagnostic: DownloadDiagnosticLog, changed: value => {
+    Emit('downloads', value);
+    const status = value?.job?.status || null;
+    if (status !== lastDownloadStatus) {
+      lastDownloadStatus = status;
+      if (status === 'cancelled') autoDownloadPaused = true;
+      else if (status === 'completed' || status === 'partial') ScheduleAutoDownload('next-batch', 2000);
+    }
+  } });
+  autoDownloads = new AutoDownloadStore(path.join(app.getPath('userData'), 'auto-downloads.json'));
   await offline.Organize(); archive = new LibraryArchive(store, offline);
   // 再生回数：台帳は play-ledger.json。以前の play-counts.json は、変更せずに1回だけ引き継ぐ（同期は、台帳の行だけを送る）
   playCounts = new PlayCounts(path.join(app.getPath('userData'), 'play-ledger.json'), Notify, { legacyFile: path.join(app.getPath('userData'), 'play-counts.json'), aliases: () => store?.data.videoAliases || [] });
@@ -1115,6 +1151,7 @@ async function Start() {
   });
   await win.loadURL('favecus://app/index.html'); await Configure();
   sync.Start();
+  if (!isSmoke) ScheduleAutoDownload('startup', 3000);
   if (store.warning) Notify(store.warning);
   if (taskbarWarning) Notify(taskbarWarning);
   presenceTimer = setInterval(UpdatePresence, 5000); presenceTimer.unref();
@@ -1135,6 +1172,7 @@ app.on('before-quit', () => {
   quitting = true;
   sleepTimer?.Reset(); CloseChildWindows();
   if (presenceTimer) { if (typeof clearInterval === 'function') clearInterval(presenceTimer); presenceTimer = null; }
+  if (autoDownloadTimer) { clearTimeout(autoDownloadTimer); autoDownloadTimer = null; }
   mediaKeys?.Dispose(); mediaKeys = null;
   resumeStore?.Flush(); playTimeStore?.Flush(); loadRequest++; sync?.Dispose(); offline?.CancelEstimate();
   offline?.Cancel();
