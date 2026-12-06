@@ -4,10 +4,10 @@ import Foundation
 
 /// 保存済み音声・動画ファイルからアラーム範囲選択用の振幅波形（0.08〜1.0）を高速抽出する。
 enum AudioWaveform {
-    /// 振幅の見た目用なので 8 kHz モノラルへ落として読む（48 kHz ステレオ比でデータ量 1/12）。
-    private static let analysisSampleRate: Double = 8000
+    /// VolumeLeveling と同じ実績ある 22.05 kHz モノラルへ復号して読む。
+    private static let analysisSampleRate: Double = 22050
     /// 0.1 秒ごとの小ブロックへ集計してから要求本数へ均等リサンプルする（VBR 等の長さズレを防ぐ）。
-    private static let blockFrames: Int = 800
+    private static let blockFrames: Int = 2205
 
     /// 曲の長さに応じた見やすいバー本数（1 秒あたり約 2.5 本・80〜900 本）。
     static func recommendedBucketCount(for duration: Double) -> Int {
@@ -39,7 +39,6 @@ enum AudioWaveform {
             AVLinearPCMIsNonInterleaved: false
         ]
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
-        output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { return [] }
         reader.add(output)
         guard reader.startReading() else { return [] }
@@ -50,12 +49,11 @@ enum AudioWaveform {
         var accPeak: Float = 0
         var accCount = 0
 
-        while reader.status == .reading {
+        while let sampleBuffer = output.copyNextSampleBuffer() {
             if Task.isCancelled {
                 reader.cancelReading()
                 return []
             }
-            guard let sampleBuffer = output.copyNextSampleBuffer() else { break }
             if let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) {
                 PCM16Buffer.withSamples(in: blockBuffer) { samples in
                     for sample in samples {
@@ -79,7 +77,7 @@ enum AudioWaveform {
             let rms = Float((accSumSq / Double(accCount)).squareRoot())
             blocks.append(rms * 0.65 + accPeak * 0.35)
         }
-        guard reader.status == .completed, !blocks.isEmpty else { return [] }
+        guard reader.status != .failed, reader.status != .cancelled, !blocks.isEmpty else { return [] }
         return resampleAndNormalize(blocks, to: targetCount)
     }
 

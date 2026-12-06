@@ -7,7 +7,7 @@
 ## v0.7.7 iPhone アラーム範囲選択の波形ドラッグ UI 刷新（2026-12-06）
 - **目的**：従来の「開始位置・長さ」スライダー 2 本から、波形を見ながらサビ頭・範囲を直感的に合わせられるビジュアル区間選択 UI へ刷新する（App ID 追加消費なし・既存 `AlarmSound` データ形式維持）。
 - **変更内容**：
-  - `ios/FavecusPlayer/Alarm/AudioWaveform.swift`（新規）：保存済み音声／動画から 8 kHz モノラルで振幅波形をバックグラウンド抽出する `AudioWaveform` と、拡大波形スクロール・左右ハンドル伸縮（1〜30 秒）・全体ミニマップジャンプ・`−1秒/+1秒` 微調整・短尺曲対応の純粋計算 `AlarmRangeState` を追加。
+  - `ios/FavecusPlayer/Alarm/AudioWaveform.swift`（新規）：保存済み音声／動画から 22.05 kHz モノラルで振幅波形をバックグラウンド抽出する `AudioWaveform` と、拡大波形スクロール・左右ハンドル伸縮（1〜30 秒）・全体ミニマップジャンプ・`−1秒/+1秒` 微調整・短尺曲対応の純粋計算 `AlarmRangeState` を追加。
   - `ios/FavecusPlayer/Alarm/AlarmSoundViews.swift` / `AlarmViews.swift`：`AlarmSongCatalog` へ `ArtworkStore` を接続し、`AlarmRangeEditor` をジャケット背景ぼかし＋正方形ジャケット（スマートクロップ焦点反映）＋全体ミニマップ＋拡大波形スクロール＋左右ミントハンドル＋再生位置連動試聴（`AVAudioPlayer` 不可の動画コンテナは `AVPlayer` フォールバック）＋下部フル幅保存ボタンへ刷新。
   - `ios/FavecusPlayerTests/AlarmSoundTests.swift`：実 WAV 波形強弱抽出テストと `AlarmRangeState` のスクロール／ハンドル／ミニマップ／微調整／短尺曲境界テストを追加。
 - **検証**：インタラクティブ HTML プレビューで操作感・配色を確認。GitHub Actions `iOS build`（XcodeGen・Swift ビルド・シミュレーター XCTest・unsigned IPA）で確認予定。未検証：iPhone 実機でのドラッグ操作感と実曲波形表示。

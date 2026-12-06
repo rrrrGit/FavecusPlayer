@@ -242,19 +242,22 @@ final class AlarmSoundTests: XCTestCase {
     func testAudioWaveformExtractsAmplitudeContrastFromWAV() async throws {
         // 前半は小音量（0.1）、後半は大音量（0.8）の WAV を作成し、波形の強弱が正しく反映されることを確認
         let url = directory.appendingPathComponent("contrast-\(UUID().uuidString).wav")
-        let rate = 16000.0
-        let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false]
-        let file = try AVAudioFile(forWriting: url, settings: settings)
-        let frames = AVAudioFrameCount(4.0 * rate)
-        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames))
-        buffer.frameLength = frames
-        let ch0 = try XCTUnwrap(buffer.floatChannelData)[0]
-        let half = Int(frames) / 2
-        for i in 0..<Int(frames) {
-            let amp: Float = i < half ? 0.1 : 0.8
-            ch0[i] = amp * sin(Float(2.0 * Double.pi * 440.0 * Double(i) / rate))
-        }
-        try file.write(from: buffer)
+        // AVAudioFile はスコープ終了時の解放で WAV ヘッダ（長さ）を確定するため、書き出しをブロック内で閉じる
+        try {
+            let rate = 44100.0
+            let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false]
+            let file = try AVAudioFile(forWriting: url, settings: settings)
+            let frames = AVAudioFrameCount(4.0 * rate)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames))
+            buffer.frameLength = frames
+            let ch0 = try XCTUnwrap(buffer.floatChannelData)[0]
+            let half = Int(frames) / 2
+            for i in 0..<Int(frames) {
+                let amp: Float = i < half ? 0.1 : 0.8
+                ch0[i] = amp * sin(Float(2.0 * Double.pi * 440.0 * Double(i) / rate))
+            }
+            try file.write(from: buffer)
+        }()
 
         let peaks = await AudioWaveform.extract(from: url, buckets: 40)
         XCTAssertEqual(peaks.count, 40)
