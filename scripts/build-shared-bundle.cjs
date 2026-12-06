@@ -106,6 +106,8 @@ ${parts.join(',\n')}
     QueueReorder: function (json) { return runner().QueueReorder(json); },
     QueueJump: function (json) { return runner().QueueJump(json); },
     QueueInsert: function (json) { return runner().QueueInsert(json); },
+    QueueRemove: function (json) { return runner().QueueRemove(json); },
+    QueueClear: function (json) { return runner().QueueClear(json); },
     PlaylistPath: function (json) { return runner().PlaylistPath(json); },
     LedgerOpen: function (json) { return runner().LedgerOpen(json); },
     NotesNormalize: function (json) { return runner().NotesNormalize(json); },
