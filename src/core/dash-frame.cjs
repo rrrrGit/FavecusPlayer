@@ -101,7 +101,7 @@ function CreateDashFrameExtractor({ fetch, ffmpeg, stream, referer, signal, maxS
       const sidx = ParseSidx(indexBytes, indexEnd);
       if (!sidx || !initBytes.length) return null;
       return { initBytes, sidx };
-    })();
+    })().catch(error => { headerPromise = null; throw error; });
     return headerPromise;
   }
 

@@ -140,10 +140,28 @@ function Apply(data, action, ctx) {
     if (p.entries.some(e => keyOf(e) === itemKey)) throw new Error('この動画は、このリストにすでにあります。');
     if (data.playlists.reduce((n, q) => n + q.entries.length, 0) >= MAX_ENTRIES) throw new Error('登録数の上限は全リスト合計10000件です。');
     const duration = Number.isFinite(action.duration) && action.duration > 0 ? { duration: Math.min(action.duration, 604800) } : {};
-    p.entries.push({ ...item, title: ctx.cleanTitle(action.title) || item.videoId, ...duration, id: ctx.createId(), addedAt: ctx.now() });
+    const added = { ...item, title: ctx.cleanTitle(action.title) || item.videoId, ...duration, id: ctx.createId(), addedAt: ctx.now() };
+    let reusedMediaId = null, allHaveMediaId = true;
+    const usedMediaIds = new Set();
+    for (const q of data.playlists) for (const e of q.entries) {
+      if (e.mediaId) {
+        usedMediaIds.add(e.mediaId);
+        if (!reusedMediaId && keyOf(e) === itemKey) reusedMediaId = e.mediaId;
+      } else {
+        allHaveMediaId = false;
+      }
+    }
+    p.entries.push(added);
     p.lastAddedAt = ctx.now();
-    // 新しい曲のメディア識別番号：同じ動画（av/BVの別表記を含む）が他のリストにあれば、その番号を再利用する（Windows版のSaveと同じ割り当て）
-    for (const [entry, mediaId] of PlanMediaIds(data.playlists, ctx.createId, keyOf)) if (!Object.hasOwn(entry, 'mediaId')) entry.mediaId = mediaId;
+    if (allHaveMediaId) {
+      let assignedMediaId = reusedMediaId;
+      if (!assignedMediaId) {
+        do { assignedMediaId = ctx.createId(); } while (usedMediaIds.has(assignedMediaId));
+      }
+      added.mediaId = assignedMediaId;
+    } else {
+      for (const [entry, mediaId] of PlanMediaIds(data.playlists, ctx.createId, keyOf)) if (!Object.hasOwn(entry, 'mediaId')) entry.mediaId = mediaId;
+    }
   } else if (action.type === 'reorder') {
     const index = p.entries.findIndex(e => e.id === action.entryId);
     const target = p.entries.findIndex(e => e.id === action.targetId);

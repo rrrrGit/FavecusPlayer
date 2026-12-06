@@ -123,6 +123,21 @@ function Diff(previous, next, state, tick, derivedEdges = new Set()) {
   for (const p of next.playlists) for (const e of p.entries) nextEntries.set(e.id, { entry: e, playlist: p.id });
   for (const [id, old] of prevEntries) if (!nextEntries.has(id) && records[S.TrackId(id)] && S.IsLive(records[S.TrackId(id)])) change(S.TrackId(id), { deleted: true });
   for (const p of next.playlists) {
+    const prevList = prevLists.get(p.id);
+    let fastUnchanged = !!prevList && prevList.entries.length === p.entries.length;
+    if (fastUnchanged) {
+      let prevOrder = '';
+      for (let i = 0; i < p.entries.length; i++) {
+        const cur = p.entries[i], old = prevList.entries[i];
+        if (cur.id !== old.id || (old.title || '') !== (cur.title || '') || (old.duration || 0) !== (cur.duration || 0)) { fastUnchanged = false; break; }
+        const rec = records[S.TrackId(cur.id)];
+        if (!S.IsLive(rec) || S.Value(rec, 'playlist') !== p.id) { fastUnchanged = false; break; }
+        const ord = S.Value(rec, 'order');
+        if (!ord || (prevOrder && !Less(prevOrder, ord))) { fastUnchanged = false; break; }
+        prevOrder = ord;
+      }
+    }
+    if (fastUnchanged) continue;
     const ids = p.entries.map(e => e.id);
     const assigned = AssignKeys(ids, id => { const record = records[S.TrackId(id)]; return S.IsLive(record) && S.Value(record, 'playlist') === p.id ? S.Value(record, 'order') : undefined; });
     p.entries.forEach((entry, i) => {

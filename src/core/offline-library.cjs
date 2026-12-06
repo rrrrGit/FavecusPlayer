@@ -17,7 +17,7 @@ const { MigrateShared } = require('./offline-migration.cjs');
 const { OfflineCleanup, ValidateCleanup } = require('./offline-cleanup.cjs');
 const Token = /^[a-f0-9]{64}\.(mp4|m4a)$/;
 const Key = (url, kind) => createHash('sha256').update(DownloadIdentity(url, kind).key).digest('hex');
-function AtomicJSON(file, value) { const tmp = `${file}.${randomUUID()}.tmp`; try { fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { flag: 'wx' }); fs.renameSync(tmp, file); } finally { try { fs.rmSync(tmp, { force: true }); } catch {} } }
+function AtomicJSON(file, value) { const encoded = JSON.stringify(value, null, 2), tmp = `${file}.${randomUUID()}.tmp`; try { fs.writeFileSync(tmp, encoded, { flag: 'wx' }); fs.renameSync(tmp, file); return encoded; } finally { try { fs.rmSync(tmp, { force: true }); } catch {} } }
 function ReadJSON(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return fallback; throw e; } }
 class OfflineLibrary {
   constructor({ directory, previousDirectories = [], settingsFile, fetch, ffmpeg, changed = () => {}, diagnostic = () => {}, libraryData = () => null, identify = () => {}, referenceData, resolve, cover, thumbnail = RemoteImage, improveCover = null, assemble = Assemble, transfer = DownloadStream }) {
@@ -28,7 +28,7 @@ class OfflineLibrary {
     this.directory = path.resolve(typeof settings.directory === 'string' && path.isAbsolute(settings.directory) ? settings.directory : directory);
     this.preferSaved = settings.preferSaved !== false;
     if (!fs.existsSync(this.directory) && previousDirectories.some(p => path.resolve(p) === this.directory)) { this.directory = path.resolve(directory); this.SaveSettings(); }
-    this.realDir = null; this.cachedAliases = null; this.cachedKeyOf = null;
+    this.realDir = null; this.cachedAliases = null; this.cachedKeyOf = null; this.recordIndex = null;
     this.ReadIndex(); this.cleanup = new OfflineCleanup(this, referenceData);
   }
   KeyOf() {
@@ -36,11 +36,29 @@ class OfflineLibrary {
     if (!this.cachedKeyOf || this.cachedAliases !== aliases) {
       this.cachedAliases = aliases;
       this.cachedKeyOf = LibraryMediaKey(aliases);
+      this.recordIndex = null;
     }
     return this.cachedKeyOf;
   }
+  RecordIndex(keyOf = this.KeyOf()) {
+    if (this.recordIndex && this.recordIndex.records === this.records && this.recordIndex.keyOf === keyOf) return this.recordIndex;
+    const byUrl = new Map(), byKey = new Map();
+    const push = (map, k, record) => {
+      if (!k) return;
+      let list = map.get(k);
+      if (!list) { list = []; map.set(k, list); }
+      list.push(record);
+    };
+    for (const record of this.records.values()) {
+      push(byUrl, record.url, record);
+      if (Array.isArray(record.aliases)) for (const a of record.aliases) if (a !== record.url) push(byUrl, a, record);
+      try { push(byKey, keyOf({ type: 'bilibili', url: record.url }), record); } catch {}
+    }
+    this.recordIndex = { records: this.records, keyOf, byUrl, byKey };
+    return this.recordIndex;
+  }
   ReadIndex() {
-    this.realDir = null;
+    this.realDir = null; this.recordIndex = null;
     this.records = new Map(); this.cleanupRecords = []; this.indexBytes = null; this.indexError = '';
     try {
       const indexFile = path.join(this.directory, 'index.json');
@@ -73,10 +91,11 @@ class OfflineLibrary {
   File(token) { const r = this.records.get(token); if (!r || !Token.test(token)) return null; try { const file = this.ResolvePath(r.file), stat = fs.statSync(file); return stat.isFile() && stat.size === r.bytes ? { ...r, path: file } : null; } catch { return null; } }
   Find(entry, preferred = 'video', exact = false) {
     if (entry?.type !== 'bilibili') return null;
-    const url = ParseBilibili(entry.url).url, keyOf = this.KeyOf(), key = keyOf(entry);
+    const url = ParseBilibili(entry.url).url, keyOf = this.KeyOf(), key = keyOf(entry), index = this.RecordIndex(keyOf);
+    const urlHits = index.byUrl.get(url) || [], keyHits = index.byKey.get(key) || [];
     for (const kind of exact ? [preferred] : [preferred, preferred === 'video' ? 'audio' : 'video']) {
       const r = this.File(`${Key(url, kind)}.${kind === 'video' ? 'mp4' : 'm4a'}`); if (r) return r;
-      for (const record of this.records.values()) if (record.kind === kind && (record.aliases?.includes(url) || keyOf({ type: 'bilibili', url: record.url }) === key)) {
+      for (const list of [urlHits, keyHits]) for (const record of list) if (record.kind === kind) {
         const alias = this.File(record.token); if (alias) return alias;
       }
     }
@@ -123,7 +142,7 @@ class OfflineLibrary {
   CommitRecords(records, { cleanup = this.cleanupRecords } = {}) {
     ValidateCleanup(this, cleanup); fs.mkdirSync(this.directory, { recursive: true });
     const value = this.IndexValue(records, cleanup);
-    AtomicJSON(path.join(this.directory, 'index.json'), value); this.records = new Map(records); this.cleanupRecords = cleanup; this.indexBytes = JSON.stringify(value, null, 2);
+    const encoded = AtomicJSON(path.join(this.directory, 'index.json'), value); this.records = new Map(records); this.recordIndex = null; this.cleanupRecords = cleanup; this.indexBytes = encoded;
   }
   ScheduleCleanup() { this.cleanup.Request(); }
   FlushCleanup() { this.cleanup.Flush(); }
@@ -160,8 +179,10 @@ class OfflineLibrary {
     } finally { if (this.estimateController === controller) this.estimateController = null; }
   }
   TrackPath(entry, kind, height, playlistId, playlistName, data = this.libraryData() || this.layoutData) {
-    const url = ParseBilibili(entry.url).url, keyOf = LibraryMediaKey(data?.videoAliases), key = keyOf(entry);
-    const shared = [...this.records.values()].find(r => r.layout === 4 && (r.aliases?.includes(url) || keyOf({ type: 'bilibili', url: r.url }) === key) && this.File(r.token));
+    const url = ParseBilibili(entry.url).url, keyOf = data === this.libraryData() ? this.KeyOf() : LibraryMediaKey(data?.videoAliases), key = keyOf(entry);
+    const index = this.RecordIndex(keyOf);
+    const candidates = [...(index.byUrl.get(url) || []), ...(index.byKey.get(key) || [])];
+    const shared = candidates.find(r => r.layout === 4 && this.File(r.token));
     const folder = shared ? path.posix.dirname(shared.file) : SharedFolder(entry, data);
     return `${folder}/${TrackFile(kind, height)}`;
   }

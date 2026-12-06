@@ -7,6 +7,9 @@ const { VideoIdentity } = require('./media-identity.cjs');
 const { ParseByteRange } = require('./mp4-sidx.cjs');
 
 // ---- MD5（WBI署名用。端末の暗号APIに依存しないよう自前。UTF-8の文字列を扱う）
+const MD5_K = Int32Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) | 0);
+const MD5_S = Uint8Array.from([7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21]);
+const MD5_M = new Int32Array(16);
 function Md5(text) {
   const bytes = [];
   for (const ch of String(text)) {
@@ -21,11 +24,9 @@ function Md5(text) {
   while (bytes.length % 64 !== 56) bytes.push(0);
   const bits = length * 8;
   for (let i = 0; i < 8; i++) bytes.push(i < 4 ? (bits >>> (8 * i)) & 255 : Math.floor(length / 536870912) >>> (8 * (i - 4)) & 255);
-  const K = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) | 0);
-  const S = [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21];
   let a0 = 0x67452301 | 0, b0 = 0xefcdab89 | 0, c0 = 0x98badcfe | 0, d0 = 0x10325476 | 0;
   for (let offset = 0; offset < bytes.length; offset += 64) {
-    const M = Array.from({ length: 16 }, (_, i) => bytes[offset + i * 4] | (bytes[offset + i * 4 + 1] << 8) | (bytes[offset + i * 4 + 2] << 16) | (bytes[offset + i * 4 + 3] << 24));
+    for (let i = 0; i < 16; i++) MD5_M[i] = bytes[offset + i * 4] | (bytes[offset + i * 4 + 1] << 8) | (bytes[offset + i * 4 + 2] << 16) | (bytes[offset + i * 4 + 3] << 24);
     let A = a0, B = b0, C = c0, D = d0;
     for (let i = 0; i < 64; i++) {
       let F, g;
@@ -33,8 +34,8 @@ function Md5(text) {
       else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) % 16; }
       else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) % 16; }
       else { F = C ^ (B | ~D); g = (7 * i) % 16; }
-      F = (F + A + K[i] + M[g]) | 0; A = D; D = C; C = B;
-      B = (B + ((F << S[i]) | (F >>> (32 - S[i])))) | 0;
+      F = (F + A + MD5_K[i] + MD5_M[g]) | 0; A = D; D = C; C = B;
+      B = (B + ((F << MD5_S[i]) | (F >>> (32 - MD5_S[i])))) | 0;
     }
     a0 = (a0 + A) | 0; b0 = (b0 + B) | 0; c0 = (c0 + C) | 0; d0 = (d0 + D) | 0;
   }
@@ -76,12 +77,10 @@ function SelectThumbnailVideo(info) {
     const initRange = ParseByteRange(base?.initialization ?? base?.Initialization, 64 * 1024);
     const indexRange = ParseByteRange(base?.index_range ?? base?.indexRange, 256 * 1024);
     if (!initRange || !indexRange) continue;
-    let stream;
-    try { stream = Stream(v); } catch { continue; }
     candidates.push({
-      urls: stream.urls,
+      raw: v,
       height: size(v),
-      bandwidth: stream.bandwidth,
+      bandwidth: Number.isSafeInteger(v.bandwidth) && v.bandwidth > 0 ? v.bandwidth : 0,
       initStart: initRange.start,
       initEnd: initRange.end,
       indexStart: indexRange.start,
@@ -93,10 +92,14 @@ function SelectThumbnailVideo(info) {
   candidates.sort((a, b) =>
     (a.height > 1080) - (b.height > 1080) ||
     (a.height > 1080 ? a.height - b.height : b.height - a.height) ||
-    (a.bandwidth || 0) - (b.bandwidth || 0)
+    a.bandwidth - b.bandwidth
   );
-  const { bandwidth: _bw, ...picked } = candidates[0];
-  return picked;
+  for (const cand of candidates) {
+    let stream;
+    try { stream = Stream(cand.raw); } catch { continue; }
+    return { urls: stream.urls, height: cand.height, initStart: cand.initStart, initEnd: cand.initEnd, indexStart: cand.indexStart, indexEnd: cand.indexEnd };
+  }
+  return null;
 }
 function SelectStreams(info, kind, height = 720) {
   if (!['video', 'audio'].includes(kind)) throw new Error('保存形式が正しくありません。');

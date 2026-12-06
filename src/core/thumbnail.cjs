@@ -85,7 +85,8 @@ function CoverImage(data, nativeImage, options = {}) {
     if (!focus) {
       const scale = Math.min(64 / Math.max(width, height), 1);
       const sw = Math.max(4, Math.round(width * scale)), sh = Math.max(4, Math.round(height * scale));
-      const tiny = image.resize({ width: sw, height: sh, quality: 'good' });
+      const baseImg = med && typeof med.resize === 'function' ? med : image;
+      const tiny = baseImg.resize({ width: sw, height: sh, quality: 'good' });
       if (tiny && typeof tiny.toBitmap === 'function') focus = SmartFocus(tiny.toBitmap(), sw, sh);
     }
   }
@@ -213,44 +214,51 @@ const IsPoorScore = ({ std, range, mean, interiorEdge, sharpRatio, centerStd, ce
     || ((mean > 200 || mean < 50) && interiorEdge < 7.0 && sharpRatio < 0.09)
   ));
 function FrameQuality(bitmap, width = 64, height = 36) {
-  const base = FlatScore(bitmap);
-  if (!bitmap || width < 4 || height < 4 || bitmap.length < width * height * 4) return { ...base, interiorEdge: 255, sharpRatio: 1, centerStd: 255, centerEdge: 255, flat: IsPoorScore(base), score: 0 };
+  if (!bitmap || width < 4 || height < 4 || bitmap.length < width * height * 4) {
+    const base = FlatScore(bitmap);
+    return { ...base, interiorEdge: 255, sharpRatio: 1, centerStd: 255, centerEdge: 255, flat: IsPoorScore(base), score: 0 };
+  }
   const n = width * height, luma = new Float32Array(n);
-  let satSum = 0, edgeSum = 0;
+  let sum = 0, sum2 = 0, min = 255, max = 0, satSum = 0, edgeSum = 0;
   for (let i = 0; i < n; i++) {
     const o = i * 4, b = bitmap[o], g = bitmap[o + 1], r = bitmap[o + 2];
-    luma[i] = .114 * b + .587 * g + .299 * r;
+    const l = .114 * b + .587 * g + .299 * r;
+    luma[i] = l;
+    sum += l; sum2 += l * l;
+    if (l < min) min = l;
+    if (l > max) max = l;
     satSum += (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
   }
+  const mean = sum / n, base = { std: Math.sqrt(Math.max(0, sum2 / n - mean * mean)), range: max - min, mean };
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
     const i = y * width + x;
     const dx = x + 1 < width ? Math.abs(luma[i + 1] - luma[i]) : 0;
     const dy = y + 1 < height ? Math.abs(luma[i + width] - luma[i]) : 0;
     edgeSum += (dx + dy) / 510;
   }
-  // 隅のロゴ・透かしを除いた内側エリアの輪郭密度（ぼかし・白フェード表紙の検出用）
+  // 隅のロゴ・透かしを除いた内側エリアの輪郭密度と、中央本編エリアの無地判定を1パスで集計する
   const x0 = Math.max(1, Math.floor(width * 0.10)), x1 = Math.min(width - 1, Math.ceil(width * 0.90));
   const y0 = Math.max(1, Math.floor(height * 0.15)), y1 = Math.min(height - 1, Math.ceil(height * 0.88));
+  const cx0 = Math.max(1, Math.floor(width * 0.18)), cx1 = Math.min(width - 1, Math.ceil(width * 0.82));
+  const cy0 = Math.max(1, Math.floor(height * 0.15)), cy1 = Math.min(height - 1, Math.ceil(height * 0.85));
   let innerEdgeSum = 0, sharpCount = 0, innerCount = 0;
-  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
-    const i = y * width + x;
-    const g = Math.abs(luma[i + 1] - luma[i - 1]) * 0.5 + Math.abs(luma[i + width] - luma[i - width]) * 0.5;
-    innerEdgeSum += g;
-    if (g >= 15) sharpCount++;
-    innerCount++;
+  let cSum = 0, cSum2 = 0, cEdge = 0, cCnt = 0;
+  for (let y = y0; y < y1; y++) {
+    const inCy = y >= cy0 && y < cy1;
+    for (let x = x0; x < x1; x++) {
+      const i = y * width + x;
+      const g = Math.abs(luma[i + 1] - luma[i - 1]) * 0.5 + Math.abs(luma[i + width] - luma[i - width]) * 0.5;
+      innerEdgeSum += g;
+      if (g >= 15) sharpCount++;
+      innerCount++;
+      if (inCy && x >= cx0 && x < cx1) {
+        const l = luma[i];
+        cSum += l; cSum2 += l * l; cEdge += g; cCnt++;
+      }
+    }
   }
   const interiorEdge = innerCount ? innerEdgeSum / innerCount : 255;
   const sharpRatio = innerCount ? sharpCount / innerCount : 1;
-  // 左右の4:3黒帯・装飾サイドバーを除いた中央本編エリア（x:18%..82%, y:15%..85%）の無地判定
-  const cx0 = Math.max(1, Math.floor(width * 0.18)), cx1 = Math.min(width - 1, Math.ceil(width * 0.82));
-  const cy0 = Math.max(1, Math.floor(height * 0.15)), cy1 = Math.min(height - 1, Math.ceil(height * 0.85));
-  let cSum = 0, cSum2 = 0, cEdge = 0, cCnt = 0;
-  for (let y = cy0; y < cy1; y++) for (let x = cx0; x < cx1; x++) {
-    const i = y * width + x, l = luma[i];
-    cSum += l; cSum2 += l * l;
-    cEdge += Math.abs(luma[i + 1] - luma[i - 1]) * 0.5 + Math.abs(luma[i + width] - luma[i - width]) * 0.5;
-    cCnt++;
-  }
   const cMean = cCnt ? cSum / cCnt : 128;
   const centerStd = cCnt ? Math.sqrt(Math.max(0, cSum2 / cCnt - cMean * cMean)) : 255;
   const centerEdge = cCnt ? cEdge / cCnt : 255;
@@ -312,7 +320,7 @@ const ImageKey = entry => entry.type === 'local' ? `file:${entry.fileName}` : `b
 class Thumbnails {
   constructor(account, fetch, executable, media, options = {}) {
     this.account = account; this.fetch = fetch; this.executable = executable; this.media = media;
-    this.cache = new Map(); this.pending = new Map(); this.previews = new Map(); this.resize = options.resize; this.resizeCover = options.resizeCover; this.flat = options.flat; this.score = options.score; this.analyze = options.analyze; this.extract = options.extract; this.crop = options.crop; this.improved = new Map(); this.now = options.now || Date.now;
+    this.cache = new Map(); this.pending = new Map(); this.previews = new Map(); this.resize = options.resize; this.resizeCover = options.resizeCover; this.flat = options.flat; this.score = options.score; this.analyze = options.analyze; this.extract = options.extract; this.improved = new Map(); this.now = options.now || Date.now;
   }
   async GetPreview(entry, isActive = () => true, variant = 'small') {
     const resize = variant === 'cover' ? this.resizeCover : this.resize;
@@ -404,7 +412,7 @@ class Thumbnails {
     const key = ImageKey(entry);
     for (;;) {
       if (!isActive()) return null;
-      if (this.cache.has(key)) return this.cache.get(key);
+      if (this.cache.has(key)) { const hit = this.cache.get(key); this.cache.delete(key); this.cache.set(key, hit); return hit; }
       if (this.pending.has(key)) return this.pending.get(key);
       if (this.pending.size < 2) break;
       await Promise.race(this.pending.values());

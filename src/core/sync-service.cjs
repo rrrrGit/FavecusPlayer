@@ -9,14 +9,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const E = require('./sync-engine.cjs');
 const { SyncSession } = require('./sync-session.cjs');
 const { SyncExtras } = require('./sync-counts.cjs');
 const X = require('./sync-supabase.cjs');
 const Storage = require('./sync-storage.cjs');
 const { ContextOf, MergeView, Compose } = require('./sync-merge.cjs');
 
-const DAY = 24 * 60 * 60 * 1000;
 const INTERVAL_MS = 60 * 60 * 1000; // 定期同期の間隔（変更の1.5秒後・起動5秒後の同期とは別）
 
 // Storeとの接続。Library()：同期用の形の現在のライブラリ。Apply(view)：同期後の表示をStoreへ反映（変化がなければ何もしない）。
@@ -55,7 +53,7 @@ class SyncService {
     this.config = Storage.ReadConfig(this.dir); this.blocked = ''; this.error = ''; this.state = 'off';
     this.session = new SyncSession({ adapter: this.adapter, repository: () => this.Repository(), persist: session => Storage.WriteState(this.dir, session.device, session.Extra()), now: this.now, onApplied: () => this.onApplied(), deviceId: () => `win-${randomUUID().slice(0, 8)}` });
     this.chain = Promise.resolve(); this.debounce = null; this.interval = null; this.disposed = false;
-    this.pendingCode = null; this.loaded = false; this.suppressChanged = false; this.resetGen = 0; this.signOutGen = 0; this.cycling = false; this.pendingReset = false; this.controls = 0; this.refreshLock = {};
+    this.loaded = false; this.suppressChanged = false; this.resetGen = 0; this.signOutGen = 0; this.cycling = false; this.pendingReset = false; this.controls = 0; this.refreshLock = {};
   }
   get device() { return this.session.device; }
   get lastSyncAt() { return this.session.lastSyncAt; }
@@ -80,7 +78,7 @@ class SyncService {
   async SendCode(email) {
     if (!this.vault.Available()) throw new Error('この環境ではサインイン情報を安全に保存できないため、同期を使えません。');
     const config = X.SupabaseConfig({ url: this.config.url, anonKey: this.config.anonKey });
-    await X.SendCode(config, this.request, email); this.pendingCode = String(email).trim();
+    await X.SendCode(config, this.request, email);
   }
   async VerifyCode(email, code) {
     if (!this.vault.Available()) throw new Error('この環境ではサインイン情報を安全に保存できないため、同期を使えません。');

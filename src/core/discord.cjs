@@ -42,9 +42,15 @@ function BuildActivity(media, hidePaused, now = Date.now(), imageKey = 'favecus_
   if (!media?.title || !['bilibili', 'local'].includes(media.source) || media.ended || (media.paused && hidePaused) || media.isAd) return null;
   const label = media.source === 'local' ? 'ローカルファイル' : 'Bilibili';
   const truncate = value => {
-    let result = String(value || '');
-    while (Buffer.byteLength(result, 'utf8') > 120) result = Array.from(result).slice(0, -1).join('');
-    return result.length < 2 ? `${result} ` : result;
+    const text = String(value || '');
+    if (Buffer.byteLength(text, 'utf8') <= 120) return text.length < 2 ? `${text} ` : text;
+    let out = '', bytes = 0;
+    for (const ch of text) {
+      const b = Buffer.byteLength(ch, 'utf8');
+      if (bytes + b > 120) break;
+      out += ch; bytes += b;
+    }
+    return out.length < 2 ? `${out} ` : out;
   };
   const activity = {
     type: 2,

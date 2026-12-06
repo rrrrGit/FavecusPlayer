@@ -82,17 +82,18 @@ const WeightOf = (count, favorite) => Weight(count) * (favorite === true ? FAVOR
 // この端末で1回数える。戻り値：更新した行 { id, device, epoch, month, key, n }（同期へ送る）。
 function Increment(ledger, key, nowMs, month = null) {
   if (!KEY.test(key)) throw new Error('曲のキーが正しくありません。');
-  const id = RowId(ledger.deviceId, ledger.epoch, month || MonthOf(nowMs), key);
+  const resolvedMonth = month || MonthOf(nowMs);
+  const id = RowId(ledger.deviceId, ledger.epoch, resolvedMonth, key);
   ledger.rows[id] = Math.min(MAX_COUNT, (ledger.rows[id] || 0) + 1);
-  return { id, device: ledger.deviceId, epoch: ledger.epoch, month: month || MonthOf(nowMs), key, n: ledger.rows[id] };
+  return { id, device: ledger.deviceId, epoch: ledger.epoch, month: resolvedMonth, key, n: ledger.rows[id] };
 }
 // 他の端末から受け取った行を取り込む（行ごとに大きい方）。不正な行は無視する。戻り値：変わった行の数。
 function MergeRows(ledger, rows) {
   let changed = 0, rowCount = Object.keys(ledger.rows).length;
   for (const row of rows || []) {
     if (!row || !Number.isSafeInteger(row.n) || row.n < 1) continue;
+    if (typeof row.device !== 'string' || !DEVICE.test(row.device) || !Number.isSafeInteger(row.epoch) || row.epoch < 0 || typeof row.month !== 'string' || !MONTH.test(row.month) || typeof row.key !== 'string' || !KEY.test(row.key)) continue;
     const id = RowId(row.device, row.epoch, row.month, row.key);
-    if (!ParseRowId(id)) continue;
     const exists = Object.hasOwn(ledger.rows, id);
     if (!exists && rowCount >= MAX_ROWS) continue;
     if ((ledger.rows[id] || 0) < row.n) {
@@ -126,10 +127,15 @@ function ImportLegacy(ledger, counts, keyOf) {
   return { imported, skipped };
 }
 // 同期へ送る行（自端末の Bilibili 曲の行だけ。他端末行の再送信やローカル曲の送信はしない）。
-const SyncRows = ledger => Object.entries(ledger.rows)
-  .map(([id, n]) => ({ row: ParseRowId(id), n }))
-  .filter(({ row }) => row && row.device === ledger.deviceId && IsSyncKey(row.key))
-  .map(({ row, n }) => ({ ...row, n }));
+function SyncRows(ledger) {
+  const out = [], prefix = `${ledger.deviceId}|`;
+  for (const [id, n] of Object.entries(ledger.rows)) {
+    if (!id.startsWith(prefix)) continue;
+    const row = ParseRowId(id);
+    if (row && row.device === ledger.deviceId && IsSyncKey(row.key)) out.push({ ...row, n });
+  }
+  return out;
+}
 
 // 再生を数える規則（実再生3秒で1回。シークで飛ばした時間・停止・読み込み失敗は含めない。短い曲は80%以上を実再生して終わったとき）。
 // 位置の増分を時計の経過と照合する。端末APIなし：現在時刻は呼び出し側が渡す（ミリ秒）。

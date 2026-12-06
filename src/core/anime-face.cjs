@@ -81,6 +81,19 @@ function resizeGrayBilinear(src, sw, sh, dw, dh) {
   const dst = new Uint8Array(dw * dh);
   const xRatio = sw / dw;
   const yRatio = sh / dh;
+  const x0s = new Int32Array(dw);
+  const x1s = new Int32Array(dw);
+  const fxs = new Float32Array(dw);
+  const wx0s = new Float32Array(dw);
+  for (let x = 0; x < dw; x++) {
+    const sx = (x + 0.5) * xRatio - 0.5;
+    const x0 = Math.max(0, Math.min(sw - 1, Math.floor(sx)));
+    const fx = Math.max(0, sx - x0);
+    x0s[x] = x0;
+    x1s[x] = Math.min(sw - 1, x0 + 1);
+    fxs[x] = fx;
+    wx0s[x] = 1 - fx;
+  }
   for (let y = 0; y < dh; y++) {
     const sy = (y + 0.5) * yRatio - 0.5;
     const y0 = Math.max(0, Math.min(sh - 1, Math.floor(sy)));
@@ -91,11 +104,7 @@ function resizeGrayBilinear(src, sw, sh, dw, dh) {
     const row1 = y1 * sw;
     const dRow = y * dw;
     for (let x = 0; x < dw; x++) {
-      const sx = (x + 0.5) * xRatio - 0.5;
-      const x0 = Math.max(0, Math.min(sw - 1, Math.floor(sx)));
-      const x1 = Math.min(sw - 1, x0 + 1);
-      const fx = Math.max(0, sx - x0);
-      const wx0 = 1 - fx;
+      const x0 = x0s[x], x1 = x1s[x], fx = fxs[x], wx0 = wx0s[x];
       const v0 = src[row0 + x0] * wx0 + src[row0 + x1] * fx;
       const v1 = src[row1 + x0] * wx0 + src[row1 + x1] * fx;
       dst[dRow + x] = Math.round(v0 * wy0 + v1 * fy);
@@ -189,18 +198,25 @@ function filterAndEnrichFaces(faces, bgra, width, height) {
     const x1 = Math.min(width - 2, Math.ceil((f.x + f.w) * width));
     const y0 = Math.max(1, Math.floor(f.y * height));
     const y1 = Math.min(height - 2, Math.ceil((f.y + f.h) * height));
+    if (x1 < x0 || y1 < y0) continue;
+    const pw = x1 - x0 + 3, ph = y1 - y0 + 3;
+    const patch = new Float32Array(pw * ph);
+    for (let py = 0; py < ph; py++) {
+      const srcRow = (y0 - 1 + py) * width + (x0 - 1);
+      const dstRow = py * pw;
+      for (let px = 0; px < pw; px++) {
+        const o = (srcRow + px) * 4;
+        patch[dstRow + px] = 0.114 * bgra[o] + 0.587 * bgra[o + 1] + 0.299 * bgra[o + 2];
+      }
+    }
     let sum = 0, sum2 = 0, edge = 0, count = 0;
-    for (let y = y0; y <= y1; y++) {
-      for (let x = x0; x <= x1; x++) {
-        const o = (y * width + x) * 4;
-        const l = 0.114 * bgra[o] + 0.587 * bgra[o + 1] + 0.299 * bgra[o + 2];
-        const ol = o - 4, or_ = o + 4, ot = o - width * 4, ob = o + width * 4;
-        const ll = 0.114 * bgra[ol] + 0.587 * bgra[ol + 1] + 0.299 * bgra[ol + 2];
-        const lr = 0.114 * bgra[or_] + 0.587 * bgra[or_ + 1] + 0.299 * bgra[or_ + 2];
-        const lt = 0.114 * bgra[ot] + 0.587 * bgra[ot + 1] + 0.299 * bgra[ot + 2];
-        const lb = 0.114 * bgra[ob] + 0.587 * bgra[ob + 1] + 0.299 * bgra[ob + 2];
+    for (let py = 1; py < ph - 1; py++) {
+      const r = py * pw;
+      for (let px = 1; px < pw - 1; px++) {
+        const i = r + px;
+        const l = patch[i];
         sum += l; sum2 += l * l;
-        edge += (Math.abs(lr - ll) + Math.abs(lb - lt)) * 0.5;
+        edge += (Math.abs(patch[i + 1] - patch[i - 1]) + Math.abs(patch[i + pw] - patch[i - pw])) * 0.5;
         count++;
       }
     }

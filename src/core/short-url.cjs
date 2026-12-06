@@ -5,6 +5,7 @@
 const SHORT_HOSTS = new Set(['b23.tv', 'bili2233.cn']);
 const VIDEO_HOSTS = new Set(['www.bilibili.com', 'bilibili.com', 'm.bilibili.com']);
 const SHORT_URL_RE = /https?:\/\/(?:b23\.tv|bili2233\.cn)\/[^\s<>"'【】\]）)】」]+/gi;
+const TRAILING_PUNCT_RE = /[，。,;；）)\]]+$/;
 
 function IsShortBilibiliURL(raw) {
   try {
@@ -25,7 +26,7 @@ function IsAllowedVideoTarget(raw) {
 }
 
 async function ResolveShortBilibiliURL(raw, fetchImpl = globalThis.fetch) {
-  const cleaned = String(raw || '').trim().replace(/[，。,;；）)\]]+$/, '');
+  const cleaned = String(raw || '').trim().replace(TRAILING_PUNCT_RE, '');
   if (!IsShortBilibiliURL(cleaned) || typeof fetchImpl !== 'function') return null;
   const target = cleaned.replace(/^http:/i, 'https:');
   const controller = new AbortController();
@@ -39,6 +40,7 @@ async function ResolveShortBilibiliURL(raw, fetchImpl = globalThis.fetch) {
       signal: controller.signal,
     });
     const location = res?.headers?.get?.('location') || res?.headers?.location || '';
+    await res?.body?.cancel?.().catch?.(() => {});
     if (!location) return null;
     const resolved = new URL(location, target).href.replace(/^http:/i, 'https:');
     return IsAllowedVideoTarget(resolved) ? resolved : null;
@@ -53,7 +55,7 @@ async function ExpandShortBilibiliURLs(text, fetchImpl = globalThis.fetch) {
   const source = String(text || '');
   const matches = source.match(SHORT_URL_RE);
   if (!matches || !matches.length) return source;
-  const unique = [...new Set(matches.map(m => m.replace(/[，。,;；）)\]]+$/, '')))];
+  const unique = [...new Set(matches.map(m => m.replace(TRAILING_PUNCT_RE, '')))];
   const resolvedMap = new Map();
   let cursor = 0;
   await Promise.all(Array.from({ length: Math.min(3, unique.length) }, async () => {
@@ -65,7 +67,7 @@ async function ExpandShortBilibiliURLs(text, fetchImpl = globalThis.fetch) {
   }));
   if (!resolvedMap.size) return source;
   return source.replace(SHORT_URL_RE, raw => {
-    const trimmed = raw.replace(/[，。,;；）)\]]+$/, '');
+    const trimmed = raw.replace(TRAILING_PUNCT_RE, '');
     const suffix = raw.slice(trimmed.length);
     const expanded = resolvedMap.get(trimmed);
     return expanded ? expanded + suffix : raw;

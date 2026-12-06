@@ -35,11 +35,26 @@
   const Pct = byte => '%' + HEX[byte >> 4] + HEX[byte & 15];
   // WHATWGのpercent-encode: shouldEncode(codePoint)がtrueの文字（と非ASCII）をUTF-8でパーセント符号化する。
   function Encode(text, shouldEncode) {
-    if (/^[\x00-\x7F]*$/.test(text)) { let clean = true; for (let i = 0; i < text.length; i++) if (shouldEncode(text.charCodeAt(i))) { clean = false; break; } if (clean) return text; }
-    let out = '';
-    for (const cp of CodePoints(text)) {
-      if (cp < 0x80 && !shouldEncode(cp)) out += String.fromCharCode(cp);
-      else for (const byte of Utf8(cp)) out += Pct(byte);
+    let first = -1;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      if (c >= 0x80 || shouldEncode(c)) { first = i; break; }
+    }
+    if (first === -1) return text;
+    let out = text.slice(0, first);
+    for (let i = first; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      if (c < 0x80) {
+        out += shouldEncode(c) ? Pct(c) : text[i];
+      } else {
+        let cp = c;
+        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < text.length) {
+          const next = text.charCodeAt(i + 1);
+          if (next >= 0xDC00 && next <= 0xDFFF) { cp = 0x10000 + ((c - 0xD800) << 10) + (next - 0xDC00); i++; }
+          else cp = 0xFFFD;
+        } else if (c >= 0xDC00 && c <= 0xDFFF) cp = 0xFFFD;
+        for (const byte of Utf8(cp)) out += Pct(byte);
+      }
     }
     return out;
   }
@@ -54,10 +69,21 @@
   function DecodeBytes(text) {
     const bytes = [];
     for (let i = 0; i < text.length; i++) {
-      if (text[i] === '%' && /^[0-9A-Fa-f]{2}$/.test(text.slice(i + 1, i + 3))) { bytes.push(parseInt(text.slice(i + 1, i + 3), 16)); i += 2; continue; }
-      const c = text.charCodeAt(i), pair = c >= 0xD800 && c <= 0xDBFF && i + 1 < text.length && text.charCodeAt(i + 1) >= 0xDC00 && text.charCodeAt(i + 1) <= 0xDFFF;
-      for (const byte of Utf8(CodePoints(pair ? text.slice(i, i + 2) : text[i])[0])) bytes.push(byte);
-      if (pair) i++;
+      const c = text.charCodeAt(i);
+      if (c === 0x25 && i + 2 < text.length) {
+        const h1 = text.charCodeAt(i + 1), h2 = text.charCodeAt(i + 2);
+        const v1 = h1 >= 48 && h1 <= 57 ? h1 - 48 : h1 >= 65 && h1 <= 70 ? h1 - 55 : h1 >= 97 && h1 <= 102 ? h1 - 87 : -1;
+        const v2 = h2 >= 48 && h2 <= 57 ? h2 - 48 : h2 >= 65 && h2 <= 70 ? h2 - 55 : h2 >= 97 && h2 <= 102 ? h2 - 87 : -1;
+        if (v1 >= 0 && v2 >= 0) { bytes.push((v1 << 4) | v2); i += 2; continue; }
+      }
+      if (c < 0x80) { bytes.push(c); continue; }
+      let cp = c;
+      if (c >= 0xD800 && c <= 0xDBFF && i + 1 < text.length) {
+        const next = text.charCodeAt(i + 1);
+        if (next >= 0xDC00 && next <= 0xDFFF) { cp = 0x10000 + ((c - 0xD800) << 10) + (next - 0xDC00); i++; }
+        else cp = 0xFFFD;
+      } else if (c >= 0xDC00 && c <= 0xDFFF) cp = 0xFFFD;
+      for (const byte of Utf8(cp)) bytes.push(byte);
     }
     return bytes;
   }
@@ -192,14 +218,20 @@
   }
 
   // WHATWG forgiving-base64。
+  const B64_TABLE = new Int8Array(128).fill(-1);
+  {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    for (let i = 0; i < alphabet.length; i++) B64_TABLE[alphabet.charCodeAt(i)] = i;
+  }
   function atob(input) {
     let data = String(input).replace(/[\t\n\f\r ]/g, '');
     if (data.length % 4 === 0) data = data.replace(/==?$/, '');
-    if (data.length % 4 === 1 || /[^A-Za-z0-9+/]/.test(data)) throw new Error('InvalidCharacterError');
-    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    if (data.length % 4 === 1) throw new Error('InvalidCharacterError');
     let out = '', bits = 0, value = 0;
-    for (const char of data) {
-      value = (value << 6) | alphabet.indexOf(char); bits += 6;
+    for (let i = 0; i < data.length; i++) {
+      const code = data.charCodeAt(i), idx = code < 128 ? B64_TABLE[code] : -1;
+      if (idx < 0) throw new Error('InvalidCharacterError');
+      value = (value << 6) | idx; bits += 6;
       if (bits >= 8) { bits -= 8; out += String.fromCharCode((value >> bits) & 255); value &= (1 << bits) - 1; }
     }
     return out;

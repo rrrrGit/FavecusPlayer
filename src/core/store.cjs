@@ -104,7 +104,7 @@ class Store {
     const assignments = PlanMediaIds(this.data.playlists, randomUUID, LibraryMediaKey(videoAliases));
     const next = { ...this.data, identityVersion: IDENTITY_SCHEMA_VERSION, videoAliases, playlists: this.data.playlists.map(p => ({ ...p, entries: p.entries.map(e => ({ ...e, mediaId: assignments.get(e) })) })) };
     const encoded = JSON.stringify(next, null, 2);
-    if (Buffer.byteLength(encoded, 'utf8') > MAX_JSON) throw new Error('保存データの上限（32MB）を超えました。プレイリスト画像や登録数を減らしてください。');
+    if (Buffer.byteLength(encoded, 'utf8') > MAX_JSON) throw new Error('保存データの上限（32MB）を超えました。登録数を減らしてください。');
     const temp = `${this.file}.${randomUUID()}.tmp`, bakTemp = `${this.file}.bak.${randomUUID()}.tmp`;
     try {
       fs.writeFileSync(temp, encoded, { mode: 0o600, flag: 'wx' });
@@ -121,7 +121,8 @@ class Store {
     this.data.identityVersion = IDENTITY_SCHEMA_VERSION;
     this.data.videoAliases = videoAliases;
     for (const [entry, mediaId] of assignments) entry.mediaId = mediaId;
-    this.committedJSON = encoded; this.committedData = next; this.referenceCache = null;
+    this.committedJSON = encoded; this.committedData = next;
+    try { const s = fs.statSync(this.file, { bigint: true }); this.referenceCache = [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':'); } catch { this.referenceCache = null; }
     try { this.options.committed?.(); } catch {}
   }
   SavedData() {
@@ -159,7 +160,6 @@ class Store {
     if ((this.data.videoAliases || []).some(r => r.aid === record.aid && r.bvid === record.bvid)) return false;
     const aliases = VideoAliases([...(this.data.videoAliases || []), record]);
     if (aliases.length === (this.data.videoAliases || []).length) return false;
-    PlanMediaIds(this.data.playlists, randomUUID, this.IdentityKey());
     const before = this.data, next = structuredClone(before), keyOf = LibraryMediaKey(aliases), winners = new Map();
     for (const p of next.playlists) for (const e of p.entries) {
       const key = keyOf(e);

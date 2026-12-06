@@ -13,6 +13,23 @@ function ContextOf(library) {
   }
   return { localFileName: (id, ext) => files.get(id) || `${id}${ext}`, mediaIdFor: key => media.get(key) || DerivedId(`media:${key}`) };
 }
+function DeepEqual(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!DeepEqual(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (let i = 0; i < ka.length; i++) {
+    const k = ka[i];
+    if (!Object.hasOwn(b, k) || !DeepEqual(a[k], b[k])) return false;
+  }
+  return true;
+}
 // current：端末のライブラリ（playlists・rootPlaylistIds・videoAliases）、view：同期後の表示。
 // 戻り値：{ changed, next }（nextは検証前。呼び出し側がValidateLibraryを通してから保存する）。
 function MergeView(current, view) {
@@ -27,8 +44,9 @@ function MergeView(current, view) {
     }) };
   });
   const next = { videoAliases: view.videoAliases, rootPlaylistIds: view.rootPlaylistIds, playlists };
-  const keys = ['videoAliases', 'rootPlaylistIds', 'playlists'];
-  const changed = JSON.stringify(keys.map(k => current[k] || [])) !== JSON.stringify(keys.map(k => next[k]));
+  const changed = !DeepEqual(current.videoAliases || [], next.videoAliases || [])
+    || !DeepEqual(current.rootPlaylistIds || [], next.rootPlaylistIds || [])
+    || !DeepEqual(current.playlists || [], next.playlists || []);
   return { changed, next };
 }
 // 検証済みのリスト（checked）から、保存するライブラリを作る（選択中のリストは、残っていれば保持）。
