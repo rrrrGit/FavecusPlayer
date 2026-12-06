@@ -229,6 +229,19 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         return entry.type == "bilibili" && entry.url != nil && provider != nil
     }
 
+    /// 端末内に実在するローカル曲のファイルURL（共有・ファイルに保存用）。パス区切り等を含む不正名は拒否する。
+    func localFile(for entry: EntryItem) -> URL? {
+        guard entry.type == "local",
+              let fileName = entry.fileName,
+              !fileName.isEmpty,
+              !fileName.contains("/"),
+              !fileName.contains("\\"),
+              !fileName.contains(".."),
+              store.mediaFiles.contains(fileName) else { return nil }
+        let url = store.mediaDirectory.appendingPathComponent(fileName)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
     private func playableIds() -> [String] {
         (store.document?.playlists ?? []).flatMap(\.entries).filter(canPlay).map(\.id)
     }

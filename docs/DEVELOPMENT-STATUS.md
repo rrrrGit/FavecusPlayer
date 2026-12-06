@@ -4,13 +4,22 @@
 対象：v0.7.7（開発中） / `release/v0.7.7`
 現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にて iPhone 版の共有シート連携・全画面/アラーム/ロック画面/ミニプレイヤー改修・稼働履歴削除と自動消去単語同期・アプリ全体の挙動不変最適化・サムネイル共通LBP顔検出と案A・アラーム音質改善を実施。
 
+## v0.7.7 iPhone 曲メニューからの保存済み動画・音声ファイル共有／ファイルアプリ保存（2026-12-06）
+- **目的**：アプリ内サンドボックス（`Application Support`）に保存された動画（`.mp4`）・音声（`.m4a`）・ローカル曲ファイルを、既存データ構造を変えずに iOS 標準の共有シート（「ファイルに保存」「ビデオを保存」「AirDrop」等）から取り出せるようにする。
+- **変更内容**：
+  - `ios/FavecusPlayer/Transfer/MediaShareFile.swift`（新規）：曲名から安全なファイル名（例：`君色シグナル.mp4`・UTF-8 255 バイト上限対応）を生成して一時ディレクトリへ独立複製（APFS 上は Copy-on-Write）する `MediaShareFile` と、最前面 ViewController から `UIActivityViewController` を表示して終了後に一時フォルダを掃除する `MediaSharePresenter` を追加。
+  - `ios/FavecusPlayer/Playback/PlaybackEngine.swift`：`localFile(for:)` を追加（パス区切り等を検証し実在ローカル曲の URL を返却）。
+  - `ios/FavecusPlayer/Library/Components.swift`：`BiliSongRow` へ「動画を共有・ファイルに保存」「音声を共有・ファイルに保存」（それぞれ保存完了済みのとき表示）、`LocalSongRow` へ「ファイルを共有・ファイルに保存」を追加。
+  - `ios/FavecusPlayerTests/MediaShareTests.swift`（新規）：ファイル名サニタイズ・独立複製・元ファイル保護・古い一時フォルダ自動掃除のテストを追加。
+- **検証**：GitHub Actions `iOS build`（XcodeGen・Swift ビルド・シミュレーター XCTest・unsigned IPA）で確認予定。未検証：iPhone 実機での共有シート表示・「ファイルに保存」操作。
+
 ## v0.7.7 iPhone アラーム範囲選択の波形ドラッグ UI 刷新（2026-12-06）
 - **目的**：従来の「開始位置・長さ」スライダー 2 本から、波形を見ながらサビ頭・範囲を直感的に合わせられるビジュアル区間選択 UI へ刷新する（App ID 追加消費なし・既存 `AlarmSound` データ形式維持）。
 - **変更内容**：
   - `ios/FavecusPlayer/Alarm/AudioWaveform.swift`（新規）：保存済み音声／動画から 22.05 kHz モノラルで振幅波形をバックグラウンド抽出する `AudioWaveform` と、拡大波形スクロール・左右ハンドル伸縮（1〜30 秒）・全体ミニマップジャンプ・`−1秒/+1秒` 微調整・短尺曲対応の純粋計算 `AlarmRangeState` を追加。
   - `ios/FavecusPlayer/Alarm/AlarmSoundViews.swift` / `AlarmViews.swift`：`AlarmSongCatalog` へ `ArtworkStore` を接続し、`AlarmRangeEditor` をジャケット背景ぼかし＋正方形ジャケット（スマートクロップ焦点反映）＋全体ミニマップ＋拡大波形スクロール＋左右ミントハンドル＋再生位置連動試聴（`AVAudioPlayer` 不可の動画コンテナは `AVPlayer` フォールバック）＋下部フル幅保存ボタンへ刷新。
   - `ios/FavecusPlayerTests/AlarmSoundTests.swift`：実 WAV 波形強弱抽出テストと `AlarmRangeState` のスクロール／ハンドル／ミニマップ／微調整／短尺曲境界テストを追加。
-- **検証**：インタラクティブ HTML プレビューで操作感・配色を確認。GitHub Actions `iOS build`（XcodeGen・Swift ビルド・シミュレーター XCTest・unsigned IPA）で確認予定。未検証：iPhone 実機でのドラッグ操作感と実曲波形表示。
+- **検証**：インタラクティブ HTML プレビューで操作感・配色を確認。GitHub Actions `iOS build`（Run `47627422737`・XcodeGen・Swift ビルド・シミュレーター XCTest 全件・unsigned IPA）で通過確認。未検証：iPhone 実機でのドラッグ操作感と実曲波形表示。
 
 ## v0.7.7 iPhone アラーム鳴動時の音のこもり改善（2026-12-06）
 - **症状**：通常再生・試聴では iPhone 本体スピーカーでもクリアだが、AlarmKit でのアラーム鳴動時だけ高域が抜けて遠くくぐもって聞こえる。

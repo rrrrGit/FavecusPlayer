@@ -329,6 +329,11 @@ private struct LocalSongRow: View {
         if playable { actions.append(RowAction(icon: "play.fill", title: "再生") { OpenPlayer.request(after: 0.45); Task { await player.play(entryId: entry.id, scope: scope) } }) }
         if playable { actions.append(contentsOf: queueActions(entry: entry, scope: scope, player: player)) }
         if let favorite = player.favoriteAction(key: key) { actions.append(favorite) }
+        if let fileURL = player.localFile(for: entry) {
+            actions.append(RowAction(icon: "square.and.arrow.up", title: "ファイルを共有・ファイルに保存") {
+                MediaSharePresenter.present(source: fileURL, title: entry.title)
+            })
+        }
         actions.append(contentsOf: extra)
         if let onRemove { actions.append(RowAction(icon: "minus.circle", title: "このリストから外す", destructive: true, run: onRemove)) }
         return actions
@@ -378,6 +383,16 @@ private struct BiliSongRow: View {
                 } else {
                     result.append(RowAction(icon: kind == "video" ? "film" : "arrow.down.circle", title: kind == "video" ? "動画を保存（\(DownloadService.preferredHeight)p）" : "\(label)を保存") { downloads.save(entry: entry, kind: kind) })
                 }
+            }
+            if record("video")?.state == .completed, let videoURL = downloads.savedFile(key: key, kind: "video") {
+                result.append(RowAction(icon: "square.and.arrow.up", title: "動画を共有・ファイルに保存") {
+                    MediaSharePresenter.present(source: videoURL, title: entry.title)
+                })
+            }
+            if record("audio")?.state == .completed, let audioURL = downloads.savedFile(key: key, kind: "audio") {
+                result.append(RowAction(icon: "square.and.arrow.up", title: "音声を共有・ファイルに保存") {
+                    MediaSharePresenter.present(source: audioURL, title: entry.title)
+                })
             }
         }
         result.append(contentsOf: extra)
