@@ -65,6 +65,7 @@ verify-windows.pyはEXEの構造・内包データを調べるもので、Window
 - [Node.js v24.20.0 LICENSE](https://github.com/nodejs/node/blob/v24.20.0/LICENSE)
 - [Electron v44.2.0](https://github.com/electron/electron/releases/tag/v44.2.0)
 - [ffmpeg-static b6.1.1](https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1)
+- [lbpcascade_animeface (MIT)](https://github.com/nagadomi/lbpcascade_animeface)（ライセンス・変換元ハッシュは `docs/ANIMEFACE-LICENSE.txt`、PC/iPhone 共通JSONは `src/core/lbpcascade_animeface.json`）
 
 ## EXE起動入口の追加検証
 

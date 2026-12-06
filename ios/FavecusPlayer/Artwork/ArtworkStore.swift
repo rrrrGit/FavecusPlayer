@@ -116,35 +116,66 @@ final class ArtworkStore: ObservableObject {
         return clamped
     }
 
-    // MARK: ダウンロード済み動画・ローカル動画の判定（条件A＋スマートクロップ焦点）
+    /// 正常な既存表紙の高画質アドバンテージ（PC版 COVER_BONUS と同値）。
+    nonisolated static let coverBonus: Double = 15.0
 
-    /// 条件A（ダウンロード済み動画）：
+    struct ImageAnalysis: Sendable {
+        var flat: Bool
+        var baseScore: Double
+        var faceBonus: Double
+        var totalScore: Double
+        var hasFace: Bool
+        var isPillarbox: Bool
+        var focus: ArtworkFocus
+    }
+
+    // MARK: ダウンロード済み動画・ローカル動画の判定（案A：表紙評価＋2段階探索＋スマートクロップ焦点）
+
+    /// 案A（ダウンロード済み動画・PC版と同一方針）：
     /// 1) 表紙が未取得なら coverURL から高画質表紙を取得
-    /// 2) 表紙があり単色・暗転でなければ表紙を維持し、表紙に対してスマートクロップ焦点を算出して保存
-    /// 3) 表紙が未取得または単色・暗転なら、動画の複数時点から最良の高画質 1 コマを採用して焦点も保存
+    /// 2) 既存表紙を評価し、正常かつ「アニメ顔あり」または「中央1:1ジャケット」なら動画探索せず既存表紙と焦点を維持
+    /// 3) 表紙なし・不良・または「顔なし＆非ジャケット表紙」なら動画の2段階探索（6→12候補）で最良1コマを探し、
+    ///    既存表紙（正常時は高画質ボーナス+15）と点数勝負して最良の1枚（16:9元画像＋1:1焦点）を保存する。
     func prepareForDownloadedVideo(file: URL, key: String, coverURL: String? = nil, duration: Double = 0) async {
         if !hasCover(for: key), let coverURL {
             await fetch(key: key, urlString: coverURL)
         }
         let coverPath = coverFile(key).path
         let existingCover = UIImage(contentsOfFile: coverPath)
+        let coverAnalysis: ImageAnalysis?
         if let existingCover {
-            let poor = await Task.detached(priority: .utility) { Self.isFlat(existingCover) }.value
-            if !poor {
-                await computeAndSaveFocus(for: existingCover, key: key)
+            coverAnalysis = await Task.detached(priority: .utility) { Self.analyzeImage(existingCover) }.value
+            if let coverAnalysis, !coverAnalysis.flat, (coverAnalysis.hasFace || coverAnalysis.isPillarbox) {
+                await saveFocus(coverAnalysis.focus, key: key)
                 return
             }
+        } else {
+            coverAnalysis = nil
         }
-        guard let frame = await Self.frame(from: file, duration: duration) else {
-            if let existingCover { await computeAndSaveFocus(for: existingCover, key: key) }
+
+        let picked = await Self.bestFrame(from: file, duration: duration)
+        if let coverAnalysis, !coverAnalysis.flat {
+            // 既存表紙が正常（顔なし＆非ジャケット）なら高画質ボーナス込みで点数勝負
+            if let picked, picked.analysis.totalScore > coverAnalysis.totalScore + Self.coverBonus {
+                if storeVideoFrame(picked.image, key: key) {
+                    await saveFocus(picked.analysis.focus, key: key)
+                }
+            } else {
+                await saveFocus(coverAnalysis.focus, key: key)
+            }
             return
         }
-        if storeVideoFrame(frame, key: key) {
-            await computeAndSaveFocus(for: frame, key: key)
+
+        guard let picked else {
+            if let coverAnalysis { await saveFocus(coverAnalysis.focus, key: key) }
+            return
+        }
+        if storeVideoFrame(picked.image, key: key) {
+            await saveFocus(picked.analysis.focus, key: key)
         }
     }
 
-    /// ローカル動画ファイルから、複数時点の最良 1 コマを作って残し、スマートクロップ焦点も保存する。
+    /// ローカル動画ファイルから、2段階探索の最良 1 コマを作って残し、スマートクロップ焦点も保存する。
     @discardableResult
     func makeFrame(fromFile file: URL, key: String, duration: Double = 0, force: Bool = false) async -> Bool {
         if !force, hasVideoFrame(for: key) {
@@ -154,32 +185,36 @@ final class ArtworkStore: ObservableObject {
             return true
         }
         if !force, knownWithoutFrame(key) { return false }
-        guard let image = await Self.frame(from: file, duration: duration) else {
+        guard let picked = await Self.bestFrame(from: file, duration: duration) else {
             if let tracks = try? await AVURLAsset(url: file).loadTracks(withMediaType: .video), tracks.isEmpty { markNoFrame(key) }
             return false
         }
-        let ok = storeVideoFrame(image, key: key)
-        if ok { await computeAndSaveFocus(for: image, key: key) }
+        let ok = storeVideoFrame(picked.image, key: key)
+        if ok { await saveFocus(picked.analysis.focus, key: key) }
         return ok
+    }
+
+    private func saveFocus(_ focus: ArtworkFocus, key: String) async {
+        let target = focusFile(key)
+        let folder = focuses
+        let ok = await Task.detached(priority: .utility) { () -> Bool in
+            guard let data = try? JSONEncoder().encode(focus) else { return false }
+            do {
+                try Self.ensureDirectory(folder)
+                try data.write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                return true
+            } catch { return false }
+        }.value
+        if ok {
+            focusCache[key] = focus
+            revision += 1
+        }
     }
 
     private func computeAndSaveFocus(for image: UIImage, key: String) async {
         guard let cg = image.cgImage else { return }
-        let target = focusFile(key)
-        let folder = focuses
-        let computed = await Task.detached(priority: .utility) { () -> ArtworkFocus? in
-            let focus = Self.detectFocus(for: cg)
-            guard let data = try? JSONEncoder().encode(focus) else { return nil }
-            do {
-                try Self.ensureDirectory(folder)
-                try data.write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-                return focus
-            } catch { return nil }
-        }.value
-        if let computed {
-            focusCache[key] = computed
-            revision += 1
-        }
+        let computed = await Task.detached(priority: .utility) { Self.detectFocus(for: cg) }.value
+        await saveFocus(computed, key: key)
     }
 
     private func markNoFrame(_ key: String) {
@@ -211,24 +246,35 @@ final class ArtworkStore: ObservableObject {
         } catch { return false }
     }
 
-    /// 複数時点の候補秒数（PC版 CandidateSeconds と同じ規則）。
-    nonisolated static func candidateSeconds(duration: Double) -> [Double] {
-        guard duration.isFinite, duration > 0 else { return [15, 30, 60] }
-        if duration < 2 { return [0] }
-        let maxSecond = max(1, floor(duration) - 1)
-        var result: [Double] = []
-        for ratio in [0.2, 0.35, 0.5, 0.65] {
-            let value = max(1, min(maxSecond, floor(duration * ratio)))
-            if !result.contains(value) { result.append(value) }
+    /// 2段階探索の候補秒数（PC版 CandidateStages と同じ規則：基本6候補→顔0件時のみ追加6候補・最大12候補）。
+    nonisolated static func candidateStages(duration: Double) -> (stage1: [Double], stage2: [Double]) {
+        guard duration.isFinite, duration > 0 else {
+            return ([10, 25, 45, 70, 100, 140], [18, 35, 58, 85, 120, 165])
         }
-        return result
+        if duration < 2 { return ([0], []) }
+        let maxSecond = max(1, floor(duration) - 1)
+        var seen: Set<Double> = []
+        func pick(_ ratios: [Double]) -> [Double] {
+            var out: [Double] = []
+            for ratio in ratios {
+                let value = max(1, min(maxSecond, floor(duration * ratio)))
+                if seen.insert(value).inserted { out.append(value) }
+            }
+            return out
+        }
+        return (pick([0.15, 0.28, 0.41, 0.54, 0.67, 0.80]), pick([0.21, 0.34, 0.47, 0.60, 0.73, 0.86]))
+    }
+
+    /// 複数時点の候補秒数（後方互換：第1段階の6候補を返す）。
+    nonisolated static func candidateSeconds(duration: Double) -> [Double] {
+        candidateStages(duration: duration).stage1
     }
 
     /// 目標の場面（後方互換ヘルパー）。
     nonisolated static func targetSeconds(duration: Double) -> Double { duration > 0 ? min(60, max(1, duration * 0.3)) : 60 }
 
-    /// 動画ファイルから複数時点を抽出し、単色・暗転を避けて最も見栄えの良い高画質 1 コマを選ぶ。
-    nonisolated static func frame(from file: URL, duration: Double) async -> UIImage? {
+    /// 動画ファイルから2段階探索（基本6候補→顔0件時のみ追加6候補）で最も見栄えの良い高画質 1 コマと解析結果を返す。
+    nonisolated static func bestFrame(from file: URL, duration: Double) async -> (image: UIImage, analysis: ImageAnalysis)? {
         let asset = AVURLAsset(url: file)
         guard let tracks = try? await asset.loadTracks(withMediaType: .video), !tracks.isEmpty else { return nil }
         let measured = (try? await asset.load(.duration).seconds) ?? 0
@@ -238,26 +284,75 @@ final class ArtworkStore: ObservableObject {
         generator.maximumSize = CGSize(width: 720, height: 720)
         generator.requestedTimeToleranceBefore = CMTime(seconds: 2, preferredTimescale: 600)
         generator.requestedTimeToleranceAfter = CMTime(seconds: 2, preferredTimescale: 600)
-        var bestImage: UIImage?
-        var bestScore: Double = -1
-        for seconds in candidateSeconds(duration: length) {
-            if length > 0, seconds >= length { continue }
-            guard let result = try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)) else { continue }
-            let image = UIImage(cgImage: result.image)
-            let quality = frameQuality(image)
-            guard !quality.flat else { continue }
-            if quality.score > bestScore {
-                bestScore = quality.score
-                bestImage = image
+
+        let stages = candidateStages(duration: length)
+        var best: (image: UIImage, analysis: ImageAnalysis)?
+        var foundFace = false
+
+        func evaluate(_ list: [Double]) async {
+            for seconds in list {
+                if length > 0, seconds >= length { continue }
+                guard let result = try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)) else { continue }
+                let image = UIImage(cgImage: result.image)
+                let analysis = analyzeImage(image)
+                guard !analysis.flat else { continue }
+                if analysis.hasFace { foundFace = true }
+                if best == nil || analysis.totalScore > best!.analysis.totalScore {
+                    best = (image, analysis)
+                }
             }
         }
-        return bestImage
+
+        await evaluate(stages.stage1)
+        if !foundFace, !stages.stage2.isEmpty {
+            await evaluate(stages.stage2)
+        }
+        return best
     }
 
-    /// 一色・極端な暗転・白飛びか判定し、見栄えのスコアも返す（PC版 FrameQuality と同じ規則）。
+    /// 動画ファイルから複数時点を抽出し、単色・暗転を避けて最も見栄えの良い高画質 1 コマを選ぶ。
+    nonisolated static func frame(from file: URL, duration: Double) async -> UIImage? {
+        await bestFrame(from: file, duration: duration)?.image
+    }
+
+    /// 1枚の画像を PC 版 AnalyzeImage と同一基準で解析する（基本品質・中央ジャケット保護・LBPアニメ顔・焦点）。
+    nonisolated static func analyzeImage(_ image: UIImage) -> ImageAnalysis {
+        let quality = frameQuality(image)
+        guard !quality.flat, let cg = image.cgImage else {
+            return ImageAnalysis(flat: true, baseScore: 0, faceBonus: 0, totalScore: 0, hasFace: false, isPillarbox: false, focus: .center)
+        }
+        guard let rendered = AnimeFaceDetector.renderRGBA(cgImage: cg, maxSide: 256) else {
+            let fallbackFocus = detectFocus(for: cg)
+            return ImageAnalysis(flat: false, baseScore: quality.score, faceBonus: 0, totalScore: quality.score, hasFace: false, isPillarbox: false, focus: fallbackFocus)
+        }
+        let isPillarbox = AnimeFaceDetector.detectCenterPillarbox(rgba: rendered.rgba, width: rendered.width, height: rendered.height)
+        let faces = AnimeFaceDetector.detectFaces(rgba: rendered.rgba, width: rendered.width, height: rendered.height)
+        let faceBonus = AnimeFaceDetector.faceBonus(for: faces)
+        let focus: ArtworkFocus
+        if isPillarbox {
+            focus = .center
+        } else if let ff = AnimeFaceDetector.faceFocus(for: faces, imgWidth: cg.width, imgHeight: cg.height) {
+            focus = ff
+        } else if let vf = visionFaceFocus(for: cg) {
+            focus = vf
+        } else {
+            focus = heuristicFocus(for: cg)
+        }
+        return ImageAnalysis(
+            flat: false,
+            baseScore: quality.score,
+            faceBonus: faceBonus,
+            totalScore: quality.score + faceBonus,
+            hasFace: !faces.isEmpty,
+            isPillarbox: isPillarbox,
+            focus: focus
+        )
+    }
+
+    /// 一色・極端な暗転・白飛び・ぼかしグラデーション・中央本編無地か判定し、見栄えのスコアも返す（PC版 FrameQuality と同じ規則）。
     nonisolated static func frameQuality(_ image: UIImage) -> (flat: Bool, score: Double) {
         guard let cg = image.cgImage else { return (true, 0) }
-        let width = 32, height = 18
+        let width = 64, height = 36
         var rgba = [UInt8](repeating: 0, count: width * height * 4)
         let drawn = rgba.withUnsafeMutableBytes { buffer -> Bool in
             guard let context = CGContext(
@@ -290,7 +385,49 @@ final class ArtworkStore: ObservableObject {
         let mean = sum / Double(count)
         let std = max(0.0, sum2 / Double(count) - mean * mean).squareRoot()
         let range = maxL - minL
-        let poor = (std < 6 && range < 48) || (mean < 18 && std < 14) || (mean > 240 && std < 14)
+        // 隅のロゴ・透かしを除いた内側エリアの輪郭密度（ぼかし・白フェード表紙の検出用）
+        let x0 = max(1, Int(floor(Double(width) * 0.10)))
+        let x1 = min(width - 1, Int(ceil(Double(width) * 0.90)))
+        let y0 = max(1, Int(floor(Double(height) * 0.15)))
+        let y1 = min(height - 1, Int(ceil(Double(height) * 0.88)))
+        var innerEdgeSum = 0.0, sharpCount = 0, innerCount = 0
+        for y in y0..<y1 {
+            for x in x0..<x1 {
+                let i = y * width + x
+                let g = abs(luma[i + 1] - luma[i - 1]) * 0.5 + abs(luma[i + width] - luma[i - width]) * 0.5
+                innerEdgeSum += g
+                if g >= 15.0 { sharpCount += 1 }
+                innerCount += 1
+            }
+        }
+        let interiorEdge = innerCount > 0 ? innerEdgeSum / Double(innerCount) : 255.0
+        let sharpRatio = innerCount > 0 ? Double(sharpCount) / Double(innerCount) : 1.0
+        // 左右4:3黒帯・装飾帯を除いた中央本編エリア（x:18%..82%, y:15%..85%）の無地判定
+        let cx0 = max(1, Int(floor(Double(width) * 0.18)))
+        let cx1 = min(width - 1, Int(ceil(Double(width) * 0.82)))
+        let cy0 = max(1, Int(floor(Double(height) * 0.15)))
+        let cy1 = min(height - 1, Int(ceil(Double(height) * 0.85)))
+        var cSum = 0.0, cSum2 = 0.0, cEdge = 0.0, cCnt = 0
+        for y in cy0..<cy1 {
+            for x in cx0..<cx1 {
+                let i = y * width + x
+                let l = luma[i]
+                cSum += l; cSum2 += l * l
+                cEdge += abs(luma[i + 1] - luma[i - 1]) * 0.5 + abs(luma[i + width] - luma[i - width]) * 0.5
+                cCnt += 1
+            }
+        }
+        let cMean = cCnt > 0 ? cSum / Double(cCnt) : 128.0
+        let centerStd = cCnt > 0 ? max(0.0, cSum2 / Double(cCnt) - cMean * cMean).squareRoot() : 255.0
+        let centerEdge = cCnt > 0 ? cEdge / Double(cCnt) : 255.0
+
+        let poor = (std < 6 && range < 48)
+            || (mean < 18 && std < 32)
+            || (mean > 238 && std < 32)
+            || centerStd < 8.0
+            || centerEdge < 2.0
+            || (interiorEdge < 5.0 && sharpRatio < 0.03)
+            || ((mean > 200 || mean < 50) && interiorEdge < 7.0 && sharpRatio < 0.09)
         if poor { return (true, 0) }
         var edgeSum = 0.0
         for y in 0..<height {
@@ -303,6 +440,7 @@ final class ArtworkStore: ObservableObject {
         }
         let bright = mean < 45 ? max(0.2, mean / 45.0) : (mean > 210 ? max(0.2, (255.0 - mean) / 45.0) : 1.0)
         let score = ((edgeSum / Double(count)) * 140.0 + (satSum / Double(count)) * 45.0 + min(std, 65.0) * 0.8) * bright
+        if score < 12.0 { return (true, 0) }
         return (false, score)
     }
 
@@ -311,53 +449,49 @@ final class ArtworkStore: ObservableObject {
         frameQuality(image).flat
     }
 
-    // MARK: 顔・注目点スマートクロップ（iOS Vision 併用＋共通軽量アルゴリズム）
+    // MARK: 顔・注目点スマートクロップ（PC版と共通のLBPアニメ顔検出＋中央ジャケット保護＋フォールバック）
 
-    /// Vision（実写顔 → AttentionBasedSaliency）を優先し、未検出・失敗時は PC 版と共通の軽量スマートクロップへフォールバックする。
+    /// 優先順（PC版と統一）：
+    /// 1) 中央1:1ジャケット＋左右ぼかし帯なら中央維持
+    /// 2) 共通 lbpcascade_animeface.json によるLBPアニメ顔検出
+    /// 3) アニメ顔0件時のみ Vision 実写顔検出 → PC版と同一の正方形窓ヒューリスティック
     nonisolated static func detectFocus(for cgImage: CGImage) -> ArtworkFocus {
-        if let vision = visionFocus(for: cgImage) { return vision }
+        if let rendered = AnimeFaceDetector.renderRGBA(cgImage: cgImage, maxSide: 256) {
+            if AnimeFaceDetector.detectCenterPillarbox(rgba: rendered.rgba, width: rendered.width, height: rendered.height) {
+                return .center
+            }
+            let faces = AnimeFaceDetector.detectFaces(rgba: rendered.rgba, width: rendered.width, height: rendered.height)
+            if let focus = AnimeFaceDetector.faceFocus(for: faces, imgWidth: cgImage.width, imgHeight: cgImage.height) {
+                return focus
+            }
+        }
+        if let visionFace = visionFaceFocus(for: cgImage) { return visionFace }
         return heuristicFocus(for: cgImage)
     }
 
-    nonisolated private static func visionFocus(for cgImage: CGImage) -> ArtworkFocus? {
+    /// 実写写真向け補助フォールバック（アニメ顔が0件のときのみ使用）。
+    nonisolated private static func visionFaceFocus(for cgImage: CGImage) -> ArtworkFocus? {
         let faceRequest = VNDetectFaceRectanglesRequest()
-        let saliencyRequest = VNGenerateAttentionBasedSaliencyImageRequest()
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         do {
-            try handler.perform([faceRequest, saliencyRequest])
+            try handler.perform([faceRequest])
         } catch {
             return nil
         }
-        if let faces = faceRequest.results, !faces.isEmpty {
-            // 複数顔があるときは面積と上寄り中央への近さで主役顔を選ぶ
-            let best = faces.max { a, b in
-                let areaA = Double(a.boundingBox.width * a.boundingBox.height)
-                let areaB = Double(b.boundingBox.width * b.boundingBox.height)
-                return areaA < areaB
-            }
-            if let box = best?.boundingBox {
-                return ArtworkFocus(
-                    x: min(0.95, max(0.05, Double(box.midX))),
-                    y: min(0.95, max(0.05, 1.0 - Double(box.midY)))
-                )
-            }
+        guard let faces = faceRequest.results, !faces.isEmpty else { return nil }
+        let best = faces.max { a, b in
+            Double(a.boundingBox.width * a.boundingBox.height) < Double(b.boundingBox.width * b.boundingBox.height)
         }
-        if let objects = saliencyRequest.results?.first?.salientObjects, !objects.isEmpty {
-            let best = objects.max { a, b in
-                Double(a.confidence) * Double(a.boundingBox.width * a.boundingBox.height)
-                    < Double(b.confidence) * Double(b.boundingBox.width * b.boundingBox.height)
-            }
-            if let box = best?.boundingBox {
-                return ArtworkFocus(
-                    x: min(0.95, max(0.05, Double(box.midX))),
-                    y: min(0.95, max(0.05, 1.0 - Double(box.midY)))
-                )
-            }
-        }
-        return nil
+        guard let box = best?.boundingBox else { return nil }
+        let fx = Double(box.midX)
+        let fy = 1.0 - Double(box.midY)
+        return ArtworkFocus(
+            x: abs(fx - 0.5) < 0.05 ? 0.5 : min(0.95, max(0.05, fx)),
+            y: abs(fy - 0.5) < 0.05 ? 0.5 : min(0.95, max(0.05, fy))
+        )
     }
 
-    /// PC版 SmartFocus と同等の軽量ヒューリスティック（エッジ・彩度・肌色近似・上部バイアス）。
+    /// PC版 SmartFocus と同等の軽量ヒューリスティック（実クロップ正方形サイズでの総和比較＋四隅ロゴ減点＋中央有意差ガード）。
     nonisolated static func heuristicFocus(for cgImage: CGImage) -> ArtworkFocus {
         let longest = max(cgImage.width, cgImage.height)
         guard longest > 0 else { return .center }
@@ -390,7 +524,6 @@ final class ArtworkStore: ObservableObject {
         for y in 0..<height {
             let ny = (Double(y) + 0.5) / Double(height)
             let upperBias = 1.0 + 0.25 * exp(-pow((ny - 0.36) / 0.28, 2))
-            let yEdge = ny < 0.06 || ny > 0.90
             for x in 0..<width {
                 let i = y * width + x
                 let o = i * 4
@@ -401,37 +534,77 @@ final class ArtworkStore: ObservableObject {
                 let sat = (max(r, max(g, b)) - min(r, min(g, b))) / 255.0
                 let skin = (r >= 125 && r > g && g > b && (r - b) >= 14 && (r - b) <= 130 && g >= r * 0.52 && g <= r * 0.94 && b >= r * 0.30) ? 0.45 : 0.0
                 let nx = (Double(x) + 0.5) / Double(width)
-                let border = (yEdge || nx < 0.08 || nx > 0.92) ? 0.35 : 1.0
-                weight[i] = (edge * 1.4 + sat * 0.7 + skin) * border * upperBias
+                let mask: Double
+                if ny < 0.16 && (nx < 0.28 || nx > 0.72) {
+                    mask = 0.15
+                } else if ny > 0.86 || ny < 0.05 || nx < 0.06 || nx > 0.94 {
+                    mask = 0.30
+                } else {
+                    mask = 1.0
+                }
+                weight[i] = (edge * 1.4 + sat * 0.7 + skin) * mask * upperBias
             }
         }
-        let win = max(2, Int((Double(min(width, height)) * 0.5).rounded()))
-        var bestScore = 0.0
-        var bestX = Double(width - win) / 2.0
-        var bestY = Double(height - win) / 2.0
-        for y in 0...(height - win) {
-            for x in 0...(width - win) {
-                var sum = 0.0
-                for dy in 0..<win {
-                    let row = (y + dy) * width + x
-                    for dx in 0..<win { sum += weight[row + dx] }
-                }
-                let cx = (Double(x) + Double(win) / 2.0) / Double(width)
-                let cy = (Double(y) + Double(win) / 2.0) / Double(height)
-                let tieBreak = 1.0 - 0.06 * hypot(cx - 0.5, cy - 0.42)
-                let score = sum * tieBreak
-                if score > bestScore {
-                    bestScore = score
-                    bestX = Double(x)
-                    bestY = Double(y)
+        let side = min(width, height)
+        if width > height {
+            var colSum = [Double](repeating: 0, count: width)
+            for y in 0..<height {
+                for x in 0..<width { colSum[x] += weight[y * width + x] }
+            }
+            let centerX = (width - side) / 2
+            var winSum = 0.0
+            for x in 0..<side { winSum += colSum[x] }
+            var bestX = 0, bestSum = winSum, centerSum = centerX == 0 ? winSum : 0.0
+            if width > side {
+                for x in 1...(width - side) {
+                    winSum += colSum[x + side - 1] - colSum[x - 1]
+                    if x == centerX { centerSum = winSum }
+                    if winSum > bestSum { bestSum = winSum; bestX = x }
                 }
             }
+            guard bestSum > 1e-6 else { return .center }
+            let chosenX = bestSum > centerSum * 1.12 ? bestX : centerX
+            var yWeighted = 0.0, yTotal = 0.0
+            for y in 0..<height {
+                var rowSum = 0.0
+                for x in chosenX..<(chosenX + side) { rowSum += weight[y * width + x] }
+                yWeighted += ((Double(y) + 0.5) / Double(height)) * rowSum
+                yTotal += rowSum
+            }
+            let fx = chosenX == centerX ? 0.5 : min(0.95, max(0.05, (Double(chosenX) + Double(side) / 2.0) / Double(width)))
+            let fy = yTotal > 1e-6 ? min(0.62, max(0.32, yWeighted / yTotal)) : 0.5
+            return ArtworkFocus(x: fx, y: fy)
         }
-        guard bestScore > 1e-6 else { return .center }
-        return ArtworkFocus(
-            x: min(0.95, max(0.05, (bestX + Double(win) / 2.0) / Double(width))),
-            y: min(0.95, max(0.05, (bestY + Double(win) / 2.0) / Double(height)))
-        )
+        if height > width {
+            var rowSum = [Double](repeating: 0, count: height)
+            for y in 0..<height {
+                for x in 0..<width { rowSum[y] += weight[y * width + x] }
+            }
+            let centerY = (height - side) / 2
+            var winSum = 0.0
+            for y in 0..<side { winSum += rowSum[y] }
+            var bestY = 0, bestSum = winSum, centerSum = centerY == 0 ? winSum : 0.0
+            if height > side {
+                for y in 1...(height - side) {
+                    winSum += rowSum[y + side - 1] - rowSum[y - 1]
+                    if y == centerY { centerSum = winSum }
+                    if winSum > bestSum { bestSum = winSum; bestY = y }
+                }
+            }
+            guard bestSum > 1e-6 else { return .center }
+            let chosenY = bestSum > centerSum * 1.12 ? bestY : centerY
+            var xWeighted = 0.0, xTotal = 0.0
+            for x in 0..<width {
+                var cSum = 0.0
+                for y in chosenY..<(chosenY + side) { cSum += weight[y * width + x] }
+                xWeighted += ((Double(x) + 0.5) / Double(width)) * cSum
+                xTotal += cSum
+            }
+            let fx = xTotal > 1e-6 ? min(0.68, max(0.32, xWeighted / xTotal)) : 0.5
+            let fy = chosenY == centerY ? 0.5 : min(0.95, max(0.05, (Double(chosenY) + Double(side) / 2.0) / Double(height)))
+            return ArtworkFocus(x: fx, y: fy)
+        }
+        return .center
     }
 
     // MARK: 表紙（基本のサムネイル）

@@ -4,13 +4,17 @@
 対象：v0.7.7（開発中） / `release/v0.7.7`
 現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にて iPhone 版の共有シート連携・全画面/アラーム/ロック画面/ミニプレイヤー改修・稼働履歴削除と自動消去単語同期・アプリ全体の挙動不変最適化を実施。
 
-## v0.7.7 サムネイル採用方針の統一・ダウンロード動画向けスマートクロップとベストコマ選定（2026-12-06）
+## v0.7.7 サムネイル採用方針の統一・共通LBPアニメ顔検出・2段階探索（案A）とスマートクロップ（2026-12-06）
 - **方針統一（PC・iPhone とも表紙 `pic` 優先）**：オンライン曲・音声のみ保存曲では低解像度 `videoshot` 通信を行わず、高画質な表紙をそのまま採用。iPhone 版も `ArtworkStore` の優先順を `video-frames` → `covers` → 旧 `frames`（フォールバック読取のみ維持、既存ファイル非削除）へ変更し、大画面（ヒーロー・再生画面・ロック画面）の画質を改善。
-- **ダウンロード済み動画（＋ローカル動画）に対する高画質フレーム判定（条件A）**：基本は表紙を維持し、表紙が未取得・単色・極端な暗転／白飛びのときだけ手元の動画ファイルの複数時点（`[0.2, 0.35, 0.5, 0.65]` ベース、長さ不明時は `[15, 30, 60]` 秒）から、エッジ・彩度・コントラスト・適正明るさで最高スコアの非フラット 1 コマを採用（`src/core/thumbnail.cjs` `FrameQuality` / `CandidateSeconds` / `Thumbnails.Frame`、`ios/FavecusPlayer/Artwork/ArtworkStore.swift` `prepareForDownloadedVideo`）。
-- **正方形・ヒーロー枠の顔／注目点スマートクロップ（ダウンロード済み動画＋ローカル動画に限定）**：
-  - PC 版：`thumbnail.cjs` に追加依存 0 の `SmartFocus`（エッジ・彩度・肌色近似・上部バイアスによる注目窓探索）と `CropRectForFocus` を追加。`ipc-library.cjs` / `main.cjs` でダウンロード済み動画・ローカル動画の `CoverImage`（ホームカード正方形）にのみ適用（未ダウンロード曲は中央クロップ維持）。
-  - iPhone 版：`ArtworkStore` で `Vision`（`VNDetectFaceRectanglesRequest` → `VNGenerateAttentionBasedSaliencyImageRequest`）を優先し、未検出・失敗時は PC 版と同一ロジックの `heuristicFocus` にフォールバックして焦点 `ArtworkFocus` を `focus/*.json` に 1 回保存。`Components.swift`（`FocusedCoverImage` / `SquareCover`）・`LibraryTab.swift`・`PlaylistDetailView.swift`（ヒーロー）へ反映（未ダウンロード曲は `focus == nil` のため中央クロップ維持、ロック画面アートワーク比率は変更なし）。
-- **検証**：`node scripts/check.cjs`・`test/list-artwork.test.cjs` 等の Node テスト、`ios/FavecusPlayerTests/ArtworkTests.swift` を含む GitHub Actions `iOS build` で確認。未検証：iPhone 実機・Windows 実 GUI での実動画ダウンロード後の切り抜き見た目。
+- **PC・iPhone 共通の軽量アニメ顔検出（`lbpcascade_animeface`・MIT・86.8 KB）**：
+  - `nagadomi/lbpcascade_animeface` の XML をコンパクト JSON（`src/core/lbpcascade_animeface.json`）へ変換して同梱（Windows `src/**/*` および `ios/project.yml` リソースで同一1ファイルを共有、ライセンス・出典・SHA-256 は `docs/ANIMEFACE-LICENSE.txt` と `docs/BUILD.md` に記録）。
+  - 追加ネイティブランタイムなしで動作する純 JS 実装（`src/core/anime-face.cjs`）と同一ロジックの純 Swift 実装（`ios/FavecusPlayer/Artwork/AnimeFaceDetector.swift`）を追加。顔領域の鮮明度・コントラストによるぼかし誤検出除去および半透明フェード顔減点、高信頼顔のサイズ・信頼度評価、16:9 内の中央 1:1 ジャケット＋左右ぼかし帯（ピラーボックス）自動保護を備える。
+- **ダウンロード済み動画・ローカル動画のベストコマ選定（案A・2段階探索 6→12候補）**：
+  - 既存表紙を評価し、正常かつ「アニメ顔あり」または「中央 1:1 ジャケット」なら高画質な既存表紙を維持（動画抽出なし）。
+  - 表紙なし・不良表紙（単色・暗転／白飛び＋字幕のみ・左右4:3黒帯／装飾帯の内側無地・ぼかし／白フェード・低スコア）・または「顔なし＆非ジャケット表紙」（イントロの空・背景など）のときは、動画から第1段階 6 候補（`[0.15, 0.28, 0.41, 0.54, 0.67, 0.80]`）を抽出し、アニメ顔が 0 件のときのみ第2段階 6 候補（`[0.21, 0.34, 0.47, 0.60, 0.73, 0.86]`・最大 12 候補）を追加探索。既存表紙が正常な場合は高画質ボーナス `+15` を加えた点数勝負で最良の 1 枚を採用し、16:9 表示・1:1 切り抜きともにその元画像を参照する（`src/core/thumbnail.cjs` `Thumbnails.Improve` / `AnalyzeImage` / `CandidateStages`、`ios/FavecusPlayer/Artwork/ArtworkStore.swift` `prepareForDownloadedVideo` / `bestFrame` / `analyzeImage`）。
+- **正方形・ヒーロー枠のスマートクロップ（ダウンロード済み動画＋ローカル動画に限定）**：
+  - PC・iPhone とも優先順を「中央 1:1 ジャケット保護 → LBP アニメ顔重心／主役顔 → （iOSのみ実写向け `VNDetectFaceRectanglesRequest` 補助）→ 実正方形窓＋四隅ロゴ減点＋中央 +12% ガードのヒューリスティック」へ統一。未ダウンロード曲は中央クロップ維持、ロック画面アートワーク比率は変更なし。
+- **検証**：実ダウンロード済み動画 200 本（重複表紙除外）でプレビュー比較検証を実施。`node scripts/check.cjs`・全 Node テスト（`test/*.test.cjs`）・`ios/FavecusPlayerTests/ArtworkTests.swift` を含む GitHub Actions `iOS build` / `Windows build` で確認。未検証：iPhone 実機・Windows 実 GUI での実動画ダウンロード後の切り抜き見た目。
 
 ## v0.7.7 アプリ全体のコード最適化（`simplify-code` 4観点・2026-12-06）
 - **目的**：既存データ・保存形式・UI・操作挙動を完全に保ったまま、v0.7.7 差分・共通JS/コア層・Windows Main/UI 層・iOS Swift 層の重複・$O(N^2)$・不要再計算・コンパイラ警告・テスト不整合を整理。

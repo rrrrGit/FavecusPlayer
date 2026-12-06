@@ -42,22 +42,53 @@ final class ArtworkTests: XCTestCase {
     }
 
     func testCandidateSecondsMatchesSharedRule() {
-        XCTAssertEqual(ArtworkStore.candidateSeconds(duration: 200), [40, 70, 100, 130])
+        let stages = ArtworkStore.candidateStages(duration: 200)
+        XCTAssertEqual(stages.stage1, [30, 56, 82, 108, 134, 160])
+        XCTAssertEqual(stages.stage2, [42, 68, 94, 120, 146, 172])
+        XCTAssertEqual(ArtworkStore.candidateSeconds(duration: 200), stages.stage1)
         XCTAssertEqual(ArtworkStore.candidateSeconds(duration: 1.5), [0])
-        XCTAssertEqual(ArtworkStore.candidateSeconds(duration: 0), [15, 30, 60])
+        XCTAssertEqual(ArtworkStore.candidateSeconds(duration: 0), [10, 25, 45, 70, 100, 140])
     }
 
     func testFrameQualityRejectsFlatAndDarkImagesAndScoresRichImages() {
-        let dark = makeImage(width: 32, height: 18) { _, _ in (6, 6, 6) }
-        let white = makeImage(width: 32, height: 18) { _, _ in (252, 252, 252) }
-        let rich = makeImage(width: 32, height: 18) { x, y in
+        let dark = makeImage(width: 64, height: 36) { _, _ in (6, 6, 6) }
+        let white = makeImage(width: 64, height: 36) { _, _ in (252, 252, 252) }
+        let centerWhitePillar = makeImage(width: 64, height: 36) { x, _ in
+            (x >= 8 && x < 56) ? (248, 248, 248) : (0, 0, 0)
+        }
+        let blurGradient = makeImage(width: 64, height: 36) { x, y in
+            let v = UInt8(25 + (x * 55) / 63 + (y * 20) / 35)
+            return (v, v, v)
+        }
+        let rich = makeImage(width: 64, height: 36) { x, y in
             (UInt8((x * 19) % 256), UInt8((y * 23) % 256), UInt8(((x + y) * 31) % 256))
         }
         XCTAssertTrue(ArtworkStore.isFlat(dark))
         XCTAssertTrue(ArtworkStore.isFlat(white))
+        XCTAssertTrue(ArtworkStore.isFlat(centerWhitePillar), "左右黒帯＋中央白無地を不良表紙と判定")
+        XCTAssertTrue(ArtworkStore.isFlat(blurGradient), "ぼかしグラデーション表紙を不良表紙と判定")
         let quality = ArtworkStore.frameQuality(rich)
         XCTAssertFalse(quality.flat)
         XCTAssertGreaterThan(quality.score, 0)
+    }
+
+    func testAnimeFaceDetectorLoadsCascadeAndProtectsCenterPillarbox() {
+        XCTAssertTrue(AnimeFaceDetector.isAvailable, "共通 lbpcascade_animeface.json をバンドルから読み込める")
+        let jacket = makeImage(width: 160, height: 90) { x, y in
+            if x >= 35 && x < 125 {
+                let s = (x + y).isMultiple(of: 2)
+                return s ? (230, 200, 180) : (120, 80, 60)
+            }
+            return (140, 150, 160)
+        }
+        let rendered = AnimeFaceDetector.renderRGBA(cgImage: jacket.cgImage!, maxSide: 256)!
+        XCTAssertTrue(AnimeFaceDetector.detectCenterPillarbox(rgba: rendered.rgba, width: rendered.width, height: rendered.height))
+        XCTAssertEqual(ArtworkStore.detectFocus(for: jacket.cgImage!), .center)
+
+        let bonus = AnimeFaceDetector.faceBonus(for: [
+            AnimeFaceDetector.Face(x: 0.35, y: 0.2, width: 0.25, height: 0.4, cx: 0.475, cy: 0.4, neighbors: 30, areaRatio: 0.1, faceStd: 50, faceEdge: 28, clarity: 1.0)
+        ])
+        XCTAssertGreaterThanOrEqual(bonus, 54.0)
     }
 
     func testHeuristicFocusTracksOffCenterSubjectAndFallsBackToCenterForFlat() {
