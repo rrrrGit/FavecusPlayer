@@ -221,6 +221,16 @@ function QueueInsert(options) {
     return { ok, upcoming: queue.Upcoming() };
   } catch (error) { return { error: String(error && error.message || error) }; }
 }
+// 再生キューから、これから再生する曲の index 番目（0始まり）を外す。
+function QueueRemove(options) {
+  try { return { ok: queue.RemoveUpcoming(options.index), upcoming: queue.Upcoming() }; }
+  catch (error) { return { error: String(error && error.message || error) }; }
+}
+// 再生中の曲を残して、これから再生する曲をすべて空にする。
+function QueueClear() {
+  try { return { ok: queue.ClearUpcoming(), upcoming: queue.Upcoming() }; }
+  catch (error) { return { error: String(error && error.message || error) }; }
+}
 function QueuePeek(options) {
   try {
     const id = queue.Peek(options.repeat, options.automatic !== false);
@@ -419,4 +429,4 @@ function MediaKeys(options) {
     return { keys: (options.entries || []).map(entry => { try { return keyOf({ type: 'bilibili', url: entry.url }); } catch { return null; } }) };
   } catch (error) { return { error: String(error && error.message || error) }; }
 }
-module.exports = { MediaKeys, Open, Apply, TransferPrepare, TransferImport, TransferExport, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueInsert, QueueRun, ArrangeEntries, Search, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, NotesNormalize, NotesChapters, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop };
+module.exports = { MediaKeys, Open, Apply, TransferPrepare, TransferImport, TransferExport, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueInsert, QueueRemove, QueueClear, QueueRun, ArrangeEntries, Search, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, NotesNormalize, NotesChapters, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop };

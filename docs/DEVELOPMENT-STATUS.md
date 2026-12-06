@@ -4,6 +4,19 @@
 対象：v0.7.7（開発中） / `release/v0.7.7`
 現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にて iPhone 版の共有シート連携・全画面/アラーム/ロック画面/ミニプレイヤー改修・稼働履歴削除と自動消去単語同期・アプリ全体の挙動不変最適化・サムネイル共通LBP顔検出と案A・アラーム音質改善を実施。
 
+## v0.7.7 第1優先パック：キュー編集・リスト内検索・b23.tv展開・保存ファイル表示・一括動画保存・クロスフェード整理（2026-12-06）
+- **共通：再生キュー個別削除・キュー全クリア**：
+  - `src/core/queue.cjs`（`RemoveUpcoming` / `ClearUpcoming`、`dismissed`/`cleared` により `Sync` で勝手に復活しない制御）・`src/core/library-app.cjs`・`shared/runtime/fixture-runner.js`・`test/queue.test.cjs` を拡張。
+  - PC 版：`src/main/ipc-queue.cjs`（`queue:remove` / `queue:clear`）・`src/preloads/ui.cjs`・`src/main.cjs`（`editableUpcoming`）・`src/ui/app/06-list-view.js`・`src/ui/style.css` へ「×（キューから外す）」「キューをクリア」を追加。
+  - iPhone 版：`ios/FavecusPlayer/Playback/PlaybackEngine+Queue.swift`（`removeQueued` / `clearQueue`）・`FullPlayerView.swift`（`QueuePanel` の `.onDelete`＋「クリア」ボタン）を追加。
+- **PC 版：`b23.tv` 短縮 URL 展開 ＆ 曲メニュー「保存ファイルをエクスプローラーで表示」**：
+  - `src/core/short-url.cjs`（新規・Cookie 非送信・1 ホップ転送先が公式 Bilibili 動画ページのときのみ展開）を `src/main/ipc-library.cjs` の `library:prepare-add` へ接続。
+  - `src/main/ipc-downloads.cjs`（`downloads:reveal`）・`src/preloads/ui.cjs`・`src/ui/app/03-downloads.js`（`EntryMenu`）へ保存済み動画／音声／ローカルファイルを `shell.showItemInFolder` で開く導線を追加。`test/short-url.test.cjs` を追加。
+- **iPhone 版：プレイリスト内検索・一括選択バーの動画保存・クロスフェード削除**：
+  - `ios/FavecusPlayer/Library/PlaylistDetailView.swift` にリスト内検索バー＋`PlaylistEntryFilter`（全角半角・かなカナ・空白 AND）を追加し、一括選択バーの「保存」ボタンから音声／動画保存を選べる確認ダイアログを追加。
+  - 実効性が低く二重 `AVPlayer` を抱えていた iPhone 版クロスフェード機能（`Crossfade.swift` / `CrossfadeTests.swift` および `OtherTabs.swift` / `PlayerBackend.swift` / `PlaybackEngine*.swift` の関連処理）を削除し再生基盤を簡素化。`PlaybackTests.swift` へキュー削除・リスト内検索テストを追加。
+- **検証**：`node scripts/build-shared-bundle.cjs`・`node scripts/check.cjs`・全 Node テスト（`test/*.test.cjs`）・GitHub Actions（`Windows build` / `iOS build`）で確認。未検証：Windows 実 GUI・Bilibili 実通信（`b23.tv` 実展開）・iPhone 実機操作。
+
 ## v0.7.7 iPhone 曲メニューからの保存済み動画・音声ファイル共有／ファイルアプリ保存（2026-12-06）
 - **目的**：アプリ内サンドボックス（`Application Support`）に保存された動画（`.mp4`）・音声（`.m4a`）・ローカル曲ファイルを、既存データ構造を変えずに iOS 標準の共有シート（「ファイルに保存」「ビデオを保存」「AirDrop」等）から取り出せるようにする。
 - **変更内容**：

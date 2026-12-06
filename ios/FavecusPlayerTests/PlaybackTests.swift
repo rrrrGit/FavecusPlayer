@@ -576,4 +576,36 @@ final class PlaybackTests: XCTestCase {
         try await waitFor { system.lastFavorite == false }
         XCTAssertFalse(engine.isFavorite(key: "local:" + (a.fileName ?? "")))
     }
+
+    func testRemoveQueuedAndClearQueueUpdateUpcomingWithoutStoppingPlayback() async throws {
+        let (store, engine, backend) = try await prepare()
+        let scope = try parentId(store)
+        let a = try entry(store, "ローカルA")
+        await engine.play(entryId: a.id, scope: scope)
+        await engine.refreshQueue()
+        let before = engine.upcoming.map(\.id)
+        XCTAssertGreaterThanOrEqual(before.count, 1, "後続曲がキューに入っている")
+
+        await engine.removeQueued(at: 0)
+        XCTAssertEqual(engine.upcoming.map(\.id), Array(before.dropFirst()), "指定した1曲だけキューから外れる")
+        XCTAssertEqual(engine.current?.entryId, a.id, "再生中の曲は維持される")
+        XCTAssertTrue(backend.isPlaying)
+
+        await engine.clearQueue()
+        XCTAssertTrue(engine.upcoming.isEmpty, "キュー全クリアで予定が空になる")
+        XCTAssertEqual(engine.current?.entryId, a.id, "全クリアでも再生中の曲は止まらない")
+    }
+
+    func testPlaylistEntryFilterMatchesKanaFullwidthAndMultipleTokens() {
+        let items = [
+            EntryItem(id: "1", title: "君色シグナル", type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/BV1RK4y1a7Po/", videoId: "BV1RK4y1a7Po", part: 1, duration: 286, addedAt: nil),
+            EntryItem(id: "2", title: "Ｆｕｔｕｒｅ　Ｓｏｎｇ", type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/BV1xx411c7mD/?p=2", videoId: "BV1xx411c7mD", part: 2, duration: 200, addedAt: nil),
+            EntryItem(id: "3", title: "ローカル曲", type: "local", fileName: "demo-track.m4a", url: nil, videoId: nil, part: nil, duration: 120, addedAt: nil)
+        ]
+        XCTAssertEqual(PlaylistEntryFilter.filter(items, query: "  ").count, 3)
+        XCTAssertEqual(PlaylistEntryFilter.filter(items, query: "しぐなる").map(\.id), ["1"], "ひらがな・カタカナ同一視")
+        XCTAssertEqual(PlaylistEntryFilter.filter(items, query: "future p2").map(\.id), ["2"], "全角半角・大小・パート番号のAND検索")
+        XCTAssertEqual(PlaylistEntryFilter.filter(items, query: "BV1RK4y1a7Po").map(\.id), ["1"], "動画ID一致")
+        XCTAssertEqual(PlaylistEntryFilter.filter(items, query: "demo-track").map(\.id), ["3"], "ローカルファイル名一致")
+    }
 }

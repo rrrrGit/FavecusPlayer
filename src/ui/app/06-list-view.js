@@ -47,14 +47,21 @@ function RenderTimeline(focusNext = false) {
   const row = (track, label, className) => { const line = Element('div', `timeline-row ${className}`); line.append(Element('small', '', label), Element('strong', '', track.title)); list.append(line); return line; };
   for (const track of data.history) row(track, '再生済み', 'timeline-history');
   if (data.current) row(data.current, '現在の曲', 'timeline-current');
+  const editable = Number.isInteger(queueInfo.editableUpcoming) ? queueInfo.editableUpcoming : data.upcoming.length;
+  const hasEditableTracks = data.upcoming.slice(0, editable).some(track => !!track.id);
+  if (queueInfo.repeat !== 'one' && editable > 0 && hasEditableTracks) {
+    const bar = Element('div', 'timeline-toolbar');
+    bar.append(Element('span', '', `これからの予定 ${editable}曲`), Button('キューをクリア', 'timeline-action timeline-clear', () => { queueFollower?.Interact(); return api.queueClear(); }, 'これからの再生予定をすべて外す'));
+    list.append(bar);
+  }
   let first;
   for (const [index, track] of data.upcoming.entries()) {
     const line = row(track, `次の${index + 1}曲目`, 'timeline-future'); if (!first) first = line;
-    // 並べ替え・この曲へ移る（1曲リピート中は、同じ曲が並ぶだけなので出さない）
-    if (queueInfo.repeat !== 'one' && track.id) {
+    // 並べ替え・削除・この曲へ移る（1曲リピート中や次周プレビュー行は編集不可）
+    if (queueInfo.repeat !== 'one' && track.id && index < editable) {
       const actions = Element('span', 'timeline-actions');
       const make = (text, label, run, disabled) => { const b = Button(text, 'timeline-action', () => { queueFollower?.Interact(); return run(); }, label); b.disabled = !!disabled; return b; };
-      actions.append(make('▲', '1つ前へ', () => api.queueReorder(index, index - 1), index === 0), make('▼', '1つ後ろへ', () => api.queueReorder(index, index + 1), index >= data.upcoming.length - 1), make('▶', 'この曲へ移る', () => PlaybackAction(() => api.queueJump(track.id))));
+      actions.append(make('▲', '1つ前へ', () => api.queueReorder(index, index - 1), index === 0), make('▼', '1つ後ろへ', () => api.queueReorder(index, index + 1), index >= editable - 1), make('▶', 'この曲へ移る', () => PlaybackAction(() => api.queueJump(track.id))), make('×', 'キューから外す', () => api.queueRemove(index)));
       line.append(actions);
     }
   }

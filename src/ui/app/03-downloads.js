@@ -148,6 +148,17 @@ function EntryMenu(entry, draft = undefined) {
   for (const [label, where, done] of [['次に再生', 'next', '次に再生します。'], ['キューの最後に追加', 'end', 'キューの最後に追加しました。']]) {
     $('entry-actions').append(Button(label, 'button secondary', async () => { const r = await api.queueInsert(p.id, entry.id, where); CloseModal(); Toast(r?.ok ? done : r?.idle ? '再生中のときに使えます。' : '追加できませんでした。'); }));
   }
+  const savedKind = SavedState(entry).kind;
+  if (savedKind === 'local') {
+    $('entry-actions').append(Button('保存ファイルをエクスプローラーで表示', 'button secondary', () => Run(() => api.revealSavedFile(p.id, entry.id, null))));
+  } else if (savedKind === 'both' || savedKind === 'video' || savedKind === 'audio') {
+    if (savedKind === 'both' || savedKind === 'video') {
+      $('entry-actions').append(Button('動画ファイルをエクスプローラーで表示', 'button secondary', () => Run(() => api.revealSavedFile(p.id, entry.id, 'video'))));
+    }
+    if (savedKind === 'both' || savedKind === 'audio') {
+      $('entry-actions').append(Button('音声ファイルをエクスプローラーで表示', 'button secondary', () => Run(() => api.revealSavedFile(p.id, entry.id, 'audio'))));
+    }
+  }
   $('entry-actions').append(Button('別のリストへ移動・追加', 'button secondary', () => { CloseModal(); TransferEntry(p.id, entry); }));
   $('entry-actions').append(Button('リストから外す', 'button secondary danger', async () => { await Action({ type: 'remove', playlistId: p.id, entryId: entry.id }); CloseModal(); }));
 }

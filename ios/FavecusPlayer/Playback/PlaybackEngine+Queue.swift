@@ -41,23 +41,22 @@ extension PlaybackEngine {
         await refreshQueue()
     }
 
+    /// 再生キューから、これから再生する曲の index 番目を1曲だけ外す（ライブラリからは消さない）。
+    func removeQueued(at index: Int) async {
+        let text = String(decoding: (try? JSONSerialization.data(withJSONObject: ["index": index])) ?? Data(), as: UTF8.self)
+        _ = try? await core.callAsync("QueueRemove", text)
+        await refreshQueue()
+    }
+
+    /// 再生中の曲は止めずに、これから再生する予定の曲をすべて空にする。
+    func clearQueue() async {
+        _ = try? await core.callAsync("QueueClear", "{}")
+        await refreshQueue()
+    }
+
     /// 曲を持つリストのID（自動リスト・すべて、のときも、実際の所属を使う）。
     private func ownerListId(of item: EntryItem) -> String? {
         store.document?.playlists.first { $0.entries.contains { $0.id == item.id } }?.id
-    }
-
-    /// 曲の終わりが近く、次の曲が、この端末で、すぐ鳴らせるとき（ローカル・保存済み）、次の曲を重ねて始める（設定の秒数。0ならしない）。
-    func startCrossfadeIfDue() {
-        let seconds = Crossfade.seconds(stored: UserDefaults.standard.integer(forKey: Crossfade.defaultsKey))
-        // ローカルの曲どうしだけ（保存済みのBilibiliの曲は、読み込みの前に再生を止めるため、重ならない）。「この曲の終わりまで」のおやすみタイマー中は、いまの曲で止めるため、始めない
-        guard seconds > 0, let current, !isPreparing, !videoMode, sleepTimer.mode != .endOfSong, let next = upcoming.first else { return }
-        let ready = next.type == "local" && canPlay(next)
-        guard Crossfade.shouldStart(seconds: seconds, position: position, duration: duration, isPlaying: isPlaying, repeatOne: repeatMode == .one, nextIsReady: ready, alreadyStarted: crossfadeStartedFor == current.entryId) else { return }
-        crossfadeStartedFor = current.entryId
-        crossfadePending = true
-        Task {
-            await advance(direction: 1, automatic: true)
-        }
     }
 
     /// 「次に再生」（where: "next"）・「キューの最後に追加」（where: "end"）。再生していないときは、何もしない。
@@ -80,7 +79,6 @@ extension PlaybackEngine {
     func playQueued(_ id: String) async {
         guard let canPlayEntry = entry(id), canPlay(canPlayEntry) else { return }
         failureStreak = 0
-        crossfadePending = false
         generation += 1
         let mine = generation
         guard let result = await queue("QueueJump", ["id": id]), let target = result.id, let playlistId = result.playlistId else { return }

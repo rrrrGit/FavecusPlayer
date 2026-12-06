@@ -5,7 +5,7 @@ class Queue {
   get ids() { return this.cycles[this.cycleIndex]?.ids || []; }
   Clone() {
     const copy = new Queue(this.random);
-    Object.assign(copy, this, { available: [...this.available], history: [...this.history], catalog: new Map(this.catalog), extra: new Set(this.extra), cycles: this.cycles.map(c => ({ ...c, ids: [...c.ids], seen: new Set(c.seen) })) });
+    Object.assign(copy, this, { available: [...this.available], history: [...this.history], catalog: new Map(this.catalog), extra: new Set(this.extra), dismissed: new Set(this.dismissed), cycles: this.cycles.map(c => ({ ...c, ids: [...c.ids], seen: new Set(c.seen) })) });
     return copy;
   }
   Index(max) { return this.random ? Math.floor(this.random() * max) : this.randomIndex ? this.randomIndex(max) : Math.floor(Math.random() * max); }
@@ -39,10 +39,11 @@ class Queue {
   Sync(playlistId, entries, id, shuffle) {
     if (playlistId !== this.playlistId || !this.ids.includes(id)) return this.Start(playlistId, entries, id, shuffle);
     for (const e of entries) this.catalog.set(e.id, { ...e });
-    const available = [...new Set(entries.map(e => e.id))], valid = new Set(available), cycle = this.cycles[this.cycleIndex];
-    // 「次に再生」「最後に追加」で足した、ほかのリストの曲は、再生範囲に入っていなくても残す
+    const available = this.cleared ? [] : [...new Set(entries.map(e => e.id))].filter(x => !this.dismissed.has(x)), valid = new Set(available), cycle = this.cycles[this.cycleIndex];
+    // 「次に再生」「最後に追加」で足した曲や、キュー全クリア後も再生中の曲は残す
     const extras = [...this.extra].filter(x => this.catalog.has(x));
     for (const x of extras) valid.add(x);
+    if (this.cleared && this.catalog.has(id)) valid.add(id);
     if (!valid.has(id)) { this.Clear(); return null; }
     if (!!shuffle !== this.shuffle) {
       const seen = new Set([...cycle.seen].filter(x => valid.has(x))); seen.add(id);
@@ -145,7 +146,40 @@ class Queue {
     const cycle = this.cycles[this.cycleIndex], at = cycle.ids.indexOf(id);
     if (at >= 0) { cycle.ids.splice(at, 1); if (at < this.index) this.index--; }
     else { this.catalog.set(id, { ...entry }); if (!this.available.includes(id)) this.extra.add(id); }
+    this.dismissed.delete(id);
     if (where === 'next') cycle.ids.splice(this.index + 1, 0, id); else cycle.ids.push(id);
+    cycle.custom = true;
+    return true;
+  }
+  // これから再生する曲から、at番目（0始まり）の1曲を外す（再生中の曲・再生済みの曲は外さない）。
+  RemoveUpcoming(at) {
+    const rest = this.Upcoming();
+    if (this.index < 0 || !Number.isInteger(at) || at < 0 || at >= rest.length) return false;
+    const cycle = this.cycles[this.cycleIndex];
+    const [removed] = cycle.ids.splice(this.index + 1 + at, 1);
+    cycle.custom = true;
+    this.dismissed.add(removed);
+    if (!cycle.ids.includes(removed)) this.extra.delete(removed);
+    const future = this.cycles[this.cycleIndex + 1];
+    if (future && future.seen.size <= 1 && future.anchor !== this.ids.at(-1)) this.cycles.splice(this.cycleIndex + 1);
+    return true;
+  }
+  // 再生中の曲はそのままに、これから再生する予定の曲をすべて空にする。
+  ClearUpcoming() {
+    if (this.index < 0) return false;
+    const cycle = this.cycles[this.cycleIndex];
+    const current = cycle.ids[this.index];
+    const hadFuture = this.index + 1 < cycle.ids.length || this.cycles.length > this.cycleIndex + 1 || this.available.length > 0;
+    if (!hadFuture) return false;
+    const removed = cycle.ids.splice(this.index + 1);
+    for (const id of removed) {
+      this.dismissed.add(id);
+      if (id !== current && !cycle.ids.includes(id)) this.extra.delete(id);
+    }
+    this.cycles.splice(this.cycleIndex + 1);
+    this.available = [];
+    this.cleared = true;
+    if (current) this.extra.add(current);
     cycle.custom = true;
     return true;
   }
@@ -162,7 +196,7 @@ class Queue {
     }
     return { history: [...this.history], current, upcoming };
   }
-  Clear() { this.cycles = []; this.cycleIndex = 0; this.index = -1; this.playlistId = null; this.available = []; this.shuffle = false; this.history = []; this.catalog = new Map(); this.extra = new Set(); }
+  Clear() { this.cycles = []; this.cycleIndex = 0; this.index = -1; this.playlistId = null; this.available = []; this.shuffle = false; this.history = []; this.catalog = new Map(); this.extra = new Set(); this.dismissed = new Set(); this.cleared = false; }
 }
 
 module.exports = { Queue };

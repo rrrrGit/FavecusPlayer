@@ -3,7 +3,7 @@
 // main.cjs から分けたもの（動作は同じ）。状態（store・current など）は、ctx 経由で、その都度読む（S.store など）。
 module.exports = function RegisterLibrary(ctx) {
   const S = ctx;
-  const { fs, ScanFolder, ReadTags, AcceptPlayback, Configure, CoverImage, Emit, FavoriteIds, Handle, LoadThumbnail, LocalDuration, MEDIA_EXTENSIONS, RefreshVideo, ShareMode, SmallImage, SyncPlayingQueue, SyncShortcuts, ViewBounds, dialog, nativeImage, path } = ctx;
+  const { fs, ScanFolder, ReadTags, AcceptPlayback, Configure, CoverImage, Emit, ExpandShortBilibiliURLs, FavoriteIds, Handle, LoadThumbnail, LocalDuration, MEDIA_EXTENSIONS, RefreshVideo, ShareMode, SmallImage, SyncPlayingQueue, SyncShortcuts, ViewBounds, dialog, nativeImage, path } = ctx;
   Handle('library:thumbnail', async (playlistId, entryId, scope = S.store.data.activePlaylistId, variant = 'small') => {
     const entry = structuredClone(S.store.Entry(playlistId, entryId)); variant = variant === 'cover' ? 'cover' : 'small';
     const saved = S.offline.Find(entry);
@@ -39,7 +39,13 @@ module.exports = function RegisterLibrary(ctx) {
     if (S.favorites && !['select', 'rename', 'title', 'settings'].includes(action.type)) Emit('favorites', FavoriteIds());
     return state;
   });
-  Handle('library:prepare-add', action => S.additionReview.Prepare(action));
+  Handle('library:prepare-add', async action => {
+    if (action?.type === 'add' && typeof action.urls === 'string') {
+      const expanded = await ExpandShortBilibiliURLs(action.urls);
+      if (expanded !== action.urls) return S.additionReview.Prepare({ ...action, urls: expanded });
+    }
+    return S.additionReview.Prepare(action);
+  });
   // フォルダから追加（v0.7.4）：フォルダの中の動画・音楽ファイル（サブフォルダも。最大2000件）を探し、埋め込みのタグ（曲名・アーティスト）を読んで、いつもの追加の確認へ進む。
   // ファイルは、PC内のメディアの置き場へ複製する（元のファイルは変えない）。アーティストは、追加が済んだあと、曲の情報へ入れる。
   const pendingArtists = new Map();

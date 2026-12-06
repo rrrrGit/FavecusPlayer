@@ -20,6 +20,7 @@ const { OfflineLibrary } = require('./core/offline-library.cjs');
 const { DownloadFetch } = require('./core/download-fetch.cjs');
 const { BackgroundMode } = require('./core/background-mode.cjs');
 const { AdditionReview } = require('./core/addition-review.cjs');
+const { ExpandShortBilibiliURLs } = require('./core/short-url.cjs');
 const { BilibiliBrowser } = require('./core/bilibili-browser.cjs');
 const { PlayerRecovery } = require('./core/player-recovery.cjs');
 const { StartCrashDiagnostics } = require('./core/crash-diagnostics.cjs');
@@ -197,6 +198,7 @@ function QueueState() {
   const byId = new Map(entries.map(e => [e.id, e]));
   const describe = id => { const e = byId.get(id) || queue.catalog.get(id); return e ? { id, playlistId: e.playlistId, title: e.title || e.videoId || 'ローカルファイル' } : { id, title: '一覧から削除された曲' }; };
   return { playlistId: scope, name: scope === '*' ? '全プレイリスト' : AUTO_NAMES[scope] || store.data.playlists.find(p => p.id === scope)?.name || '', shuffle: queue.shuffle, repeat: store.data.settings.repeat,
+    editableUpcoming: queue.Upcoming().length,
     timeline: { history: timeline.history.map(describe), current: timeline.current ? describe(timeline.current) : null, upcoming: timeline.upcoming.map(describe) },
     next: next ? { id: next.id, playlistId: next.playlistId, title: next.title || next.videoId || 'ローカルファイル', index: entries.indexOf(next) + 1 } : null };
 }
@@ -773,7 +775,7 @@ function MakeContext() {
     get thumbnails() { return thumbnails; },
     get trashStore() { return trashStore; },
     get win() { return win; },
-    AcceptPlayback, Accounts, ScanFolder, ReadTags, AutoEntries, AutoPlay, BuildAutoLists, Configure, CoverImage, DriveURL, Emit, FavoriteIds, Handle, LoadEntry, LoadThumbnail, LocalDuration, MEDIA_EXTENSIONS, Notify, OpenAccount, OpenHelp, ParseBilibili, PlayableEntry, QueueState, RefreshVideo, Resources, ScopeEntries, ShareMode, SmallImage, SyncPlayingQueue, SyncShortcuts, ViewBounds, dialog, fs, nativeImage, path, shell
+    AcceptPlayback, Accounts, ScanFolder, ReadTags, AutoEntries, AutoPlay, BuildAutoLists, Configure, CoverImage, DriveURL, Emit, ExpandShortBilibiliURLs, FavoriteIds, Handle, LoadEntry, LoadThumbnail, LocalDuration, MEDIA_EXTENSIONS, Notify, OpenAccount, OpenHelp, ParseBilibili, PlayableEntry, QueueState, RefreshVideo, Resources, ScopeEntries, ShareMode, SmallImage, SyncPlayingQueue, SyncShortcuts, ViewBounds, dialog, fs, nativeImage, path, shell
   };
 }
 async function Start() {

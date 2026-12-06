@@ -104,9 +104,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     var history: PlayHistoryStore?
     /// 月ごとの再生時間（バックグラウンド再生を含む）。この端末内だけ。
     let playTime = PlayTimeStore()
-    /// クロスフェードを、この曲では、すでに始めた（同じ曲で、何度も始めない）。
-    var crossfadeStartedFor: String?
-    var crossfadePending = false
     let autoSettings = AutoListSettingsStore()
     /// 曲の情報（アーティスト・タグ・メモ・チャプター）。この端末内だけ。変わったら notesRevision が増える。
     let notes = SongNotesStore()
@@ -265,7 +262,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
             }
         }
         failureStreak = 0
-        crossfadePending = false
         generation += 1
         let mine = generation
         // そのリストに、並べ替え・絞り込みを選んでいるときは、その順で再生する（明示の曲の並びがあるときは、それを優先）
@@ -364,7 +360,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     func previous() { Task { await goPrevious() } }
 
     func goNext() async {
-        crossfadePending = false
         if restoredPending {
             await prepareRestoredQueue()
             restoredPending = false
@@ -373,7 +368,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     }
 
     func goPrevious() async {
-        crossfadePending = false
         if restoredPending { await playRestored(fromStart: true); return } // 読み込み前：この曲の頭から再生する
         // 再生位置が数秒進んでいれば、前の曲ではなく、この曲の頭へ戻る（一般的なプレイヤーの動作）。
         if position > 3 { seek(to: 0); return }
@@ -424,7 +418,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     }
 
     func seek(to seconds: Double) {
-        crossfadeStartedFor = nil
         endedAtTail = false
         videoFallbackPosition = nil
         if restoredPending {
@@ -457,8 +450,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         restoredQueueTask = nil
         playSession += 1
         loadedSession = 0
-        crossfadeStartedFor = nil
-        crossfadePending = false
         restoredPending = false
         restoredQueuePrepared = false
         endedAtTail = false
@@ -505,7 +496,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     }
 
     func advance(direction: Int, automatic: Bool) async {
-        guard let sync = syncRequest() else { crossfadePending = false; return }
+        guard let sync = syncRequest() else { return }
         generation += 1
         let mine = generation
         let request: [String: Any] = ["direction": direction, "repeat": repeatMode.rawValue, "automatic": automatic, "sync": sync]
@@ -514,7 +505,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         if result?.stopped == true { stop(); return } // 現在の曲がライブラリからなくなった（Windows版と同じく止める）
         guard let result, let id = result.id, let playlistId = result.playlistId else {
             // 最後まで再生した（リピートなし）／前がない：止める。曲の表示は残す。
-            crossfadePending = false
             endedAtTail = direction > 0
             backend.pause()
             refresh()
@@ -550,7 +540,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     }
 
     func load(id: String, playlistId: String) async {
-        guard let target = entry(id) else { crossfadePending = false; return }
+        guard let target = entry(id) else { return }
         generation += 1
         levelingGeneration += 1
         levelingTask?.cancel()
@@ -566,7 +556,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         restoredQueueTask?.cancel()
         restoredQueueTask = nil
         playSession += 1
-        crossfadeStartedFor = nil
         endedAtTail = false
         videoFallbackPosition = nil
         let mine = generation
@@ -607,8 +596,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
             guard mine == generation else { return } // 取得している間に、別の曲を選ばれた・止められた
             isPreparing = false
         }
-        backend.crossfade = crossfadePending ? Double(Crossfade.seconds(stored: UserDefaults.standard.integer(forKey: Crossfade.defaultsKey))) : 0 // 重ねて始めるのは、つなぎ目の自動の曲送りのときだけ
-        crossfadePending = false
         loadedSession = playSession
         backend.load(url: file)
         applyLeveling(file: file, generation: mine)
@@ -837,7 +824,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
 
     private func tick() {
         refresh()
-        startCrossfadeIfDue()
         saveResume()
         if isPlaying && position > 0.5 {
             failureStreak = 0 // 実際に再生できたら、失敗の連続を数え直す

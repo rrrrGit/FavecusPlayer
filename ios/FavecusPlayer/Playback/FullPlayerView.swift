@@ -467,20 +467,45 @@ struct QueuePanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Button(action: close) {
-                VStack(spacing: 6) {
+            VStack(spacing: 6) {
+                Button(action: close) {
                     Capsule().fill(Theme.faint).frame(width: 36, height: 4)
-                    HStack {
-                        Text("再生キュー").font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.text)
-                        Spacer()
-                        Image(systemName: "chevron.down").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.muted)
-                    }
-                    .padding(.horizontal, 24)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 10)
+                        .contentShape(Rectangle())
                 }
-                .padding(.top, 10).padding(.bottom, 8).contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel("再生キューを閉じる")
+                HStack(spacing: 12) {
+                    Button(action: close) {
+                        Text("再生キュー").font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.text)
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
+                    if !player.upcoming.isEmpty {
+                        Button {
+                            player.upcoming = []
+                            Task { await player.clearQueue() }
+                        } label: {
+                            Text("クリア")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(Theme.warning)
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .background(Capsule().fill(Theme.control))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("再生キューをすべてクリア")
+                    }
+                    Button(action: close) {
+                        Image(systemName: "chevron.down").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.muted)
+                            .frame(width: 32, height: 32).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("再生キューを閉じる")
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 8)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("再生キューを閉じる")
             .gesture(DragGesture(minimumDistance: 20).onEnded { value in
                 if value.translation.height > 30 { close() }
             })
@@ -494,6 +519,7 @@ struct QueuePanel: View {
                     }
                     .listRowBackground(Color.clear)
                     .moveDisabled(true)
+                    .deleteDisabled(true)
                 }
                 ForEach(player.upcoming) { entry in
                     Button { Task { await player.playQueued(entry.id) } } label: {
@@ -501,6 +527,13 @@ struct QueuePanel: View {
                     }
                     .buttonStyle(.plain)
                     .listRowBackground(Color.clear)
+                }
+                .onDelete { offsets in
+                    let indices = offsets.sorted(by: >)
+                    player.upcoming.remove(atOffsets: offsets)
+                    Task {
+                        for idx in indices { await player.removeQueued(at: idx) }
+                    }
                 }
                 .onMove { source, destination in
                     guard let from = source.first else { return }

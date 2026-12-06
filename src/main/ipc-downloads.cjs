@@ -3,7 +3,7 @@
 // main.cjs から分けたもの（動作は同じ）。状態（store・current など）は、ctx 経由で、その都度読む（S.store など）。
 module.exports = function RegisterDownloads(ctx) {
   const S = ctx;
-  const { Handle, ParseBilibili, dialog, fs, shell } = ctx;
+  const { Handle, ParseBilibili, dialog, fs, path, shell } = ctx;
   Handle('downloads:state', () => S.offline.Snapshot());
   const downloadTarget = options => {
     if (!options || typeof options.includeChildren !== 'boolean') throw new Error('保存対象を指定してください。');
@@ -31,4 +31,24 @@ module.exports = function RegisterDownloads(ctx) {
   Handle('downloads:prefer', value => S.offline.PreferSaved(value));
   Handle('downloads:directory', async () => { if (S.offline.controller) throw new Error('保存中は保存先を変更できません。'); const result = await dialog.showOpenDialog(S.win, { title: '動画・音声の保存先', defaultPath: S.offline.directory, properties: ['openDirectory', 'createDirectory'] }); return result.canceled || !result.filePaths?.[0] ? S.offline.Snapshot() : S.offline.SetDirectory(result.filePaths[0]); });
   Handle('downloads:open', async () => { fs.mkdirSync(S.offline.directory, { recursive: true }); if (await shell.openPath(S.offline.directory)) throw new Error('保存先を開けませんでした。'); return true; });
+  Handle('downloads:reveal', (playlistId, entryId, kind = null) => {
+    const entry = S.store.Entry(String(playlistId), String(entryId));
+    let target = null;
+    if (entry.type === 'local') {
+      const name = String(entry.fileName || '');
+      if (!name || name.includes('/') || name.includes('\\') || name.includes('..')) throw new Error('保存されたファイルが見つかりません。');
+      const candidate = path.join(S.store.media, name);
+      if (fs.existsSync(candidate)) target = candidate;
+    } else if (entry.type === 'bilibili') {
+      const order = kind === 'audio' ? ['audio'] : kind === 'video' ? ['video'] : ['video', 'audio'];
+      for (const k of order) {
+        const record = S.offline.Find(entry, k, true);
+        const file = record && S.offline.File(record.token);
+        if (file && fs.existsSync(file)) { target = file; break; }
+      }
+    }
+    if (!target) throw new Error('保存されたファイルが見つかりません。');
+    shell.showItemInFolder(target);
+    return true;
+  });
 };

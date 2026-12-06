@@ -39,6 +39,9 @@ struct PlaylistDetail: View {
     @State private var selecting = false
     @State private var selection: Set<String> = []
     @State private var confirmRemoveSelected = false
+    @State private var confirmBulkSave = false
+    /// リスト内検索の入力文字列。
+    @State private var searchQuery = ""
     /// 曲名の変更・1曲の移動/追加・URLのまとめ追加。
     @State private var renameTarget: EntryItem?
     @State private var renameSong = ""
@@ -61,13 +64,19 @@ struct PlaylistDetail: View {
     private var parent: PlaylistItem? { store.document?.playlist(parentId) }
     private var entries: [EntryItem] { parent?.entries ?? [] }
     private var viewSetting: EntryViewSetting? { _ = viewTick; return services.player?.listViews.view(for: parentId) }
-    /// 画面に出す曲（並べ替え・絞り込みを選んでいれば、その結果。届くまでは、保存した順）。
+    /// 画面に出す曲（並べ替え・絞り込みを選んでいれば、その結果。さらにリスト内検索があれば絞り込む）。
     private var shown: [EntryItem] {
-        guard viewSetting != nil, let ids = arrangedIds else { return entries }
-        var byId: [String: EntryItem] = [:]
-        for entry in entries { byId[entry.id] = entry }
-        return ids.compactMap { byId[$0] }
+        let base: [EntryItem]
+        if viewSetting != nil, let ids = arrangedIds {
+            var byId: [String: EntryItem] = [:]
+            for entry in entries { byId[entry.id] = entry }
+            base = ids.compactMap { byId[$0] }
+        } else {
+            base = entries
+        }
+        return PlaylistEntryFilter.filter(base, query: searchQuery)
     }
+    private var isSearching: Bool { !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var originalNumbers: [String: Int] {
         var result: [String: Int] = [:]
         for (index, entry) in entries.enumerated() { result[entry.id] = index + 1 }
@@ -89,6 +98,12 @@ struct PlaylistDetail: View {
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                 .listRowSeparator(.hidden)
                 .listRowBackground(Theme.background)
+            if !entries.isEmpty && !editing {
+                searchBar
+                    .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 6, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Theme.background)
+            }
             if clipboardLink && !editing {
                 Button { addFromClipboard = true; showAdd = true } label: {
                     Label("コピーしたリンクを、このリストへ追加…", systemImage: "doc.on.clipboard").frame(maxWidth: .infinity)
@@ -109,6 +124,14 @@ struct PlaylistDetail: View {
             if viewSetting != nil {
                 Text("並べ替え・絞り込みを選んでいます（\(shownEntries.count)/\(entries.count)曲）。選んだ順で再生します。").font(.system(size: 12)).foregroundStyle(Theme.accent).listRowBackground(Theme.background)
             }
+            if isSearching && shownEntries.isEmpty {
+                HStack {
+                    Text("「\(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines))」に一致する曲がありません").font(.system(size: 13)).foregroundStyle(Theme.muted)
+                    Spacer()
+                    Button("クリア") { searchQuery = "" }.font(.system(size: 13))
+                }
+                .listRowBackground(Theme.background)
+            }
             let numbers = originalNumbers
             ForEach(shownEntries) { entry in
                 HStack(spacing: 8) {
@@ -122,7 +145,7 @@ struct PlaylistDetail: View {
                 }
                 .overlay { if selecting { Color.clear.contentShape(Rectangle()).onTapGesture { toggle(entry.id) } } }
             }
-            .onMove(perform: viewSetting != nil ? nil : moveEntries)
+            .onMove(perform: (viewSetting != nil || isSearching) ? nil : moveEntries)
             Color.clear.frame(height: 90).listRowBackground(Theme.background).listRowSeparator(.hidden) // 右下の＋ボタンと再生バーに隠れないための余白
         }
         .listStyle(.plain)
@@ -168,6 +191,18 @@ struct PlaylistDetail: View {
         .confirmationDialog("選んだ\(selection.count)曲を、このリストから外します。「最近削除」から、30日間、元に戻せます。", isPresented: $confirmRemoveSelected, titleVisibility: .visible) {
             Button("外す", role: .destructive) {
                 store.perform(["type": "remove-many", "playlistId": parentId, "entryIds": Array(selection)])
+                selection = []; selecting = false
+            }
+            Button("キャンセル", role: .cancel) {}
+        }
+        .confirmationDialog("選んだBilibiliの曲を保存します", isPresented: $confirmBulkSave, titleVisibility: .visible) {
+            let targets = selectedEntries.filter { $0.type == "bilibili" }
+            Button("音声を保存（\(targets.count)曲）") {
+                services.downloads?.saveAll(entries: targets, kind: "audio")
+                selection = []; selecting = false
+            }
+            Button("動画を保存（\(DownloadService.preferredHeight)p・\(targets.count)曲）") {
+                services.downloads?.saveAll(entries: targets, kind: "video")
                 selection = []; selecting = false
             }
             Button("キャンセル", role: .cancel) {}
@@ -431,7 +466,12 @@ struct PlaylistDetail: View {
                 barButton("plus.circle", "追加") { transfer = TransferRequest(entryIds: selectedEntries.map(\.id), mode: "copy") }
                 barButton("heart", "お気に入り") { let items = selectedEntries; Task { await services.player?.setFavorites(entries: items, true) } }
                 barButton("heart.slash", "外す") { let items = selectedEntries; Task { await services.player?.setFavorites(entries: items, false) } }
-                if services.downloads != nil { barButton("arrow.down.circle", "保存") { services.downloads?.saveAll(entries: selectedEntries.filter { $0.type == "bilibili" }, kind: "audio") } }
+                if services.downloads != nil {
+                    let hasBili = selectedEntries.contains { $0.type == "bilibili" }
+                    barButton("arrow.down.circle", "保存") { confirmBulkSave = true }
+                        .disabled(!hasBili)
+                        .opacity(hasBili ? 1 : 0.4)
+                }
                 barButton("minus.circle", "リストから", destructive: true) { confirmRemoveSelected = true }
             }
         }
@@ -489,5 +529,56 @@ struct PlaylistDetail: View {
         player.setShuffle(false)
         OpenPlayer.request()
         Task { await player.play(entryId: first.id, scope: parentId) }
+    }
+
+    /// プレイリスト内の曲名・動画ID・パート絞り込みバー。
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.muted)
+            TextField("このリスト内を検索", text: $searchQuery)
+                .font(.system(size: 14))
+                .foregroundStyle(Theme.text)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+            if !searchQuery.isEmpty {
+                Button { searchQuery = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.muted)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("検索をクリア")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.control))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.controlLine, lineWidth: 1))
+    }
+}
+
+/// プレイリスト内検索（全角半角・大小・ひらがな/カタカナ同一視、空白区切り AND）。
+enum PlaylistEntryFilter {
+    static func normalize(_ text: String) -> String {
+        let half = text.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? text
+        let kana = half.applyingTransform(.hiraganaToKatakana, reverse: false) ?? half
+        return kana.lowercased()
+    }
+
+    static func filter(_ entries: [EntryItem], query: String) -> [EntryItem] {
+        let tokens = normalize(query).split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard !tokens.isEmpty else { return entries }
+        return entries.filter { entry in
+            var haystack = entry.title
+            if let videoId = entry.videoId { haystack += " " + videoId }
+            if let part = entry.part { haystack += " p\(part)" }
+            if let url = entry.url { haystack += " " + url }
+            if let fileName = entry.fileName { haystack += " " + fileName }
+            let normalized = normalize(haystack)
+            return tokens.allSatisfy { normalized.contains($0) }
+        }
     }
 }
