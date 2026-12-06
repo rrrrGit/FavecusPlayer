@@ -45,6 +45,16 @@ function PlayingPath() {
   }
   return playingLocation.path;
 }
+let transportEntryCache = null;
+function CurrentTransportEntry() {
+  if (!current || !state) return null;
+  if (transportEntryCache && transportEntryCache.state === state && transportEntryCache.playlistId === current.playlistId && transportEntryCache.entryId === current.entryId) {
+    return transportEntryCache.entry;
+  }
+  const entry = state.playlists.find(p => p.id === current.playlistId)?.entries.find(e => e.id === current.entryId) || current.entry;
+  transportEntryCache = { state, playlistId: current.playlistId, entryId: current.entryId, entry };
+  return entry;
+}
 function UpdateTransport() {
   RenderResume(); RenderFavorite();
   const { internal, data, canStart, canSeek } = Transport();
@@ -53,7 +63,7 @@ function UpdateTransport() {
   const path = internal ? PlayingPath() : '';
   $('now-artist').textContent = internal ? `${path}${!data ? ' · 読み込み中' : data.paused ? ' · 一時停止' : ''}` : canStart ? '▶ で最初の動画から再生' : '動画を選んで再生';
   SetTitle($('now-artist'), internal ? `${path}${data?.artist ? `\nアーティスト：${data.artist}` : ''}` : $('now-artist').textContent);
-  const entry = internal ? state.playlists.find(p => p.id === current.playlistId)?.entries.find(e => e.id === current.entryId) || current.entry : null;
+  const entry = internal ? CurrentTransportEntry() : null;
   $('now-saved').classList.toggle('hidden', !entry);
   if (entry) {
     PaintSavedBadge($('now-saved'), entry, current.offline ? `現在は保存済みの${current.offline.kind === 'audio' ? '音声' : '動画'}から再生しています。` : entry.type === 'bilibili' ? '現在はオンラインで再生しています。' : 'ローカルファイルから再生しています。');
@@ -94,18 +104,25 @@ function PumpDurations() {
     api.entryDuration(entry.playlistId, id).then(value => { if (value > 0) { entry.duration = value; UpdateDuration(id, value); } else durationFailures.add(id); }).catch(() => durationFailures.add(id)).finally(() => { durationPending--; PumpDurations(); });
   }
 }
+let lastModalBlocked = null;
 function BackgroundInteractive(enabled) {
   if (!document.querySelectorAll) return;
   const blocked = $('modal').open;
-  for (const node of document.querySelectorAll('.sidebar, main, .transport, .titlebar')) node.inert = blocked;
+  if (lastModalBlocked !== blocked) {
+    lastModalBlocked = blocked;
+    for (const node of document.querySelectorAll('.sidebar, main, .transport, .titlebar')) node.inert = blocked;
+  }
   enabled = enabled && foreground && !blocked;
   const resumed = enabled && !backgroundTitlesEnabled;
+  const changed = enabled !== backgroundTitlesEnabled;
   backgroundTitlesEnabled = enabled;
   searchArtwork?.SetEnabled(enabled && allListsView && homeSearchActive);
   homeArtwork?.SetEnabled(enabled && allListsView && !homeSearchActive);
-  for (const node of document.querySelectorAll(enabled ? '[data-saved-title]' : '.sidebar [title], main [title], .transport [title]')) {
-    if (enabled) { if (!node.hasAttribute('title')) node.title = node.dataset.savedTitle; delete node.dataset.savedTitle; }
-    else { node.dataset.savedTitle = node.title; node.removeAttribute('title'); }
+  if (changed) {
+    for (const node of document.querySelectorAll(enabled ? '[data-saved-title]' : '.sidebar [title], main [title], .transport [title]')) {
+      if (enabled) { if (!node.hasAttribute('title')) node.title = node.dataset.savedTitle; delete node.dataset.savedTitle; }
+      else { node.dataset.savedTitle = node.title; node.removeAttribute('title'); }
+    }
   }
   if (resumed) { RenderPlayer(); RenderSleep(); RenderSpeed(); }
 }
@@ -144,9 +161,11 @@ document.addEventListener('keydown', event => {
   if (!keys || event.isComposing || !foreground || $('modal').open || dragged || playlistDrag.value || event.defaultPrevented || event.isTrusted === false || keys.Editing(event.target)) return;
   if (event.target?.closest?.('#entries, #queue-timeline') && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && ['ArrowUp', 'ArrowDown', 'Space'].includes(event.code)) return;
   if ((event.code === 'Space' || event.code === 'Enter') && event.target?.closest?.('button, [role="button"], [role="menuitem"], a[href], summary')) return;
-  const registered = keys.Action(state?.settings.keybindings, { code: event.code, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey, metaKey: event.metaKey, repeat: false, isComposing: false }); if (!registered) return;
+  const action = keys.Action(state?.settings.keybindings, event);
+  const registered = action || (event.repeat && keys.Action(state?.settings.keybindings, { code: event.code, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey, metaKey: event.metaKey, repeat: false, isComposing: false }));
+  if (!registered) return;
   event.preventDefault(); event.stopPropagation();
-  const action = keys.Action(state?.settings.keybindings, event); if (!action) return;
+  if (!action) return;
   if (['next', 'previous', 'toggle'].includes(action)) queueFollower?.Resume();
   void Run(() => api.shortcut({ scope: ViewScope(), code: event.code, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey, metaKey: event.metaKey, repeat: event.repeat }));
 }, true);

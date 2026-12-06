@@ -76,7 +76,6 @@
       const open = button('', 'home-card-open', () => options.onOpen(card.id), `${card.name}を開く`);
       const image = el('img', 'home-cover'); image.src = 'music.png'; image.alt = ''; image.draggable = false;
       if (card.cover && options.artwork) options.artwork.Add(image, card.cover.playlistId, card.cover.entryId);
-      else image.onerror = () => { image.onerror = null; image.src = 'music.png'; };
       open.append(image);
       // 左上：全体再生に含める（外している間は常に表示して状態が分かるようにする）
       const property = el('label', 'home-card-check' + (card.includeInAll ? '' : ' is-excluded')), check = el('input'); check.type = 'checkbox'; check.checked = card.includeInAll;

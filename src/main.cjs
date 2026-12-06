@@ -365,16 +365,20 @@ async function LoadThumbnail() {
     if (!current || (!store.data.settings.thumbnailMode && current.offline?.kind !== 'audio') || !thumbnails) return;
     if (current.offline) {
       const gen = generation;
+      const savedFile = offline?.File(current.offline.token);
       let image = offline?.Cover(current.offline.token);
-      if (current.offline.kind === 'video' && !current.offline.thumbnailImproved) {
-        image = await thumbnails.Improve(current.entry, image, current.offline.path);
+      if (current.offline.kind === 'video' && savedFile?.path && !savedFile.thumbnailImproved) {
+        image = await thumbnails.Improve(current.entry, image, savedFile.path);
         if (!current || generation !== gen) return;
       }
       thumbnail = { entryId: current.entryId, image, pending: false }; Emit('thumbnail', thumbnail); return;
     }
     const gen = generation;
-    thumbnail = { entryId: current.entryId, image: null, pending: true }; Emit('thumbnail', thumbnail);
     const active = () => !!current && generation === gen && store.data.settings.thumbnailMode;
+    const cacheKey = current.entry.type === 'local' ? `local:${current.entry.fileName}` : `bilibili:${current.entry.videoId}`;
+    if (!thumbnails.cache?.has?.(cacheKey)) {
+      thumbnail = { entryId: current.entryId, image: null, pending: true }; Emit('thumbnail', thumbnail);
+    }
     const image = await thumbnails.Get(current.entry, active);
     if (!active()) return;
     thumbnail = { entryId: current.entryId, image, pending: false }; Emit('thumbnail', thumbnail);
@@ -402,10 +406,17 @@ function ScheduleAutoDownload(reason = 'auto', delayMs = 1500, resetPause = fals
   }, Math.max(100, delayMs));
   autoDownloadTimer.unref?.();
 }
+function HasPlayableEntry(scope) {
+  if (!store) return false;
+  if (scope === '*' || !listViews) return Tree.RawWalk(store.data, scope === '*' ? Tree.Roots(store.data) : [scope]).some(l => l.entries.length > 0);
+  const lists = Tree.RawWalk(store.data, [scope]);
+  if (lists.every(l => !listViews.Get(l.id))) return lists.some(l => l.entries.length > 0);
+  return ArrangedEntries(scope).length > 0;
+}
 function UpdateThumbar() {
   if (!thumbar || !win || !store) return;
   const active = store.Playlist(store.data.activePlaylistId);
-  thumbar.Update(win, { hasTrack: !!current, playing: !!current && playback?.paused === false, canPlay: !!current || !!(active && ArrangedEntries(active.id).length) });
+  thumbar.Update(win, { hasTrack: !!current, playing: !!current && playback?.paused === false, canPlay: !!current || !!(active && HasPlayableEntry(active.id)) });
 }
 function AcceptPlayback(data) {
   playback = data; playCounts?.Observe(data); playTimeStore?.Observe(data); Emit('playback', data); UpdatePresence(); UpdateThumbar();
@@ -873,6 +884,7 @@ async function Start() {
     }
   });
 
+  const appAssetNames = new Set(['keybindings.js', 'library-tree.js', 'home-view.js', 'library-search.js', 'tree-view.js', 'parent-picker.js', 'index.html', 'entry-view.js', 'app/01-core.js', 'app/02-add.js', 'app/03-downloads.js', 'app/04-settings.js', 'app/05-transfer.js', 'app/05-bulk.js', 'app/05-insights.js', 'app/05-notes.js', 'app/06-list-view.js', 'app.js', 'style.css', 'local.html', 'local.js', 'preview.js', 'transport-model.js', 'playlist-reader.js', 'queue-follow.js', 'queue-drag.js', 'list-artwork.js', 'browse.html', 'browse.js', 'browse.css', 'mini.html', 'mini.js', 'mini.css', 'icons.svg', 'icon.png', 'music.png']);
   protocol.handle('favecus', async request => {
     const url = new URL(request.url);
     if (url.host === 'offline') {
@@ -884,9 +896,8 @@ async function Start() {
       if (!MEDIA_NAME.test(name) || !store.data.playlists.some(p => p.entries.some(e => e.type === 'local' && e.fileName === name))) return new Response(null, { status: 403 });
       return MediaResponse(request, path.join(store.media, name));
     }
-    const names = new Set(['keybindings.js', 'library-tree.js', 'home-view.js', 'library-search.js', 'tree-view.js', 'parent-picker.js', 'index.html', 'entry-view.js', 'app/01-core.js', 'app/02-add.js', 'app/03-downloads.js', 'app/04-settings.js', 'app/05-transfer.js', 'app/05-bulk.js', 'app/05-insights.js', 'app/05-notes.js', 'app/06-list-view.js', 'app.js', 'style.css', 'local.html', 'local.js', 'preview.js', 'transport-model.js', 'playlist-reader.js', 'queue-follow.js', 'queue-drag.js', 'list-artwork.js', 'browse.html', 'browse.js', 'browse.css', 'mini.html', 'mini.js', 'mini.css', 'icons.svg', 'icon.png', 'music.png']);
     const name = url.pathname.slice(1);
-    if (url.host !== 'app' || !names.has(name)) return new Response(null, { status: 404 });
+    if (url.host !== 'app' || !appAssetNames.has(name)) return new Response(null, { status: 404 });
     return net.fetch(pathToFileURL(['icon.png', 'music.png'].includes(name) ? path.join(__dirname, '../build', name) : path.join(__dirname, 'ui', name)).href);
   });
   SecureSession('persist:favecus-bilibili');
@@ -920,7 +931,7 @@ async function Start() {
     const page = data?.pages?.find(p => p.page === entry.part) || data?.pages?.[entry.part - 1];
     return data?.pages?.length > 1 ? page?.part || data?.title : data?.title;
   } });
-  thumbnails = new Thumbnails(biliAccount, (...args) => net.fetch(...args), ffmpeg, store.media, { resize: data => SmallImage(data, nativeImage), resizeCover: (data, options) => CoverImage(data, nativeImage, options), flat: data => FlatImage(data, nativeImage), score: data => ScoreImage(data, nativeImage), analyze: data => AnalyzeImage(data, nativeImage), crop: (data, rect) => ImageData(nativeImage.createFromDataURL(data).crop(rect).toPNG()) });
+  thumbnails = new Thumbnails(biliAccount, (...args) => net.fetch(...args), ffmpeg, store.media, { resize: data => SmallImage(data, nativeImage), resizeCover: (data, options) => CoverImage(data, nativeImage, options), flat: data => FlatImage(data, nativeImage), score: data => ScoreImage(data, nativeImage), analyze: data => AnalyzeImage(data, nativeImage) });
   session.defaultSession.setPermissionRequestHandler((_c, permission, callback) => callback(permission === 'fullscreen'));
   session.defaultSession.setPermissionCheckHandler((_c, permission, origin) => permission === 'fullscreen' || (permission === 'media' && origin === 'favecus://app')); // 出力デバイスの名前の確認だけ（自分のページのみ。マイク・カメラの要求は、許可しない）
   Menu.setApplicationMenu(null);
@@ -971,7 +982,7 @@ async function Start() {
   });
   win.on('query-session-end', () => { sessionEnding = true; clearTimeout(sessionTimer); sessionTimer = setTimeout(() => { sessionEnding = false; }, 30000); sessionTimer.unref?.(); });
   win.on('session-end', () => { clearTimeout(sessionTimer); sessionEnding = true; });
-  win.on('closed', () => { sleepTimer?.Reset(); CloseChildWindows(); offline?.Cancel(); biliBrowser?.Destroy(); backgroundMode?.Dispose(); mini?.Destroy(); mini = null; StopPlayer(); win = null; presence?.Stop(); app.quit(); });
+  win.on('closed', () => { DisposeActiveServices(); StopPlayer(); win = null; app.quit(); });
   presence = new DiscordPresence((code, text) => Status('discord', code, text));
   mini = new MiniPlayer(win, MiniState, Command, ChangeVolume, Notify, { settings: () => store.data.settings, status: (code, text) => Status('taskbar', code, text) });
   biliBrowser = new BilibiliBrowser({ BrowserWindow, WebContentsView, ipcMain }, {
@@ -1155,7 +1166,7 @@ async function Start() {
   if (!isSmoke) ScheduleAutoDownload('startup', 3000);
   if (store.warning) Notify(store.warning);
   if (taskbarWarning) Notify(taskbarWarning);
-  presenceTimer = setInterval(UpdatePresence, 5000); presenceTimer.unref();
+  presenceTimer = setInterval(() => { if (store?.data.settings.discordEnabled && playback) UpdatePresence(); }, 5000); presenceTimer.unref();
   if (isSmoke) setTimeout(() => { process.stdout.write('FAVECUS_SMOKE_READY\n'); app.quit(); }, 1500);
 }
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -1168,15 +1179,19 @@ else {
 }
 app.on('child-process-gone', (_event, details = {}) => PlayerDiagnostic('child-process-exited', { processType: details.type, exitReason: details.reason, exitCode: details.exitCode }));
 process.on?.('uncaughtExceptionMonitor', (error, origin) => PlayerDiagnostic('uncaught-exception', { origin, name: error.name, code: error.code, message: String(error.message).slice(0, 240), stack: String(error.stack || '').split('\n').slice(0, 8).join('\n').slice(0, 3000) }));
+function DisposeActiveServices() {
+  sleepTimer?.Reset(); CloseChildWindows();
+  offline?.Cancel();
+  biliBrowser?.Destroy(); backgroundMode?.Dispose(); mini?.Destroy(); mini = null; presence?.Stop();
+}
 app.on('before-quit', () => {
   if (quitting) return;
   quitting = true;
-  sleepTimer?.Reset(); CloseChildWindows();
+  DisposeActiveServices();
   if (presenceTimer) { if (typeof clearInterval === 'function') clearInterval(presenceTimer); presenceTimer = null; }
   if (autoDownloadTimer) { clearTimeout(autoDownloadTimer); autoDownloadTimer = null; }
   mediaKeys?.Dispose(); mediaKeys = null;
   resumeStore?.Flush(); playTimeStore?.Flush(); loadRequest++; sync?.Dispose(); offline?.CancelEstimate();
-  offline?.Cancel();
   if (volumeSaveTimer) { clearTimeout(volumeSaveTimer); volumeSaveTimer = null; try { store?.Save(); } catch {} }
-  biliBrowser?.Destroy(); backgroundMode?.Dispose(); mini?.Destroy(); mini = null; presence?.Stop(); CloseView(); for (const view of retiredPlayers.keys()) DisposePlayer(view); offline?.cleanup.Dispose();
+  CloseView(); for (const view of retiredPlayers.keys()) DisposePlayer(view); offline?.cleanup.Dispose();
 });

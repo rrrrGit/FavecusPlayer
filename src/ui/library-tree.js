@@ -17,29 +17,61 @@
   function RawWalk(data, start) {
     return WalkFromMap(new Map(data.playlists.map(p => [p.id, p])), start);
   }
+  function OrderedWithMap(data, ids, mode, map) {
+    if (mode === 'manual' || ids.length <= 1) return [...ids];
+    const collator = mode === 'name' ? JaCollator() : null;
+    const number = date => Date.parse(date) || 0, category = name => /^\d/.test(name) ? 0 : /^[a-z]/.test(name) ? 1 : /^[ぁ-ん]/.test(name) ? 2 : 3;
+    const keys = new Map();
+    if (mode === 'name') {
+      for (const id of ids) {
+        const item = map.get(id);
+        if (!item) continue;
+        const n = Normalize(item.p.name);
+        keys.set(id, { n, cat: category(n), index: item.index });
+      }
+    } else if (mode.startsWith('count') || mode === 'added') {
+      const pMap = new Map();
+      for (const [id, item] of map) pMap.set(id, item.p);
+      for (const id of ids) {
+        const lists = WalkFromMap(pMap, [id]);
+        let count = 0, added = 0;
+        for (const p of lists) {
+          count += p.entries.length;
+          const la = number(p.lastAddedAt); if (la > added) added = la;
+          for (const e of p.entries) { const ea = number(e.addedAt); if (ea > added) added = ea; }
+        }
+        keys.set(id, { count, added, index: map.get(id)?.index ?? 0 });
+      }
+    } else {
+      for (const id of ids) {
+        const item = map.get(id);
+        if (item) keys.set(id, { created: number(item.p.createdAt), index: item.index });
+      }
+    }
+    return [...ids].sort((a, b) => {
+      const x = keys.get(a), y = keys.get(b); if (!x || !y) return 0;
+      if (mode === 'name') return x.cat - y.cat || collator.compare(x.n, y.n) || x.index - y.index;
+      if (mode.startsWith('count')) return (x.count - y.count) * (mode === 'count-desc' ? -1 : 1) || x.index - y.index;
+      if (mode === 'added') return y.added - x.added || x.index - y.index;
+      return (x.created - y.created || x.index - y.index) * (mode === 'created-desc' ? -1 : 1);
+    });
+  }
   function Ordered(data, ids, mode = data.settings?.playlistSort || 'manual') {
     if (mode === 'manual' || ids.length <= 1) return [...ids];
     const map = new Map(data.playlists.map((p, index) => [p.id, { p, index }]));
-    const collator = mode === 'name' ? JaCollator() : null;
-    const number = date => Date.parse(date) || 0, category = name => /^\d/.test(name) ? 0 : /^[a-z]/.test(name) ? 1 : /^[ぁ-ん]/.test(name) ? 2 : 3;
-    let cache = null;
-    if (mode.startsWith('count') || mode === 'added') {
-      const playlistMap = new Map(data.playlists.map(p => [p.id, p]));
-      const stats = id => { const lists = WalkFromMap(playlistMap, [id]); return { count: lists.reduce((n, p) => n + p.entries.length, 0), added: Math.max(0, ...lists.flatMap(p => [number(p.lastAddedAt), ...p.entries.map(e => number(e.addedAt))])) }; };
-      cache = new Map(ids.map(id => [id, stats(id)]));
-    }
-    return [...ids].sort((a, b) => {
-      const x = map.get(a), y = map.get(b); if (!x || !y) return 0;
-      if (mode === 'name') { const n = Normalize(x.p.name), m = Normalize(y.p.name); return category(n) - category(m) || collator.compare(n, m) || x.index - y.index; }
-      if (mode.startsWith('count')) return (cache.get(a).count - cache.get(b).count) * (mode === 'count-desc' ? -1 : 1) || x.index - y.index;
-      if (mode === 'added') return cache.get(b).added - cache.get(a).added || x.index - y.index;
-      return (number(x.p.createdAt) - number(y.p.createdAt) || x.index - y.index) * (mode === 'created-desc' ? -1 : 1);
-    });
+    return OrderedWithMap(data, ids, mode, map);
   }
   function Walk(data, start = Roots(data), eligible = false) {
-    const map = new Map(data.playlists.map(p => [p.id, p])), seen = new Set(), result = [];
-    const visit = id => { if (seen.has(id) || !map.has(id)) return; const p = map.get(id); if (eligible && p.includeInAll === false) return; seen.add(id); result.push(p); for (const child of Ordered(data, p.childIds || [])) visit(child); };
-    for (const id of Ordered(data, start)) visit(id);
+    const mode = data.settings?.playlistSort || 'manual';
+    const map = new Map(data.playlists.map((p, index) => [p.id, { p, index }])), seen = new Set(), result = [];
+    const visit = id => {
+      if (seen.has(id) || !map.has(id)) return;
+      const p = map.get(id).p;
+      if (eligible && p.includeInAll === false) return;
+      seen.add(id); result.push(p);
+      for (const child of OrderedWithMap(data, p.childIds || [], mode, map)) visit(child);
+    };
+    for (const id of OrderedWithMap(data, start, mode, map)) visit(id);
     return result;
   }
   function ExpandTo(data, target, expanded) {

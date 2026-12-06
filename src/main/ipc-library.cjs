@@ -10,8 +10,8 @@ module.exports = function RegisterLibrary(ctx) {
     if (saved) {
       const isSavedVideo = saved.kind === 'video';
       let cover = S.offline.Cover(entry);
-      // 条件A：ダウンロード済み動画のみ、表紙が未取得・単色・暗転のとき動画のベストコマへ差し替える。
-      if (isSavedVideo) cover = await S.thumbnails.Improve(entry, cover, saved.path);
+      // 条件A：ダウンロード済み動画のみ、表紙が未取得・単色・暗転のとき動画のベストコマへ差し替える（保存時に1080p取得済みなら上書きしない）。
+      if (isSavedVideo && !saved.thumbnailImproved) cover = await S.thumbnails.Improve(entry, cover, saved.path);
       return cover ? (variant === 'cover' ? CoverImage(cover, nativeImage, { smart: isSavedVideo }) : SmallImage(cover, nativeImage)) : null;
     }
     const active = () => !!S.win && !S.win.isDestroyed() && (scope === '*' || scope === S.store.data.activePlaylistId && S.store.Entries(scope).some(e => e.id === entryId)) && !!S.store.data.playlists.find(p => p.id === playlistId)?.entries.some(e => e.id === entryId);
@@ -34,7 +34,6 @@ module.exports = function RegisterLibrary(ctx) {
       if (Object.hasOwn(action.settings || {}, 'titleCleanupWords')) S.sync?.ScheduleExtras();
       S.backgroundMode?.Refresh();
     }
-    state = S.store.Snapshot();
     Emit('state', state);
     if (S.favorites && !['select', 'rename', 'title', 'settings'].includes(action.type)) Emit('favorites', FavoriteIds());
     return state;

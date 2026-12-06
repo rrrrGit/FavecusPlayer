@@ -165,6 +165,8 @@ function RenderEntries() {
   if (!items.length) {
     const empty = Element('div', 'empty-list'); empty.append(Element('strong', '', '＋'), Element('span', '', filter ? '一致する動画がありません。' : '動画を追加すると、ここに再生リストが表示されます。')); list.append(empty);
   }
+  const liveEntries = new Map();
+  for (const p of state.playlists) for (const e of p.entries) liveEntries.set(e.id, e);
   const nodes = [];
   let lazyCount = 0;
   for (const item of items) {
@@ -196,7 +198,7 @@ function RenderEntries() {
       const play = Button('', 'icon-button', () => PlayEntry(entry), `${EntryTitle(entry)}を再生する`);
       play.innerHTML = '<svg aria-hidden="true"><use href="icons.svg#play"/></svg>'; row.append(play);
       const info = Button('', 'entry-info', () => PlayEntry(entry), `${EntryTitle(entry)}を再生`);
-      const latest = state.playlists.find(p => p.id === ownerId)?.entries.find(e => e.id === entry.id) || entry;
+      const latest = liveEntries.get(entry.id) || entry;
       info.append(Element('strong', '', EntryTitle(entry)), Element('small', '', entry.type !== 'local' ? `${EntryDuration(latest)} · ${entry.videoId} · P${entry.part || 1}` : `${EntryDuration(latest)} · このPCに保存したファイル`));
       info.dataset.durationEntry = entry.id;
       const badge = Element('span', 'entry-type'); PaintSavedBadge(badge, entry); row.append(info, badge);
