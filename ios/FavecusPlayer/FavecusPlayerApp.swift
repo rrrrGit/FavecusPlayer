@@ -88,6 +88,21 @@ final class AppEnvironment: ObservableObject {
         await playPendingAlarm()
     }
 
+    /// ショートカット（App Intents）がバックグラウンド起動された際、ライブラリと保存済み一覧を準備する。
+    func prepareForShortcut() async {
+        if case .loading = store.state {
+            await store.load()
+            for _ in 0..<40 {
+                if case .ready = store.state { break }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+        }
+        await downloads?.start()
+        if let entries = store.document?.playlists.flatMap(\.entries), !entries.isEmpty {
+            await downloads?.refreshKeys(entries: entries)
+        }
+    }
+
     /// アラームの「曲を再生」で開かれたとき、そのアラームの曲の全体を再生する。ライブラリ・保存の読み込みを待つ（最大10秒）。
     func playPendingAlarm() async {
         pendingAlarmId = pendingAlarmId ?? AlarmPlayRequest.take()

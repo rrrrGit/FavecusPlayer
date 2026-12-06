@@ -21,6 +21,7 @@ struct FullPlayerView: View {
     @State private var mediaSlotFrame: CGRect = .zero
     @State private var transitionTask: Task<Void, Never>?
     @State private var queueOpen = false
+    @StateObject private var pip = PictureInPictureBridge()
     /// シャッフル・リピートを切り替えた直後だけ、状態の文字を出す。
     @State private var toggleNote: String?
     @State private var toggleNoteTask: Task<Void, Never>?
@@ -115,6 +116,7 @@ struct FullPlayerView: View {
                 FullscreenVideoOverlay(
                     player: player,
                     progress: progress,
+                    pip: pip,
                     fillMode: $videoFillMode,
                     dragOffset: $fullscreenDragOffset,
                     onClose: { exitFullscreen() }
@@ -134,12 +136,16 @@ struct FullPlayerView: View {
         .persistentSystemOverlays(maximized ? .hidden : .automatic)
         .onChange(of: player.videoMode) { on in
             hint = nil // 切り替えたら、「動画を保存していません」の表示は消す
-            if !on { exitFullscreen() } // 動画でなくなったら（曲が変わった・失敗した）、最大化を閉じる
+            if !on {
+                pip.stopIfActive()
+                exitFullscreen()
+            } // 動画でなくなったら（曲が変わった・失敗した）、PiP・最大化を閉じる
         }
         .onChange(of: player.current?.entryId) { _ in hint = nil; scrubbing = nil } // 曲が変わったら、前の曲の表示・操作状態を消す
         .onDisappear {
             transitionTask?.cancel()
             toggleNoteTask?.cancel()
+            pip.stopIfActive()
             if maximized || transitionBackdrop { OrientationLock.set(.portrait) }
         }
         .task(id: (player.current?.entryId ?? "") + "/" + (player.current?.playlistId ?? "")) { location = await player.location() }
@@ -168,20 +174,33 @@ struct FullPlayerView: View {
             ZStack(alignment: .bottomTrailing) {
                 VideoSurface(
                     player: player.videoPlayer,
-                    videoGravity: maximized && videoFillMode ? .resizeAspectFill : .resizeAspect
+                    videoGravity: maximized && videoFillMode ? .resizeAspectFill : .resizeAspect,
+                    pipBridge: pip
                 )
                 .allowsHitTesting(false)
 
                 if !maximized && !transitionBackdrop {
-                    Button { enterFullscreen() } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
-                            .background(Circle().fill(Color.black.opacity(0.55)))
+                    HStack(spacing: 6) {
+                        if pip.isPossible {
+                            Button { pip.toggle() } label: {
+                                Image(systemName: pip.isActive ? "pip.exit" : "pip.enter")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 44, height: 44)
+                                    .background(Circle().fill(Color.black.opacity(0.55)))
+                            }
+                            .accessibilityLabel(pip.isActive ? "ピクチャ・イン・ピクチャを終了" : "ピクチャ・イン・ピクチャで再生")
+                        }
+                        Button { enterFullscreen() } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .background(Circle().fill(Color.black.opacity(0.55)))
+                        }
+                        .accessibilityLabel("動画を最大化")
                     }
                     .padding(6)
-                    .accessibilityLabel("動画を最大化")
                 }
             }
             .frame(width: targetWidth, height: targetHeight)

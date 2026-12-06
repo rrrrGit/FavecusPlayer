@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import SwiftUI
 
 // 動画の表示（向きの制限・最大化・映像の層）。MiniPlayerView.swift から分けたもの（動作は同じ）。
@@ -24,6 +25,7 @@ enum OrientationLock {
 struct FullscreenVideoOverlay: View {
     @ObservedObject var player: PlaybackEngine
     @ObservedObject var progress: PlaybackProgress
+    @ObservedObject var pip: PictureInPictureBridge
     @Binding var fillMode: Bool
     @Binding var dragOffset: CGFloat
     let onClose: () -> Void
@@ -68,6 +70,19 @@ struct FullscreenVideoOverlay: View {
                                 .shadow(color: .black.opacity(0.75), radius: 3, y: 1)
                         }
                         Spacer(minLength: 8)
+                        if pip.isPossible {
+                            Button {
+                                pip.toggle()
+                                scheduleAutoHide()
+                            } label: {
+                                Image(systemName: pip.isActive ? "pip.exit" : "pip.enter")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 38, height: 36)
+                                    .background(Capsule().fill(Color.black.opacity(0.55)))
+                            }
+                            .accessibilityLabel(pip.isActive ? "ピクチャ・イン・ピクチャを終了" : "ピクチャ・イン・ピクチャで再生")
+                        }
                         Button {
                             withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { fillMode.toggle() }
                             scheduleAutoHide()
@@ -205,22 +220,101 @@ struct FullscreenVideoOverlay: View {
     }
 }
 
-/// 動画の映像（AVPlayerのプレイヤー層）。
+/// SwiftUI 側（ボタン表示・トグル）と VideoSurface の AVPictureInPictureController を結ぶ橋渡し。
+@MainActor
+final class PictureInPictureBridge: ObservableObject {
+    @Published var isPossible = false
+    @Published var isActive = false
+    fileprivate weak var layerView: VideoSurface.LayerView?
+
+    func toggle() {
+        layerView?.togglePictureInPicture()
+    }
+
+    func stopIfActive() {
+        layerView?.stopPictureInPicture()
+    }
+}
+
+/// 動画の映像（AVPlayerのプレイヤー層＋Picture-in-Picture）。
 struct VideoSurface: UIViewRepresentable {
     let player: AVPlayer?
     var videoGravity: AVLayerVideoGravity = .resizeAspect
+    var pipBridge: PictureInPictureBridge? = nil
 
-    final class LayerView: UIView {
+    final class LayerView: UIView, AVPictureInPictureControllerDelegate {
         weak var currentPlayer: AVPlayer?
         var isInBackground = UIApplication.shared.applicationState == .background
         var observers: [NSObjectProtocol] = []
-        deinit { observers.forEach { NotificationCenter.default.removeObserver($0) } }
+        private var pipController: AVPictureInPictureController?
+        private nonisolated(unsafe) var possibleObservation: NSKeyValueObservation?
+        private var isPiPStarting = false
+        private nonisolated(unsafe) var detachTask: Task<Void, Never>?
+        weak var pipBridge: PictureInPictureBridge?
+
+        deinit {
+            detachTask?.cancel()
+            possibleObservation?.invalidate()
+            observers.forEach { NotificationCenter.default.removeObserver($0) }
+        }
+
         override class var layerClass: AnyClass { AVPlayerLayer.self }
         var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer } // swiftlint:disable:this force_cast
 
+        var isPiPActiveOrStarting: Bool {
+            isPiPStarting || (pipController?.isPictureInPictureActive == true)
+        }
+
         func updatePlayer(_ player: AVPlayer?) {
             currentPlayer = player
-            if !isInBackground, playerLayer.player !== player { playerLayer.player = player }
+            if !isInBackground || isPiPActiveOrStarting {
+                if playerLayer.player !== player { playerLayer.player = player }
+            }
+            if player != nil, pipBridge != nil {
+                setupPictureInPictureIfNeeded()
+            }
+        }
+
+        func setupPictureInPictureIfNeeded() {
+            guard pipController == nil, AVPictureInPictureController.isPictureInPictureSupported() else {
+                syncBridgeState()
+                return
+            }
+            guard let controller = AVPictureInPictureController(playerLayer: playerLayer) else { return }
+            controller.delegate = self
+            controller.canStartPictureInPictureAutomaticallyFromInline = true
+            pipController = controller
+            possibleObservation = controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] _, _ in
+                Task { @MainActor in self?.syncBridgeState() }
+            }
+            syncBridgeState()
+        }
+
+        func togglePictureInPicture() {
+            setupPictureInPictureIfNeeded()
+            guard let pipController else { return }
+            if pipController.isPictureInPictureActive {
+                pipController.stopPictureInPicture()
+            } else if pipController.isPictureInPicturePossible {
+                isPiPStarting = true
+                pipController.startPictureInPicture()
+            }
+        }
+
+        func stopPictureInPicture() {
+            if pipController?.isPictureInPictureActive == true {
+                pipController?.stopPictureInPicture()
+            }
+            isPiPStarting = false
+            syncBridgeState()
+        }
+
+        private func syncBridgeState() {
+            guard let pipBridge else { return }
+            let possible = pipController?.isPictureInPicturePossible == true
+            let active = pipController?.isPictureInPictureActive == true
+            if pipBridge.isPossible != possible { pipBridge.isPossible = possible }
+            if pipBridge.isActive != active { pipBridge.isActive = active }
         }
 
         func observeApplicationState() {
@@ -228,14 +322,69 @@ struct VideoSurface: UIViewRepresentable {
             let center = NotificationCenter.default
             observers = [
                 center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-                    self?.isInBackground = true
-                    self?.playerLayer.player = nil
+                    guard let self else { return }
+                    self.isInBackground = true
+                    self.detachTask?.cancel()
+                    // PiP が有効なときは自動 PiP 開始を妨げないよう一瞬待ってから、PiP に入らなかった場合（画面ロック等）だけ層を外す
+                    if self.pipController != nil {
+                        if self.isPiPActiveOrStarting { return }
+                        self.detachTask = Task { @MainActor [weak self] in
+                            try? await Task.sleep(nanoseconds: 350_000_000)
+                            guard let self, !Task.isCancelled, self.isInBackground, !self.isPiPActiveOrStarting else { return }
+                            self.playerLayer.player = nil
+                        }
+                    } else {
+                        self.playerLayer.player = nil
+                    }
                 },
                 center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-                    self?.isInBackground = false
-                    self?.playerLayer.player = self?.currentPlayer
+                    guard let self else { return }
+                    self.detachTask?.cancel()
+                    self.isInBackground = false
+                    self.playerLayer.player = self.currentPlayer
                 }
             ]
+        }
+
+        // MARK: AVPictureInPictureControllerDelegate
+
+        nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+            Task { @MainActor in
+                self.isPiPStarting = true
+                self.detachTask?.cancel()
+                if self.playerLayer.player !== self.currentPlayer { self.playerLayer.player = self.currentPlayer }
+                self.syncBridgeState()
+            }
+        }
+
+        nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+            Task { @MainActor in
+                self.isPiPStarting = false
+                self.syncBridgeState()
+            }
+        }
+
+        nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+            Task { @MainActor in
+                self.isPiPStarting = false
+                if self.isInBackground { self.playerLayer.player = nil }
+                self.syncBridgeState()
+            }
+        }
+
+        nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+            Task { @MainActor in
+                self.isPiPStarting = false
+                if self.isInBackground { self.playerLayer.player = nil }
+                self.syncBridgeState()
+            }
+        }
+
+        nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+            Task { @MainActor in
+                OpenPlayer.request()
+                completionHandler(true)
+            }
         }
     }
 
@@ -243,13 +392,17 @@ struct VideoSurface: UIViewRepresentable {
         let view = LayerView()
         view.backgroundColor = .black
         view.playerLayer.videoGravity = videoGravity
+        view.pipBridge = pipBridge
+        pipBridge?.layerView = view
         view.updatePlayer(player)
-        // 画面が見えなくなる間（ロック・ホームへ戻る）は、映像の層をプレイヤーから外す。つないだままだと、iOSが映像の再生を止めるため。
+        // 画面が見えなくなる間（ロック等）は、PiP 中を除き映像の層をプレイヤーから外す（音声の背面再生を保つため）。
         view.observeApplicationState()
         return view
     }
 
     func updateUIView(_ view: LayerView, context: Context) {
+        view.pipBridge = pipBridge
+        pipBridge?.layerView = view
         if view.playerLayer.videoGravity != videoGravity {
             view.playerLayer.videoGravity = videoGravity
         }

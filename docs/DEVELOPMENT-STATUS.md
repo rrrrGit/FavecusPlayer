@@ -4,6 +4,16 @@
 対象：v0.7.7（開発中） / `release/v0.7.7`
 現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にて iPhone 版の共有シート連携・全画面/アラーム/ロック画面/ミニプレイヤー改修・稼働履歴削除と自動消去単語同期・アプリ全体の挙動不変最適化・サムネイル共通LBP顔検出と案A・アラーム音質改善を実施。
 
+## v0.7.7 第2優先パック：PCタスクバーボタン＆曲変更通知・iPhone動画PiP・ショートカット再生アクション（2026-12-06）
+- **PC 版：タスクバーホバー時のサムネイルツールバー ＆ 曲変更デスクトップ通知（既定 OFF）**：
+  - `src/core/thumbar.cjs`（新規）：Windows タスクバーのサムネイルホバー時に「前の曲 / 再生・一時停止 / 次の曲」を表示する `ThumbarController` を追加（20×20 BGRA ビットマップアイコンをコード生成し、状態変化時のみ `win.setThumbarButtons` を更新）。
+  - `src/core/track-notice.cjs`（新規）・`src/core/store.cjs`・`src/main.cjs`・`src/ui/app/04-settings.js`：「再生・表示」設定へ `trackChangeNotice`（既定 OFF）を追加し、バックグラウンド再生中に曲が切り替わったときのみ音なし（`silent: true`）のデスクトップ通知を表示・クリックで前面復帰するようにした。`test/thumbar-notice.test.cjs` を追加。
+- **iPhone 版：動画の Picture-in-Picture（PiP・背面小窓再生）**：
+  - `ios/FavecusPlayer/Playback/VideoViews.swift` / `FullPlayerView.swift`：`AVPictureInPictureController`（`canStartPictureInPictureAutomaticallyFromInline = true`）と `PictureInPictureBridge` を追加。動画モード再生中にホームへ戻ると自動 PiP、通常動画枠右下と全画面右上のボタンから手動 PiP 切替に対応。PiP 非アクティブ時（画面ロック等）は従来通り背面でレイヤーを外して音声再生を継続。
+- **iPhone 版：ショートカット用再生アクション（App Intents・App ID 追加消費なし）**：
+  - `ios/FavecusPlayer/Playback/PlaybackShortcuts.swift`（新規）・`FavecusPlayerApp.swift`（`prepareForShortcut`）：iOS「ショートカット」アプリへ「プレイリストを再生（シャッフル切替可）」「すべての曲を再生」「自動リストを再生（お気に入り・よく聴く曲・最近追加・未再生・最近聴いた曲）」「再生 / 一時停止」「曲を送る / 戻す」の 5 アクションを公開。`PlaybackTests.swift` へロジックテストを追加。
+- **検証**：`node scripts/check.cjs`・全 Node テスト（`test/*.test.cjs`）・GitHub Actions（`Windows build` / `iOS build`）で確認。未検証：Windows 実 GUI（タスクバーホバー／通知表示）、iPhone 実機での PiP 動作・ショートカットアプリ実行。
+
 ## v0.7.7 第1優先パック：キュー編集・リスト内検索・b23.tv展開・保存ファイル表示・一括動画保存・クロスフェード整理（2026-12-06）
 - **共通：再生キュー個別削除・キュー全クリア**：
   - `src/core/queue.cjs`（`RemoveUpcoming` / `ClearUpcoming`、`dismissed`/`cleared` により `Sync` で勝手に復活しない制御）・`src/core/library-app.cjs`・`shared/runtime/fixture-runner.js`・`test/queue.test.cjs` を拡張。

@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, session, protocol, net, Menu, nativeImage, crashReporter, safeStorage, globalShortcut } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, session, protocol, net, Menu, Notification, nativeImage, crashReporter, safeStorage, globalShortcut } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const fs = require('node:fs');
@@ -21,6 +21,8 @@ const { DownloadFetch } = require('./core/download-fetch.cjs');
 const { BackgroundMode } = require('./core/background-mode.cjs');
 const { AdditionReview } = require('./core/addition-review.cjs');
 const { ExpandShortBilibiliURLs } = require('./core/short-url.cjs');
+const { ThumbarController } = require('./core/thumbar.cjs');
+const { TrackNotice } = require('./core/track-notice.cjs');
 const { BilibiliBrowser } = require('./core/bilibili-browser.cjs');
 const { PlayerRecovery } = require('./core/player-recovery.cjs');
 const { StartCrashDiagnostics } = require('./core/crash-diagnostics.cjs');
@@ -62,7 +64,7 @@ const isSmoke = process.argv.includes('--smoke-test');
 const dataDirectory = isSmoke && process.env.FAVECUS_TEST_DIRECTORY ? process.env.FAVECUS_TEST_DIRECTORY : require('./core/data-migration.cjs').PrepareDataDirectory(app.getPath('appData'));
 app.setPath('userData', dataDirectory);
 app.setPath('sessionData', dataDirectory);
-let win, store, presence, remoteView, mini, volumeSaveTimer, backgroundMode, sync;
+let win, store, presence, remoteView, mini, volumeSaveTimer, backgroundMode, sync, thumbar, trackNotice;
 let viewVisible = false;
 let current = null, playback = null;
 let thumbnails, thumbnail = null, sleepTimer = null, resumeStore = null, trashStore = null, loudness = null, songGain = 1, favorites = null, speedStore = null, mediaKeys = null, listViews = null, historyStore = null, playTimeStore = null, autoListSettings = null, notesStore = null, outputStore = null;
@@ -375,8 +377,17 @@ async function LoadThumbnail() {
     thumbnail = { entryId: current.entryId, image, pending: false }; Emit('thumbnail', thumbnail);
   } catch {}
 }
+function UpdateThumbar() {
+  if (!thumbar || !win || !store) return;
+  const active = store.Playlist(store.data.activePlaylistId);
+  thumbar.Update(win, { hasTrack: !!current, playing: !!current && playback?.paused === false, canPlay: !!current || !!(active && ArrangedEntries(active.id).length) });
+}
 function AcceptPlayback(data) {
-  playback = data; playCounts?.Observe(data); playTimeStore?.Observe(data); Emit('playback', data); UpdatePresence();
+  playback = data; playCounts?.Observe(data); playTimeStore?.Observe(data); Emit('playback', data); UpdatePresence(); UpdateThumbar();
+  if (current?.entryId && store) {
+    const playlistName = AUTO_NAMES[queue?.playlistId] || store.data.playlists.find(p => p.id === current.playlistId)?.name || '';
+    trackNotice?.Observe({ entryId: current.entryId, title: current.entry?.title || data.title || current.entry?.videoId || '', playlistName, foreground: Foreground(), enabled: store.data.settings.trackChangeNotice === true, paused: data.paused === true });
+  }
   // 前回の続きから再生：曲・再生範囲・位置を、この端末にだけ保存する（約10秒ごと・一時停止の瞬間）
   if (current?.playlistId && queue?.playlistId) resumeStore?.Observe({ entryId: current.entryId, playlistId: current.playlistId, scope: AUTO_NAMES[queue.playlistId] ? current.playlistId : queue.playlistId, position: data.position, duration: data.duration }, data.paused === true);
   if (current?.officialPlayer && !data.paused && data.position >= 3) { officialPreferred.add(current.entry.videoId); const season = playbackMetadata.get(current.entry.videoId)?.ugc_season?.id; if (season) officialPreferred.add(`season:${season}`); if (officialPreferred.size > 1000) officialPreferred.delete(officialPreferred.values().next().value); }
@@ -385,7 +396,7 @@ function StopPlayer() {
   loadRequest++;
   playTimeStore?.Stop();
   CloseView(); current = null; playback = null; thumbnail = null; queue.Clear();
-  Emit('current', null); Emit('playback', null); Emit('resume', ResumeOffer()); UpdatePresence(); backgroundMode?.Refresh();
+  Emit('current', null); Emit('playback', null); Emit('resume', ResumeOffer()); UpdatePresence(); UpdateThumbar(); trackNotice?.Reset(); backgroundMode?.Refresh();
 }
 // 「前回の続きから」の案内（再生中でなく、保存した曲がライブラリにあるときだけ）。位置は、規則で補正済み。
 function ResumeOffer() {
@@ -904,7 +915,10 @@ async function Start() {
   for (const event of ['blur', 'hide', 'minimize']) win.on(event, () => UpdateForeground(false));
   win.on('focus', () => { UpdateForeground(); RefreshVideo(); void Accounts(false); });
   win.webContents.on('focus', () => UpdateForeground());
-  for (const event of ['show', 'restore']) win.on(event, () => { UpdateForeground(); RefreshVideo(); });
+  for (const event of ['show', 'restore']) win.on(event, () => { UpdateForeground(); thumbar?.Reset(); UpdateThumbar(); RefreshVideo(); });
+  thumbar = new ThumbarController(nativeImage, command => Command(command));
+  trackNotice = new TrackNotice(Notification, { onClick: () => { if (!win || win.isDestroyed()) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+  win.webContents.once('did-finish-load', () => UpdateThumbar());
   // ×ボタンは通知領域（トレイ）へ格納する。通知は出さない。終了はトレイの「終了」から行う。
   // 終了中・OSのシャットダウン/ログオフ/更新ツールの終了要求・トレイのアイコンが無いとき（再表示できなくなるため）は、通常どおり閉じる。
   // 拡大中にウィンドウが隠れる・全画面が解除される・メイン画面側でEscが押されたときも解除する。
