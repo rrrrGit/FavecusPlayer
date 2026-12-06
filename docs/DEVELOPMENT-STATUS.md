@@ -2,7 +2,18 @@
 
 更新日：2026-12-06（日本時間）
 対象：v0.7.7（開発中） / `release/v0.7.7`
-現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にて iPhone 版の共有シート連携・全画面/アラーム/ロック画面/ミニプレイヤー改修・稼働履歴削除と自動消去単語同期・アプリ全体の挙動不変最適化を実施。
+現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にて iPhone 版の共有シート連携・全画面/アラーム/ロック画面/ミニプレイヤー改修・稼働履歴削除と自動消去単語同期・アプリ全体の挙動不変最適化・サムネイル共通LBP顔検出と案A・アラーム音質改善を実施。
+
+## v0.7.7 iPhone アラーム鳴動時の音のこもり改善（2026-12-06）
+- **症状**：通常再生・試聴では iPhone 本体スピーカーでもクリアだが、AlarmKit でのアラーム鳴動時だけ高域が抜けて遠くくぐもって聞こえる。
+- **変更内容**：
+  - `ios/FavecusPlayer/Alarm/AlarmSoundMaker.swift`：
+    - 元トラックのサンプルレート（32〜48 kHz、主に 48 kHz / 44.1 kHz）をそのまま維持し、44.1 kHz 強制ダウンサンプリングを廃止（変換が必要なときも `AVSampleRateConverterAlgorithm_Mastering` を指定）。
+    - `AVChannelLayoutKey`（`kAudioChannelLayoutTag_Stereo`）を CAF 出力へ明示。
+    - アラーム専用 `.caf` 書き出し時のみ（元の保存曲ファイルは不変）、純 Swift の2次 IIR バイクワッドフィルタ `ClarityEQ`（120 Hz ハイパス＋3.5 kHz / +3.5 dB ハイシェルフ）を適用し、EQ 後の真のピークを −0.5 dBFS へ 2 パス正規化して音割れなく明瞭度を補正。
+  - `ios/FavecusPlayer/Alarm/AlarmService.swift`：`formatVersion = 2` と `Sounds/.sound-format-version` マーカーを導入し、アプリ起動後の `resync()` で旧フォーマットの既存アラーム音声（`.caf`）を 1 回だけ自動再生成・再予約するようにした。
+  - `ios/FavecusPlayerTests/AlarmSoundTests.swift`：`ClarityEQ` の周波数応答・48 kHz 維持と音割れ防止正規化・`resync()` での 1 回限り自動移行テストを追加。
+- **検証**：GitHub Actions `iOS build`（XcodeGen・Swift ビルド・シミュレーター XCTest・unsigned IPA）で確認。未検証：iPhone 実機での AlarmKit 実鳴動による聴感確認。
 
 ## v0.7.7 サムネイル採用方針の統一・共通LBPアニメ顔検出・2段階探索（案A）とスマートクロップ（2026-12-06）
 - **方針統一（PC・iPhone とも表紙 `pic` 優先）**：オンライン曲・音声のみ保存曲では低解像度 `videoshot` 通信を行わず、高画質な表紙をそのまま採用。iPhone 版も `ArtworkStore` の優先順を `video-frames` → `covers` → 旧 `frames`（フォールバック読取のみ維持、既存ファイル非削除）へ変更し、大画面（ヒーロー・再生画面・ロック画面）の画質を改善。

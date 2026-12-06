@@ -103,6 +103,19 @@ final class AlarmService: ObservableObject {
     static func soundFileName(id: UUID) -> String { "alarm-\(id.uuidString).caf" }
 
     private func soundURL(id: UUID) -> URL? { soundsDirectory?.appendingPathComponent(Self.soundFileName(id: id)) }
+    private var formatVersionURL: URL? { soundsDirectory?.appendingPathComponent(".sound-format-version") }
+
+    private func needsSoundFormatMigration() -> Bool {
+        guard let url = formatVersionURL else { return false }
+        let saved = (try? String(contentsOf: url, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return saved != String(AlarmSoundMaker.formatVersion)
+    }
+
+    private func markSoundFormatMigrated() {
+        guard let dir = soundsDirectory, let url = formatVersionURL else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? Data("\(AlarmSoundMaker.formatVersion)\n".utf8).write(to: url, options: .atomic)
+    }
 
     /// 選んだ曲の範囲から、音のファイルを作り直す。作れなければ（曲の保存がない等）、知らせて既定の音にする。
     private func prepareSound(_ item: AlarmItem) async -> String? {
@@ -150,6 +163,7 @@ final class AlarmService: ObservableObject {
         guard let live = liveIDs else { return }
         let ready = isLibraryReady()
         let pending = pendingPlayAlarmId?() ?? AlarmPlayRequest.peek()
+        var regenerated: Set<UUID> = []
         for item in alarms where item.enabled && !live.contains(item.id) {
             if item.weekdays.isEmpty {
                 var done = item
@@ -170,6 +184,7 @@ final class AlarmService: ObservableObject {
                 if soundName == nil, item.sound != nil {
                     guard ready else { continue }
                     soundName = await prepareSound(item)
+                    if soundName != nil { regenerated.insert(item.id) }
                 }
                 do {
                     let songTitle = item.sound.flatMap { soundTitle?($0.mediaKey) }
@@ -181,6 +196,20 @@ final class AlarmService: ObservableObject {
             // 「ランダム」：鳴る時刻を過ぎていたら、次の1回の曲を抽選し直す（「曲を再生」で開かれる途中の曲は、変えない）
             for item in alarms where item.enabled && item.randomSound && (item.rolledFor ?? .distantPast) <= now() && item.id.uuidString != pending {
                 await performSave(item, rollRandom: true, clearNotice: false)
+                regenerated.insert(item.id)
+            }
+            // 旧版の音声フォーマット（44.1kHz固定・明瞭化EQなし）で作られた既存アラーム音声を、起動時に1回だけ新フォーマットへ作り直す
+            if needsSoundFormatMigration() {
+                var skippedPending = false
+                for item in alarms where item.enabled && item.sound != nil && !regenerated.contains(item.id) {
+                    if item.id.uuidString == pending { skippedPending = true; continue }
+                    guard let sound = item.sound, soundFileIfReady(item) != nil, soundSource?(sound.mediaKey) != nil else { continue }
+                    if let soundName = await prepareSound(item) {
+                        let songTitle = soundTitle?(sound.mediaKey)
+                        try? await scheduler.schedule(item, soundName: soundName, songTitle: songTitle)
+                    }
+                }
+                if !skippedPending { markSoundFormatMigrated() }
             }
             cleanupOrphanSounds()
         }

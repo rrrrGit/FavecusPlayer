@@ -159,4 +159,83 @@ final class AlarmSoundTests: XCTestCase {
         XCTAssertEqual(scheduler.soundNames[item.id] ?? nil, name, "ライブラリ読み込み完了後に音源を作り直して予約する")
         XCTAssertTrue(FileManager.default.fileExists(atPath: made.path))
     }
+
+    private func makeToneWAV(seconds: Double, sampleRate: Double, frequency: Double, amplitude: Float = 0.5) throws -> URL {
+        let url = directory.appendingPathComponent("tone-\(Int(sampleRate))-\(UUID().uuidString).wav")
+        let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: sampleRate, AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false]
+        let file = try AVAudioFile(forWriting: url, settings: settings)
+        let frames = AVAudioFrameCount(seconds * sampleRate)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames))
+        buffer.frameLength = frames
+        let ch0 = try XCTUnwrap(buffer.floatChannelData)[0]
+        let ch1 = try XCTUnwrap(buffer.floatChannelData)[1]
+        for i in 0..<Int(frames) {
+            let v = amplitude * sin(Float(2.0 * Double.pi * frequency * Double(i) / sampleRate))
+            ch0[i] = v
+            ch1[i] = v
+        }
+        try file.write(from: buffer)
+        return url
+    }
+
+    func testPreserves48kHzSampleRateAndAppliesClarityEQWithoutClipping() async throws {
+        // 1) ClarityEQ の周波数特性確認：超低域(60Hz)は減衰し、高域(8kHz)は中域(1kHz)より持ち上がる
+        func steadyPeak(frequency: Double) -> Double {
+            var eq = AlarmSoundMaker.ClarityEQ(sampleRate: 48000)
+            var peak = 0.0
+            for i in 0..<4800 {
+                let x = sin(2.0 * Double.pi * frequency * Double(i) / 48000.0)
+                let y = eq.processLeft(x)
+                if i >= 2400 { peak = max(peak, abs(y)) }
+            }
+            return peak
+        }
+        let lowGain = steadyPeak(frequency: 60)
+        let midGain = steadyPeak(frequency: 1000)
+        let highGain = steadyPeak(frequency: 8000)
+        XCTAssertLessThan(lowGain, midGain * 0.5, "120Hzハイパスで60Hz超低域が減衰する")
+        XCTAssertGreaterThan(highGain, midGain * 1.35, "3.5kHz +3.5dBハイシェルフで高域が持ち上がる")
+
+        // 2) 48kHz 入力を 48kHz ステレオ CAF のまま書き出し、EQ後も音割れせず正規化される
+        let source48 = try makeToneWAV(seconds: 3, sampleRate: 48000, frequency: 4000, amplitude: 0.95)
+        let output = directory.appendingPathComponent("Sounds/out48.caf")
+        try await AlarmSoundMaker.make(source: source48, start: 0, duration: 2, output: output)
+        let file = try AVAudioFile(forReading: output)
+        XCTAssertEqual(file.fileFormat.sampleRate, 48000, accuracy: 1, "48kHz 音声を 44.1kHz へダウンサンプリングせず維持する")
+        XCTAssertEqual(file.fileFormat.channelCount, 2)
+        let readBuf = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)))
+        try file.read(into: readBuf)
+        let ch0 = try XCTUnwrap(readBuf.floatChannelData)[0]
+        var maxSample: Float = 0
+        for i in 0..<Int(readBuf.frameLength) { maxSample = max(maxSample, abs(ch0[i])) }
+        XCTAssertGreaterThan(maxSample, 0.85)
+        XCTAssertLessThanOrEqual(maxSample, 0.97, "EQ後の真のピークで正規化されるためクリップしない")
+    }
+
+    func testResyncMigratesLegacySoundFilesOnce() async throws {
+        let source48 = try makeToneWAV(seconds: 4, sampleRate: 48000, frequency: 1000, amplitude: 0.5)
+        let scheduler = AlarmTests.FakeScheduler()
+        let first = service(scheduler, source: source48)
+        let item = AlarmItem(hour: 7, minute: 0, weekdays: [2], sound: AlarmSound(mediaKey: "bili:BV1aaaaaaaaa:p1", startSeconds: 0, durationSeconds: 2))
+        await first.save(item)
+
+        // 旧フォーマットで作られたファイルを模して中身をダミー化し、バージョンマーカーがない状態で resync
+        let name = AlarmService.soundFileName(id: item.id)
+        let cafURL = directory.appendingPathComponent("Sounds").appendingPathComponent(name)
+        try Data("legacy-v1-caf".utf8).write(to: cafURL)
+
+        let second = service(scheduler, source: source48)
+        await second.resync()
+        let migratedFile = try AVAudioFile(forReading: cafURL)
+        XCTAssertEqual(migratedFile.fileFormat.sampleRate, 48000, accuracy: 1, "resync で旧 .caf が新フォーマットへ自動再生成される")
+        let marker = directory.appendingPathComponent("Sounds/.sound-format-version")
+        XCTAssertEqual((try? String(contentsOf: marker, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines), String(AlarmSoundMaker.formatVersion))
+
+        // 2回目の resync では再生成しない
+        let mtime1 = try FileManager.default.attributesOfItem(atPath: cafURL.path)[.modificationDate] as? Date
+        try await Task.sleep(nanoseconds: 50_000_000)
+        await second.resync()
+        let mtime2 = try FileManager.default.attributesOfItem(atPath: cafURL.path)[.modificationDate] as? Date
+        XCTAssertEqual(mtime1, mtime2, "移行完了後の resync では再生成しない")
+    }
 }
