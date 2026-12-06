@@ -137,4 +137,66 @@ final class ArtworkTests: XCTestCase {
         XCTAssertEqual(Int(loaded.size.width), 64, "旧版 videoshot(frames) より高画質表紙(covers)を優先する")
         XCTAssertNil(store.focus(for: "bili:BV1xx411c7mD:p1"), "未ダウンロード曲（focus未計算）は nil（中央クロップ）")
     }
+
+    func testDashSidxParsingAndSegmentSelection() throws {
+        func appendU32(_ data: inout Data, _ v: UInt32) {
+            var be = v.bigEndian
+            data.append(Data(bytes: &be, count: 4))
+        }
+        func appendU16(_ data: inout Data, _ v: UInt16) {
+            var be = v.bigEndian
+            data.append(Data(bytes: &be, count: 2))
+        }
+        func buildSidx(entries: [(size: UInt32, duration: UInt32)], timescale: UInt32 = 1000) -> Data {
+            var box = Data()
+            let total = UInt32(32 + entries.count * 12)
+            appendU32(&box, total)
+            box.append(contentsOf: [0x73, 0x69, 0x64, 0x78]) // "sidx"
+            appendU32(&box, 0) // version 0 + flags
+            appendU32(&box, 1) // reference_ID
+            appendU32(&box, timescale)
+            appendU32(&box, 0) // earliest
+            appendU32(&box, 0) // first_offset
+            appendU16(&box, 0) // reserved
+            appendU16(&box, UInt16(entries.count))
+            for e in entries {
+                appendU32(&box, e.size & 0x7fff_ffff)
+                appendU32(&box, e.duration)
+                appendU32(&box, 0x9000_0000)
+            }
+            return box
+        }
+
+        let sidxData = buildSidx(entries: [(5000, 4000), (7000, 5000), (6000, 4000)])
+        let parsed = try XCTUnwrap(DashFrameFetcher.parseSidx(sidxData, indexEnd: 1999))
+        XCTAssertEqual(parsed.segments.count, 3)
+        XCTAssertEqual(parsed.segments[0].startByte, 2000)
+        XCTAssertEqual(parsed.segments[0].endByte, 6999)
+        XCTAssertEqual(parsed.segments[1].startByte, 7000)
+        XCTAssertEqual(parsed.segments[1].endByte, 13999)
+
+        let picked = try XCTUnwrap(DashFrameFetcher.pickSegment(in: parsed, at: 6.5))
+        XCTAssertEqual(picked.startByte, 7000)
+        XCTAssertEqual(picked.endByte, 13999)
+        XCTAssertEqual(DashFrameFetcher.pickSegment(in: parsed, at: 999)?.startByte, 14000)
+        XCTAssertNil(DashFrameFetcher.parseSidx(Data([0, 1, 2, 3]), indexEnd: 100))
+    }
+
+    func testRepresentativeSecondsAllowedURLsAnd1920Cap() throws {
+        XCTAssertEqual(DashFrameFetcher.representativeSeconds(duration: 200), [56, 108, 150])
+        XCTAssertEqual(DashFrameFetcher.representativeSeconds(duration: 0), [25, 60, 100])
+        XCTAssertEqual(DashFrameFetcher.representativeSeconds(duration: 1.5), [0])
+        XCTAssertEqual(ArtworkStore.maxSavedSide, 1920)
+
+        XCTAssertTrue(DashFrameFetcher.isAllowedMediaURL(URL(string: "https://upos-sz-mirrorcos.bilivideo.com/a.m4s")!))
+        XCTAssertTrue(DashFrameFetcher.isAllowedMediaURL(URL(string: "https://upos-sz-mirrorakam.akamaized.net/a.m4s")!))
+        XCTAssertFalse(DashFrameFetcher.isAllowedMediaURL(URL(string: "http://upos.bilivideo.com/a.m4s")!))
+        XCTAssertFalse(DashFrameFetcher.isAllowedMediaURL(URL(string: "https://evil.example/a.m4s")!))
+
+        // 旧バージョンの DownloadJob JSON（thumbnailVideo なし）もそのまま読めること
+        let legacyJSON = #"{"id":"j1","key":"bili:BV1xx411c7mD:p1","kind":"video","title":"t","quality":360,"duration":120,"layout":"dash","streams":[],"createdAt":1}"#
+        let decoded = try JSONDecoder().decode(DownloadJob.self, from: Data(legacyJSON.utf8))
+        XCTAssertNil(decoded.thumbnailVideo)
+        XCTAssertNil(decoded.referer)
+    }
 }

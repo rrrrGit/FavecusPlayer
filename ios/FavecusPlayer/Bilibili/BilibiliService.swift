@@ -22,6 +22,7 @@ struct ResolvedMedia: Decodable, Equatable {
     var url: String
     var duration: Double
     var thumbnailURL: String?
+    var thumbnailVideo: ThumbnailVideoStream?
 }
 
 enum BilibiliError: Error, CustomStringConvertible {

@@ -27,6 +27,7 @@ const MODULES = {
   'core/sync-runtime.cjs': 'src/core/sync-runtime.cjs',
   'core/media-identity.cjs': 'src/core/media-identity.cjs',
   'core/urls.cjs': 'src/core/urls.cjs',
+  'core/mp4-sidx.cjs': 'src/core/mp4-sidx.cjs',
   'core/bilibili-resolve.cjs': 'src/core/bilibili-resolve.cjs',
   'core/bilibili-runtime.cjs': 'src/core/bilibili-runtime.cjs',
   'core/library-share.cjs': 'src/core/library-share.cjs',

@@ -4,6 +4,7 @@
 // 方針：試聴用・保護（DRM）された動画は扱わない。認証・レート制限・リスク制御の応答では、方法を変えて再試行しない（停止して知らせる）。
 const { ParseBilibili } = require('./urls.cjs');
 const { VideoIdentity } = require('./media-identity.cjs');
+const { ParseByteRange } = require('./mp4-sidx.cjs');
 
 // ---- MD5（WBI署名用。端末の暗号APIに依存しないよう自前。UTF-8の文字列を扱う）
 function Md5(text) {
@@ -66,13 +67,47 @@ function Stream(item) {
   if (!urls.length) throw new Error('保存可能な動画配信先が見つかりません。');
   return { urls: [...new Set(urls)], bandwidth: Number.isSafeInteger(item.bandwidth) && item.bandwidth > 0 ? item.bandwidth : 0, size: Number.isSafeInteger(item.size) && item.size > 0 ? item.size : 0 };
 }
+function SelectThumbnailVideo(info) {
+  const size = v => Number(v.height) || ({ 16: 360, 32: 480, 64: 720, 80: 1080 }[v.id]) || 0;
+  const candidates = [];
+  for (const v of info?.dash?.video || []) {
+    if (!/^avc1/i.test(v?.codecs || '') || v.drm) continue;
+    const base = v.segment_base || v.SegmentBase;
+    const initRange = ParseByteRange(base?.initialization ?? base?.Initialization, 64 * 1024);
+    const indexRange = ParseByteRange(base?.index_range ?? base?.indexRange, 256 * 1024);
+    if (!initRange || !indexRange) continue;
+    let stream;
+    try { stream = Stream(v); } catch { continue; }
+    candidates.push({
+      urls: stream.urls,
+      height: size(v),
+      bandwidth: stream.bandwidth,
+      initStart: initRange.start,
+      initEnd: initRange.end,
+      indexStart: indexRange.start,
+      indexEnd: indexRange.end
+    });
+  }
+  if (!candidates.length) return null;
+  // 1080p 以下の最高画質を優先し、同一画質なら通信量を抑えるため低ビットレート側を優先する。
+  candidates.sort((a, b) =>
+    (a.height > 1080) - (b.height > 1080) ||
+    (a.height > 1080 ? a.height - b.height : b.height - a.height) ||
+    (a.bandwidth || 0) - (b.bandwidth || 0)
+  );
+  const { bandwidth: _bw, ...picked } = candidates[0];
+  return picked;
+}
 function SelectStreams(info, kind, height = 720) {
   if (!['video', 'audio'].includes(kind)) throw new Error('保存形式が正しくありません。');
   if (!info || Number(info.is_preview) > 0 || Number(info.is_drm) > 0 || Number(info.drm_tech_type) > 0) throw new Error('試聴用・保護された動画は保存できません。');
   const audios = (info.dash?.audio || []).filter(a => /^mp4a/i.test(a.codecs || '') && !a.drm).sort((a, b) => (a.bandwidth > 192000) - (b.bandwidth > 192000) || (a.bandwidth > 192000 ? a.bandwidth - b.bandwidth : b.bandwidth - a.bandwidth));
   const size = v => Number(v.height) || ({ 16: 360, 32: 480, 64: 720, 80: 1080 }[v.id]) || 9999;
   const videos = (info.dash?.video || []).filter(v => /^avc1/i.test(v.codecs || '') && !v.drm).sort((a, b) => (size(a) > height) - (size(b) > height) || (size(a) > height ? size(a) - size(b) : size(b) - size(a)) || (a.bandwidth || 0) - (b.bandwidth || 0));
-  if (audios.length && (kind === 'audio' || videos.length)) return { layout: 'dash', streams: (kind === 'audio' ? [audios[0]] : [videos[0], audios[0]]).map(Stream), height: kind === 'video' ? size(videos[0]) : null };
+  if (audios.length && (kind === 'audio' || videos.length)) {
+    const thumbnailVideo = SelectThumbnailVideo(info);
+    return { layout: 'dash', streams: (kind === 'audio' ? [audios[0]] : [videos[0], audios[0]]).map(Stream), height: kind === 'video' ? size(videos[0]) : null, ...(thumbnailVideo ? { thumbnailVideo } : {}) };
+  }
   if (Array.isArray(info.durl) && info.durl.length && info.durl.length <= 100) return { layout: info.durl.length === 1 ? 'muxed' : 'segments', streams: info.durl.map(Stream), height: Number(info.quality) === 16 ? 360 : null };
   throw new Error('対応するH.264動画・AAC音声を取得できません。ログイン状態と動画の公開範囲を確認してください。');
 }

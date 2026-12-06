@@ -20,8 +20,8 @@ const Key = (url, kind) => createHash('sha256').update(DownloadIdentity(url, kin
 function AtomicJSON(file, value) { const tmp = `${file}.${randomUUID()}.tmp`; try { fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { flag: 'wx' }); fs.renameSync(tmp, file); } finally { try { fs.rmSync(tmp, { force: true }); } catch {} } }
 function ReadJSON(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return fallback; throw e; } }
 class OfflineLibrary {
-  constructor({ directory, previousDirectories = [], settingsFile, fetch, ffmpeg, changed = () => {}, diagnostic = () => {}, libraryData = () => null, identify = () => {}, referenceData, resolve, cover, thumbnail = RemoteImage, assemble = Assemble, transfer = DownloadStream }) {
-    Object.assign(this, { settingsFile, fetch, ffmpeg, changed, diagnostic, libraryData, assemble, transfer, thumbnail }); this.active = new Map();
+  constructor({ directory, previousDirectories = [], settingsFile, fetch, ffmpeg, changed = () => {}, diagnostic = () => {}, libraryData = () => null, identify = () => {}, referenceData, resolve, cover, thumbnail = RemoteImage, improveCover = null, assemble = Assemble, transfer = DownloadStream }) {
+    Object.assign(this, { settingsFile, fetch, ffmpeg, changed, diagnostic, libraryData, assemble, transfer, thumbnail, improveCover }); this.active = new Map();
     this.cover = cover || ((...args) => new BilibiliDownloadSource(fetch, identify).Cover(...args));
     this.resolve = resolve || ((...args) => new BilibiliDownloadSource(fetch, identify).Resolve(...args)); this.job = null; this.controller = null; this.done = Promise.resolve();
     let settings = {}; try { settings = ReadJSON(settingsFile, {}); } catch { this.warning = '保存先の設定を読み込めません。標準の保存先を使用します。'; }
@@ -88,22 +88,25 @@ class OfflineLibrary {
     if (!cover || !Number.isSafeInteger(cover.bytes) || cover.bytes <= 0 || cover.bytes > 3 * 1024 * 1024) return null;
     try { const file = this.ResolvePath(cover.file), stat = fs.statSync(file); return stat.isFile() && stat.size === cover.bytes ? ImageData(fs.readFileSync(file)) : null; } catch { return null; }
   }
+  async SaveCoverData(record, data, rawURL) {
+    const bytes = Buffer.from(String(data || '').split(',')[1] || '', 'base64'), verified = ImageData(bytes), extension = verified.match(/^data:image\/(png|jpeg|webp);/)[1];
+    const relative = `${record.file.slice(0, record.file.lastIndexOf('.'))}.thumbnail-${randomUUID().slice(0, 8)}.${extension}`, target = this.ResolvePath(relative);
+    const handle = await fs.promises.open(target, 'wx');
+    try { await handle.writeFile(bytes); } catch (error) { await handle.close(); await fs.promises.rm(target, { force: true }).catch(() => {}); throw error; }
+    await handle.close();
+    return { ...record, thumbnailURL: rawURL || record.thumbnailURL || null, thumbnail: { file: relative, bytes: bytes.length } };
+  }
   async SaveCover(record, rawURL, signal) {
     signal.throwIfAborted();
     if (record.layout === 4) for (const kind of ['video', 'audio']) {
       const other = this.Find({ type: 'bilibili', url: record.url }, kind, true);
       if (other?.layout === 4 && path.posix.dirname(other.file) === path.posix.dirname(record.file) && this.Cover(other.token)) {
-        return { ...record, thumbnailURL: other.thumbnailURL || rawURL, thumbnail: other.thumbnail };
+        return { ...record, thumbnailURL: other.thumbnailURL || rawURL, thumbnail: other.thumbnail, ...(other.thumbnailImproved ? { thumbnailImproved: true } : {}) };
       }
     }
     if (!rawURL) return record;
     const url = ImageURL(rawURL), data = await this.thumbnail(this.fetch, url, signal); signal.throwIfAborted();
-    const bytes = Buffer.from(data.split(',')[1] || '', 'base64'), verified = ImageData(bytes), extension = verified.match(/^data:image\/(png|jpeg|webp);/)[1];
-    const relative = `${record.file.slice(0, record.file.lastIndexOf('.'))}.thumbnail-${randomUUID().slice(0, 8)}.${extension}`, target = this.ResolvePath(relative);
-    const handle = await fs.promises.open(target, 'wx');
-    try { await handle.writeFile(bytes); } catch (error) { await handle.close(); await fs.promises.rm(target, { force: true }).catch(() => {}); throw error; }
-    await handle.close();
-    return { ...record, thumbnailURL: url, thumbnail: { file: relative, bytes: bytes.length } };
+    return this.SaveCoverData(record, data, url);
   }
   Failure(entry, error, phase) {
     const details = DownloadDiagnostic(error, phase), recordId = randomUUID();
@@ -302,16 +305,45 @@ class OfflineLibrary {
       const destination = this.ResolvePath(relative); await fs.promises.mkdir(path.dirname(destination), { recursive: true }); this.ResolvePath(relative);
       await fs.promises.copyFile(output, destination, fs.constants.COPYFILE_EXCL); finalFile = destination; signal.throwIfAborted(); const bytes = (await fs.promises.stat(finalFile)).size; if (!bytes) throw new Error('保存されたファイルが空です。');
       let record = { token, file: relative, layout: 4, playlistId: ownerId, url: recordURL, aliases: [...new Set([recordURL, ...(plan.aliases || [])])], thumbnailURL: plan.thumbnailURL || null, kind: plan.kind, bytes, duration, height: plan.height, requestedHeight: this.job.height, savedAt: new Date().toISOString() };
+      let createdCoverFile = null;
       if (plan.thumbnailURL) {
         task.phase = 'サムネイルを保存中'; task.stage = 'cover'; this.Notify();
-        try { record = await this.SaveCover(record, plan.thumbnailURL, signal); coverFile = this.ResolvePath(record.thumbnail.file); }
-        catch (error) {
+        try {
+          const beforeThumb = record.thumbnail?.file || null;
+          record = await this.SaveCover(record, plan.thumbnailURL, signal);
+          coverFile = record.thumbnail ? this.ResolvePath(record.thumbnail.file) : null;
+          const shared = [...this.records.values()].some(r => r.thumbnail?.file === record.thumbnail?.file);
+          if (coverFile && record.thumbnail?.file !== beforeThumb && !shared) createdCoverFile = coverFile;
+        } catch (error) {
           if (signal.aborted) throw error;
           this.CoverWarning(entry, error);
           const prev = this.records.get(token);
           if (prev?.thumbnail && path.posix.dirname(prev.file) === path.posix.dirname(record.file) && this.Cover(prev.token)) {
-            record = { ...record, thumbnailURL: prev.thumbnailURL || record.thumbnailURL, thumbnail: prev.thumbnail };
+            record = { ...record, thumbnailURL: prev.thumbnailURL || record.thumbnailURL, thumbnail: prev.thumbnail, ...(prev.thumbnailImproved ? { thumbnailImproved: true } : {}) };
           }
+        }
+      }
+      if (this.improveCover && !record.thumbnailImproved) {
+        task.phase = '高画質サムネイルを確認中'; task.stage = 'cover'; this.Notify();
+        try {
+          let coverData = null;
+          if (record.thumbnail?.file) {
+            try { coverData = ImageData(await fs.promises.readFile(this.ResolvePath(record.thumbnail.file))); } catch {}
+          }
+          const upgraded = await this.improveCover({ entry, plan, record, file: finalFile, coverData, signal });
+          signal.throwIfAborted();
+          if (upgraded?.image && upgraded.image !== coverData) {
+            const oldCreated = createdCoverFile;
+            record = await this.SaveCoverData(record, upgraded.image, record.thumbnailURL);
+            record.thumbnailImproved = true;
+            coverFile = this.ResolvePath(record.thumbnail.file);
+            createdCoverFile = coverFile;
+            if (oldCreated && oldCreated !== coverFile) await fs.promises.rm(oldCreated, { force: true }).catch(() => {});
+          } else if (upgraded?.improved) {
+            record.thumbnailImproved = true;
+          }
+        } catch (error) {
+          if (signal.aborted) throw error;
         }
       }
       signal.throwIfAborted(); const previous = this.records.get(token); this.CommitRecord(record); committed = true; await this.CleanupRecord(previous, record);

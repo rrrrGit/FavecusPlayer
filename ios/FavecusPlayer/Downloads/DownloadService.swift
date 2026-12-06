@@ -646,7 +646,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 JobStream(urls: stream.urls, size: stream.size, ext: media.layout == "dash" && media.streams.count == 2 && index == 1 ? "m4a" : "mp4")
             }
             try Task.checkCancellation() // ここから先は、ジョブを作って取得を始める
-            let made = DownloadJob(id: UUID().uuidString.lowercased(), key: key, kind: kind, title: title, quality: media.height ?? 0, duration: media.duration, layout: media.layout, streams: streams, createdAt: Date().timeIntervalSince1970)
+            let made = DownloadJob(id: UUID().uuidString.lowercased(), key: key, kind: kind, title: title, quality: media.height ?? 0, duration: media.duration, layout: media.layout, streams: streams, createdAt: Date().timeIntervalSince1970, referer: url, thumbnailURL: media.thumbnailURL, thumbnailVideo: media.thumbnailVideo)
             job = made
             jobRecords[made.id] = made.recordId
             try transfers.start(made)
@@ -752,10 +752,14 @@ final class DownloadService: ObservableObject, MediaProvider {
             record.duration = duration
             record.bytes = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.int64Value ?? 0
             record.message = nil
-            // 条件A：動画を保存できたら、表紙が正常ならスマートクロップ焦点だけ算出し、表紙が未取得・単色・暗転なら動画の最良フレームを採用する
-            if job.kind == "video", let artwork {
-                let key = job.key, length = job.duration
-                Task { await artwork.prepareForDownloadedVideo(file: destination, key: key, duration: length) }
+            // 案A／案2：動画保存はローカル2段階探索→勝った1箇所を1080p Range取得（360p/720p保存時）、音声保存は表紙不良時のみ代表3時点を1080p Range取得する
+            if let artwork {
+                let key = job.key, length = job.duration, thumbURL = job.thumbnailURL, thumbVideo = job.thumbnailVideo, referer = job.referer, quality = job.quality
+                if job.kind == "video" {
+                    Task { await artwork.prepareForDownloadedVideo(file: destination, key: key, coverURL: thumbURL, duration: length, videoHeight: quality, thumbnailVideo: thumbVideo, referer: referer) }
+                } else {
+                    Task { await artwork.prepareForDownloadedAudio(key: key, coverURL: thumbURL, duration: length, thumbnailVideo: thumbVideo, referer: referer) }
+                }
             }
         } catch {
             if (error as? DownloadError)?.isCancelled == true || error is CancellationError {

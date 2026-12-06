@@ -4,6 +4,19 @@
 対象：v0.7.7（開発中） / `release/v0.7.7`
 現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にて iPhone 版の共有シート連携・全画面/アラーム/ロック画面/ミニプレイヤー改修・稼働履歴削除と自動消去単語同期・アプリ全体の挙動不変最適化・サムネイル共通LBP顔検出と案A・アラーム音質改善を実施。
 
+## v0.7.7 低画質動画・音声のみ保存時の 1080p サムネイル部分取得と 1920px 上限化（PC・iPhone・2026-12-07）
+- **目的**：360p/720p 保存や音声のみ保存でも、動画全体をダウンロードせずに 1080p 相当の高画質サムネイルを得られるようにし、保存解像度上限を 1920px へ統一する。
+- **共通 JS**：
+  - `src/core/mp4-sidx.cjs`（新規）・`scripts/build-shared-bundle.cjs`：ISO BMFF（fMP4）の `sidx` ボックス解析（v0/v1）・目標秒数セグメント選択（`PickSegment`）・音声保存表紙不良時の代表 3 時点（`RepresentativeSeconds`）を純 JS で実装。
+  - `src/core/bilibili-resolve.cjs`：`SelectStreams` の DASH 応答に `segment_base` 付きの 1080p 以下最高画質ストリーム情報（`thumbnailVideo`）を添付（既存の保存ストリーム選択・非 DASH 互換は維持）。
+- **PC 版**：
+  - `src/core/dash-frame.cjs`（新規）：Cookie 非送信・許可 CDN のみの HTTP `Range` で `init`＋`sidx`（1 回）と選択 1 セグメントのみを取得し 1920px JPEG 切り出しを行う `CreateDashFrameExtractor` と、動画保存（ローカル 2 段階探索→勝った 1 箇所のみ 1080p Range 取得）・音声保存案 2（表紙正常時は追加通信ゼロ、表紙未取得／不良時のみ代表 3 時点を 1080p Range 取得）を統合した `ImproveDownloadedThumbnail` を追加。
+  - `src/core/thumbnail.cjs`・`src/core/offline-library.cjs`・`src/main.cjs`：`LocalImage` 上限を 1920px 化（候補走査は 720px で高速化し採用 1 コマのみ 1920px）、`SaveEntry` 完了時に高画質サムネイルを原子保存し `thumbnailImproved` を記録して再生時の低画質上書きを防止。`test/dash-frame.test.cjs` を追加。
+- **iPhone 版**：
+  - `ios/FavecusPlayer/Artwork/DashFrameFetcher.swift`（新規）：PC 版と同一規則の純 Swift `sidx` パーサー・HTTP `Range` 取得・`AVAssetImageGenerator` 1920px デコードを追加。
+  - `ios/FavecusPlayer/Bilibili/BilibiliService.swift`・`BackgroundTransfers.swift`・`ArtworkStore.swift`・`DownloadService.swift`：保存上限 `maxSavedSide` を 640px→1920px（表紙取得上限 4 MB）へ引き上げ、`prepareForDownloadedVideo`（勝った 1 箇所を 1080p Range 差し替え）と `prepareForDownloadedAudio`（案 2：表紙不良時のみ代表 3 時点を 1080p Range 取得）を接続。`ios/FavecusPlayerTests/ArtworkTests.swift` へテストを追加。
+- **検証**：`node scripts/build-shared-bundle.cjs`・`node scripts/check.cjs`・全 Node テスト（`test/*.test.cjs`）・GitHub Actions（`Windows build` / `iOS build`）で確認。未検証：Bilibili 実通信（実 1080p DASH `Range` 取得）・Windows 実 GUI・iPhone 実機表示。
+
 ## v0.7.7 プレイリストのカスタム画像機能を削除（PC・共通コア・iPhone・2026-12-07）
 - **方針**：サムネイル高画質化＋共通スマートクロップへ統一したため、残存していたプレイリストのカスタム画像機能（`icon` 検証・保存・iPhone 側デコード表示）を機能ごと削除。既存の `library.json` や旧バックアップに `icon` フィールドが残っていても読み込みエラーにせず安全に無視し、次回保存時に除去する後方互換を維持。
 - **変更内容**：

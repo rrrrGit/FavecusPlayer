@@ -28,7 +28,8 @@ final class ArtworkStore: ObservableObject {
     private var inFlight: Set<String> = []
     private let cache = NSCache<NSString, UIImage>()
     private var focusCache: [String: ArtworkFocus?] = [:]
-    nonisolated private static let limit = 2 * 1024 * 1024
+    nonisolated static let maxSavedSide: CGFloat = 1920
+    nonisolated private static let limit = 4 * 1024 * 1024
 
     /// directory：表紙の保存先（従来の場所）。派生キャッシュはその隣に保存する。
     init(directory: URL, configuration: URLSessionConfiguration = .ephemeral) {
@@ -132,11 +133,21 @@ final class ArtworkStore: ObservableObject {
     // MARK: ダウンロード済み動画・ローカル動画の判定（案A：表紙評価＋2段階探索＋スマートクロップ焦点）
 
     /// 案A（ダウンロード済み動画・PC版と同一方針）：
-    /// 1) 表紙が未取得なら coverURL から高画質表紙を取得
+    /// 1) 表紙が未取得なら coverURL から高画質表紙（1920px上限）を取得
     /// 2) 既存表紙を評価し、正常かつ「アニメ顔あり」または「中央1:1ジャケット」なら動画探索せず既存表紙と焦点を維持
-    /// 3) 表紙なし・不良・または「顔なし＆非ジャケット表紙」なら動画の2段階探索（6→12候補）で最良1コマを探し、
-    ///    既存表紙（正常時は高画質ボーナス+15）と点数勝負して最良の1枚（16:9元画像＋1:1焦点）を保存する。
-    func prepareForDownloadedVideo(file: URL, key: String, coverURL: String? = nil, duration: Double = 0) async {
+    /// 3) 表紙なし・不良・または「顔なし＆非ジャケット表紙」なら動画の2段階探索（6→12候補）で最良の秒数 t を決定し、
+    ///    既存表紙（正常時は高画質ボーナス+15）と点数勝負する。
+    /// 4) 動画のコマが勝った場合、保存画質より高画質な DASH ストリーム（最大1080p）があれば
+    ///    その t 秒の 1 セグメントだけを Range 取得して 1920px 上限で保存する（不可時はローカル動画フレームへフォールバック）。
+    func prepareForDownloadedVideo(
+        file: URL,
+        key: String,
+        coverURL: String? = nil,
+        duration: Double = 0,
+        videoHeight: Int = 0,
+        thumbnailVideo: ThumbnailVideoStream? = nil,
+        referer: String? = nil
+    ) async {
         if !hasCover(for: key), let coverURL {
             await fetch(key: key, urlString: coverURL)
         }
@@ -154,24 +165,80 @@ final class ArtworkStore: ObservableObject {
         }
 
         let picked = await Self.bestFrame(from: file, duration: duration)
+        let winsCover: Bool
         if let coverAnalysis, !coverAnalysis.flat {
-            // 既存表紙が正常（顔なし＆非ジャケット）なら高画質ボーナス込みで点数勝負
-            if let picked, picked.analysis.totalScore > coverAnalysis.totalScore + Self.coverBonus {
-                if storeVideoFrame(picked.image, key: key) {
-                    await saveFocus(picked.analysis.focus, key: key)
-                }
-            } else {
+            winsCover = picked.map { $0.analysis.totalScore > coverAnalysis.totalScore + Self.coverBonus } ?? false
+            if !winsCover {
                 await saveFocus(coverAnalysis.focus, key: key)
+                return
             }
-            return
+        } else {
+            winsCover = picked != nil
         }
 
-        guard let picked else {
+        guard winsCover, let picked else {
             if let coverAnalysis { await saveFocus(coverAnalysis.focus, key: key) }
             return
         }
-        if storeVideoFrame(picked.image, key: key) {
-            await saveFocus(picked.analysis.focus, key: key)
+
+        var chosenImage = picked.image
+        var chosenFocus = picked.analysis.focus
+        if let tv = thumbnailVideo, tv.height > videoHeight {
+            let config = configuration
+            let targetSec = picked.seconds
+            let upgraded = await Task.detached(priority: .utility) { () -> (UIImage, ArtworkFocus)? in
+                guard let hiRes = await DashFrameFetcher.fetchFrame(stream: tv, referer: referer, seconds: targetSec, maxSide: Self.maxSavedSide, configuration: config) else { return nil }
+                let info = Self.analyzeImage(hiRes)
+                return info.flat ? nil : (hiRes, info.focus)
+            }.value
+            if let upgraded {
+                chosenImage = upgraded.0
+                chosenFocus = upgraded.1
+            }
+        }
+        if storeVideoFrame(chosenImage, key: key) {
+            await saveFocus(chosenFocus, key: key)
+        }
+    }
+
+    /// 案2（音声のみ保存・PC版と同一方針）：
+    /// 1) 表紙が未取得なら coverURL から高画質表紙（1920px上限）を取得
+    /// 2) 既存表紙が正常（!flat）なら追加通信ゼロで表紙と焦点を維持
+    /// 3) 表紙が未取得・不良（単色・暗転・白飛び等）のときだけ、代表 3 時点を 1080p DASH から Range 取得して最良 1 コマを保存する。
+    func prepareForDownloadedAudio(
+        key: String,
+        coverURL: String? = nil,
+        duration: Double = 0,
+        thumbnailVideo: ThumbnailVideoStream? = nil,
+        referer: String? = nil
+    ) async {
+        if !hasCover(for: key), let coverURL {
+            await fetch(key: key, urlString: coverURL)
+        }
+        if let existingCover = UIImage(contentsOfFile: coverFile(key).path) {
+            let coverAnalysis = await Task.detached(priority: .utility) { Self.analyzeImage(existingCover) }.value
+            if !coverAnalysis.flat {
+                await saveFocus(coverAnalysis.focus, key: key)
+                return
+            }
+        }
+        guard let tv = thumbnailVideo else { return }
+        let config = configuration
+        let picked = await Task.detached(priority: .utility) { () -> (UIImage, ArtworkFocus)? in
+            let times = DashFrameFetcher.representativeSeconds(duration: duration)
+            let frames = await DashFrameFetcher.fetchFrames(stream: tv, referer: referer, secondsList: times, maxSide: Self.maxSavedSide, configuration: config)
+            var best: (image: UIImage, analysis: ImageAnalysis)?
+            for item in frames {
+                let info = Self.analyzeImage(item.image)
+                guard !info.flat else { continue }
+                if best == nil || info.totalScore > best!.analysis.totalScore {
+                    best = (item.image, info)
+                }
+            }
+            return best.map { ($0.image, $0.analysis.focus) }
+        }.value
+        if let picked, storeVideoFrame(picked.0, key: key) {
+            await saveFocus(picked.1, key: key)
         }
     }
 
@@ -223,7 +290,7 @@ final class ArtworkStore: ObservableObject {
     }
 
     private func storeVideoFrame(_ image: UIImage, key: String) -> Bool {
-        guard Self.writeJPEG(image, side: 640, to: videoFrameFile(key), directory: videoFrames) else { return false }
+        guard Self.writeJPEG(image, side: Self.maxSavedSide, to: videoFrameFile(key), directory: videoFrames) else { return false }
         cache.removeObject(forKey: key as NSString)
         revision += 1
         return true
@@ -273,8 +340,8 @@ final class ArtworkStore: ObservableObject {
     /// 目標の場面（後方互換ヘルパー）。
     nonisolated static func targetSeconds(duration: Double) -> Double { duration > 0 ? min(60, max(1, duration * 0.3)) : 60 }
 
-    /// 動画ファイルから2段階探索（基本6候補→顔0件時のみ追加6候補）で最も見栄えの良い高画質 1 コマと解析結果を返す。
-    nonisolated static func bestFrame(from file: URL, duration: Double) async -> (image: UIImage, analysis: ImageAnalysis)? {
+    /// 動画ファイルから2段階探索（基本6候補→顔0件時のみ追加6候補）で最も見栄えの良い高画質 1 コマと解析結果・秒数を返す。
+    nonisolated static func bestFrame(from file: URL, duration: Double) async -> (image: UIImage, analysis: ImageAnalysis, seconds: Double)? {
         let asset = AVURLAsset(url: file)
         guard let tracks = try? await asset.loadTracks(withMediaType: .video), !tracks.isEmpty else { return nil }
         let measured = (try? await asset.load(.duration).seconds) ?? 0
@@ -286,7 +353,7 @@ final class ArtworkStore: ObservableObject {
         generator.requestedTimeToleranceAfter = CMTime(seconds: 2, preferredTimescale: 600)
 
         let stages = candidateStages(duration: length)
-        var best: (image: UIImage, analysis: ImageAnalysis)?
+        var best: (image: UIImage, analysis: ImageAnalysis, seconds: Double)?
         var foundFace = false
 
         func evaluate(_ list: [Double]) async {
@@ -298,7 +365,7 @@ final class ArtworkStore: ObservableObject {
                 guard !analysis.flat else { continue }
                 if analysis.hasFace { foundFace = true }
                 if best == nil || analysis.totalScore > best!.analysis.totalScore {
-                    best = (image, analysis)
+                    best = (image, analysis, seconds)
                 }
             }
         }
@@ -307,7 +374,17 @@ final class ArtworkStore: ObservableObject {
         if !foundFace, !stages.stage2.isEmpty {
             await evaluate(stages.stage2)
         }
-        return best
+        guard var chosen = best else { return nil }
+        // 採用した 1 箇所だけ 1920px 上限で高画質切り出し（ローカル動画が 1080p のときに鮮明さを保つ）
+        let hiGenerator = AVAssetImageGenerator(asset: asset)
+        hiGenerator.appliesPreferredTrackTransform = true
+        hiGenerator.maximumSize = CGSize(width: Self.maxSavedSide, height: Self.maxSavedSide)
+        hiGenerator.requestedTimeToleranceBefore = CMTime(seconds: 2, preferredTimescale: 600)
+        hiGenerator.requestedTimeToleranceAfter = CMTime(seconds: 2, preferredTimescale: 600)
+        if let hi = try? await hiGenerator.image(at: CMTime(seconds: chosen.seconds, preferredTimescale: 600)) {
+            chosen.image = UIImage(cgImage: hi.image)
+        }
+        return chosen
     }
 
     /// 動画ファイルから複数時点を抽出し、単色・暗転を避けて最も見栄えの良い高画質 1 コマを選ぶ。
@@ -622,7 +699,7 @@ final class ArtworkStore: ObservableObject {
         let saved = await Task.detached(priority: .utility) { () -> Bool in
             guard let data = await Self.download(request, configuration: config, limit: Self.limit),
                   let image = UIImage(data: data) else { return false }
-            return Self.writeJPEG(image, side: 640, to: target, directory: folder)
+            return Self.writeJPEG(image, side: Self.maxSavedSide, to: target, directory: folder)
         }.value
         if saved {
             cache.removeObject(forKey: key as NSString)

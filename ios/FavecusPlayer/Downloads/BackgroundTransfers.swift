@@ -19,6 +19,9 @@ struct DownloadJob: Codable, Equatable {
     var layout: String
     var streams: [JobStream]
     var createdAt: Double
+    var referer: String? = nil
+    var thumbnailURL: String? = nil
+    var thumbnailVideo: ThumbnailVideoStream? = nil
 
     var recordId: String { "\(key)|\(kind)" }
 }

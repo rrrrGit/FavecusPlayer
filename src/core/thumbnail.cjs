@@ -29,9 +29,14 @@ async function RemoteImage(fetch, url, signal) {
   } finally { await reader.cancel().catch(() => {}); }
   return ImageData(Buffer.concat(chunks));
 }
-function LocalImage(executable, file, seconds = 0) {
+function LocalImage(executable, file, seconds = 0, options = {}) {
+  const maxSide = Number.isFinite(options?.maxSide) && options.maxSide > 0 ? Math.round(options.maxSide) : 1920;
+  const format = options?.format === 'jpeg' ? 'jpeg' : 'png';
+  const outputArgs = format === 'jpeg'
+    ? ['-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', '2', 'pipe:1']
+    : ['-f', 'image2pipe', '-c:v', 'png', 'pipe:1'];
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, ['-nostdin', '-v', 'error', ...(seconds > 0 ? ['-ss', String(Math.floor(seconds))] : []), '-protocol_whitelist', 'file,pipe', '-i', path.resolve(file), '-map', '0:v:0', '-frames:v', '1', '-vf', 'scale=720:720:force_original_aspect_ratio=decrease', '-f', 'image2pipe', '-c:v', 'png', 'pipe:1'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = spawn(executable, ['-nostdin', '-v', 'error', ...(seconds > 0 ? ['-ss', String(Math.floor(seconds))] : []), '-protocol_whitelist', 'file,pipe', '-i', path.resolve(file), '-map', '0:v:0', '-frames:v', '1', '-vf', `scale=${maxSide}:${maxSide}:force_original_aspect_ratio=decrease`, ...outputArgs], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     let size = 0, settled = false; const chunks = [];
     const finish = (error, data) => {
       if (settled) return;
@@ -325,7 +330,8 @@ class Thumbnails {
   }
   // ダウンロード済み動画またはローカル動画から2段階探索（基本6候補→顔0件時のみ追加6候補）で最良の1コマを選ぶ。
   async _pickBestFrame(entry, source) {
-    const extract = this.extract || ((targetFile, seconds) => LocalImage(this.executable, targetFile, seconds));
+    const custom = !!this.extract;
+    const extract = this.extract || ((targetFile, seconds) => LocalImage(this.executable, targetFile, seconds, { maxSide: 720, format: 'jpeg' }));
     const { stage1, stage2 } = CandidateStages(Number(entry.duration));
     let best = null, foundFace = false;
     const evaluate = async list => {
@@ -337,20 +343,26 @@ class Thumbnails {
           const info = this.analyze(image);
           if (!info || info.flat) continue;
           if (info.hasFace) foundFace = true;
-          if (!best || info.score > best.score) best = { image, score: info.score, hasFace: !!info.hasFace };
+          if (!best || info.score > best.score) best = { image, score: info.score, hasFace: !!info.hasFace, seconds };
         } else {
           if (this.flat?.(image)) continue;
-          if (!this.score) return { image, score: 0, hasFace: false };
+          if (!this.score) return { image, score: 0, hasFace: false, seconds };
           const value = Number(this.score(image)) || 0;
-          if (!best || value > best.score) best = { image, score: value, hasFace: false };
+          if (!best || value > best.score) best = { image, score: value, hasFace: false, seconds };
         }
       }
       return null;
     };
     const early = await evaluate(stage1);
-    if (early) return early;
-    if (this.analyze && !foundFace && stage2.length) await evaluate(stage2);
-    return best;
+    const chosen = early || (this.analyze && !foundFace && stage2.length ? (await evaluate(stage2), best) : best);
+    if (!chosen) return null;
+    if (!custom && this.executable && Number.isFinite(chosen.seconds)) {
+      try {
+        const hiRes = await LocalImage(this.executable, source, chosen.seconds, { maxSide: 1920, format: 'jpeg' });
+        if (hiRes) return { ...chosen, image: hiRes };
+      } catch {}
+    }
+    return chosen;
   }
   async Frame(entry, file = '') {
     const source = file || (entry.type === 'local' && entry.fileName ? path.join(this.media, entry.fileName) : '');
