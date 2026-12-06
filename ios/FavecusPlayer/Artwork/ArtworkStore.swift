@@ -27,6 +27,7 @@ final class ArtworkStore: ObservableObject {
     private let configuration: URLSessionConfiguration
     private var inFlight: Set<String> = []
     private let cache = NSCache<NSString, UIImage>()
+    private var missingImageKeys: Set<String> = []
     private var focusCache: [String: ArtworkFocus?] = [:]
     nonisolated static let maxSavedSide: CGFloat = 1920
     nonisolated private static let limit = 4 * 1024 * 1024
@@ -45,6 +46,7 @@ final class ArtworkStore: ObservableObject {
         copy.timeoutIntervalForRequest = 15
         self.configuration = copy
         cache.countLimit = 120
+        cache.totalCostLimit = 64 * 1024 * 1024 // 1920px デコード画像のメモリ上限（64 MB）
     }
 
     /// 配信先（サムネイル）として許可するURL。
@@ -53,7 +55,12 @@ final class ArtworkStore: ObservableObject {
         return host == "hdslb.com" || host.hasSuffix(".hdslb.com")
     }
 
-    private static func name(_ key: String) -> String { key.map { $0.isLetter || $0.isNumber ? String($0) : "_" }.joined() }
+    private static func name(_ key: String) -> String {
+        var out = ""
+        out.reserveCapacity(key.count)
+        for ch in key { out.append(ch.isLetter || ch.isNumber ? ch : "_") }
+        return out
+    }
     private func coverFile(_ key: String) -> URL { covers.appendingPathComponent(Self.name(key) + ".jpg") }
     private func videoFrameFile(_ key: String) -> URL { videoFrames.appendingPathComponent(Self.name(key) + ".jpg") }
     private func frameFile(_ key: String) -> URL { frames.appendingPathComponent(Self.name(key) + ".jpg") }
@@ -92,13 +99,23 @@ final class ArtworkStore: ObservableObject {
         return hasVideoFrame(for: key) || hasCover(for: key) || FileManager.default.fileExists(atPath: frameFile(key).path)
     }
 
+    private static func imageCost(_ image: UIImage) -> Int {
+        let w = Int(image.size.width * image.scale)
+        let h = Int(image.size.height * image.scale)
+        return max(1, w * h * 4)
+    }
+
     func image(for key: String?) -> UIImage? {
         guard let key else { return nil }
         if let cached = cache.object(forKey: key as NSString) { return cached }
+        if missingImageKeys.contains(key) { return nil }
         guard let image = UIImage(contentsOfFile: videoFrameFile(key).path)
             ?? UIImage(contentsOfFile: coverFile(key).path)
-            ?? UIImage(contentsOfFile: frameFile(key).path) else { return nil }
-        cache.setObject(image, forKey: key as NSString)
+            ?? UIImage(contentsOfFile: frameFile(key).path) else {
+            missingImageKeys.insert(key)
+            return nil
+        }
+        cache.setObject(image, forKey: key as NSString, cost: Self.imageCost(image))
         return image
     }
 
@@ -152,16 +169,13 @@ final class ArtworkStore: ObservableObject {
             await fetch(key: key, urlString: coverURL)
         }
         let coverPath = coverFile(key).path
-        let existingCover = UIImage(contentsOfFile: coverPath)
-        let coverAnalysis: ImageAnalysis?
-        if let existingCover {
-            coverAnalysis = await Task.detached(priority: .utility) { Self.analyzeImage(existingCover) }.value
-            if let coverAnalysis, !coverAnalysis.flat, (coverAnalysis.hasFace || coverAnalysis.isPillarbox) {
-                await saveFocus(coverAnalysis.focus, key: key)
-                return
-            }
-        } else {
-            coverAnalysis = nil
+        let coverAnalysis: ImageAnalysis? = await Task.detached(priority: .utility) {
+            guard let existingCover = UIImage(contentsOfFile: coverPath) else { return nil }
+            return Self.analyzeImage(existingCover)
+        }.value
+        if let coverAnalysis, !coverAnalysis.flat, (coverAnalysis.hasFace || coverAnalysis.isPillarbox) {
+            await saveFocus(coverAnalysis.focus, key: key)
+            return
         }
 
         let picked = await Self.bestFrame(from: file, duration: duration)
@@ -196,7 +210,7 @@ final class ArtworkStore: ObservableObject {
                 chosenFocus = upgraded.1
             }
         }
-        if storeVideoFrame(chosenImage, key: key) {
+        if await storeVideoFrame(chosenImage, key: key) {
             await saveFocus(chosenFocus, key: key)
         }
     }
@@ -215,12 +229,14 @@ final class ArtworkStore: ObservableObject {
         if !hasCover(for: key), let coverURL {
             await fetch(key: key, urlString: coverURL)
         }
-        if let existingCover = UIImage(contentsOfFile: coverFile(key).path) {
-            let coverAnalysis = await Task.detached(priority: .utility) { Self.analyzeImage(existingCover) }.value
-            if !coverAnalysis.flat {
-                await saveFocus(coverAnalysis.focus, key: key)
-                return
-            }
+        let coverPath = coverFile(key).path
+        let coverAnalysis: ImageAnalysis? = await Task.detached(priority: .utility) {
+            guard let existingCover = UIImage(contentsOfFile: coverPath) else { return nil }
+            return Self.analyzeImage(existingCover)
+        }.value
+        if let coverAnalysis, !coverAnalysis.flat {
+            await saveFocus(coverAnalysis.focus, key: key)
+            return
         }
         guard let tv = thumbnailVideo else { return }
         let config = configuration
@@ -237,7 +253,7 @@ final class ArtworkStore: ObservableObject {
             }
             return best.map { ($0.image, $0.analysis.focus) }
         }.value
-        if let picked, storeVideoFrame(picked.0, key: key) {
+        if let picked, await storeVideoFrame(picked.0, key: key) {
             await saveFocus(picked.1, key: key)
         }
     }
@@ -246,8 +262,13 @@ final class ArtworkStore: ObservableObject {
     @discardableResult
     func makeFrame(fromFile file: URL, key: String, duration: Double = 0, force: Bool = false) async -> Bool {
         if !force, hasVideoFrame(for: key) {
-            if !hasFocus(for: key), let current = UIImage(contentsOfFile: videoFrameFile(key).path) {
-                await computeAndSaveFocus(for: current, key: key)
+            if !hasFocus(for: key) {
+                let framePath = videoFrameFile(key).path
+                let computed = await Task.detached(priority: .utility) { () -> ArtworkFocus? in
+                    guard let cg = UIImage(contentsOfFile: framePath)?.cgImage else { return nil }
+                    return Self.detectFocus(for: cg)
+                }.value
+                if let computed { await saveFocus(computed, key: key) }
             }
             return true
         }
@@ -256,7 +277,7 @@ final class ArtworkStore: ObservableObject {
             if let tracks = try? await AVURLAsset(url: file).loadTracks(withMediaType: .video), tracks.isEmpty { markNoFrame(key) }
             return false
         }
-        let ok = storeVideoFrame(picked.image, key: key)
+        let ok = await storeVideoFrame(picked.image, key: key)
         if ok { await saveFocus(picked.analysis.focus, key: key) }
         return ok
     }
@@ -278,19 +299,19 @@ final class ArtworkStore: ObservableObject {
         }
     }
 
-    private func computeAndSaveFocus(for image: UIImage, key: String) async {
-        guard let cg = image.cgImage else { return }
-        let computed = await Task.detached(priority: .utility) { Self.detectFocus(for: cg) }.value
-        await saveFocus(computed, key: key)
-    }
-
     private func markNoFrame(_ key: String) {
         try? Self.ensureDirectory(videoFrames)
         FileManager.default.createFile(atPath: noFrameMarker(key).path, contents: Data())
     }
 
-    private func storeVideoFrame(_ image: UIImage, key: String) -> Bool {
-        guard Self.writeJPEG(image, side: Self.maxSavedSide, to: videoFrameFile(key), directory: videoFrames) else { return false }
+    private func storeVideoFrame(_ image: UIImage, key: String) async -> Bool {
+        let target = videoFrameFile(key)
+        let folder = videoFrames
+        let ok = await Task.detached(priority: .utility) {
+            Self.writeJPEG(image, side: Self.maxSavedSide, to: target, directory: folder)
+        }.value
+        guard ok else { return false }
+        missingImageKeys.remove(key)
         cache.removeObject(forKey: key as NSString)
         revision += 1
         return true
@@ -702,6 +723,7 @@ final class ArtworkStore: ObservableObject {
             return Self.writeJPEG(image, side: Self.maxSavedSide, to: target, directory: folder)
         }.value
         if saved {
+            missingImageKeys.remove(key)
             cache.removeObject(forKey: key as NSString)
             revision += 1
         }

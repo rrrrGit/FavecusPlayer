@@ -72,6 +72,7 @@ struct ImportBuilt {
 final class TransferService: @unchecked Sendable {
     private let core: SharedCore
     private static let innerLimit = 32 * 1024 * 1024
+    private static let mediaPathRegex = try! NSRegularExpression(pattern: #"^downloads/media/[A-Za-z0-9._-]{1,200}\.(mp4|m4a)$"#)
 
     init(core: SharedCore) { self.core = core }
 
@@ -192,7 +193,8 @@ final class TransferService: @unchecked Sendable {
         return try files.map { file in
             guard let url = file["url"] as? String, let kind = file["kind"] as? String, ["audio", "video"].contains(kind),
                   let media = file["media"] as? String, let bytes = (file["bytes"] as? NSNumber)?.int64Value, bytes > 0,
-                  media.range(of: #"^downloads/media/[A-Za-z0-9._-]{1,200}\.(mp4|m4a)$"#, options: .regularExpression) != nil,
+                  media.utf16.count <= 225,
+                  Self.mediaPathRegex.firstMatch(in: media, range: NSRange(location: 0, length: media.utf16.count)) != nil,
                   zip.entries[media]?.bytes == UInt64(bytes), seen.insert(media).inserted else {
                 throw TransferError.message("保存済みデータの参照が正しくありません。")
             }

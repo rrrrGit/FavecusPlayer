@@ -238,7 +238,7 @@ struct AlarmEditor: View {
 
     static func soundText(_ sound: AlarmSound?, _ catalog: AlarmSongCatalog) -> String {
         guard let sound else { return "既定の音" }
-        let title = catalog.songs().first { $0.key == sound.mediaKey }?.title ?? "（曲が見つかりません）"
+        let title = catalog.title(forKey: sound.mediaKey) ?? "（曲が見つかりません）"
         return "\(title)・\(AlarmRangeEditor.clock(sound.startSeconds))から\(Int(sound.durationSeconds))秒"
     }
 }

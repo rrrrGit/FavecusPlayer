@@ -388,6 +388,19 @@ enum AnimeFaceDetector {
         var dst = [UInt8](repeating: 0, count: dw * dh)
         let xRatio = Double(sw) / Double(dw)
         let yRatio = Double(sh) / Double(dh)
+        var x0s = [Int](repeating: 0, count: dw)
+        var x1s = [Int](repeating: 0, count: dw)
+        var fxs = [Double](repeating: 0, count: dw)
+        var wx0s = [Double](repeating: 0, count: dw)
+        for x in 0..<dw {
+            let sx = (Double(x) + 0.5) * xRatio - 0.5
+            let x0 = max(0, min(sw - 1, Int(floor(sx))))
+            let fx = max(0.0, sx - Double(x0))
+            x0s[x] = x0
+            x1s[x] = min(sw - 1, x0 + 1)
+            fxs[x] = fx
+            wx0s[x] = 1.0 - fx
+        }
         for y in 0..<dh {
             let sy = (Double(y) + 0.5) * yRatio - 0.5
             let y0 = max(0, min(sh - 1, Int(floor(sy))))
@@ -396,11 +409,7 @@ enum AnimeFaceDetector {
             let wy0 = 1.0 - fy
             let row0 = y0 * sw, row1 = y1 * sw, dRow = y * dw
             for x in 0..<dw {
-                let sx = (Double(x) + 0.5) * xRatio - 0.5
-                let x0 = max(0, min(sw - 1, Int(floor(sx))))
-                let x1 = min(sw - 1, x0 + 1)
-                let fx = max(0.0, sx - Double(x0))
-                let wx0 = 1.0 - fx
+                let x0 = x0s[x], x1 = x1s[x], fx = fxs[x], wx0 = wx0s[x]
                 let v0 = Double(src[row0 + x0]) * wx0 + Double(src[row0 + x1]) * fx
                 let v1 = Double(src[row1 + x0]) * wx0 + Double(src[row1 + x1]) * fx
                 dst[dRow + x] = UInt8(min(255, max(0, Int((v0 * wy0 + v1 * fy).rounded()))))

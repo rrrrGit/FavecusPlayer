@@ -218,11 +218,12 @@ enum DashFrameFetcher {
     nonisolated static func decodeFrame(initData: Data, segmentData: Data, targetSeconds: Double, segmentStart: Double, maxSide: CGFloat = 1920) async -> UIImage? {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("favecus-dash-thumb-\(UUID().uuidString.lowercased()).mp4")
         defer { try? FileManager.default.removeItem(at: tmp) }
-        var combined = Data(capacity: initData.count + segmentData.count)
-        combined.append(initData)
-        combined.append(segmentData)
         do {
-            try combined.write(to: tmp, options: .atomic)
+            FileManager.default.createFile(atPath: tmp.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: tmp)
+            defer { try? handle.close() }
+            try handle.write(contentsOf: initData)
+            try handle.write(contentsOf: segmentData)
         } catch { return nil }
 
         let asset = AVURLAsset(url: tmp)
@@ -255,7 +256,12 @@ enum DashFrameFetcher {
     ) async -> Data? {
         let wanted = end - start + 1
         guard start >= 0, end >= start, wanted <= maxBytes else { return nil }
-        let unique = Array(NSOrderedSet(array: urls).compactMap { $0 as? String }.prefix(2))
+        var seen: Set<String> = []
+        var unique: [String] = []
+        for raw in urls where seen.insert(raw).inserted {
+            unique.append(raw)
+            if unique.count == 2 { break }
+        }
         for raw in unique {
             guard let url = URL(string: raw), isAllowedMediaURL(url) else { continue }
             var request = URLRequest(url: url)

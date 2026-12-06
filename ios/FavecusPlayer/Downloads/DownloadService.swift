@@ -31,6 +31,8 @@ final class DownloadService: ObservableObject, MediaProvider {
     private var reconciling = false
     private var removingAll = false
     private var started = false                  // 記録を読み込み終えるまで、取得の結果を処理しない（読み込み前に仕上げて、記録を失わないため）
+    var isStarted: Bool { started }
+    private var artworkPostChain: Task<Void, Never>?
     private var jobRecords: [String: String] = [:] // ジョブID → 記録ID（進み具合の表示用）
     private var fetching: [String: Task<URL, Error>] = [:]
     private var batchTask: Task<Void, Never>?
@@ -420,7 +422,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 saved.bytes = record.bytes
                 if record.kind == "video", let artwork {
                     let length = record.duration
-                    Task { await artwork.prepareForDownloadedVideo(file: destination, key: key, duration: length) }
+                    enqueueArtworkPost { await artwork.prepareForDownloadedVideo(file: destination, key: key, duration: length) }
                 }
                 if await save(saved) { imported += 1 } else { try? FileManager.default.removeItem(at: destination); failed += 1 }
             } catch { failed += 1 }
@@ -471,7 +473,7 @@ final class DownloadService: ObservableObject, MediaProvider {
         let previous = chain
         let task = Task { [weak self] in
             await previous?.value
-            guard let self, !self.removingAll, !Task.isCancelled, let key = await self.key(for: entry) else { return }
+            guard let self, !self.removingAll, !Task.isCancelled, let key = self.entryKeys[entry.id] ?? (await self.key(for: entry)) else { return }
             guard !self.removingAll else { return }
             if let existing = self.record(key: key, kind: kind), existing.state.inProgress || (existing.state == .completed && self.savedFile(key: key, kind: kind) != nil) { return }
             let task = Task { await self.begin(key: key, kind: kind, url: url, title: entry.title, height: height) }
@@ -499,7 +501,7 @@ final class DownloadService: ObservableObject, MediaProvider {
             for (index, entry) in targets.enumerated() {
                 if Task.isCancelled || self.batchStopped { break }
                 self.batch = (index, targets.count)
-                guard let key = await self.key(for: entry) else { continue }
+                guard let key = self.entryKeys[entry.id] ?? (await self.key(for: entry)) else { continue }
                 if Task.isCancelled || self.batchStopped || self.batchID != mine { break }
                 if let existing = self.record(key: key, kind: kind), existing.state.inProgress || (existing.state == .completed && self.savedFile(key: key, kind: kind) != nil) { continue }
                 self.save(entry: entry, kind: kind, height: height)
@@ -756,9 +758,9 @@ final class DownloadService: ObservableObject, MediaProvider {
             if let artwork {
                 let key = job.key, length = job.duration, thumbURL = job.thumbnailURL, thumbVideo = job.thumbnailVideo, referer = job.referer, quality = job.quality
                 if job.kind == "video" {
-                    Task { await artwork.prepareForDownloadedVideo(file: destination, key: key, coverURL: thumbURL, duration: length, videoHeight: quality, thumbnailVideo: thumbVideo, referer: referer) }
+                    enqueueArtworkPost { await artwork.prepareForDownloadedVideo(file: destination, key: key, coverURL: thumbURL, duration: length, videoHeight: quality, thumbnailVideo: thumbVideo, referer: referer) }
                 } else {
-                    Task { await artwork.prepareForDownloadedAudio(key: key, coverURL: thumbURL, duration: length, thumbnailVideo: thumbVideo, referer: referer) }
+                    enqueueArtworkPost { await artwork.prepareForDownloadedAudio(key: key, coverURL: thumbURL, duration: length, thumbnailVideo: thumbVideo, referer: referer) }
                 }
             }
         } catch {
@@ -855,20 +857,34 @@ final class DownloadService: ObservableObject, MediaProvider {
         return destination
     }
 
+    /// 大量ダウンロード完了時に 1920px サムネイル抽出タスクが並列爆発しないよう直列化する。
+    private func enqueueArtworkPost(_ work: @escaping @MainActor () async -> Void) {
+        let previous = artworkPostChain
+        artworkPostChain = Task {
+            await previous?.value
+            await work()
+        }
+    }
+
     /// 一時ファイルが上限を超えたら、古いものから消す（いま取得したもの・直近に再生へ渡したものは消さない。自分のキャッシュだけ）。
     private func trimCache(keeping: [URL]) {
-        let manager = FileManager.default
-        guard let names = try? manager.contentsOfDirectory(atPath: cacheDirectory.path) else { return }
-        var items: [(url: URL, date: Date, size: Int64)] = names.filter { !$0.hasPrefix(".") }.compactMap { name in
-            let url = cacheDirectory.appendingPathComponent(name)
-            guard let attributes = try? manager.attributesOfItem(atPath: url.path) else { return nil }
-            return (url, (attributes[.modificationDate] as? Date) ?? .distantPast, (attributes[.size] as? NSNumber)?.int64Value ?? 0)
-        }
-        items.sort { $0.date < $1.date }
-        var total = items.reduce(0) { $0 + $1.size }
-        for item in items where total > Self.cacheLimit && !keeping.contains(item.url) {
-            try? manager.removeItem(at: item.url)
-            total -= item.size
+        let cacheDir = cacheDirectory
+        let keep = Set(keeping)
+        let limit = Self.cacheLimit
+        Task.detached(priority: .utility) {
+            let manager = FileManager.default
+            guard let names = try? manager.contentsOfDirectory(atPath: cacheDir.path) else { return }
+            var items: [(url: URL, date: Date, size: Int64)] = names.filter { !$0.hasPrefix(".") }.compactMap { name in
+                let url = cacheDir.appendingPathComponent(name)
+                guard let attributes = try? manager.attributesOfItem(atPath: url.path) else { return nil }
+                return (url, (attributes[.modificationDate] as? Date) ?? .distantPast, (attributes[.size] as? NSNumber)?.int64Value ?? 0)
+            }
+            items.sort { $0.date < $1.date }
+            var total = items.reduce(0) { $0 + $1.size }
+            for item in items where total > limit && !keep.contains(item.url) {
+                try? manager.removeItem(at: item.url)
+                total -= item.size
+            }
         }
     }
 }

@@ -127,13 +127,11 @@ struct AlarmSoundPicker: View {
             Section("保存済みの曲") {
                 if songs.isEmpty { Text("保存済みの曲がありません").foregroundStyle(Theme.muted) }
                 ForEach(songs) { song in
-                    let art = catalog.artworkInfo(forKey: song.key)
                     NavigationLink {
                         AlarmRangeEditor(
                             song: song,
                             initial: current?.mediaKey == song.key ? current : nil,
-                            artwork: art?.image,
-                            artworkFocus: art?.focus
+                            catalog: catalog
                         ) { onPick($0) }
                     } label: {
                         HStack { Text(song.title).lineLimit(1); Spacer(); if current?.mediaKey == song.key { Image(systemName: "checkmark") } }
@@ -157,8 +155,11 @@ struct AlarmRangeEditor: View {
     let initial: AlarmSound?
     let artwork: UIImage?
     let artworkFocus: ArtworkFocus?
+    let catalog: AlarmSongCatalog?
     let onDone: (AlarmSound) -> Void
 
+    @State private var loadedArtwork: UIImage?
+    @State private var loadedFocus: ArtworkFocus?
     @State private var range = AlarmRangeState(totalDuration: 0, startSeconds: 0, durationSeconds: AlarmSound.maxDuration)
     @State private var waveform: [Float] = []
     @State private var loadingWaveform = false
@@ -174,26 +175,32 @@ struct AlarmRangeEditor: View {
     @State private var draggingSide: DragSide?
     @State private var resumeAfterDrag = false
     @State private var lastHapticSecond: Int?
+    @State private var hapticGenerator = UISelectionFeedbackGenerator()
 
     private enum DragSide { case scroll, left, right }
+
+    private var displayArtwork: UIImage? { artwork ?? loadedArtwork }
+    private var displayFocus: ArtworkFocus? { artwork != nil ? artworkFocus : loadedFocus }
 
     init(
         song: AlarmSong,
         initial: AlarmSound?,
         artwork: UIImage? = nil,
         artworkFocus: ArtworkFocus? = nil,
+        catalog: AlarmSongCatalog? = nil,
         onDone: @escaping (AlarmSound) -> Void
     ) {
         self.song = song
         self.initial = initial
         self.artwork = artwork
         self.artworkFocus = artworkFocus
+        self.catalog = catalog
         self.onDone = onDone
     }
 
     var body: some View {
         ZStack {
-            backdrop
+            AlarmRangeBackdrop(artwork: displayArtwork).equatable()
             VStack(spacing: 0) {
                 trackHeader
                     .padding(.top, 10)
@@ -243,38 +250,7 @@ struct AlarmRangeEditor: View {
         .onDisappear { stopPreview() }
     }
 
-    // MARK: - 背景とジャケット
-
-    private var backdrop: some View {
-        ZStack {
-            Theme.background
-            if let artwork {
-                Image(uiImage: artwork)
-                    .resizable()
-                    .scaledToFill()
-                    .blur(radius: 34)
-                    .scaleEffect(1.18)
-                    .opacity(0.45)
-            } else {
-                RadialGradient(
-                    colors: [Theme.accent.opacity(0.24), Theme.mint.opacity(0.10), Color.clear],
-                    center: .init(x: 0.5, y: 0.3),
-                    startRadius: 10,
-                    endRadius: 340
-                )
-            }
-            LinearGradient(
-                colors: [
-                    Theme.background.opacity(0.45),
-                    Theme.background.opacity(0.76),
-                    Theme.background.opacity(0.95)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-        .ignoresSafeArea()
-    }
+    // MARK: - ジャケット
 
     private var trackHeader: some View {
         VStack(spacing: 12) {
@@ -286,8 +262,8 @@ struct AlarmRangeEditor: View {
 
             ZStack {
                 Theme.panel
-                if let artwork {
-                    FocusedCoverImage(image: artwork, focus: artworkFocus)
+                if let displayArtwork {
+                    FocusedCoverImage(image: displayArtwork, focus: displayFocus)
                 } else {
                     Image(systemName: "music.note")
                         .font(.system(size: 46, weight: .medium))
@@ -600,6 +576,10 @@ struct AlarmRangeEditor: View {
     // MARK: - データ読込・操作ヘルパー・試聴
 
     private func load() async {
+        if artwork == nil, let info = catalog?.artworkInfo(forKey: song.key) {
+            loadedArtwork = info.image
+            loadedFocus = info.focus
+        }
         let seconds = (try? await AVURLAsset(url: song.file).load(.duration).seconds) ?? 0
         guard seconds.isFinite, seconds > 0 else { failed = true; return }
         let initialStart = initial?.startSeconds ?? 0
@@ -631,8 +611,7 @@ struct AlarmRangeEditor: View {
         if isPlaying { playheadSeconds = updated.startSeconds }
         if prevKey != nextKey, lastHapticSecond != nextKey {
             lastHapticSecond = nextKey
-            let generator = UISelectionFeedbackGenerator()
-            generator.selectionChanged()
+            hapticGenerator.selectionChanged()
         }
     }
 
@@ -716,5 +695,46 @@ struct AlarmRangeEditor: View {
         guard seconds.isFinite, seconds >= 0 else { return "0:00" }
         let value = Int(seconds.rounded())
         return String(format: "%d:%02d", value / 60, value % 60)
+    }
+}
+
+/// 試聴の 30fps 更新で 1920px 背景ブラーを再描画しないよう分離した背景ビュー。
+private struct AlarmRangeBackdrop: View, Equatable {
+    let artwork: UIImage?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.artwork === rhs.artwork
+    }
+
+    var body: some View {
+        ZStack {
+            Theme.background
+            if let artwork {
+                Image(uiImage: artwork)
+                    .resizable()
+                    .scaledToFill()
+                    .blur(radius: 34)
+                    .scaleEffect(1.18)
+                    .opacity(0.45)
+            } else {
+                RadialGradient(
+                    colors: [Theme.accent.opacity(0.24), Theme.mint.opacity(0.10), Color.clear],
+                    center: .init(x: 0.5, y: 0.3),
+                    startRadius: 10,
+                    endRadius: 340
+                )
+            }
+            LinearGradient(
+                colors: [
+                    Theme.background.opacity(0.45),
+                    Theme.background.opacity(0.76),
+                    Theme.background.opacity(0.95)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .drawingGroup()
+        .ignoresSafeArea()
     }
 }

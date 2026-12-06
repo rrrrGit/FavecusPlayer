@@ -1,4 +1,5 @@
 import Foundation
+import zlib
 
 /// ZIPの入れ物としての読み取りだけを行う（名前の許可規則・構成の検査は共通JS）。
 /// Windows版（zip.cjs の ZipReader）と同じ検査：中央ディレクトリのサイズを使い、ZIP64に対応、
@@ -69,19 +70,23 @@ extension Data {
 }
 
 struct Crc32 {
-    private static let table: [UInt32] = (0..<256).map { index -> UInt32 in
-        var value = UInt32(index)
-        for _ in 0..<8 { value = value & 1 == 1 ? 0xedb88320 ^ (value >> 1) : value >> 1 }
-        return value
-    }
-
-    private var state: UInt32 = 0xffffffff
+    private var state: uLong = zlib.crc32(0, nil, 0)
 
     mutating func update(_ data: Data) {
-        for byte in data { state = Crc32.table[Int((state ^ UInt32(byte)) & 0xff)] ^ (state >> 8) }
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: Bytef.self) else { return }
+            var remaining = raw.count
+            var offset = 0
+            while remaining > 0 {
+                let chunk = min(remaining, Int(uInt.max / 2))
+                state = zlib.crc32(state, base.advanced(by: offset), uInt(chunk))
+                offset += chunk
+                remaining -= chunk
+            }
+        }
     }
 
-    var value: UInt32 { state ^ 0xffffffff }
+    var value: UInt32 { UInt32(truncatingIfNeeded: state) }
 }
 
 final class ZipArchive {

@@ -12,6 +12,10 @@ enum MediaShareFile {
     static let tempFolderName = "favecus-media-share"
     /// UTF-8 で 3 バイト文字（日本語）が並んでもファイル名上限（255 バイト）を超えない文字数上限。
     static let maxBaseLength = 75
+    private static let forbiddenChars = CharacterSet(charactersIn: "/\\:*?\"<>|")
+        .union(.controlCharacters)
+        .union(.newlines)
+    private static let trimChars = CharacterSet(charactersIn: " ._-")
 
     /// 曲名から iOS「ファイル」アプリ等で安全なファイル名を組み立てる。
     static func sanitizedFileName(title: String, fallbackName: String, pathExtension: String) -> String {
@@ -27,14 +31,11 @@ enum MediaShareFile {
         if !ext.isEmpty, text.lowercased().hasSuffix(".\(ext)") {
             text = String(text.dropLast(ext.count + 1))
         }
-        let forbidden = CharacterSet(charactersIn: "/\\:*?\"<>|")
-            .union(.controlCharacters)
-            .union(.newlines)
         var out = ""
         out.reserveCapacity(min(text.count, maxBaseLength))
         var prevSpace = false
         for scalar in text.unicodeScalars {
-            if forbidden.contains(scalar) {
+            if Self.forbiddenChars.contains(scalar) {
                 if out.last != "_" { out.append("_") }
                 prevSpace = false
             } else if CharacterSet.whitespaces.contains(scalar) {
@@ -44,9 +45,9 @@ enum MediaShareFile {
                 prevSpace = false
             }
         }
-        var trimmed = out.trimmingCharacters(in: CharacterSet(charactersIn: " ._-"))
+        var trimmed = out.trimmingCharacters(in: Self.trimChars)
         if trimmed.count > maxBaseLength {
-            trimmed = String(trimmed.prefix(maxBaseLength)).trimmingCharacters(in: CharacterSet(charactersIn: " ._-"))
+            trimmed = String(trimmed.prefix(maxBaseLength)).trimmingCharacters(in: Self.trimChars)
         }
         return trimmed
     }

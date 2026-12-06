@@ -125,6 +125,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     private var playSession = 0
     private var loadedSession = 0
     private var libraryObserver: AnyCancellable?
+    private var entryIndex: [String: EntryItem] = [:]
     private var extrasObservers = Set<AnyCancellable>()
     private var foregroundObserver: NSObjectProtocol?
     let provider: MediaProvider?
@@ -162,7 +163,9 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         sleepTimer.onFade = { [weak self] factor in self?.backend.volume = Float(factor) }
         sleepTimer.onExpire = { [weak self] in self?.pause() }
         // ライブラリの編集・削除・同期の反映で、再生中の曲がなくなったら止める（Windows版と同じ規則を共通JSで判断）。
-        libraryObserver = store.$document.dropFirst().sink { [weak self] _ in
+        rebuildEntryIndex(store.document)
+        libraryObserver = store.$document.dropFirst().sink { [weak self] doc in
+            self?.rebuildEntryIndex(doc)
             Task { @MainActor in await self?.resync() }
         }
         foregroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -246,8 +249,18 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     /// 再生中の曲（ライブラリの登録情報）。
     var currentEntry: EntryItem? { current.flatMap { entry($0.entryId) } }
 
+    private func rebuildEntryIndex(_ document: LibraryDocument?) {
+        var map: [String: EntryItem] = [:]
+        for playlist in document?.playlists ?? [] {
+            for entry in playlist.entries where map[entry.id] == nil {
+                map[entry.id] = entry
+            }
+        }
+        entryIndex = map
+    }
+
     func entry(_ id: String) -> EntryItem? {
-        store.document?.playlists.lazy.flatMap(\.entries).first { $0.id == id }
+        entryIndex[id]
     }
 
     // MARK: 操作

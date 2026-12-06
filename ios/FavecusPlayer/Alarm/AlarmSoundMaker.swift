@@ -155,7 +155,7 @@ enum AlarmSoundMaker {
     }
 
     /// 1パス目：EQ＋フェードイン適用後の真のピーク振幅を計測する（切り出し先頭の過渡応答による音量低下と、EQ後の音割れを両方防ぐ）。
-    private static func filteredPeakOf(asset: AVURLAsset, track: AVAssetTrack, range: CMTimeRange, settings: [String: Any], sampleRate: Double, fadeFrames: Int) throws -> Double {
+    private static func filteredPeakOf(asset: AVURLAsset, track: AVAssetTrack, range: CMTimeRange, settings: [String: Any], sampleRate: Double, fadeFrames: Int) async throws -> Double {
         let reader = try AVAssetReader(asset: asset)
         reader.timeRange = range
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
@@ -165,6 +165,7 @@ enum AlarmSoundMaker {
         var eq = ClarityEQ(sampleRate: sampleRate)
         var peak: Double = 0
         var framesDone = 0
+        var buffersRead = 0
         while let buffer = output.copyNextSampleBuffer() {
             if Task.isCancelled { reader.cancelReading(); throw CancellationError() }
             guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
@@ -180,6 +181,8 @@ enum AlarmSoundMaker {
                 }
                 framesDone += frames
             }) else { throw AlarmError.sound("音声を読み込めません") }
+            buffersRead += 1
+            if buffersRead & 63 == 0 { await Task.yield() }
         }
         guard reader.status == .completed else { throw AlarmError.sound("音声を読み込めません") }
         return peak
@@ -232,7 +235,7 @@ enum AlarmSoundMaker {
 
         let range = CMTimeRange(start: CMTime(seconds: from, preferredTimescale: 600), duration: CMTime(seconds: length, preferredTimescale: 600))
         let fadeFrames = Int(fadeInSeconds * sampleRate)
-        let peak = try filteredPeakOf(asset: asset, track: track, range: range, settings: readerPCM, sampleRate: sampleRate, fadeFrames: fadeFrames)
+        let peak = try await filteredPeakOf(asset: asset, track: track, range: range, settings: readerPCM, sampleRate: sampleRate, fadeFrames: fadeFrames)
         let gain: Double = peak > 1e-6 ? min(Double(maxBoost), Double(targetPeak) / peak) : 1.0
         let state = ProcessState(sampleRate: sampleRate)
 

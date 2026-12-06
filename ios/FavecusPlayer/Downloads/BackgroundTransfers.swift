@@ -64,6 +64,9 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
     private let lock = NSLock()
     private var written: [String: [Int: Int64]] = [:]
     private var totals: [String: Int64] = [:]
+    private var lastProgressSent: [String: Date] = [:]
+    private var jobsCache: [String: DownloadJob] = [:]
+    private var jobsCacheLoaded = false
     private var resumes: [String: Int] = [:] // 通信の途中切れからの再開の回数（取得の単位ごと）
     private var cancelling: Set<String> = [] // アプリ自身が取り消したジョブ（それ以外の取り消し＝システムによる中断は、失敗として残す）
     private var removed: Set<String> = [] // 削除済みジョブ（遅れて届くデリゲート通知で .err を復活させない）
@@ -100,13 +103,34 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
     // MARK: ジョブ
 
     func jobs() -> [DownloadJob] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: jobsDirectory.path)) ?? []
-        return names.filter { $0.hasSuffix(".json") }.compactMap { job(String($0.dropLast(5))) }.sorted { $0.createdAt < $1.createdAt }
+        lock.withLock {
+            if !jobsCacheLoaded {
+                let names = (try? FileManager.default.contentsOfDirectory(atPath: jobsDirectory.path)) ?? []
+                for name in names where name.hasSuffix(".json") {
+                    let id = String(name.dropLast(5))
+                    if let loaded = readJobLocked(id) { jobsCache[id] = loaded }
+                }
+                jobsCacheLoaded = true
+            }
+            return jobsCache.values.sorted { $0.createdAt < $1.createdAt }
+        }
     }
 
     func job(_ id: String) -> DownloadJob? {
+        lock.withLock { jobLocked(id) }
+    }
+
+    private func readJobLocked(_ id: String) -> DownloadJob? {
         guard let data = try? Data(contentsOf: jobFile(id)), let job = try? JSONDecoder().decode(DownloadJob.self, from: data), job.id == id else { return nil }
         return job
+    }
+
+    private func jobLocked(_ id: String) -> DownloadJob? {
+        if let cached = jobsCache[id] { return cached }
+        if jobsCacheLoaded { return nil }
+        guard let loaded = readJobLocked(id) else { return nil }
+        jobsCache[id] = loaded
+        return loaded
     }
 
     private func write(_ job: DownloadJob) throws {
@@ -116,6 +140,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
         values.isExcludedFromBackup = true // 署名つきの配信URLを含むため、バックアップに入れない
         try? folder.setResourceValues(values)
         try JSONEncoder().encode(job).write(to: jobFile(job.id), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        jobsCache[job.id] = job
     }
 
     /// 取得を始める。取得先が1つもない（許可されていないホストだけ）ときは、何も始めずに失敗する。
@@ -233,6 +258,8 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
             try? FileManager.default.removeItem(at: staging(id))
             written[id] = nil
             totals[id] = nil
+            lastProgressSent.removeValue(forKey: id)
+            jobsCache.removeValue(forKey: id)
             cancelling.remove(id)
             resumes = resumes.filter { !$0.key.hasPrefix(id + "#") }
             activity = activity.filter { !$0.key.hasPrefix(id + "#") }
@@ -246,7 +273,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
 
     private func fail(_ id: String, _ index: Int, _ text: String, refused: Bool) {
         let shouldNotify: Bool = lock.withLock {
-            guard !removed.contains(id), job(id) != nil else { return false }
+            guard !removed.contains(id), jobLocked(id) != nil else { return false }
             try? FileManager.default.createDirectory(at: staging(id), withIntermediateDirectories: true)
             try? ((refused ? "refused:" : "error:") + text).write(to: errorFile(id, index), atomically: true, encoding: .utf8)
             return true
@@ -259,7 +286,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
     /// 取得できなかった：拒否（401・403・412・429）以外は、次の候補のURLがあれば、そちらで試す。なければ失敗として残す。
     private func reject(_ id: String, _ index: Int, _ text: String, refused: Bool) {
         let nextJob: DownloadJob? = lock.withLock {
-            guard !refused, !removed.contains(id), var job = job(id), index < job.streams.count, job.streams[index].urlIndex + 1 < job.streams[index].urls.count else { return nil }
+            guard !refused, !removed.contains(id), var job = jobLocked(id), index < job.streams.count, job.streams[index].urlIndex + 1 < job.streams[index].urls.count else { return nil }
             job.streams[index].urlIndex += 1
             guard (try? write(job)) != nil else { return nil }
             return job
@@ -270,17 +297,22 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         guard let (id, index) = Self.parse(downloadTask.taskDescription) else { return }
-        let (total, sum): (Int64, Int64) = lock.withLock {
+        let ratio: Double? = lock.withLock {
+            let now = Date()
             written[id, default: [:]][index] = totalBytesWritten
-            activity["\(id)#\(index)"] = Date()
-            if totals[id] == nil, let j = job(id) {
+            activity["\(id)#\(index)"] = now
+            if totals[id] == nil, let j = jobLocked(id) {
                 totals[id] = Int64(j.streams.reduce(0) { $0 + $1.size })
             }
             let total = totals[id] ?? 0
+            guard total > 0 else { return nil }
             let sum = written[id]?.values.reduce(0, +) ?? 0
-            return (total, sum)
+            let value = min(1, Double(sum) / Double(total))
+            if value < 1, let prev = lastProgressSent[id], now.timeIntervalSince(prev) < 0.15 { return nil }
+            lastProgressSent[id] = now
+            return value
         }
-        if total > 0 { onProgress?(id, min(1, Double(sum) / Double(total))) }
+        if let ratio { onProgress?(id, ratio) }
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
@@ -292,7 +324,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
         guard let (id, index) = Self.parse(taskDescription) else { return }
         let activeJob: DownloadJob? = lock.withLock {
             guard !removed.contains(id) else { return nil }
-            return job(id)
+            return jobLocked(id)
         }
         guard let job = activeJob, job.streams.indices.contains(index) else { return }
         guard let response = rawResponse as? HTTPURLResponse else { reject(id, index, "配信先の応答を確認できません。", refused: false); return }
@@ -360,7 +392,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
         }
         // 通信の失敗（拒否ではない）：次の候補があれば、そちらで試す。なければ失敗として残す。
         let nextJob: DownloadJob? = lock.withLock {
-            guard !removed.contains(id), var job = job(id), index < job.streams.count, job.streams[index].urlIndex + 1 < job.streams[index].urls.count else { return nil }
+            guard !removed.contains(id), var job = jobLocked(id), index < job.streams.count, job.streams[index].urlIndex + 1 < job.streams[index].urls.count else { return nil }
             job.streams[index].urlIndex += 1
             guard (try? write(job)) != nil else { return nil }
             return job
