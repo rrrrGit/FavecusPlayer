@@ -4,6 +4,14 @@
 対象：v0.7.7（開発中） / `release/v0.7.7`
 現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にて iPhone 版の共有シート連携・全画面/アラーム/ロック画面/ミニプレイヤー改修・稼働履歴削除と自動消去単語同期・アプリ全体の挙動不変最適化を実施。
 
+## v0.7.7 サムネイル採用方針の統一・ダウンロード動画向けスマートクロップとベストコマ選定（2026-12-06）
+- **方針統一（PC・iPhone とも表紙 `pic` 優先）**：オンライン曲・音声のみ保存曲では低解像度 `videoshot` 通信を行わず、高画質な表紙をそのまま採用。iPhone 版も `ArtworkStore` の優先順を `video-frames` → `covers` → 旧 `frames`（フォールバック読取のみ維持、既存ファイル非削除）へ変更し、大画面（ヒーロー・再生画面・ロック画面）の画質を改善。
+- **ダウンロード済み動画（＋ローカル動画）に対する高画質フレーム判定（条件A）**：基本は表紙を維持し、表紙が未取得・単色・極端な暗転／白飛びのときだけ手元の動画ファイルの複数時点（`[0.2, 0.35, 0.5, 0.65]` ベース、長さ不明時は `[15, 30, 60]` 秒）から、エッジ・彩度・コントラスト・適正明るさで最高スコアの非フラット 1 コマを採用（`src/core/thumbnail.cjs` `FrameQuality` / `CandidateSeconds` / `Thumbnails.Frame`、`ios/FavecusPlayer/Artwork/ArtworkStore.swift` `prepareForDownloadedVideo`）。
+- **正方形・ヒーロー枠の顔／注目点スマートクロップ（ダウンロード済み動画＋ローカル動画に限定）**：
+  - PC 版：`thumbnail.cjs` に追加依存 0 の `SmartFocus`（エッジ・彩度・肌色近似・上部バイアスによる注目窓探索）と `CropRectForFocus` を追加。`ipc-library.cjs` / `main.cjs` でダウンロード済み動画・ローカル動画の `CoverImage`（ホームカード正方形）にのみ適用（未ダウンロード曲は中央クロップ維持）。
+  - iPhone 版：`ArtworkStore` で `Vision`（`VNDetectFaceRectanglesRequest` → `VNGenerateAttentionBasedSaliencyImageRequest`）を優先し、未検出・失敗時は PC 版と同一ロジックの `heuristicFocus` にフォールバックして焦点 `ArtworkFocus` を `focus/*.json` に 1 回保存。`Components.swift`（`FocusedCoverImage` / `SquareCover`）・`LibraryTab.swift`・`PlaylistDetailView.swift`（ヒーロー）へ反映（未ダウンロード曲は `focus == nil` のため中央クロップ維持、ロック画面アートワーク比率は変更なし）。
+- **検証**：`node scripts/check.cjs`・`test/list-artwork.test.cjs` 等の Node テスト、`ios/FavecusPlayerTests/ArtworkTests.swift` を含む GitHub Actions `iOS build` で確認。未検証：iPhone 実機・Windows 実 GUI での実動画ダウンロード後の切り抜き見た目。
+
 ## v0.7.7 アプリ全体のコード最適化（`simplify-code` 4観点・2026-12-06）
 - **目的**：既存データ・保存形式・UI・操作挙動を完全に保ったまま、v0.7.7 差分・共通JS/コア層・Windows Main/UI 層・iOS Swift 層の重複・$O(N^2)$・不要再計算・コンパイラ警告・テスト不整合を整理。
 - **v0.7.7 差分＋CI修正（`771e09e`）**：`NativeConcurrencyTests.swift` から削除済み `BackgroundRefreshCancellation` のテストを除去し、`AlarmService.swift`（未使用カウンタ）・`ClipboardLink.swift`（`NSDataDetector` 静的キャッシュ化）・`AddSongSheet.swift`（`canAdd` 集約・`playlistChoices` 重複走査削減）・`FullPlayerView.swift`（未使用 `coordinateSpace` 削除・`fullscreenDragProgress` 集約・`toggleNoteTask` キャンセル）・`SystemAudio.swift`（`AVAudioSessionInterruptionReasonKey` 置換・`likeCommand` 変化時のみ反映）・`SyncCore.swift`（`@preconcurrency import JavaScriptCore`・`installHost` 整理）・`store.cjs`・`sync-counts.cjs` を整理。

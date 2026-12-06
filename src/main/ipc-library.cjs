@@ -8,10 +8,11 @@ module.exports = function RegisterLibrary(ctx) {
     const entry = structuredClone(S.store.Entry(playlistId, entryId)); variant = variant === 'cover' ? 'cover' : 'small';
     const saved = S.offline.Find(entry);
     if (saved) {
+      const isSavedVideo = saved.kind === 'video';
       let cover = S.offline.Cover(entry);
-      // 保存済みのサムネイルが一色に近い場合は、保存済みの動画（なければオンライン）の60秒付近の場面に置き換えて表示する（保存データは変えない）。
-      if (cover) cover = await S.thumbnails.Improve(entry, cover, saved.kind === 'video' ? saved.path : '');
-      return cover ? (variant === 'cover' ? CoverImage : SmallImage)(cover, nativeImage) : null;
+      // 条件A：ダウンロード済み動画のみ、表紙が未取得・単色・暗転のとき動画のベストコマへ差し替える。
+      if (isSavedVideo) cover = await S.thumbnails.Improve(entry, cover, saved.path);
+      return cover ? (variant === 'cover' ? CoverImage(cover, nativeImage, { smart: isSavedVideo }) : SmallImage(cover, nativeImage)) : null;
     }
     const active = () => !!S.win && !S.win.isDestroyed() && (scope === '*' || scope === S.store.data.activePlaylistId && S.store.Entries(scope).some(e => e.id === entryId)) && !!S.store.data.playlists.find(p => p.id === playlistId)?.entries.some(e => e.id === entryId);
     return S.thumbnails.GetPreview(entry, active, variant);

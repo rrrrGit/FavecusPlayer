@@ -268,33 +268,45 @@ final class DownloadService: ObservableObject, MediaProvider {
         await ensureFrame(key: key, url: url, coverURL: thumbnailURL)
     }
 
-    /// 曲のサムネイルを、動画の特定の場面（60秒付近）で用意する。優先順：保存済みの動画ファイル → 公式のプレビュー画像（videoshot）→（場面が得られない動画だけ）表紙の画像。
-    /// 拒否・制限（ログイン要・混雑など）が出たときは、続けて別の通信をしない。
+    /// 曲のサムネイルを用意する（表紙優先・PC版と統一）。
+    /// ・未ダウンロード／音声のみ保存：高画質の表紙（pic）を取得（低解像度 videoshot 通信は行わない）。
+    /// ・ダウンロード済み動画あり（条件A）：表紙が単色・暗転・未取得のときだけ動画ファイルから最良フレームを採用し、スマートクロップ焦点を算出。
     /// 戻り値：制限（ログイン要・混雑など）が出て、続けて要求してはいけないとき true。
     @discardableResult
     func ensureFrame(key: String, url: String, coverURL: String?) async -> Bool {
-        guard let artwork, !artwork.hasFrame(for: key) else { return false }
-        // 場面が得られなかった動画は、60秒のあいだ、同じ要求を繰り返さない
+        guard let artwork else { return false }
+        let savedVideo = savedFile(key: key, kind: "video")
+        if savedVideo == nil, artwork.hasCover(for: key) { return false }
+        if savedVideo != nil, artwork.hasImage(for: key), artwork.hasFocus(for: key) { return false }
+        // 取得に失敗した動画は、60秒のあいだ同じ要求を繰り返さない
         if let failedAt = frameFailures[key], Date().timeIntervalSince(failedAt) < 60 { return false }
-        if let file = savedFile(key: key, kind: "video"), await artwork.makeFrame(fromFile: file, key: key) { return false }
-        do {
-            let cell = try await bilibili.shotCell(url: url)
-            if await artwork.makeFrame(fromSheet: cell, key: key) { return false }
-        } catch {
-            if (error as? BilibiliError)?.stopBatch == true { return true }
+        var resolvedCover = coverURL
+        if !artwork.hasCover(for: key), resolvedCover == nil {
+            do {
+                resolvedCover = try await bilibili.info(url: url).thumbnailURL
+            } catch {
+                if (error as? BilibiliError)?.stopBatch == true { return true }
+            }
         }
-        await artwork.fetch(key: key, urlString: coverURL)
+        if let file = savedVideo {
+            await artwork.prepareForDownloadedVideo(file: file, key: key, coverURL: resolvedCover)
+        } else {
+            await artwork.fetch(key: key, urlString: resolvedCover)
+        }
         if !artwork.hasImage(for: key) { frameFailures[key] = Date() }
         return false
     }
 
     /// このリストの曲のサムネイルを、順に取得する（1秒ずつ間隔をあけ、制限が出たら止める。利用者が押したときだけ）。
     func ensureFrames(entries: [EntryItem]) async {
-        guard artwork != nil, framesTask == nil else { return } // 実行中は、重ねて始めない
+        guard let artwork, framesTask == nil else { return } // 実行中は、重ねて始めない
         framesTask = Task {}
         defer { framesTask = nil }
         for entry in entries where entry.type == "bilibili" {
-            guard let url = entry.url, let key = entryKeys[entry.id], artwork?.hasFrame(for: key) == false else { continue }
+            guard let url = entry.url, let key = entryKeys[entry.id] else { continue }
+            let savedVideo = savedFile(key: key, kind: "video")
+            if savedVideo == nil, artwork.hasCover(for: key) { continue }
+            if savedVideo != nil, artwork.hasImage(for: key), artwork.hasFocus(for: key) { continue }
             if await ensureFrame(key: key, url: url, coverURL: nil) {
                 message = "サムネイルの取得を止めました：Bilibiliから制限の応答がありました。時間を置いてください。"
                 return
@@ -315,7 +327,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 guard let name = entry.fileName else { continue }
                 let key = "local:" + name
                 let file = mediaDirectory.appendingPathComponent(name)
-                if artwork.hasFrame(for: key) || artwork.knownWithoutFrame(key) || !FileManager.default.fileExists(atPath: file.path) { continue }
+                if (artwork.hasVideoFrame(for: key) && artwork.hasFocus(for: key)) || artwork.knownWithoutFrame(key) || !FileManager.default.fileExists(atPath: file.path) { continue }
                 _ = await artwork.makeFrame(fromFile: file, key: key)
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
@@ -401,7 +413,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 saved.bytes = record.bytes
                 if record.kind == "video", let artwork {
                     let length = record.duration
-                    Task { await artwork.makeFrame(fromFile: destination, key: key, duration: length, force: true) }
+                    Task { await artwork.prepareForDownloadedVideo(file: destination, key: key, duration: length) }
                 }
                 if await save(saved) { imported += 1 } else { try? FileManager.default.removeItem(at: destination); failed += 1 }
             } catch { failed += 1 }
@@ -681,10 +693,10 @@ final class DownloadService: ObservableObject, MediaProvider {
             record.duration = duration
             record.bytes = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.int64Value ?? 0
             record.message = nil
-            // 動画を保存できたら、サムネイルを、そのファイルの場面（高画質）に置き換える
+            // 条件A：動画を保存できたら、表紙が正常ならスマートクロップ焦点だけ算出し、表紙が未取得・単色・暗転なら動画の最良フレームを採用する
             if job.kind == "video", let artwork {
                 let key = job.key, length = job.duration
-                Task { await artwork.makeFrame(fromFile: destination, key: key, duration: length, force: true) }
+                Task { await artwork.prepareForDownloadedVideo(file: destination, key: key, duration: length) }
             }
         } catch {
             if (error as? DownloadError)?.isCancelled == true || error is CancellationError {

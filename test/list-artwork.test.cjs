@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { ListArtwork } = require('../src/ui/list-artwork.js');
-const { Thumbnails, SmallImage, CoverImage, FlatScore, IsFlatScore } = require('../src/core/thumbnail.cjs');
+const { Thumbnails, SmallImage, CoverImage, CropRectForFocus, SmartFocus, FlatScore, IsFlatScore, IsPoorScore, FrameQuality, CandidateSeconds } = require('../src/core/thumbnail.cjs');
 const flush = () => new Promise(setImmediate);
 const png = fs.readFileSync(path.join(__dirname, '../build/music.png'));
 const art = 'data:image/png;base64,aWNvbg==';
@@ -61,30 +61,103 @@ test('flat (single-colour) images are detected, but real pictures and pictures w
   assert.equal(flat(i => i < 32 * 18 / 2 ? [200, 200, 200] : [40, 40, 40]), false, '明暗が2分された画像');
   assert.equal(IsFlatScore(FlatScore(Buffer.alloc(0))), false, '空の入力は一色とみなさない');
 });
-test('a flat thumbnail is replaced by the official preview frame near 60 seconds without changing normal thumbnails or breaking on failures', async () => {
-  const crops = [], requests = [], shot = { index: Array.from({ length: 100 }, (_, i) => i * 5), image: ['//i0.hdslb.com/bfs/videoshot/a.jpg'], img_x_len: 10, img_y_len: 10, img_x_size: 160, img_y_size: 90 };
-  const account = { Details: async () => ({ bvid: 'BV1xx411c7mD', pic: 'https://i0.hdslb.com/pic.png', pages: [{ cid: 7, duration: 200 }, { cid: 8, duration: 30 }] }), Request: async (endpoint, query) => { requests.push([endpoint, query]); return shot; } };
-  const make = (flatSet, extra = {}) => new Thumbnails(account, async () => new Response(png), '', '', { flat: data => flatSet.has(data), crop: (data, rect) => { crops.push(rect); return 'frame'; }, ...extra });
-  const entry = { type: 'bilibili', videoId: 'BV1xx411c7mD', part: 1 };
-  assert.equal(await make(new Set(['flat'])).Improve(entry, 'flat'), 'frame'); assert.deepEqual(requests[0], ['/x/player/videoshot', { bvid: 'BV1xx411c7mD', cid: 7, index: 1 }]);
-  assert.deepEqual(crops[0], { x: 320, y: 90, width: 160, height: 90 }, '60秒＝13番目の場面（右へ2列・下へ1行）を切り出す');
-  assert.equal(await make(new Set(['flat'])).Improve(entry, 'real'), 'real', '一色でなければ何もしない'); assert.equal(requests.length, 1);
-  assert.equal(await make(new Set(['flat', 'frame'])).Improve(entry, 'flat'), 'flat', '置き換え後も一色なら元のまま');
-  assert.equal(await new Thumbnails({ ...account, Request: async () => { throw new Error('offline'); } }, async () => new Response(png), '', '', { flat: () => true, crop: () => 'frame' }).Improve(entry, 'flat'), 'flat', '失敗しても元の画像を返す');
-  assert.equal(await new Thumbnails(account, async () => new Response(png), '', '').Improve(entry, 'flat'), 'flat', '判定が無ければ何もしない');
-  crops.length = 0; await make(new Set(['flat'])).Improve({ ...entry, part: 2 }, 'flat'); assert.deepEqual(requests.at(-1)[1].cid, 8, 'パートごとのcidを使う'); assert.equal(crops[0].y, 0, '短い動画（30秒）は半分の15秒付近＝4番目（x=480）'); assert.equal(crops[0].x, 480);
-  assert.equal(await make(new Set(['flat'])).Improve({ type: 'bilibili', videoId: 'BV1xx411c7mD', part: 1 }, 'flat', ''), 'frame');
-  const invalid = { ...account, Request: async () => ({ ...shot, img_x_len: 0 }) }; assert.equal(await new Thumbnails(invalid, async () => new Response(png), '', '', { flat: () => true, crop: () => 'frame' }).Improve(entry, 'flat'), 'flat', '不正な応答は使わない');
+test('smart crop shifts square cover toward high-detail/skin region only when smart=true', () => {
+  const w = 64, h = 36;
+  const makePattern = side => {
+    const b = Buffer.alloc(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const o = (y * w + x) * 4;
+      const inLeft = side === 'left' && x >= 4 && x < 20 && y >= 4 && y < 20;
+      const inRight = side === 'right' && x >= 44 && x < 60 && y >= 4 && y < 20;
+      if (inLeft || inRight) {
+        const stripe = (x + y) % 2 === 0;
+        b[o] = stripe ? 150 : 60; b[o + 1] = stripe ? 190 : 80; b[o + 2] = stripe ? 235 : 140; b[o + 3] = 255;
+      } else {
+        b[o] = 28; b[o + 1] = 28; b[o + 2] = 32; b[o + 3] = 255;
+      }
+    }
+    return b;
+  };
+  const leftFocus = SmartFocus(makePattern('left'), w, h);
+  const rightFocus = SmartFocus(makePattern('right'), w, h);
+  assert.ok(leftFocus.fx < 0.35, `左寄り注目点が検出される: ${leftFocus.fx}`);
+  assert.ok(rightFocus.fx > 0.65, `右寄り注目点が検出される: ${rightFocus.fx}`);
+  const leftRect = CropRectForFocus(1920, 1080, leftFocus);
+  const rightRect = CropRectForFocus(1920, 1080, rightFocus);
+  assert.ok(leftRect.x < 200 && leftRect.width === 1080 && leftRect.height === 1080);
+  assert.ok(rightRect.x > 640 && rightRect.width === 1080 && rightRect.height === 1080);
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+  const calls = [];
+  const makeNative = bitmap => ({
+    createFromDataURL: () => ({
+      isEmpty: () => false,
+      getSize: () => ({ width: 1920, height: 1080 }),
+      resize: () => ({ toBitmap: () => bitmap }),
+      crop: rect => { calls.push(rect); return { resize: () => ({ toJPEG: () => jpeg }) }; }
+    })
+  });
+  CoverImage(art, makeNative(makePattern('right')), { smart: false });
+  assert.equal(calls.at(-1).x, 420, '未ダウンロード曲（smart=false）は中央クロップを維持');
+  CoverImage(art, makeNative(makePattern('right')), { smart: true });
+  assert.ok(calls.at(-1).x > 640, 'ダウンロード済み動画（smart=true）は注目点寄りへクロップ');
 });
-test('the replacement result is remembered per video so repeated displays do not repeat the preview request, and failures retry after a minute', async () => {
-  let requests = 0, now = 0, fail = false;
-  const account = { Details: async () => ({ bvid: 'BV1xx411c7mD', pages: [{ cid: 7, duration: 200 }] }), Request: async () => { requests++; if (fail) throw new Error('offline'); return { index: [0, 60], image: ['//i0.hdslb.com/a.jpg'], img_x_len: 10, img_y_len: 10, img_x_size: 160, img_y_size: 90 }; } };
-  const thumbs = new Thumbnails(account, async () => new Response(png), '', '', { flat: data => data === 'flat', crop: () => 'frame', now: () => now }), entry = { type: 'bilibili', videoId: 'BV1xx411c7mD', part: 1 };
-  assert.equal(await thumbs.Improve(entry, 'flat'), 'frame'); assert.equal(await thumbs.Improve(entry, 'flat'), 'frame'); assert.equal(requests, 1, '同じ動画・同じ画像では再取得しない');
-  assert.equal(await thumbs.Improve(entry, 'flat2'), 'flat2', '元の画像が変わった（一色でない）場合は覚えを使わない');
-  const other = { ...entry, videoId: 'BV1GJ411x7h7' }; fail = true; thumbs.flat = data => data === 'flat';
-  assert.equal(await thumbs.Improve(other, 'flat'), 'flat'); assert.equal(await thumbs.Improve(other, 'flat'), 'flat'); const failed = requests; assert.equal(failed, 2, '失敗は覚え、すぐには再試行しない');
-  now = 61000; fail = false; assert.equal(await thumbs.Improve(other, 'flat'), 'frame', '60秒後に再試行する');
+test('downloaded video improves only poor/missing covers by picking the highest-scoring frame, while online songs keep cover without videoshot', async () => {
+  const extracted = [];
+  const make = (flatSet, scores = {}, extra = {}) => new Thumbnails(
+    { Details: async () => ({ bvid: 'BV1xx411c7mD', pic: 'https://i0.hdslb.com/pic.png' }), Request: async () => { throw new Error('online videoshot must not be called'); } },
+    async () => new Response(png), '', '',
+    {
+      flat: data => flatSet.has(data),
+      score: data => scores[data] ?? 0,
+      extract: async (_file, seconds) => { extracted.push(seconds); return `f-${seconds}`; },
+      ...extra
+    }
+  );
+  const entry = { type: 'bilibili', videoId: 'BV1xx411c7mD', part: 1, duration: 200 };
+  // オンライン曲（file なし）：videoshot を呼ばず表紙をそのまま返す
+  assert.equal(await make(new Set(['flat'])).Improve(entry, 'flat'), 'flat');
+  assert.equal(extracted.length, 0);
+  // 条件A：ダウンロード済み動画でも正常な表紙なら動画抽出しない
+  assert.equal(await make(new Set(['flat'])).Improve(entry, 'real', '/dl/video.mp4'), 'real');
+  assert.equal(extracted.length, 0);
+  // 条件A：表紙が単色・暗転・未取得のとき、複数時点から最高スコアの非フラットフレームを採用する
+  const best = await make(new Set(['flat', 'f-40']), { 'f-70': 25, 'f-100': 80, 'f-130': 40 }).Improve(entry, 'flat', '/dl/video.mp4');
+  assert.equal(best, 'f-100');
+  assert.deepEqual(extracted, [40, 70, 100, 130]);
+  extracted.length = 0;
+  const fromMissing = await make(new Set(['f-40']), { 'f-70': 10, 'f-100': 55, 'f-130': 90 }).Improve(entry, null, '/dl/video.mp4');
+  assert.equal(fromMissing, 'f-130');
+  // 全候補が一色なら元の画像を維持
+  assert.equal(await make(new Set(['flat', 'f-40', 'f-70', 'f-100', 'f-130'])).Improve(entry, 'flat', '/dl/video.mp4'), 'flat');
+  // CandidateSeconds と FrameQuality の境界確認
+  assert.deepEqual(CandidateSeconds(200), [40, 70, 100, 130]);
+  assert.deepEqual(CandidateSeconds(1.2), [0]);
+  assert.deepEqual(CandidateSeconds(0), [15, 30, 60]);
+  assert.equal(IsPoorScore(FlatScore(Bitmap(() => [5, 5, 5]))), true, '暗転を不良表紙と判定');
+  assert.equal(FrameQuality(Bitmap(i => [i * 7 % 256, i * 13 % 256, i * 29 % 256]), 32, 18).score > 0, true);
+});
+test('downloaded video frame improvement is cached per file and retries failures after a minute', async () => {
+  let calls = 0, now = 0, fail = false;
+  const thumbs = new Thumbnails({}, async () => new Response(png), '', '', {
+    flat: data => data === 'flat',
+    score: () => 50,
+    extract: async () => { calls++; if (fail) throw new Error('ffmpeg failed'); return 'frame'; },
+    now: () => now
+  });
+  const entry = { type: 'bilibili', videoId: 'BV1xx411c7mD', part: 1, duration: 100 };
+  assert.equal(await thumbs.Improve(entry, 'flat', '/dl/a.mp4'), 'frame');
+  const afterFirst = calls;
+  assert.equal(await thumbs.Improve(entry, 'flat', '/dl/a.mp4'), 'frame');
+  assert.equal(calls, afterFirst, '同じ動画・同じ画像では再抽出しない');
+  assert.equal(await thumbs.Improve(entry, 'real', '/dl/a.mp4'), 'real', '元の画像が変わった（正常表紙）場合はそのまま返す');
+  const other = { ...entry, videoId: 'BV1GJ411x7h7' };
+  fail = true;
+  assert.equal(await thumbs.Improve(other, 'flat', '/dl/b.mp4'), 'flat');
+  const failedCalls = calls;
+  assert.equal(await thumbs.Improve(other, 'flat', '/dl/b.mp4'), 'flat');
+  assert.equal(calls, failedCalls, '失敗は覚え、すぐには再試行しない');
+  now = 61000; fail = false;
+  assert.equal(await thumbs.Improve(other, 'flat', '/dl/b.mp4'), 'frame', '60秒後に再試行する');
 });
 test('shared thumbnail jobs keep the two-request cap and recheck duplicates after a slot opens', async () => {
   const releases = new Map(), calls = []; let active = 0, maximum = 0, cancelled = false;

@@ -75,7 +75,7 @@ struct PlaylistDetail: View {
     }
     private var children: [PlaylistItem] { store.document?.children(of: parentId) ?? [] }
     private var editing: Bool { editMode == .active }
-    private var cover: UIImage? { parent.flatMap { firstCover(of: $0, document: store.document, services: services) } }
+    private var coverInfo: (image: UIImage, focus: ArtworkFocus?)? { parent.flatMap { firstCoverInfo(of: $0, document: store.document, services: services) } }
 
     var body: some View {
         let shownEntries = shown
@@ -278,8 +278,8 @@ struct PlaylistDetail: View {
             .frame(maxWidth: .infinity)
             .frame(height: 260 + Self.topInset)
             .overlay {
-                if let cover {
-                    Image(uiImage: cover).resizable().scaledToFill()
+                if let coverInfo {
+                    FocusedCoverImage(image: coverInfo.image, focus: coverInfo.focus)
                 } else {
                     Image(systemName: "music.note.list").font(.system(size: 56)).foregroundStyle(Color(hex: 0x50586F))
                 }

@@ -46,38 +46,79 @@ struct ArtworkTile: View {
     }
 }
 
-/// 正方形のカード用の画像（ホーム）。サムネイルは中央を切り出して全面に敷く。
-struct SquareCover: View {
-    let image: UIImage?
+/// 焦点（focus）があればそこを中心に、なければ中央を基準に scaledToFill で切り抜く共通画像ビュー。
+struct FocusedCoverImage: View {
+    let image: UIImage
+    var focus: ArtworkFocus? = nil
 
     var body: some View {
         GeometryReader { proxy in
-            ZStack {
-                Theme.panel
-                if let image {
-                    Image(uiImage: image).resizable().scaledToFill().frame(width: proxy.size.width, height: proxy.size.height).clipped()
-                } else {
-                    Image(systemName: "music.note.list").font(.system(size: proxy.size.width * 0.28)).foregroundStyle(Color(hex: 0x50586F))
-                }
+            let w = proxy.size.width
+            let h = proxy.size.height
+            if let focus, image.size.width > 0, image.size.height > 0, w > 0, h > 0 {
+                let scale = max(w / image.size.width, h / image.size.height)
+                let drawW = image.size.width * scale
+                let drawH = image.size.height * scale
+                let maxDX = max(0, (drawW - w) / 2)
+                let maxDY = max(0, (drawH - h) / 2)
+                let dx = min(maxDX, max(-maxDX, (0.5 - focus.x) * drawW))
+                let dy = min(maxDY, max(-maxDY, (0.5 - focus.y) * drawH))
+                Image(uiImage: image)
+                    .resizable()
+                    .frame(width: drawW, height: drawH)
+                    .offset(x: dx, y: dy)
+                    .frame(width: w, height: h)
+                    .clipped()
+            } else {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: w, height: h)
+                    .clipped()
+            }
+        }
+    }
+}
+
+/// 正方形のカード用の画像（ホーム）。focus（ダウンロード済み動画のスマートクロップ焦点）があればそこを中心に、なければ中央を切り抜く。
+struct SquareCover: View {
+    let image: UIImage?
+    var focus: ArtworkFocus? = nil
+
+    var body: some View {
+        ZStack {
+            Theme.panel
+            if let image {
+                FocusedCoverImage(image: image, focus: focus)
+            } else {
+                Image(systemName: "music.note.list").font(.system(size: 36)).foregroundStyle(Color(hex: 0x50586F))
             }
         }
         .aspectRatio(1, contentMode: .fit)
     }
 }
 
-/// リストの画像：そのリストの先頭の曲のサムネイル。曲がなければ（または画像がなければ）、子のリストの先頭から探す。
+/// リストの画像とスマートクロップ焦点：そのリストの先頭の曲のサムネイル。曲がなければ子のリストの先頭から探す。
 @MainActor
-func firstCover(of list: PlaylistItem, document: LibraryDocument?, services: Services, depth: Int = 0) -> UIImage? {
+func firstCoverInfo(of list: PlaylistItem, document: LibraryDocument?, services: Services, depth: Int = 0) -> (image: UIImage, focus: ArtworkFocus?)? {
     _ = services.artwork.revision
-    if let custom = PlaylistIcon.image(from: list.icon) { return custom } // 自分で設定した画像を先に使う
+    if let custom = PlaylistIcon.image(from: list.icon) { return (custom, nil) } // 自分で設定した画像を先に使う
     for entry in list.entries {
-        if let key = services.downloads?.entryKeys[entry.id], let image = services.artwork.image(for: key) { return image }
+        if let key = services.downloads?.entryKeys[entry.id], let image = services.artwork.image(for: key) {
+            return (image, services.artwork.focus(for: key))
+        }
     }
     guard depth < 4, let document else { return nil }
     for child in document.children(of: list.id) {
-        if let image = firstCover(of: child, document: document, services: services, depth: depth + 1) { return image }
+        if let info = firstCoverInfo(of: child, document: document, services: services, depth: depth + 1) { return info }
     }
     return nil
+}
+
+/// リストの画像：そのリストの先頭の曲のサムネイル。曲がなければ（または画像がなければ）、子のリストの先頭から探す。
+@MainActor
+func firstCover(of list: PlaylistItem, document: LibraryDocument?, services: Services, depth: Int = 0) -> UIImage? {
+    firstCoverInfo(of: list, document: document, services: services, depth: depth)?.image
 }
 
 /// 時間の表示（m:ss）。

@@ -191,8 +191,9 @@ struct LibraryTab: View {
 
     @ViewBuilder
     private func card(_ list: PlaylistItem, index: Int) -> some View {
+        let coverInfo = firstCoverInfo(of: list, document: document, services: services)
         let face = ZStack(alignment: .bottom) {
-            SquareCover(image: firstCover(of: list, document: document, services: services))
+            SquareCover(image: coverInfo?.image, focus: coverInfo?.focus)
             LinearGradient(colors: [.clear, .black.opacity(0.78)], startPoint: .center, endPoint: .bottom)
             HStack(alignment: .bottom, spacing: 4) {
                 Text(list.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(2).multilineTextAlignment(.leading)

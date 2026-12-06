@@ -32,7 +32,7 @@ const { MiniPlayer } = require('./core/mini-player.cjs');
 const { MediaResponse } = require('./core/files.cjs');
 const { ConvertWma } = require('./core/audio-import.cjs');
 const { BilibiliAccount } = require('./core/bilibili.cjs');
-const { Thumbnails, SmallImage, CoverImage, FlatImage, ImageData } = require('./core/thumbnail.cjs');
+const { Thumbnails, SmallImage, CoverImage, FlatImage, ScoreImage, ImageData } = require('./core/thumbnail.cjs');
 const { SleepTimer } = require('./core/sleep-timer.cjs');
 const { ResumeStore } = require('./core/resume-point.cjs');
 const AutoListsCore = require('./core/auto-lists.cjs');
@@ -356,7 +356,15 @@ function UpdatePresence() {
 async function LoadThumbnail() {
   try {
     if (!current || (!store.data.settings.thumbnailMode && current.offline?.kind !== 'audio') || !thumbnails) return;
-    if (current.offline) { thumbnail = { entryId: current.entryId, image: offline?.Cover(current.offline.token), pending: false }; Emit('thumbnail', thumbnail); return; }
+    if (current.offline) {
+      const gen = generation;
+      let image = offline?.Cover(current.offline.token);
+      if (current.offline.kind === 'video') {
+        image = await thumbnails.Improve(current.entry, image, current.offline.path);
+        if (!current || generation !== gen) return;
+      }
+      thumbnail = { entryId: current.entryId, image, pending: false }; Emit('thumbnail', thumbnail); return;
+    }
     const gen = generation;
     thumbnail = { entryId: current.entryId, image: null, pending: true }; Emit('thumbnail', thumbnail);
     const active = () => !!current && generation === gen && store.data.settings.thumbnailMode;
@@ -862,7 +870,7 @@ async function Start() {
     const page = data?.pages?.find(p => p.page === entry.part) || data?.pages?.[entry.part - 1];
     return data?.pages?.length > 1 ? page?.part || data?.title : data?.title;
   } });
-  thumbnails = new Thumbnails(biliAccount, (...args) => net.fetch(...args), ffmpeg, store.media, { resize: data => SmallImage(data, nativeImage), resizeCover: data => CoverImage(data, nativeImage), flat: data => FlatImage(data, nativeImage), crop: (data, rect) => ImageData(nativeImage.createFromDataURL(data).crop(rect).toPNG()) });
+  thumbnails = new Thumbnails(biliAccount, (...args) => net.fetch(...args), ffmpeg, store.media, { resize: data => SmallImage(data, nativeImage), resizeCover: (data, options) => CoverImage(data, nativeImage, options), flat: data => FlatImage(data, nativeImage), score: data => ScoreImage(data, nativeImage), crop: (data, rect) => ImageData(nativeImage.createFromDataURL(data).crop(rect).toPNG()) });
   session.defaultSession.setPermissionRequestHandler((_c, permission, callback) => callback(permission === 'fullscreen'));
   session.defaultSession.setPermissionCheckHandler((_c, permission, origin) => permission === 'fullscreen' || (permission === 'media' && origin === 'favecus://app')); // 出力デバイスの名前の確認だけ（自分のページのみ。マイク・カメラの要求は、許可しない）
   Menu.setApplicationMenu(null);
