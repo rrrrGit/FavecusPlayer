@@ -32,7 +32,7 @@ struct LibraryTab: View {
         for list in document?.playlists ?? [] { for entry in list.entries { seen.insert(entry.id) } }
         return seen.count
     }
-    private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+    private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -76,7 +76,7 @@ struct LibraryTab: View {
         return found
     }
 
-    /// HOME：プレイリストのカード（3列）。1枚ずつ長押しでつかめる。
+    /// HOME：プレイリストのカード（2列・16:10横長）。1枚ずつ長押しでつかめる。
     private var homeContent: some View {
         let rootLists = roots
         let rootIds = rootLists.map(\.id)
@@ -194,25 +194,31 @@ struct LibraryTab: View {
     private func card(_ list: PlaylistItem, siblingIds: [String]) -> some View {
         let coverInfo = firstCoverInfo(of: list, document: document, services: services)
         let face = ZStack(alignment: .bottom) {
-            SquareCover(image: coverInfo?.image, focus: coverInfo?.focus)
+            SquareCover(image: coverInfo?.image, focus: coverInfo?.focus, aspectRatio: 16 / 10)
             LinearGradient(colors: [.clear, .black.opacity(0.78)], startPoint: .center, endPoint: .bottom)
+                .allowsHitTesting(false)
             HStack(alignment: .bottom, spacing: 4) {
                 Text(list.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(2).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).foregroundStyle(.white.opacity(0.85))
             }
             .padding(8)
+            .allowsHitTesting(false)
         }
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.coverLine, lineWidth: 1))
+        .contentShape(RoundedRectangle(cornerRadius: 10))
         Group {
             if editing {
                 face.overlay(alignment: .top) { editControls(list) }
             } else {
-                Button { path.append(list.id) } label: { face }.buttonStyle(.plain)
+                Button { path.append(list.id) } label: { face }
+                    .buttonStyle(.plain)
+                    .contentShape(RoundedRectangle(cornerRadius: 10))
             }
         }
         .opacity(dragging == list.id ? 0.4 : 1)
+        .contentShape(RoundedRectangle(cornerRadius: 10))
         .contentShape(.dragPreview, RoundedRectangle(cornerRadius: 10)) // つかんだときに浮かぶ像は、このカード1枚だけ
         .onDrag {
             dragging = list.id

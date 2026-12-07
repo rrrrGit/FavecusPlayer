@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 import XCTest
 @testable import FavecusPlayer
@@ -326,5 +327,15 @@ final class ArtworkTests: XCTestCase {
         XCTAssertEqual(Int(updatedImage.size.width * updatedImage.scale), 1280, "1280px の最新表紙へ置き換わっている")
         let viewCalls = StubProtocol.requests.filter { $0.url?.path == "/x/web-interface/view" }.count
         XCTAssertEqual(viewCalls, 1)
+    }
+
+    func testSquareCover16x10KeepsBoundsWithWide16x9Image() {
+        let wide = makeImage(width: 1920, height: 1080) { _, _ in (120, 80, 180) }
+        let view = SquareCover(image: wide, focus: ArtworkFocus(x: 0.7, y: 0.4), aspectRatio: 16 / 10)
+            .frame(width: 160)
+        let host = UIHostingController(rootView: view)
+        let size = host.sizeThatFits(in: CGSize(width: 160, height: 300))
+        XCTAssertEqual(size.width, 160, accuracy: 1.0)
+        XCTAssertEqual(size.height, 100, accuracy: 1.0, "16:10比率で枠内に収まり横へ膨張しないこと")
     }
 }

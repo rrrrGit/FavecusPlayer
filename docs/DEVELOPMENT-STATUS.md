@@ -4,6 +4,15 @@
 対象：v0.7.8（開発中） / `release/v0.7.8`
 現在地：v0.7.7 は `main` 統合済み（`5f59aec`）。`release/v0.7.8` にて、動画・音声ダウンロード時の HTTP 403・一時エラーに対する 5 秒待機・最大 4 回（計 5 回）の自動再試行およびバッチ継続を PC 版・iPhone 版の両方へ実装。
 
+## v0.7.8 iPhone ホーム画面プレイリストカードの当たり判定修正と 2 列 16:10 横長カード化（2026-12-07）
+- **症状**：ホーム画面の 3 列正方形カードで、中央カード（例：`EroGameSongs`）の右端 `>` 矢印付近をタップしても右隣のカード（例：`冴えカノ`）が開いてしまう。
+- **原因**：`FocusedCoverImage` で 16:9 画像を拡大して `.clipped()` していたが、SwiftUI の `.clipped()` / `.clipShape()` は見た目だけを切り抜きタップ当たり判定を切り抜かないため、右隣カードの拡大画像が左右に約 40% はみ出して左隣カードの `>` 矢印上までタップを奪っていた（カードボタンにもタップ領域用の `.contentShape` がなかった）。
+- **変更内容**：
+  - `ios/FavecusPlayer/Library/Components.swift`：`FocusedCoverImage` の拡大画像本体へ `.allowsHitTesting(false)` を付与し、外枠へ `.clipped().contentShape(Rectangle())` を明示。`SquareCover` に `aspectRatio: CGFloat = 1` と `.clipped().contentShape(Rectangle())` を追加。
+  - `ios/FavecusPlayer/Library/LibraryTab.swift`：ホームのグリッドを 2 列・16:10 横長カードへ変更し、カード・ボタン・ドラッグ対象へ `.contentShape(RoundedRectangle(cornerRadius: 10))` を明示して当たり判定を厳密にカード枠内へ限定。
+  - `ios/FavecusPlayerTests/ArtworkTests.swift`：`SquareCover`（16:10・1920×1080 画像）のサイズ検証テストを追加。
+- **検証**：インタラクティブ HTML プレビュー（修正前バグ再現・案A/B/C比較）でユーザーと方針確定。Push 後に GitHub Actions `iOS build`（XcodeGen・Swift ビルド・シミュレーター XCTest・unsigned IPA）で確認予定。未検証：iPhone 実機でのカード端タップ操作と長押し並べ替え。
+
 ## v0.7.8 iPhone サムネイルの一括削除＆全曲再更新機能（設定画面・2026-12-07）
 - **背景・目的**：旧版で保存された 640px 上限の表紙や旧 `frames/`（videoshot）・旧 `video-frames/` が残っていると既取得扱いになり、最新の高画質（最大 1920px）＋スマートクロップ焦点へ更新されなかった。曲本体・プレイリスト・保存済み動画／音声には一切触れずに、古いサムネイルキャッシュをすべて削除して全曲を再取得・再生成できる機能を追加。
 - **変更内容**：
