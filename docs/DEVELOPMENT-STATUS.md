@@ -1,8 +1,8 @@
 # FavecusPlayer 開発状況
 
 更新日：2026-12-07（日本時間）
-対象：v0.7.8（開発中） / `release/v0.7.8`
-現在地：v0.7.7 は `main` 統合済み（`5f59aec`）。`release/v0.7.8` にて、動画・音声ダウンロード時の HTTP 403・一時エラーに対する 5 秒待機・最大 4 回（計 5 回）の自動再試行およびバッチ継続を PC 版・iPhone 版の両方へ実装。
+対象：v0.7.8 / `release/v0.7.8`
+現在地：v0.7.7 は `main` 統合済み（`5f59aec`）。`release/v0.7.8` にて、全体バージョンを `0.7.8` へ更新（`package.json`・`package-lock.json`・`ios/project.yml`・`ios/FavecusPlayer/AppInfo.swift`・`src/ui/index.html`・`docs/GUIDE.md`・`docs/GUIDE.html`・`docs/CHANGELOG.md`）し、iOS CI で `v0.7.8` IPA を生成して Google Drive へアップロードする。
 
 ## v0.7.8 iPhone ホーム画面プレイリストカードの当たり判定修正と 2 列 16:10 横長カード化（2026-12-07）
 - **症状**：ホーム画面の 3 列正方形カードで、中央カード（例：`EroGameSongs`）の右端 `>` 矢印付近をタップしても右隣のカード（例：`冴えカノ`）が開いてしまう。
