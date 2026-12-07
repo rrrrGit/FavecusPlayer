@@ -1,4 +1,4 @@
--- FavecusPlayer 同期用スキーマ（v0.7.0 Step7-1）。Supabaseの「SQL Editor」で1回だけ実行します。
+-- FavecusPlayer 同期用スキーマ。Supabaseの「SQL Editor」で、このファイル全体を実行します（再実行しても安全）。
 -- 方針：サーバーは「追記されるだけの変更ログ」を保持するだけにする。競合解決（LWW）・整理の判断・Tombstoneの規則は共通JS（shared/）にあり、ここへ複製しない。
 -- 秘密情報：クライアントに置くのは anon キーだけ。service_role キーは使わない・置かない。
 
@@ -75,9 +75,8 @@ grant execute on function public.sync_compact(text[], bigint) to authenticated;
 revoke execute on function public.sync_compact(text[], bigint) from public, anon;
 revoke execute on function public.sync_assign_seq() from public, anon, authenticated;
 
--- ===== v0.7.1：再生回数と「再生回数が少ない曲を優先する」設定の同期 =====
+-- ===== 再生回数と「再生回数が少ない曲を優先する」設定の同期 =====
 -- 既存の sync_changes（追記型の変更ログ）とは別のテーブル：再生のたびに行が増え続けないよう、1つの行（端末×世代×月×曲）を上書き更新する。
--- v0.7.0 の端末は、このテーブルを読まない（影響を受けない）。Supabaseの「SQL Editor」で、このファイル全体をもう一度実行する（再実行しても安全）。
 -- 回数の行を書くのは、その端末だけ（device_id は端末が自分の行にだけ使う）。サーバーは、回数が減る更新を拒む（greatest）。
 create table if not exists public.sync_counts (
   user_id   uuid   not null default auth.uid() references auth.users(id) on delete cascade,
@@ -154,8 +153,7 @@ grant select, insert, update on public.sync_prefs to authenticated;
 revoke execute on function public.sync_counts_before() from public, anon, authenticated;
 revoke execute on function public.sync_prefs_before() from public, anon, authenticated;
 
--- ===== v0.7.5：お気に入り（ハート）と再生履歴（「最近聴いた曲」）の同期 =====
--- 既存テーブル（sync_changes・sync_counts・sync_prefs）には変更を加えない。SQL Editor でこのファイル全体を再実行すれば追加される（再実行安全）。
+-- ===== お気に入り（ハート）と再生履歴（「最近聴いた曲」）の同期 =====
 create table if not exists public.sync_favorites (
   user_id    uuid    not null default auth.uid() references auth.users(id) on delete cascade,
   media_key  text    not null check (media_key ~ '^(bili:BV[A-Za-z0-9]{10}:p[1-9][0-9]{0,5}|bili-av:[1-9][0-9]{0,17}:p[1-9][0-9]{0,5})$'),
@@ -282,8 +280,7 @@ revoke execute on function public.sync_history_before() from public, anon, authe
 revoke execute on function public.sync_history_state_before() from public, anon, authenticated;
 revoke execute on function public.sync_history_state_after() from public, anon, authenticated;
 
--- ===== v0.7.7：自動消去単語（titleCleanupWords）の同期 =====
--- 既存テーブルには変更を加えない。SQL Editor でこのファイル全体を再実行すれば追加される（再実行安全）。
+-- ===== 自動消去単語（titleCleanupWords）の同期 =====
 create table if not exists public.sync_title_words (
   user_id    uuid   primary key default auth.uid() references auth.users(id) on delete cascade,
   words      jsonb  not null default '[]'::jsonb check (jsonb_typeof(words) = 'array' and jsonb_array_length(words) <= 200 and pg_column_size(words) <= 32768),
