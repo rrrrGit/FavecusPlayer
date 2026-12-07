@@ -119,6 +119,39 @@ function ViewSettings() {
   }, '決定');
   const reset = Button('元に戻す', 'button secondary', () => { for (const select of $('modal-body').querySelectorAll('select[data-view]')) select.value = EV.DEFAULT[select.dataset.view]; }); $('modal-body').append(reset);
 }
+// 2つ以上のリストにある曲の所在（状態ごとに1回だけ作る。規則は ui/library-search.js）。
+let placesState = null, places = new Map();
+function PlacesOf(entry) {
+  const search = window.FavecusSearch; if (!search?.Places) return null;
+  if (placesState !== state) { places = search.Places(state); placesState = state; }
+  return places.get(search.MediaOf(entry)) || null;
+}
+function ShowPlaces(entry, found) {
+  OpenModal('この曲があるリスト', '', null);
+  const box = Element('div', 'place-list');
+  box.append(Element('p', 'form-note', `「${EntryTitle(entry)}」が入っているリストです。選ぶと、そのリストを開きます。`));
+  for (const item of found) {
+    box.append(Button(item.playlistId === entry.playlistId ? `${item.pathText}（この行のリスト）` : item.pathText, 'button secondary place-row', async () => {
+      CloseModal(); queueFollower?.Interact(); await OpenPlaylist(item.playlistId);
+      const row = entryRows.get(item.entryId); if (row) EnsureRowBuilt(row).scrollIntoView?.({ block: 'center' });
+    }));
+  }
+  $('modal-body').append(box);
+}
+// 上部の現在地。親は「↑」ボタンと同じ経路（共有の子は最初の親）。長い経路は末尾の3段を出す。
+function RenderBreadcrumb(playlist) {
+  const nav = $('breadcrumb'), path = allListsView || !playlist ? [] : tree.Path(state, playlist.id);
+  nav.replaceChildren();
+  SetTitle(nav, ['ホーム', ...path.map(p => p.name)].join(' ＞ '));
+  const current = name => { const node = Element('span', 'crumb-current', name); node.setAttribute('aria-current', 'page'); return node; };
+  if (!path.length) { nav.append(current('ホーム')); return; }
+  const separator = () => Element('span', 'crumb-separator', '›');
+  nav.append(Button('ホーム', 'crumb', () => $('all-lists').onclick(), 'ホームを開く'));
+  const start = Math.max(0, path.length - 3);
+  if (start) nav.append(separator(), Element('span', 'crumb-separator', '…'));
+  for (const item of path.slice(start, -1)) nav.append(separator(), Button(item.name, 'crumb', () => OpenPlaylist(item.id), `${item.name}を開く`));
+  nav.append(separator(), current(path[path.length - 1].name));
+}
 function PlayEntry(entry) {
   const selected = allListsView ? PlaybackEntries().find(e => e.id === entry.id || (entry.type === 'local' ? e.fileName === entry.fileName : e.url === entry.url)) : entry;
   return PlaybackAction(() => api.play(allListsView && !selected ? entry.playlistId : ViewScope(), selected?.id || entry.id));
@@ -201,7 +234,10 @@ function RenderEntries() {
       const latest = liveEntries.get(entry.id) || entry;
       info.append(Element('strong', '', EntryTitle(entry)), Element('small', '', entry.type !== 'local' ? `${EntryDuration(latest)} · ${entry.videoId} · P${entry.part || 1}` : `${EntryDuration(latest)} · このPCに保存したファイル`));
       info.dataset.durationEntry = entry.id;
-      const badge = Element('span', 'entry-type'); PaintSavedBadge(badge, entry); row.append(info, badge);
+      const badge = Element('span', 'entry-type'); PaintSavedBadge(badge, entry);
+      const tags = Element('span', 'entry-tags'), found = PlacesOf(entry);
+      if (found) tags.append(Button(`${found.length}リスト`, 'entry-places', () => ShowPlaces(entry, found), `${EntryTitle(entry)}があるリスト（${found.length}件）を表示`));
+      tags.append(badge); row.append(info, tags);
       row.append(Button('•••', 'icon-button', () => EntryMenu(entry), `${EntryTitle(entry)}を編集`));
       if (selectionMode) BindSelection(row, entry); // 選んでいる間は、チェックと、行を押して選ぶ動きを付ける
     };
@@ -300,7 +336,7 @@ function Render() {
   $('empty-title').textContent = count ? '再生リストの準備ができました。' : '好きな動画から、はじめよう。';
   $('empty-description').textContent = count ? `${count}本の動画を、選んだ順番で再生できます。` : 'Bilibiliの動画URLや音楽ファイルを追加して、あなただけの再生リストをつくれます。';
   $('repeat').classList.toggle('enabled', state.settings.repeat !== 'off');
-  $('breadcrumb').textContent = 'マイライブラリ / プレイリスト';
+  RenderBreadcrumb(p);
   SyncVolume(state.settings.volume);
   if (typeof SyncSelectionScope === 'function') SyncSelectionScope();
   RenderEntries(); RenderHome(); RenderPlayer(); RenderNext(); UpdateStatus(); UpdateAccounts(); BackgroundInteractive(foreground);

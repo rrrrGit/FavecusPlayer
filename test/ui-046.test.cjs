@@ -913,3 +913,23 @@ test('076 non-root parent picker replaces deleted targets with a valid list and 
   h.run("window.FavecusParentPicker($('modal-body'), { playlists: [], rootPlaylistIds: [] }, { selected: 'deleted', allowRoot: false })");
   assert.match(h.node('modal-body').querySelector('.parent-selection').textContent, /選択中：なし/); assert.doesNotMatch(h.node('modal-body').textContent, /選択中：最上位/);
 });
+test('079 breadcrumb shows the current path as plain text and songs in several lists open their locations', async t => {
+  const h = await Harness(t), s = h.store, first = s.Playlist(h.id);
+  const make = (name, parentId) => { s.Apply({ type: 'create', name, parentId }); return s.data.activePlaylistId; };
+  const child = make('<img src=x>子', h.id), grand = make('孫', child);
+  s.Apply({ type: 'add', playlistId: grand, urls: first.entries[0].url });
+  s.Apply({ type: 'select', playlistId: h.id }); h.emit('state', s.Snapshot());
+  const rows = h.node('entries').querySelectorAll('.entry'), badge = rows[0].querySelector('.entry-places');
+  assert.equal(badge.textContent, '2リスト'); assert.equal(rows[1].querySelector('.entry-places'), undefined);
+  await badge.events.click(); const places = h.node('modal-body').querySelectorAll('.place-row');
+  assert.equal(h.node('modal').open, true); assert.equal(places.length, 2); assert.match(places[0].textContent, /この行のリスト/);
+  await places[1].events.click(); await new Promise(setImmediate);
+  assert.equal(h.node('modal').open, false); assert.equal(s.data.activePlaylistId, grand);
+  const crumbs = h.node('breadcrumb');
+  assert.equal(crumbs.textContent, `ホーム›${first.name}›<img src=x>子›孫`); assert.equal(crumbs.querySelectorAll('img').length, 0);
+  assert.equal(crumbs.querySelector('.crumb-current').textContent, '孫');
+  await crumbs.querySelectorAll('.crumb')[2].events.click(); await new Promise(setImmediate);
+  assert.equal(s.data.activePlaylistId, child);
+  await h.node('breadcrumb').querySelectorAll('.crumb')[0].events.click(); await new Promise(setImmediate);
+  assert.equal(h.run('allListsView'), true); assert.equal(h.node('breadcrumb').textContent, 'ホーム');
+});
