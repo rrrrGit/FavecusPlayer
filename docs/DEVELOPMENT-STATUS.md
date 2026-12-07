@@ -1,8 +1,8 @@
 # FavecusPlayer 開発状況
 
 更新日：2026-12-07（日本時間）
-対象：v0.7.8 / `release/v0.7.8`
-現在地：v0.7.7 は `main` 統合済み（`5f59aec`）。`release/v0.7.8` にて、全体バージョンを `0.7.8` へ更新（`package.json`・`package-lock.json`・`ios/project.yml`・`ios/FavecusPlayer/AppInfo.swift`・`src/ui/index.html`・`docs/GUIDE.md`・`docs/GUIDE.html`・`docs/CHANGELOG.md`）し、iOS CI で `v0.7.8` IPA を生成して Google Drive へアップロードする。
+対象：v0.7.8（公開済み） / `release/v0.7.8`
+現在地：v0.7.8 を公開（タグ `v0.7.8` = `9ae353d`）し、`main` へ統合。Windows build（run `47747220729`：Node テスト 732/732 成功）と iOS build（run `47747182063`）が成功し、公開した添付 8 件のハッシュ一致を確認。未検証：Windows 実機でのインストール／更新、iPhone 実機、Bilibili 実通信、Discord 実表示。
 
 ## v0.7.8 iPhone ホーム画面プレイリストカードの当たり判定修正と 2 列 16:10 横長カード化（2026-12-07）
 - **症状**：ホーム画面の 3 列正方形カードで、中央カード（例：`EroGameSongs`）の右端 `>` 矢印付近をタップしても右隣のカード（例：`冴えカノ`）が開いてしまう。
