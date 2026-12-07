@@ -22,20 +22,58 @@ struct DownloadJob: Codable, Equatable {
     var referer: String? = nil
     var thumbnailURL: String? = nil
     var thumbnailVideo: ThumbnailVideoStream? = nil
+    var retryCount: Int = 0
+    var requestedHeight: Int = 720
 
     var recordId: String { "\(key)|\(kind)" }
+
+    init(id: String, key: String, kind: String, title: String, quality: Int, duration: Double, layout: String, streams: [JobStream], createdAt: Double, referer: String? = nil, thumbnailURL: String? = nil, thumbnailVideo: ThumbnailVideoStream? = nil, retryCount: Int = 0, requestedHeight: Int = 720) {
+        self.id = id
+        self.key = key
+        self.kind = kind
+        self.title = title
+        self.quality = quality
+        self.duration = duration
+        self.layout = layout
+        self.streams = streams
+        self.createdAt = createdAt
+        self.referer = referer
+        self.thumbnailURL = thumbnailURL
+        self.thumbnailVideo = thumbnailVideo
+        self.retryCount = retryCount
+        self.requestedHeight = requestedHeight
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        key = try c.decode(String.self, forKey: .key)
+        kind = try c.decode(String.self, forKey: .kind)
+        title = try c.decode(String.self, forKey: .title)
+        quality = try c.decode(Int.self, forKey: .quality)
+        duration = try c.decode(Double.self, forKey: .duration)
+        layout = try c.decode(String.self, forKey: .layout)
+        streams = try c.decode([JobStream].self, forKey: .streams)
+        createdAt = try c.decode(Double.self, forKey: .createdAt)
+        referer = try c.decodeIfPresent(String.self, forKey: .referer)
+        thumbnailURL = try c.decodeIfPresent(String.self, forKey: .thumbnailURL)
+        thumbnailVideo = try c.decodeIfPresent(ThumbnailVideoStream.self, forKey: .thumbnailVideo)
+        // 旧版で保存されたジョブ JSON との後方互換を維持する
+        retryCount = try c.decodeIfPresent(Int.self, forKey: .retryCount) ?? 0
+        requestedHeight = try c.decodeIfPresent(Int.self, forKey: .requestedHeight) ?? (quality > 0 ? quality : 720)
+    }
 }
 
 enum StreamStatus: Equatable {
     case done(URL)
-    case failed(String, refused: Bool)
+    case failed(String, refused: Bool, retryable: Bool)
     case pending
 }
 
 /// 配信先からの取得。iPhoneでは、アプリが背面・画面ロック中でも続く background の URLSession で動かす
 /// （アプリを上へスワイプして終了した場合は、iOSの仕様で取得が止まる）。テストでは、決まった応答を返す通常の設定へ差し替える。
 /// 取得の結果は、ファイルで残す（取得できた分は staging/stream-N.ext、失敗は stream-N.err）ので、再起動後も実際のファイルから状態を決められる。
-/// 続けても同じ結果になる拒否（401/403/412/429）は、別の候補へ進まず止める。Cookieは付けない。
+/// 続けても同じ結果になる拒否（401/412/429）は、別の候補へ進まず止める。403 は PC 版と同じく次の候補 URL を試す。Cookieは付けない。
 final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     static let identifier = "app.favecus.player.downloads"
     /// AppDelegate が受け取った、背面で終わった通信の完了通知（identifier ごと。メインスレッドだけで触る）。
@@ -182,8 +220,9 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
             let file = streamFile(job, index)
             if FileManager.default.fileExists(atPath: file.path) { return .done(file) }
             if let text = try? String(contentsOf: errorFile(job.id, index), encoding: .utf8) {
-                if text.hasPrefix("refused:") { return .failed(String(text.dropFirst(8)), refused: true) }
-                return .failed(text.hasPrefix("error:") ? String(text.dropFirst(6)) : text, refused: false)
+                if text.hasPrefix("refused:") { return .failed(String(text.dropFirst(8)), refused: true, retryable: false) }
+                if text.hasPrefix("retry:") { return .failed(String(text.dropFirst(6)), refused: false, retryable: true) }
+                return .failed(text.hasPrefix("error:") ? String(text.dropFirst(6)) : text, refused: false, retryable: false)
             }
             return .pending
         }
@@ -239,7 +278,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
             // 原因の切り分け用：どの配信先の候補で止まったか（ホスト名のみ。パス・検索条件・認証に関わる部分は出さない）と、何本目の取得か
             let hosts = stream.urls.compactMap { URL(string: $0)?.host }.joined(separator: " → ")
             let detail = "受信 \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))・候補 \(stream.urlIndex + 1)/\(max(stream.urls.count, 1))・\(Int(idle / 60))分 受信なし・\(index + 1)/\(latest.streams.count)本目\(hosts.isEmpty ? "" : "・配信先 " + hosts)\(wifi)"
-            fail(id, index, "取得が進みません（\(detail)）。時間を置いて、もう一度保存してください。", refused: false)
+            fail(id, index, "取得が進みません（\(detail)）。時間を置いて、もう一度保存してください。", refused: false, retryable: true)
             handled += 1
         }
         return handled
@@ -271,11 +310,12 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
         return (String(description[..<split]), index)
     }
 
-    private func fail(_ id: String, _ index: Int, _ text: String, refused: Bool) {
+    private func fail(_ id: String, _ index: Int, _ text: String, refused: Bool, retryable: Bool = false) {
         let shouldNotify: Bool = lock.withLock {
             guard !removed.contains(id), jobLocked(id) != nil else { return false }
             try? FileManager.default.createDirectory(at: staging(id), withIntermediateDirectories: true)
-            try? ((refused ? "refused:" : "error:") + text).write(to: errorFile(id, index), atomically: true, encoding: .utf8)
+            let prefix = refused ? "refused:" : (retryable ? "retry:" : "error:")
+            try? (prefix + text).write(to: errorFile(id, index), atomically: true, encoding: .utf8)
             return true
         }
         if shouldNotify { onChange?(id) }
@@ -283,8 +323,8 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
 
     // MARK: URLSession
 
-    /// 取得できなかった：拒否（401・403・412・429）以外は、次の候補のURLがあれば、そちらで試す。なければ失敗として残す。
-    private func reject(_ id: String, _ index: Int, _ text: String, refused: Bool) {
+    /// 取得できなかった：拒否（401・412・429）以外は、次の候補のURLがあれば、そちらで試す。なければ失敗として残す。
+    private func reject(_ id: String, _ index: Int, _ text: String, refused: Bool, retryable: Bool = false) {
         let nextJob: DownloadJob? = lock.withLock {
             guard !refused, !removed.contains(id), var job = jobLocked(id), index < job.streams.count, job.streams[index].urlIndex + 1 < job.streams[index].urls.count else { return nil }
             job.streams[index].urlIndex += 1
@@ -292,7 +332,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
             return job
         }
         if let nextJob, (try? enqueue(nextJob, index)) != nil { return }
-        fail(id, index, text, refused: refused)
+        fail(id, index, text, refused: refused, retryable: retryable)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
@@ -327,22 +367,24 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
             return jobLocked(id)
         }
         guard let job = activeJob, job.streams.indices.contains(index) else { return }
-        guard let response = rawResponse as? HTTPURLResponse else { reject(id, index, "配信先の応答を確認できません。", refused: false); return }
+        guard let response = rawResponse as? HTTPURLResponse else { reject(id, index, "配信先の応答を確認できません。", refused: false, retryable: true); return }
         guard response.statusCode == 200 || response.statusCode == 206 else {
             let host = originalURL?.host.map { "・配信先 " + $0 } ?? ""
             let text = "配信先から取得できません（HTTP \(response.statusCode)\(host)）。時間を置いて再実行してください。"
-            reject(id, index, text, refused: [401, 403, 412, 429].contains(response.statusCode))
+            let refused = [401, 412, 429].contains(response.statusCode)
+            let retryable = !refused && (response.statusCode == 403 || response.statusCode >= 500)
+            reject(id, index, text, refused: refused, retryable: retryable)
             return
         }
         let size = (try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? NSNumber)?.int64Value ?? -1
-        if size <= 0 { reject(id, index, "取得したデータが空です。", refused: false); return }
+        if size <= 0 { reject(id, index, "取得したデータが空です。", refused: false, retryable: true); return }
         if response.statusCode == 206 {
             guard let rangeTotal = MediaHeaders.fullContentRangeTotal(response.value(forHTTPHeaderField: "Content-Range")), size == rangeTotal else {
-                reject(id, index, "取得したサイズが想定と一致しません。", refused: false)
+                reject(id, index, "取得したサイズが想定と一致しません。", refused: false, retryable: true)
                 return
             }
         }
-        if job.streams[index].size > 0, size != Int64(job.streams[index].size) { reject(id, index, "取得したサイズが想定と一致しません。", refused: false); return }
+        if job.streams[index].size > 0, size != Int64(job.streams[index].size) { reject(id, index, "取得したサイズが想定と一致しません。", refused: false, retryable: true); return }
         let destination = streamFile(job, index)
         do {
             try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -399,7 +441,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
         }
         if let nextJob, (try? enqueue(nextJob, index)) != nil { return }
         let code = (error as? URLError)?.code.rawValue ?? (error as NSError).code
-        fail(id, index, "通信に失敗しました（コード \(code)）。", refused: false)
+        fail(id, index, "通信に失敗しました（コード \(code)）。", refused: false, retryable: true)
     }
 
     /// リダイレクト先も、許可したホストだけ。

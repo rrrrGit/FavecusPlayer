@@ -1,4 +1,6 @@
 import AVFoundation
+import SwiftUI
+import UIKit
 import XCTest
 @testable import FavecusPlayer
 
@@ -305,5 +307,32 @@ final class AlarmSoundTests: XCTestCase {
         let movedShort = short.scrolling(byPixelDelta: 5 * shortPps, viewportWidth: 390)
         XCTAssertEqual(movedShort.startSeconds, 5, accuracy: 0.01)
         XCTAssertEqual(movedShort.endSeconds, 15, accuracy: 0.01)
+
+        // 5) 曲の先頭・末尾や最大30秒伸縮時でも左右ハンドルが画面端で欠けない（390pt幅で左右20pt以上内側）
+        let atHead = AlarmRangeState(totalDuration: 240, startSeconds: 0, durationSeconds: 30)
+        XCTAssertGreaterThanOrEqual(atHead.x(for: atHead.startSeconds, viewportWidth: 390), 20)
+        XCTAssertLessThanOrEqual(atHead.x(for: atHead.endSeconds, viewportWidth: 390), 370)
+
+        let atTail = AlarmRangeState(totalDuration: 240, startSeconds: 210, durationSeconds: 30)
+        XCTAssertGreaterThanOrEqual(atTail.x(for: atTail.startSeconds, viewportWidth: 390), 20)
+        XCTAssertLessThanOrEqual(atTail.x(for: atTail.endSeconds, viewportWidth: 390), 370)
+
+        let expandedNearEdge = AlarmRangeState(totalDuration: 240, startSeconds: 100, durationSeconds: 5)
+            .draggingRight(byPixelDelta: 40 * pps, viewportWidth: 390)
+        XCTAssertGreaterThanOrEqual(expandedNearEdge.x(for: expandedNearEdge.startSeconds, viewportWidth: 390), 20)
+        XCTAssertLessThanOrEqual(expandedNearEdge.x(for: expandedNearEdge.endSeconds, viewportWidth: 390), 370)
+    }
+
+    func testAlarmRangeEditorDoesNotOverflowViewportWidthWithWide16x9Artwork() throws {
+        // 1920x1080（16:9）のワイド背景画像でも、AlarmRangeEditor のレイアウト幅が画面幅（390pt）を超えないこと
+        let wideArtwork = UIGraphicsImageRenderer(size: CGSize(width: 1920, height: 1080)).image { ctx in
+            UIColor.systemPurple.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        }
+        let song = AlarmSong(key: "bili:BV1aaaaaaaaa:p1", title: "テスト曲", file: directory.appendingPathComponent("dummy.m4a"))
+        let view = AlarmRangeEditor(song: song, initial: nil, artwork: wideArtwork, onDone: { _ in })
+        let host = UIHostingController(rootView: view)
+        let fitted = host.sizeThatFits(in: CGSize(width: 390, height: 844))
+        XCTAssertLessThanOrEqual(fitted.width, 390.5, "16:9背景画像が画面幅を超えて横膨張しないこと: \(fitted.width)")
     }
 }

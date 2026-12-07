@@ -12,7 +12,7 @@ enum MediaHostPolicy {
 
 enum DownloadError: Error, CustomStringConvertible {
     case message(String)
-    /// 配信先の拒否・制限（401/403/412/429）。続けても同じ結果になるので、別の候補・次の曲へ進まず止める。
+    /// 配信先の拒否・制限（401/412/429）。続けても同じ結果になるので、別の候補・次の曲へ進まず止める。
     case refused(String)
     case cancelled
 
@@ -67,7 +67,7 @@ final class MediaDownloader: @unchecked Sendable {
                 throw DownloadError.cancelled
             } catch let error as DownloadError {
                 if case .cancelled = error { throw error }
-                if error.isRefusal { throw error } // 配信先の拒否・制限（401/403/412/429）は、別の候補で試し直さない
+                if error.isRefusal { throw error } // 配信先の拒否・制限（401/412/429）は、別の候補で試し直さない
                 lastError = error
             } catch {
                 lastError = error
@@ -98,7 +98,7 @@ final class MediaDownloader: @unchecked Sendable {
         guard received.1.statusCode == 200 || received.1.statusCode == 206 else {
             let host = url.host.map { "・配信先 " + $0 } ?? ""
             let text = "配信先から取得できません（HTTP \(received.1.statusCode)\(host)）。時間を置いて再実行してください。"
-            if [401, 403, 412, 429].contains(received.1.statusCode) { throw DownloadError.refused(text) }
+            if [401, 412, 429].contains(received.1.statusCode) { throw DownloadError.refused(text) }
             throw DownloadError.message(text)
         }
         let size = (try? FileManager.default.attributesOfItem(atPath: received.0.path)[.size] as? NSNumber)?.int64Value ?? -1

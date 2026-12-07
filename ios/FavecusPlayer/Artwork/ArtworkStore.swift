@@ -99,6 +99,65 @@ final class ArtworkStore: ObservableObject {
         return hasVideoFrame(for: key) || hasCover(for: key) || FileManager.default.fileExists(atPath: frameFile(key).path)
     }
 
+    /// アプリ管理下のサムネイルキャッシュ（covers / video-frames / 旧 frames / focus）の件数と合計容量を返す。
+    func cacheSummary() -> (files: Int, bytes: Int64) {
+        let allowedExtensions: Set<String> = ["jpg", "json", "none"]
+        let manager = FileManager.default
+        var files = 0
+        var bytes: Int64 = 0
+        for dir in [covers, videoFrames, frames, focuses] {
+            guard let items = try? manager.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
+                options: []
+            ) else { continue }
+            for url in items {
+                guard allowedExtensions.contains(url.pathExtension.lowercased()),
+                      let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                      values.isRegularFile == true,
+                      values.isSymbolicLink != true else { continue }
+                files += 1
+                bytes += Int64(values.fileSize ?? 0)
+            }
+        }
+        return (files, bytes)
+    }
+
+    /// 古い低画質画像（旧 frames/ を含む）とキャッシュ済みサムネイル・焦点をすべて安全に削除する。
+    /// アプリ管理下の拡張子（.jpg / .json / .none）の通常ファイルのみを削除し、曲本体やメディアファイルには触れない。
+    @discardableResult
+    func clearAll() -> (files: Int, bytes: Int64) {
+        for task in inFlight.values { task.cancel() }
+        inFlight.removeAll()
+        let allowedExtensions: Set<String> = ["jpg", "json", "none"]
+        let manager = FileManager.default
+        var removedFiles = 0
+        var removedBytes: Int64 = 0
+        for dir in [covers, videoFrames, frames, focuses] {
+            guard let items = try? manager.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
+                options: []
+            ) else { continue }
+            for url in items {
+                guard allowedExtensions.contains(url.pathExtension.lowercased()),
+                      let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                      values.isRegularFile == true,
+                      values.isSymbolicLink != true else { continue }
+                let size = Int64(values.fileSize ?? 0)
+                if (try? manager.removeItem(at: url)) != nil {
+                    removedFiles += 1
+                    removedBytes += size
+                }
+            }
+        }
+        cache.removeAllObjects()
+        missingImageKeys.removeAll()
+        focusCache.removeAll()
+        revision += 1
+        return (removedFiles, removedBytes)
+    }
+
     private static func imageCost(_ image: UIImage) -> Int {
         let w = Int(image.size.width * image.scale)
         let h = Int(image.size.height * image.scale)

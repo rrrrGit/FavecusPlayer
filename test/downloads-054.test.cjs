@@ -73,3 +73,66 @@ test('real FFmpeg remux retains encoded audio and video packets without re-encod
 test('import browser remembers edited names through selection and preserves the original if cleared',()=>{
  const b=new PlaylistBrowser({}),e={...ParseBilibili('av123'),title:'original'};b.selected.set(e.url,e.title);b.Rename(e,'名前を指定');assert.equal(b.selected.get(e.url),'名前を指定');b.Rename(e,'');assert.equal(b.selected.get(e.url),'original');b.Rename(e,'a'.repeat(300));assert.equal(b.Title(e).length,180);
 });
+test('download retries HTTP 403 from resolve up to 4 times with wait phase and succeeds on the 5th attempt', async t => {
+ let resolveCalls = 0, transferCalls = 0; const phases = [];
+ const h = Manager(t, {
+  retryDelayMs: 5,
+  changed: v => { for (const a of v.job?.active || []) phases.push(a.phase); },
+  resolve: async (e, kind) => { resolveCalls++; return { kind, height: 720, url: e.url, duration: 1, layout: 'dash', streams: [{ urls: [`https://a.bilivideo.com/try-${resolveCalls}`] }] }; },
+  transfer: async (_fetch, _stream, file) => {
+   transferCalls++;
+   if (transferCalls <= 4) throw Object.assign(new Error('動画データを取得できません（HTTP 403）。'), { httpStatus: 403 });
+   fs.writeFileSync(file, 'raw'); return 3;
+  }
+ });
+ h.library.Start([{ ...ParseBilibili('av501'), title: '曲403回復' }], { kind: 'video', playlistId: 'p', playlistName: 'p' });
+ await h.library.done;
+ assert.equal(h.library.job.status, 'completed');
+ assert.equal(h.library.job.completed, 1); assert.equal(h.library.job.failed, 0);
+ assert.equal(resolveCalls, 5); assert.equal(transferCalls, 5);
+ assert.ok(phases.some(p => p.includes('再試行待機中（1/4回目）')));
+ assert.ok(phases.some(p => p.includes('再試行待機中（4/4回目）')));
+});
+test('download fails a track after 4 HTTP 403 retries without stopping subsequent tracks in the batch', async t => {
+ const counts = new Map();
+ const h = Manager(t, {
+  retryDelayMs: 5,
+  resolve: async (e, kind) => {
+   counts.set(e.url, (counts.get(e.url) || 0) + 1);
+   if (e.videoId === 'av502') throw Object.assign(new Error('HTTP 403'), { httpStatus: 403 });
+   return { kind, height: 720, url: e.url, duration: 1, layout: 'dash', streams: [{ urls: [] }] };
+  }
+ });
+ const first = { ...ParseBilibili('av502'), title: '曲403上限' }, second = { ...ParseBilibili('av503'), title: '曲正常' };
+ h.library.Start([first, second], { kind: 'video', playlistId: 'p', playlistName: 'p' });
+ await h.library.done;
+ assert.equal(counts.get(first.url), 5);
+ assert.equal(counts.get(second.url), 1);
+ assert.equal(h.library.job.status, 'partial');
+ assert.equal(h.library.job.failed, 1); assert.equal(h.library.job.completed, 1);
+ assert.equal(h.library.job.failures[0].code, 'FP-DOWNLOAD-HTTP');
+ assert.ok(h.library.Find(second, 'video', true));
+});
+test('download stops immediately on 429/412/401 without retrying and cancels promptly during retry wait', async t => {
+ let calls = 0;
+ const h1 = Manager(t, {
+  retryDelayMs: 5,
+  resolve: async () => { calls++; throw Object.assign(new Error('limit'), { httpStatus: 429, stopBatch: true }); }
+ });
+ h1.library.Start([ParseBilibili('av504')], { kind: 'video', playlistId: 'p', playlistName: 'p' });
+ await h1.library.done;
+ assert.equal(calls, 1); assert.equal(h1.library.job.status, 'failed');
+
+ let waiting; const reachedWait = new Promise(r => waiting = r);
+ const h2 = Manager(t, {
+  retryDelayMs: 60000,
+  changed: v => { if (v.job?.active?.some(a => a.phase.includes('再試行待機中'))) waiting(); },
+  transfer: async () => { throw Object.assign(new Error('HTTP 403'), { httpStatus: 403 }); }
+ });
+ h2.library.Start([ParseBilibili('av505')], { kind: 'video', playlistId: 'p', playlistName: 'p' });
+ await reachedWait;
+ h2.library.Cancel();
+ await h2.library.done;
+ assert.equal(h2.library.job.status, 'cancelled'); assert.equal(h2.library.job.failed, 0);
+ assert.deepEqual(fs.readdirSync(path.join(h2.directory, '.partial')), []);
+});

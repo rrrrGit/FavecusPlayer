@@ -53,6 +53,7 @@ struct ArtworkTile: View {
 }
 
 /// 焦点（focus）があればそこを中心に、なければ中央を基準に scaledToFill で切り抜く共通画像ビュー。
+/// clipped() は見た目だけを切り抜き当たり判定を切らないため、拡大画像本体は hit-testing を無効化し枠内へ限定する。
 struct FocusedCoverImage: View {
     let image: UIImage
     var focus: ArtworkFocus? = nil
@@ -75,21 +76,27 @@ struct FocusedCoverImage: View {
                     .offset(x: dx, y: dy)
                     .frame(width: w, height: h)
                     .clipped()
+                    .allowsHitTesting(false)
             } else {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
                     .frame(width: w, height: h)
                     .clipped()
+                    .allowsHitTesting(false)
             }
         }
+        .clipped()
+        .contentShape(Rectangle())
     }
 }
 
-/// 正方形のカード用の画像（ホーム）。focus（ダウンロード済み動画のスマートクロップ焦点）があればそこを中心に、なければ中央を切り抜く。
+/// ホームのプレイリストカード用の画像（既定は正方形・長方形カードでは aspectRatio に 16/10 などを指定）。
+/// focus（ダウンロード済み動画のスマートクロップ焦点）があればそこを中心に、なければ中央を切り抜く。
 struct SquareCover: View {
     let image: UIImage?
     var focus: ArtworkFocus? = nil
+    var aspectRatio: CGFloat = 1
 
     var body: some View {
         ZStack {
@@ -100,7 +107,9 @@ struct SquareCover: View {
                 Image(systemName: "music.note.list").font(.system(size: 36)).foregroundStyle(Color(hex: 0x50586F))
             }
         }
-        .aspectRatio(1, contentMode: .fit)
+        .aspectRatio(aspectRatio, contentMode: .fit)
+        .clipped()
+        .contentShape(Rectangle())
     }
 }
 

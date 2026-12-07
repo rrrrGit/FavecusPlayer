@@ -1,8 +1,46 @@
 # FavecusPlayer 開発状況
 
 更新日：2026-12-07（日本時間）
-対象：v0.7.7（リリース工程） / `release/v0.7.7`
-現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にてアプリ版数を `0.7.7` へ更新し、主要機能実装およびアプリ全体（Core JS / Windows Main・UI / iOS Media・Downloads・SwiftUI・Sync）の動作最適化と `simplify-code` を完了。説明書を v0.7.7 へ更新し、CIで Windows版を生成して Release を作成する。
+対象：v0.7.8（公開済み） / `release/v0.7.8`
+現在地：v0.7.8 を公開（タグ `v0.7.8` = `9ae353d`）し、`main` へ統合。Windows build（run `47747220729`：Node テスト 732/732 成功）と iOS build（run `47747182063`）が成功し、公開した添付 8 件のハッシュ一致を確認。未検証：Windows 実機でのインストール／更新、iPhone 実機、Bilibili 実通信、Discord 実表示。
+
+## v0.7.8 iPhone ホーム画面プレイリストカードの当たり判定修正と 2 列 16:10 横長カード化（2026-12-07）
+- **症状**：ホーム画面の 3 列正方形カードで、中央カード（例：`EroGameSongs`）の右端 `>` 矢印付近をタップしても右隣のカード（例：`冴えカノ`）が開いてしまう。
+- **原因**：`FocusedCoverImage` で 16:9 画像を拡大して `.clipped()` していたが、SwiftUI の `.clipped()` / `.clipShape()` は見た目だけを切り抜きタップ当たり判定を切り抜かないため、右隣カードの拡大画像が左右に約 40% はみ出して左隣カードの `>` 矢印上までタップを奪っていた（カードボタンにもタップ領域用の `.contentShape` がなかった）。
+- **変更内容**：
+  - `ios/FavecusPlayer/Library/Components.swift`：`FocusedCoverImage` の拡大画像本体へ `.allowsHitTesting(false)` を付与し、外枠へ `.clipped().contentShape(Rectangle())` を明示。`SquareCover` に `aspectRatio: CGFloat = 1` と `.clipped().contentShape(Rectangle())` を追加。
+  - `ios/FavecusPlayer/Library/LibraryTab.swift`：ホームのグリッドを 2 列・16:10 横長カードへ変更し、カード・ボタン・ドラッグ対象へ `.contentShape(RoundedRectangle(cornerRadius: 10))` を明示して当たり判定を厳密にカード枠内へ限定。
+  - `ios/FavecusPlayerTests/ArtworkTests.swift`：`SquareCover`（16:10・1920×1080 画像）のサイズ検証テストを追加。
+- **検証**：インタラクティブ HTML プレビュー（修正前バグ再現・案A/B/C比較）でユーザーと方針確定。Push 後に GitHub Actions `iOS build`（XcodeGen・Swift ビルド・シミュレーター XCTest・unsigned IPA）で確認予定。未検証：iPhone 実機でのカード端タップ操作と長押し並べ替え。
+
+## v0.7.8 iPhone サムネイルの一括削除＆全曲再更新機能（設定画面・2026-12-07）
+- **背景・目的**：旧版で保存された 640px 上限の表紙や旧 `frames/`（videoshot）・旧 `video-frames/` が残っていると既取得扱いになり、最新の高画質（最大 1920px）＋スマートクロップ焦点へ更新されなかった。曲本体・プレイリスト・保存済み動画／音声には一切触れずに、古いサムネイルキャッシュをすべて削除して全曲を再取得・再生成できる機能を追加。
+- **変更内容**：
+  - `ios/FavecusPlayer/Artwork/ArtworkStore.swift`：アプリ管理下の 4 ディレクトリ（`thumbnails/`・`video-frames/`・旧 `frames/`・`focus/`）内の `.jpg` / `.json` / `.none` の通常ファイルだけを対象とする `cacheSummary()` と `clearAll()`（進行中 `inFlight` のキャンセル＋メモリキャッシュ／焦点キャッシュ／不在キーのリセット＋`revision` 更新）を追加。
+  - `ios/FavecusPlayer/Downloads/DownloadService.swift`：`ArtworkRefreshState`、`rebuildAllArtwork(entries:mediaDirectory:clearExisting:)`、`cancelArtworkRefresh()` を追加。`clearExisting: true` では `artworkPostChain` キャンセル完了後に `clearAll()` で古い画像を全削除し、重複動画キーを 1 回にまとめてローカル動画抽出・Bilibili 最新表紙取得（負荷配慮間隔・制限時は安全停止して途中再開可能）を順次実行。`ensureFrame` / `ensureFrames` も旧 `frames/` のみではスキップしないよう補正。
+  - `ios/FavecusPlayer/Library/OtherTabs.swift`：設定タブの「データ」に「サムネイルの更新・管理」（`ArtworkRefreshView`）を追加。キャッシュ件数／容量表示、「古いサムネイルを削除してすべて更新」（確認ダイアログ付き）、「未取得のサムネイルのみ取得」（中断・制限停止後の再開用）、実行中の進捗バー・曲名・中止ボタンを実装。
+  - `ios/FavecusPlayerTests/ArtworkTests.swift`：`clearAll()` の全キャッシュ削除と非管理ファイル／保存済みメディア保護テスト、および `rebuildAllArtwork` による旧画像削除→1280px 表紙置換・重複排除テストを追加。
+- **検証**：一時領域に確認用 HTML プレビューを作成。Push 後に GitHub Actions `iOS build`（XcodeGen・Swift ビルド・シミュレーター XCTest・unsigned IPA）で確認予定。未検証：iPhone 実機での実ライブラリ全曲更新および Bilibili 実通信。
+
+## v0.7.8 iPhone アラーム範囲選択で左右ハンドル（丸つまみ）が画面外へ消える不具合の修正（2026-12-07）
+- **症状**：アラーム範囲選択画面（`AlarmRangeEditor`）で、拡大波形の左右の丸つまみ・縦線・ミニマップ両端の文言／時間・開始／終了時刻・保存ボタンの左右端が画面外へ押し出されて見えなくなっていた。
+- **原因**：`AlarmRangeEditor` のルート `ZStack` に背景ビュー（`AlarmRangeBackdrop`）を直接配置しており、16:9 高画質サムネイルに対するフレーム未制約の `.scaledToFill()` が `ZStack` と本体 `VStack` の横幅を画面幅の数倍に押し広げていた。また、曲の先頭（0秒）・末尾では長尺曲スクロール端が `x = 0` / `viewportWidth` に張り付いて丸つまみが半分欠ける状態だった。
+- **変更内容**：
+  - `ios/FavecusPlayer/Alarm/AlarmSoundViews.swift`：`AlarmRangeBackdrop` を `VStack` の `.background` へ移し、背景画像も `Color.clear.overlay { ... }.clipped()` へ収めて親の横幅に影響しないように修正。
+  - `ios/FavecusPlayer/Alarm/AudioWaveform.swift`：`AlarmRangeState` に端余白 `edgeMarginSeconds = 3.0` と `ensuringHandlesVisible()` を追加し、曲の先頭・末尾や最大 30 秒伸縮時でも左右の丸つまみが画面内に収まるように調整。
+  - `ios/FavecusPlayerTests/AlarmSoundTests.swift`：1920×1080（16:9）背景画像時の `UIHostingController.sizeThatFits` 横幅非膨張テストと、先頭・末尾・伸縮時のハンドル座標テストを追加。
+- **検証**：一時領域に確認用 HTML プレビューを作成。Push 後に GitHub Actions `iOS build`（XcodeGen・Swift ビルド・シミュレーター XCTest）で確認予定。未検証：iPhone 実機でのドラッグ操作感と表示。
+
+## v0.7.8 ダウンロード失敗時の自動再試行（5秒待機・最大4回）と HTTP 403 候補切替・バッチ継続（PC・iPhone・2026-12-07）
+- **背景・課題**：iPhone 版の配信取得（`BackgroundTransfers` / `MediaDownloader`）では HTTP 403 が `refused` 扱いになっていたため、別候補 URL（`backupUrl`）すら試さず即失敗し `batchStopped = true` で後続曲の保存もすべて中断していた。PC 版でも API 側の HTTP 403 でバッチ全体が中断し、配信側の全候補 403 時も配信 URL の再取得や待機再試行を行わず即失敗していた。
+- **共通・PC 版**：
+  - `src/core/bilibili-download.cjs`・`src/core/bilibili-runtime.cjs`：HTTP 403 を `stopBatch`（全体即時停止）から外し、明確な認証切れ・レート制限・リスク制御（`401` / `412` / `429`・API コード `-101` / `-352` / `-412` / `-509`）のみ従来どおり即時停止を維持。
+  - `src/core/offline-library.cjs`：`ShouldRetryDownload` と曲単位の再試行ループ（既定 `retryDelayMs = 5000`, `maxRetries = 4`・初回＋4 回＝計 5 回）を追加。HTTP 403・5xx・一時通信障害時は「再試行待機中（N/4回目）」を表示して 5 秒待機後に配信 URL の解決（`resolve`）から通常手順で再実行し、待機中キャンセルにも即応答。上限回数失敗時はその曲のみ正式にエラー（`FP-DOWNLOAD-HTTP` 等）として記録し、後続曲の保存を継続する。
+- **iPhone 版**：
+  - `ios/FavecusPlayer/Bilibili/BilibiliService.swift`：`BilibiliError.failed` に `httpStatus` を保持。
+  - `ios/FavecusPlayer/Downloads/BackgroundTransfers.swift`・`MediaDownloader.swift`：配信 CDN の `refused` を `401` / `412` / `429` に限定し、HTTP 403 は PC 版と同じく次の候補 URL（`backupUrl`）へフォールバック。`StreamStatus.failed(..., refused:, retryable:)` と `DownloadJob`（`retryCount` / `requestedHeight`・旧 JSON 後方互換デコード）を追加。
+  - `ios/FavecusPlayer/Downloads/DownloadService.swift`・`OtherTabs.swift`・`PlaylistSaveSheet.swift`：`begin`（API 解決）と `evaluate`→`scheduleRetry`（配信転送）の両方で 5 秒待機・最大 4 回（計 5 回）まで配信 URL の再解決から自動再試行し、待機中は「再試行待機中（N/4回目）」を表示・キャンセル即応答。上限超過時はその曲だけ `.failed` に確定し、`saveAll` の後続曲は中断せず継続。
+- **検証**：`node scripts/build-shared-bundle.cjs`・`node scripts/check.cjs`（223 JS ファイル OK）・全 Node テスト（`test/*.test.cjs`：732 件中 719 pass / 0 fail / 13 環境スキップ、追加テスト含む）で確認。Push 後に GitHub Actions（`Windows build` / `iOS build`）で iOS ビルド・XCTest を確認予定。未検証：Windows 実 GUI・iPhone 実機・Bilibili 実通信での HTTP 403 再試行挙動。
 
 ## v0.7.7 版数更新とアプリ全体の動作最適化・`simplify-code` 再実行（Step A〜D・2026-12-07）
 - **版数更新（`0.7.6` → `0.7.7`）**：`package.json`・`package-lock.json`・`ios/project.yml`・`ios/FavecusPlayer/AppInfo.swift`・`src/ui/index.html` を `0.7.7` へ更新。

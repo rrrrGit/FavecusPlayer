@@ -82,7 +82,7 @@ struct PlaylistSaveSheet: View {
                         Text(message).font(.system(size: 13)).foregroundStyle(Theme.warning)
                     }
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("曲は1つずつ、間隔をあけて始めます。ログインが必要・混雑・配信先の拒否が出たときは、そこで止めて知らせます（回避はしません）。").font(.system(size: 11)).foregroundStyle(Theme.muted)
+                        Text("曲は1つずつ、間隔をあけて始めます。一時的なエラー（HTTP 403 等）は5秒待機して最大4回まで自動で再試行します。ログインが必要・混雑などの制限が出たときは止めて知らせます。").font(.system(size: 11)).foregroundStyle(Theme.muted)
                         Text("保存の進み具合は、「保存」タブで見られます。モバイル通信で保存したくないときは、「保存」タブの「Wi-Fi接続時のみ保存」をオンにします。").font(.system(size: 11)).foregroundStyle(Theme.muted)
                     }
                 }

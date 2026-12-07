@@ -111,6 +111,8 @@ enum AudioWaveform {
 struct AlarmRangeState: Equatable {
     static let visibleSeconds: Double = 48
     static let shortSongHorizontalPadding: Double = 24
+    /// 曲の先頭（0秒）や末尾でも左右の丸つまみが画面端で欠けないための余白（秒）。
+    static let edgeMarginSeconds: Double = 3.0
 
     var totalDuration: Double
     var startSeconds: Double
@@ -170,8 +172,7 @@ struct AlarmRangeState: Equatable {
             return AlarmRangeState(total: totalDuration, start: startSeconds, end: endSeconds, scroll: 0)
         }
         let mid = (startSeconds + endSeconds) / 2
-        let maxScroll = max(0, totalDuration - Self.visibleSeconds)
-        let scroll = max(0, min(maxScroll, mid - Self.visibleSeconds / 2))
+        let scroll = clampedScroll(mid - Self.visibleSeconds / 2)
         return AlarmRangeState(total: totalDuration, start: startSeconds, end: endSeconds, scroll: scroll)
     }
 
@@ -190,9 +191,8 @@ struct AlarmRangeState: Equatable {
         let rawNext = startSeconds - dSec
         let nextStart = snapped(start: rawNext, maxStart: maxStart)
         let appliedDelta = nextStart - startSeconds
-        let maxScroll = max(0, totalDuration - Self.visibleSeconds)
-        let nextScroll = max(0, min(maxScroll, scrollSeconds + appliedDelta))
-        return AlarmRangeState(total: totalDuration, start: nextStart, end: min(totalDuration, nextStart + dur), scroll: nextScroll)
+        let nextScroll = clampedScroll(scrollSeconds + appliedDelta)
+        return AlarmRangeState(total: totalDuration, start: nextStart, end: min(totalDuration, nextStart + dur), scroll: nextScroll).ensuringHandlesVisible()
     }
 
     /// 左ハンドル（開始位置）のドラッグ：終了位置を固定し、最小1秒〜最大30秒の範囲で伸縮。
@@ -203,7 +203,7 @@ struct AlarmRangeState: Equatable {
         let maxAllowed = max(0, endSeconds - effectiveMinDuration)
         let raw = startSeconds + dSec
         let nextStart = min(maxAllowed, max(minAllowed, raw.rounded()))
-        return AlarmRangeState(total: totalDuration, start: nextStart, end: endSeconds, scroll: clampedScroll(scrollSeconds))
+        return AlarmRangeState(total: totalDuration, start: nextStart, end: endSeconds, scroll: clampedScroll(scrollSeconds)).ensuringHandlesVisible()
     }
 
     /// 右ハンドル（終了位置）のドラッグ：開始位置を固定し、最小1秒〜最大30秒の範囲で伸縮。
@@ -214,7 +214,7 @@ struct AlarmRangeState: Equatable {
         let maxAllowed = min(totalDuration, startSeconds + effectiveMaxDuration)
         let raw = endSeconds + dSec
         let nextEnd = min(maxAllowed, max(minAllowed, raw.rounded()))
-        return AlarmRangeState(total: totalDuration, start: startSeconds, end: nextEnd, scroll: clampedScroll(scrollSeconds))
+        return AlarmRangeState(total: totalDuration, start: startSeconds, end: nextEnd, scroll: clampedScroll(scrollSeconds)).ensuringHandlesVisible()
     }
 
     /// 全体ミニマップ上のタップ／ドラッグ（ratio: 0.0〜1.0）で選択区間をジャンプし中央表示する。
@@ -245,8 +245,19 @@ struct AlarmRangeState: Equatable {
         return max(0, min(maxStart, clamped.rounded()))
     }
 
+    /// 左右の丸つまみが画面端から edgeMarginSeconds 内側に必ず収まるようスクロールを補正する。
+    private func ensuringHandlesVisible() -> AlarmRangeState {
+        guard isScrollable else { return self }
+        let minNeeded = endSeconds - (Self.visibleSeconds - Self.edgeMarginSeconds)
+        let maxNeeded = startSeconds - Self.edgeMarginSeconds
+        let adjusted = clampedScroll(min(maxNeeded, max(minNeeded, scrollSeconds)))
+        return AlarmRangeState(total: totalDuration, start: startSeconds, end: endSeconds, scroll: adjusted)
+    }
+
     private func clampedScroll(_ value: Double) -> Double {
         guard isScrollable else { return 0 }
-        return max(0, min(max(0, totalDuration - Self.visibleSeconds), value))
+        let minScroll = -Self.edgeMarginSeconds
+        let maxScroll = max(0, totalDuration - Self.visibleSeconds) + Self.edgeMarginSeconds
+        return max(minScroll, min(maxScroll, value))
     }
 }

@@ -227,7 +227,9 @@ private struct DownloadsList: View {
         case .completed: return "\(kind)・" + (record.kind == "video" && record.quality > 0 ? "\(record.quality)p・" : "") + ByteCountFormatter.string(fromByteCount: record.bytes, countStyle: .file)
         case .failed: return "\(kind)・" + (record.message ?? "保存に失敗しました。")
         case .cancelled: return "\(kind)・取り消しました"
-        case .preparing: return "\(kind)・準備中"
+        case .preparing:
+            if let message = record.message, !message.isEmpty { return "\(kind)・\(message)" }
+            return "\(kind)・準備中"
         case .downloading: return "\(kind)・取得中"
         case .processing, .validating: return "\(kind)・仕上げ中"
         case .notDownloaded: return kind
@@ -267,6 +269,7 @@ struct SettingsTab: View {
                     if hasImporter { Button { openPicker() } label: { Label("ZIPを取り込む", systemImage: "square.and.arrow.down") } }
                     if hasExporter { Button { openExport() } label: { Label("ZIPへ出力する", systemImage: "square.and.arrow.up") } }
                     NavigationLink { TitleCleanupWordsView(store: store) } label: { Label("自動消去単語", systemImage: "text.badge.minus") }
+                    NavigationLink { ArtworkRefreshView(store: store, artwork: services.artwork, downloads: services.downloads) } label: { Label("サムネイルの更新・管理", systemImage: "photo.on.rectangle.angled") }
                     NavigationLink { ShareShortcutGuideView() } label: { Label("共有シートから曲を追加", systemImage: "arrow.up.right.square") }
                 }
                 Section {
@@ -440,5 +443,142 @@ struct TitleCleanupWordsView: View {
     private func removeWord(_ word: String) {
         let next = words.filter { $0 != word }
         Task { await store.applyTitleCleanupWords(next, updatedAt: Int(Date().timeIntervalSince1970 * 1000), bySync: false, applyExisting: false) }
+    }
+}
+
+/// 古いサムネイルキャッシュを一括削除して全曲を最新画質（最大1920px＋スマートクロップ焦点）で再取得・再生成する管理画面。
+struct ArtworkRefreshView: View {
+    @ObservedObject var store: LibraryStore
+    @ObservedObject var artwork: ArtworkStore
+    let downloads: DownloadService?
+
+    var body: some View {
+        Group {
+            if let downloads {
+                ArtworkRefreshContent(store: store, artwork: artwork, downloads: downloads)
+            } else {
+                List {
+                    Section {
+                        Text("サムネイルの更新機能を利用できません。")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+                .scrollContentBackground(.hidden)
+                .background(Theme.background)
+            }
+        }
+        .navigationTitle("サムネイルの更新・管理")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct ArtworkRefreshContent: View {
+    @ObservedObject var store: LibraryStore
+    @ObservedObject var artwork: ArtworkStore
+    @ObservedObject var downloads: DownloadService
+    @State private var cacheSummary: (files: Int, bytes: Int64) = (0, 0)
+    @State private var confirmRebuild = false
+
+    private var allEntries: [EntryItem] {
+        store.document?.playlists.flatMap(\.entries) ?? []
+    }
+
+    private var isRunning: Bool {
+        downloads.artworkRefresh?.isRunning == true
+    }
+
+    var body: some View {
+        List {
+            Section {
+                LabeledContent("保存済みキャッシュ") {
+                    Text("\(cacheSummary.files)件・\(ByteCountFormatter.string(fromByteCount: cacheSummary.bytes, countStyle: .file))")
+                        .foregroundStyle(Theme.muted)
+                        .monospacedDigit()
+                }
+            } header: {
+                Text("現在の状態")
+            } footer: {
+                Text("旧版で保存された低画質サムネイルを含むサムネイル専用キャッシュのみが対象です。曲・プレイリスト・保存済みの動画や音声ファイルは削除されません。")
+            }
+
+            if let progress = downloads.artworkRefresh {
+                Section("更新の状況") {
+                    if progress.isRunning {
+                        VStack(alignment: .leading, spacing: 8) {
+                            if progress.total > 0 {
+                                ProgressView(value: Double(progress.done), total: Double(progress.total))
+                                    .tint(Theme.accent)
+                                Text("更新中：\(progress.done) / \(progress.total)曲（更新 \(progress.updated)件・未取得 \(progress.failed)件）")
+                                    .font(.footnote)
+                                    .foregroundStyle(Theme.text)
+                                    .monospacedDigit()
+                            } else {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small)
+                                    Text(progress.currentTitle.isEmpty ? "準備しています…" : progress.currentTitle)
+                                        .font(.footnote)
+                                        .foregroundStyle(Theme.text)
+                                }
+                            }
+                            if progress.total > 0, !progress.currentTitle.isEmpty {
+                                Text(progress.currentTitle)
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.muted)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.vertical, 4)
+
+                        Button("更新を中止", role: .destructive) {
+                            downloads.cancelArtworkRefresh()
+                        }
+                    } else if let status = progress.statusMessage, !status.isEmpty {
+                        Text(status)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.text)
+                    }
+                }
+            }
+
+            Section {
+                Button {
+                    confirmRebuild = true
+                } label: {
+                    Label("古いサムネイルを削除してすべて更新", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .disabled(isRunning)
+
+                Button {
+                    downloads.rebuildAllArtwork(entries: allEntries, mediaDirectory: store.mediaDirectory, clearExisting: false)
+                } label: {
+                    Label("未取得のサムネイルのみ取得", systemImage: "photo.badge.plus")
+                }
+                .disabled(isRunning)
+            } header: {
+                Text("操作")
+            } footer: {
+                Text("「古いサムネイルを削除してすべて更新」は、古い低画質画像をすべて削除したあと、ライブラリ内の全曲を最新画質（最大1920px・スマートクロップ対応）で取得し直します。途中で中止した場合や制限がかかった場合は、「未取得のサムネイルのみ取得」から続きを再開できます。")
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .onAppear { refreshSummary() }
+        .onChange(of: artwork.revision) { _ in refreshSummary() }
+        .onChange(of: downloads.artworkRefresh?.isRunning) { _ in refreshSummary() }
+        .confirmationDialog(
+            "保存済みのサムネイル画像（古い低画質画像を含む）をすべて削除し、ライブラリ内の全曲を最新画質で取得し直します。曲・プレイリスト・保存済みの動画や音声は消えません。",
+            isPresented: $confirmRebuild,
+            titleVisibility: .visible
+        ) {
+            Button("削除してすべて更新", role: .destructive) {
+                downloads.rebuildAllArtwork(entries: allEntries, mediaDirectory: store.mediaDirectory, clearExisting: true)
+            }
+            Button("キャンセル", role: .cancel) {}
+        }
+    }
+
+    private func refreshSummary() {
+        cacheSummary = artwork.cacheSummary()
     }
 }

@@ -21,12 +21,15 @@ test('resolve asks only api.bilibili.com with a Referer, sends no cookies from J
   assert.ok(calls.every(c => c.headers.Referer === 'https://www.bilibili.com/' && !('Cookie' in c.headers)));
 });
 
-test('HTTP 412, 429 and 401 stop immediately without retrying in another way', async () => {
-  for (const status of [412, 429, 401, 403]) {
+test('HTTP 412, 429 and 401 stop immediately without retrying in another way; HTTP 403 reports status without stopBatch', async () => {
+  for (const status of [412, 429, 401]) {
     const calls = Host(() => ({ status, json: null }));
     const result = await Bili.Resolve({ url: 'https://www.bilibili.com/video/BV1aaaaaaaaa/', kind: 'audio' });
     assert.equal(result.stopBatch, true, String(status)); assert.equal(result.httpStatus, status); assert.equal(calls.length, 1);
   }
+  const calls403 = Host(() => ({ status: 403, json: null }));
+  const result403 = await Bili.Resolve({ url: 'https://www.bilibili.com/video/BV1aaaaaaaaa/', kind: 'audio' });
+  assert.equal(result403.stopBatch, undefined); assert.equal(result403.httpStatus, 403); assert.equal(calls403.length, 1);
 });
 
 test('login-required and risk-control codes stop with a message; a protected stream is refused', async () => {
@@ -78,7 +81,7 @@ test('shots picks the preview cell near 60 seconds using only view and videoshot
   assert.deepEqual(result.cell, { sheet: 'https://i0.hdslb.com/bfs/videoshot/a.jpg', x: 160, y: 90, width: 160, height: 90, time: 60 });
   assert.deepEqual(calls.map(c => new URL(c.url).pathname), ['/x/web-interface/view', '/x/player/videoshot']);
   assert.ok(calls.every(c => new URL(c.url).host === 'api.bilibili.com'));
-  Host(() => ({ status: 403, json: {} }));
+  Host(() => ({ status: 412, json: {} }));
   const refused = await Bili.Shots({ url: 'BV1aaaaaaaaa' });
   assert.ok(refused.error); assert.equal(refused.stopBatch, true);
   Host(url => ({ status: 200, json: url.pathname === '/x/web-interface/view' ? { code: 0, data: { bvid: 'BV1aaaaaaaaa', aid: 1, duration: 400, pages: [{ page: 1, cid: 7 }] } } : { code: 0, data: { index: [], image: [] } } }));
