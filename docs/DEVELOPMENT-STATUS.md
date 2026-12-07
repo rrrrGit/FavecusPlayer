@@ -130,6 +130,7 @@
   - PC 版：`store.cjs` に `titleCleanupWordsUpdatedAt` を追加し、`main.cjs` の `SyncService.extras.titleWords` と `ipc-library.cjs` の `ScheduleExtras()` を接続。
   - iPhone 版：`LibraryModel.swift`・`LibraryStore.swift`・`SyncCore.swift`・`StoreSyncHost.swift`・`FavecusPlayerApp.swift` を接続し、設定タブ「データ」に「自動消去単語」（`TitleCleanupWordsView`）を追加。
 - **検証**：`node scripts/build-shared-bundle.cjs`・`node scripts/check.cjs`・同期／ライブラリ Node テストで確認。未検証：macOS/Xcode での Swift ビルド・XCTest（Push 後の CI 待ち）、実 Supabase への `supabase/schema.sql` 再実行と PC⇔iPhone 実機同期。
+- **実 Supabase への適用（2026-12-07）**：適用前の本番定義は v0.7.5 の `schema.sql` と一致。HEAD の `schema.sql` 全体を SQL Editor で実行し成功（`sync_title_words` の追加、`sync_compact`・`sync_prefs_before` の更新）。適用後に11テーブルの RLS・権限・既存行数の不変、関数本体のハッシュ一致、トリガーを確認。使用量は Free 枠内（DB 6%・Egress 1%未満・MAU 1）、Advisor はエラー0（Security 警告4、Performance 警告24・情報1）。未検証：PC⇔iPhone 実機同期。
 
 ## v0.7.7 iPhone 下部UIがミニプレイヤーに隠れる不具合の修正（2026-12-05）
 - **症状**：再生中に設定画面の「バージョン」やアラーム一覧の末尾など、各画面の最下部 UI がミニプレイヤー（`MiniPlayerBar`）の裏に隠れてスクロールしても止まらない状態になっていた。
