@@ -565,10 +565,10 @@ struct PlaylistDetail: View {
 }
 
 /// スクロール進捗（0〜1）を上部固定バーだけに配信するための軽量トラッカー。
-@MainActor
 private final class HeroScrollTracker: ObservableObject {
     @Published var progress: CGFloat = 0
 
+    @MainActor
     func update(heroTop: CGFloat) {
         let next = min(1, max(0, (-heroTop - 120) / 100))
         if abs(progress - next) > 0.005 || (next == 0 && progress != 0) || (next == 1 && progress != 1) {

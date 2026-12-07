@@ -268,6 +268,11 @@ final class DownloadService: ObservableObject, MediaProvider {
         } catch { return nil }
     }
 
+    private func cachedOrResolvedKey(for entry: EntryItem) async -> String? {
+        if let cached = entryKeys[entry.id] { return cached }
+        return await key(for: entry)
+    }
+
     /// 曲を追加するときの動画情報（曲名・長さ）。
     func videoInfo(url: String) async throws -> VideoInfo { try await bilibili.info(url: url) }
 
@@ -473,7 +478,7 @@ final class DownloadService: ObservableObject, MediaProvider {
         let previous = chain
         let task = Task { [weak self] in
             await previous?.value
-            guard let self, !self.removingAll, !Task.isCancelled, let key = self.entryKeys[entry.id] ?? (await self.key(for: entry)) else { return }
+            guard let self, !self.removingAll, !Task.isCancelled, let key = await self.cachedOrResolvedKey(for: entry) else { return }
             guard !self.removingAll else { return }
             if let existing = self.record(key: key, kind: kind), existing.state.inProgress || (existing.state == .completed && self.savedFile(key: key, kind: kind) != nil) { return }
             let task = Task { await self.begin(key: key, kind: kind, url: url, title: entry.title, height: height) }
@@ -501,7 +506,7 @@ final class DownloadService: ObservableObject, MediaProvider {
             for (index, entry) in targets.enumerated() {
                 if Task.isCancelled || self.batchStopped { break }
                 self.batch = (index, targets.count)
-                guard let key = self.entryKeys[entry.id] ?? (await self.key(for: entry)) else { continue }
+                guard let key = await self.cachedOrResolvedKey(for: entry) else { continue }
                 if Task.isCancelled || self.batchStopped || self.batchID != mine { break }
                 if let existing = self.record(key: key, kind: kind), existing.state.inProgress || (existing.state == .completed && self.savedFile(key: key, kind: kind) != nil) { continue }
                 self.save(entry: entry, kind: kind, height: height)
