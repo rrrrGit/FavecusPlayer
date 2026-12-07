@@ -37,13 +37,13 @@ struct LibraryTab: View {
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     /// 検索の結果（所属ごとに1行）。規則は共通の処理（50件ごと）。再生は、その行のリストの範囲で行う。
-    private var results: [(entry: EntryItem, list: PlaylistItem, key: String)] {
+    private var results: [(entry: EntryItem, list: PlaylistItem, key: String, path: String)] {
         guard !trimmedQuery.isEmpty else { return [] }
         guard services.player != nil else { return fallbackResults }
         guard let document else { return [] }
         return hits.compactMap { hit in
             guard let list = document.playlist(hit.playlistId), let entry = list.entries.first(where: { $0.id == hit.entryId }) else { return nil }
-            return (entry, list, hit.playlistId + "/" + hit.entryId)
+            return (entry, list, hit.playlistId + "/" + hit.entryId, shortPlacePath(hit.path))
         }
     }
 
@@ -64,12 +64,12 @@ struct LibraryTab: View {
     }
 
     /// 曲の再生の準備がない画面確認用の、簡易な検索。
-    private var fallbackResults: [(entry: EntryItem, list: PlaylistItem, key: String)] {
-        var found: [(EntryItem, PlaylistItem, String)] = []
+    private var fallbackResults: [(entry: EntryItem, list: PlaylistItem, key: String, path: String)] {
+        var found: [(EntryItem, PlaylistItem, String, String)] = []
         for list in document?.playlists ?? [] {
             let listMatches = list.name.localizedStandardContains(trimmedQuery)
             for entry in list.entries where listMatches || entry.title.localizedStandardContains(trimmedQuery) || (entry.videoId ?? "").localizedCaseInsensitiveContains(trimmedQuery) || (entry.url ?? "").localizedCaseInsensitiveContains(trimmedQuery) {
-                found.append((entry, list, list.id + "/" + entry.id))
+                found.append((entry, list, list.id + "/" + entry.id, list.name))
                 if found.count >= 100 { return found }
             }
         }
@@ -123,7 +123,7 @@ struct LibraryTab: View {
             .listRowBackground(Theme.background)
             if currentResults.isEmpty { Text("見つかりませんでした").font(.system(size: 13)).foregroundStyle(Theme.muted).listRowBackground(Theme.background) }
             ForEach(currentResults, id: \.key) { item in
-                SongRow(entry: item.entry, scope: item.list.id, services: services, context: item.list.name)
+                SongRow(entry: item.entry, scope: item.list.id, services: services, context: item.path)
             }
             if services.player != nil, hitPage + 1 < hitPages {
                 Button("さらに表示") {
@@ -160,7 +160,10 @@ struct LibraryTab: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .navigationBarTrailing) { EditToggle(editing: $editing) } }
             .navigationDestination(for: String.self) { id in
-                PlaylistDetail(store: store, services: services, parentId: id, reveal: $reveal)
+                PlaylistDetail(store: store, services: services, parentId: id, reveal: $reveal) { target in
+                    if target.listId != id { path = NavigationPath(target.chain) }
+                    reveal = target
+                }
             }
             .navigationDestination(for: AutoListKind.self) { kind in
                 AutoListDetail(kind: kind, store: store, services: services)

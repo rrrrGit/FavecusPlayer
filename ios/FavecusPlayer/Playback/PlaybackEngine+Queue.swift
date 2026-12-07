@@ -157,3 +157,24 @@ extension PlaybackEngine {
         return result
     }
 }
+
+extension PlaybackEngine {
+    /// 1つのリストの曲のうち、2つ以上のリストにある曲の所在（登録曲ID → 所在）。規則は共通JS（Windows版と同じ）。
+    func songPlaces(playlistId: String) async -> [String: [SongPlace]] {
+        let request = ["text": store.currentText, "playlistId": playlistId]
+        guard let data = try? JSONSerialization.data(withJSONObject: request),
+              let reply = try? await core.callAsync("SongPlaces", String(decoding: data, as: UTF8.self)),
+              let result = try? JSONDecoder().decode(SongPlacesReply.self, from: Data(reply.utf8)) else { return [:] }
+        return result.entries
+    }
+
+    /// リストの親の名前（最上位から順）。最上位のリストは空。共有の子は、最初の親の経路。
+    func parentNames(playlistId: String) async -> [String] {
+        struct Reply: Decodable { struct Item: Decodable { let name: String }; var path: [Item]? }
+        let request = ["text": store.currentText, "playlistId": playlistId]
+        guard let data = try? JSONSerialization.data(withJSONObject: request),
+              let reply = try? await core.callAsync("PlaylistPath", String(decoding: data, as: UTF8.self)),
+              let result = try? JSONDecoder().decode(Reply.self, from: Data(reply.utf8)) else { return [] }
+        return (result.path ?? []).dropLast().map(\.name)
+    }
+}

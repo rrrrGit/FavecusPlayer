@@ -203,4 +203,15 @@ final class LibraryStoreTests: XCTestCase {
         try await store.replaceLibrary(expecting: base, with: base)
         XCTAssertEqual(flags, [true, false])
     }
+
+    func testSongPlacesListsEveryPlaylistThatHasTheSameSong() async throws {
+        let core = try SharedCore(bundle: Bundle(for: SharedCore.self))
+        let library = #"{"version":3,"rootPlaylistIds":["p1"],"playlists":[{"id":"p1","name":"親","childIds":["p2"],"entries":[{"id":"a","type":"bilibili","title":"a","url":"https://www.bilibili.com/video/av5/"}]},{"id":"p2","name":"子","childIds":[],"entries":[{"id":"b","type":"bilibili","title":"b","url":"https://www.bilibili.com/video/av5/"}]}],"settings":{}}"#
+        let request = String(decoding: try JSONSerialization.data(withJSONObject: ["text": library, "playlistId": "p1"]), as: UTF8.self)
+        let reply = try await core.callAsync("SongPlaces", request)
+        let places = try JSONDecoder().decode(SongPlacesReply.self, from: Data(reply.utf8)).entries["a"]
+        XCTAssertEqual(places?.map(\.playlistId), ["p1", "p2"])
+        XCTAssertEqual(places?.last?.chain, ["p1", "p2"])
+        XCTAssertEqual(shortPlacePath(places?.last?.path ?? ""), "親 ＞ 子")
+    }
 }

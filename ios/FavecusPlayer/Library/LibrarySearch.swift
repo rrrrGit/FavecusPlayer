@@ -20,3 +20,21 @@ struct SearchTrigger: Equatable {
     let query: String
     let document: LibraryDocument?
 }
+
+/// ほかのリストにもある曲の、所在の1件（共通の処理 SongPlaces が返す）。chain はホームから順のリストID。
+struct SongPlace: Decodable, Equatable {
+    let playlistId: String
+    let entryId: String
+    let path: String
+    let chain: [String]
+}
+
+struct SongPlacesReply: Decodable {
+    let entries: [String: [SongPlace]]
+}
+
+/// 経路の表示は、先頭の「ホーム ＞ 」を省く。
+func shortPlacePath(_ path: String) -> String {
+    let prefix = "ホーム ＞ "
+    return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
+}

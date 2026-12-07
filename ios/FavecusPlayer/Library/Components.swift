@@ -233,13 +233,16 @@ struct SongRow: View {
     var onRemove: (() -> Void)?
     /// 曲の操作に足す項目（曲名の変更・別のリストへ移動など）。メニューを開いたときだけ構築する。
     var extra: () -> [RowAction] = { [] }
+    /// この曲があるリストの数（2つ以上のときだけ指定する）と、押したときの動き。
+    var placeCount: Int?
+    var showPlaces: () -> Void = {}
 
     var body: some View {
         if let player = services.player {
             if entry.type == "bilibili", let downloads = services.downloads {
-                BiliSongRow(entry: entry, scope: scope, number: number, context: context, player: player, downloads: downloads, artwork: services.artwork, onRemove: onRemove, extra: extra)
+                BiliSongRow(entry: entry, scope: scope, number: number, context: context, player: player, downloads: downloads, artwork: services.artwork, onRemove: onRemove, extra: extra, placeCount: placeCount, showPlaces: showPlaces)
             } else {
-                LocalSongRow(entry: entry, scope: scope, number: number, context: context, player: player, artwork: services.artwork, key: services.downloads?.entryKeys[entry.id], onRemove: onRemove, extra: extra)
+                LocalSongRow(entry: entry, scope: scope, number: number, context: context, player: player, artwork: services.artwork, key: services.downloads?.entryKeys[entry.id], onRemove: onRemove, extra: extra, placeCount: placeCount, showPlaces: showPlaces)
             }
         } else {
             Text(entry.title.isEmpty ? "（無題）" : entry.title)
@@ -263,6 +266,10 @@ private struct RowLayout: View {
     let progress: Double?
     let actions: () -> [RowAction]
     let tap: () -> Void
+    /// 検索結果の行の、所属リストの経路。
+    var context: String? = nil
+    var placeCount: Int? = nil
+    var showPlaces: () -> Void = {}
     @State private var showActions = false
 
     var body: some View {
@@ -289,6 +296,9 @@ private struct RowLayout: View {
                         if let status { Text(status).font(.system(size: 10)).foregroundStyle(Theme.warning).lineLimit(1) }
                         if let progress { ProgressView(value: progress).tint(Theme.accent).frame(width: 40) }
                     }
+                    if let context {
+                        Text(context).font(.system(size: 10)).foregroundStyle(Theme.mint).lineLimit(1).truncationMode(.head) // 長いときは、末尾（曲があるリスト）を残す
+                    }
                 }
                 Spacer(minLength: 0)
                 if saved {
@@ -299,6 +309,17 @@ private struct RowLayout: View {
             }
             .contentShape(Rectangle())
             .onTapGesture(perform: tap)
+            if let placeCount {
+                Button(action: showPlaces) {
+                    Text("\(placeCount)リスト").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .overlay(Capsule().stroke(Theme.accent.opacity(0.55), lineWidth: 1))
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .fixedSize()
+                .accessibilityLabel("この曲があるリスト（\(placeCount)件）")
+            }
             Button { showActions = true } label: {
                 Image(systemName: "ellipsis").foregroundStyle(Theme.muted).frame(width: 44, height: 44).contentShape(Rectangle())
             }
@@ -337,6 +358,8 @@ private struct LocalSongRow: View {
     let key: String?
     var onRemove: (() -> Void)?
     var extra: () -> [RowAction] = { [] }
+    var placeCount: Int? = nil
+    var showPlaces: () -> Void = {}
 
     private func buildActions(playable: Bool) -> [RowAction] {
         var actions: [RowAction] = []
@@ -357,10 +380,11 @@ private struct LocalSongRow: View {
         _ = artwork.revision
         _ = player.favoriteRevision // お気に入りが変わったら、表示を更新する
         let playable = player.canPlay(entry)
-        return RowLayout(number: number, title: entry.title, meta: metaText(for: entry) + (context.map { " · " + $0 } ?? ""), status: playable ? nil : "この端末にファイルがありません", image: artwork.image(for: key),
+        return RowLayout(number: number, title: entry.title, meta: metaText(for: entry), status: playable ? nil : "この端末にファイルがありません", image: artwork.image(for: key),
                          current: player.current?.entryId == entry.id, playing: player.isPlaying, dimmed: !playable, saved: false, progress: nil,
                          actions: { buildActions(playable: playable) },
-                         tap: { Task { await player.play(entryId: entry.id, scope: scope) } })
+                         tap: { Task { await player.play(entryId: entry.id, scope: scope) } },
+                         context: context, placeCount: placeCount, showPlaces: showPlaces)
     }
 }
 
@@ -374,6 +398,8 @@ private struct BiliSongRow: View {
     @ObservedObject var artwork: ArtworkStore
     var onRemove: (() -> Void)?
     var extra: () -> [RowAction] = { [] }
+    var placeCount: Int? = nil
+    var showPlaces: () -> Void = {}
 
     private var key: String? { downloads.entryKeys[entry.id] }
     private func record(_ kind: String) -> DeviceMediaRecord? { key.flatMap { downloads.record(key: $0, kind: kind) } }
@@ -422,11 +448,12 @@ private struct BiliSongRow: View {
         let video = entryKey.flatMap { downloads.record(key: $0, kind: "video") }
         let saved = audio?.state == .completed || video?.state == .completed
         let activeKind = audio?.state.inProgress == true ? "audio" : (video?.state.inProgress == true ? "video" : nil)
-        return RowLayout(number: number, title: entry.title, meta: metaText(for: entry) + (context.map { " · " + $0 } ?? ""), status: statusText(key: entryKey, audio: audio, video: video), image: artwork.image(for: entryKey),
+        return RowLayout(number: number, title: entry.title, meta: metaText(for: entry), status: statusText(key: entryKey, audio: audio, video: video), image: artwork.image(for: entryKey),
                          current: player.current?.entryId == entry.id, playing: player.isPlaying, dimmed: false, saved: saved,
                          progress: activeKind.flatMap { kind in entryKey.flatMap { downloads.progress["\($0)|\(kind)"] } },
                          actions: { buildActions() },
-                         tap: { Task { await player.play(entryId: entry.id, scope: scope) } })
+                         tap: { Task { await player.play(entryId: entry.id, scope: scope) } },
+                         context: context, placeCount: placeCount, showPlaces: showPlaces)
     }
 }
 

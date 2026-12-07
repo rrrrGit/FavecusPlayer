@@ -13,6 +13,11 @@ struct PlaylistDetail: View {
     let services: Services
     let parentId: String
     @Binding var reveal: RevealTarget?
+    /// 「この曲があるリスト」から選んだ場所を開く。
+    let openPlace: (RevealTarget) -> Void
+    @State private var parentPath = ""
+    @State private var places: [String: [SongPlace]] = [:]
+    @State private var placesRequest: SongPlacesRequest?
     @State private var editMode: EditMode = .inactive
     @State private var showAdd = false
     /// 「コピーしたリンクを追加」から開いた（貼り付けたら、そのまま追加する）。クリップボードにリンクらしいものがあるときだけ、ボタンを出す。
@@ -147,7 +152,9 @@ struct PlaylistDetail: View {
                     }
                     SongRow(entry: entry, scope: parentId, services: services, number: numbers[entry.id], onRemove: {
                         store.perform(["type": "remove", "playlistId": parentId, "entryId": entry.id])
-                    }, extra: selecting ? { [] } : { songActions(entry) })
+                    }, extra: selecting ? { [] } : { songActions(entry) }, placeCount: places[entry.id]?.count, showPlaces: {
+                        placesRequest = SongPlacesRequest(id: entry.id, title: entry.title, listId: parentId, places: places[entry.id] ?? [])
+                    })
                     .allowsHitTesting(!selecting) // 選んでいる間は、行を押すと、選ぶ・外すだけ（再生しない）
                 }
                 .overlay { if selecting { Color.clear.contentShape(Rectangle()).onTapGesture { toggle(entry.id) } } }
@@ -215,6 +222,9 @@ struct PlaylistDetail: View {
             Button("キャンセル", role: .cancel) {}
         }
         .onChange(of: reveal) { _ in scrollToRevealed(proxy) }
+        .modifier(PlaylistLocations(document: store.document, player: services.player, playlistId: parentId, parentPath: $parentPath, places: $places, request: $placesRequest) { place in
+            openPlace(RevealTarget(chain: place.chain, listId: place.playlistId, entryId: place.entryId))
+        })
         .onDrop(of: [.text], delegate: ClearDrag(dragging: $dragging))
         .environment(\.editMode, $editMode)
         .toolbar(.hidden, for: .navigationBar)
@@ -224,6 +234,7 @@ struct PlaylistDetail: View {
             PinnedPlaylistBar(
                 tracker: scrollBox.tracker,
                 title: parent?.name ?? "",
+                subtitle: parentPath,
                 editing: editing,
                 topInset: Self.topInset,
                 canPlay: services.player != nil,
@@ -383,6 +394,10 @@ struct PlaylistDetail: View {
     /// 中央にプレイリスト名、その下に、ボタン（アイコンだけ）。
     private func titleBlock(childCount: Int) -> some View {
         VStack(spacing: 12) {
+            if !parentPath.isEmpty {
+                Text(parentPath).font(.system(size: 12)).foregroundStyle(Theme.mint).lineLimit(1).truncationMode(.head)
+                    .accessibilityLabel("現在地：\(parentPath)")
+            }
             Text(parent?.name ?? "").font(.system(size: 26, weight: .bold)).foregroundStyle(Theme.text).multilineTextAlignment(.center).lineLimit(2)
             Text("\(entries.count)曲" + (childCount == 0 ? "" : " ・ 子のプレイリスト \(childCount)")).font(.system(size: 12)).foregroundStyle(Theme.muted)
             HStack(spacing: 12) {
@@ -586,6 +601,7 @@ private struct HeroScrollBox {
 private struct PinnedPlaylistBar<MenuContent: View>: View {
     @ObservedObject var tracker: HeroScrollTracker
     let title: String
+    let subtitle: String
     let editing: Bool
     let topInset: CGFloat
     let canPlay: Bool
@@ -598,7 +614,11 @@ private struct PinnedPlaylistBar<MenuContent: View>: View {
         let progress = tracker.progress
         HStack(spacing: 10) {
             circle("chevron.left", label: "ひとつ前へ戻る", action: onBack)
-            Text(title).font(.system(size: 16, weight: .bold)).foregroundStyle(Theme.text).lineLimit(1).opacity(progress)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 16, weight: .bold)).foregroundStyle(Theme.text).lineLimit(1)
+                if !subtitle.isEmpty { Text(subtitle).font(.system(size: 10)).foregroundStyle(Theme.mint).lineLimit(1).truncationMode(.head) }
+            }
+            .opacity(progress)
             Spacer(minLength: 0)
             if editing {
                 circle("checkmark", label: "編集を終わる", action: onDoneEdit)
@@ -644,5 +664,71 @@ enum PlaylistEntryFilter {
             let normalized = normalize(haystack)
             return tokens.allSatisfy { normalized.contains($0) }
         }
+    }
+}
+
+/// 「この曲があるリスト」の表示の指定。
+struct SongPlacesRequest: Identifiable {
+    let id: String
+    let title: String
+    let listId: String
+    let places: [SongPlace]
+}
+
+/// 現在地（親の経路）と、ほかのリストにもある曲の読み込み・一覧。画面本体の式を大きくしないため分けている。
+private struct PlaylistLocations: ViewModifier {
+    let document: LibraryDocument?
+    let player: PlaybackEngine?
+    let playlistId: String
+    @Binding var parentPath: String
+    @Binding var places: [String: [SongPlace]]
+    @Binding var request: SongPlacesRequest?
+    let open: (SongPlace) -> Void
+    /// 画面を閉じきってから移動する（閉じている最中に切り替えると、無視されることがある）。
+    @State private var picked: SongPlace?
+
+    private struct Key: Equatable {
+        let playlistId: String
+        let document: LibraryDocument?
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: Key(playlistId: playlistId, document: document)) {
+                guard let player else { return }
+                let names = await player.parentNames(playlistId: playlistId)
+                let found = await player.songPlaces(playlistId: playlistId)
+                if Task.isCancelled { return }
+                parentPath = names.joined(separator: " ＞ ")
+                places = found
+            }
+            .sheet(item: $request, onDismiss: {
+                guard let place = picked else { return }
+                picked = nil
+                open(place)
+            }) { current in
+                NavigationStack {
+                    List(current.places, id: \.playlistId) { place in
+                        Button {
+                            picked = place
+                            request = nil
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(shortPlacePath(place.path)).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                                if place.playlistId == current.listId { Text("このリスト").font(.system(size: 11)).foregroundStyle(Theme.mint) }
+                            }
+                        }
+                        .listRowBackground(Theme.panel)
+                    }
+                    .scrollContentBackground(.hidden)
+                    .background(Theme.background)
+                    .navigationTitle("この曲があるリスト")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { request = nil } } }
+                }
+                .presentationDetents([.medium, .large])
+                .preferredColorScheme(.dark)
+                .tint(Theme.accent)
+            }
     }
 }
