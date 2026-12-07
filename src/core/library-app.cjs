@@ -136,6 +136,18 @@ function Search(options) {
     return { total: result.total, page: result.page, pages: result.pages, items: result.items.map(item => ({ playlistId: item.playlistId, entryId: item.entry.id, path: item.pathText })) };
   } catch (error) { return { error: String(error && error.message || error) }; }
 }
+// 1つのリストの曲のうち、ほかのリストにもある曲の所在。options：{ text, playlistId }。返り値：{ entries: { 登録曲id: [{ playlistId, entryId, path, chain }] } }
+function SongPlaces(options) {
+  try {
+    const library = JSON.parse(options.text), places = LibrarySearch.Places(library), entries = {}, chains = new Map();
+    const chain = id => { if (!chains.has(id)) chains.set(id, Tree.Path(library, id).map(list => list.id)); return chains.get(id); };
+    for (const entry of library.playlists.find(p => p.id === options.playlistId)?.entries || []) {
+      const found = places.get(LibrarySearch.MediaOf(entry));
+      if (found) entries[entry.id] = found.map(item => ({ playlistId: item.playlistId, entryId: item.entryId, path: item.pathText, chain: chain(item.playlistId) }));
+    }
+    return { entries };
+  } catch (error) { return { error: String(error && error.message || error) }; }
+}
 // 自動リストの選び方（共通：src/core/auto-lists.cjs）。options：{ text（ライブラリのJSON）, keys, counts, limits, favorites（お気に入りのメディアキー） }
 function AutoLists(options) {
   try { return AutoListsCore.Select({ library: JSON.parse(options.text), keys: options.keys, counts: options.counts, limits: options.limits, favorites: options.favorites, history: options.history, frequentMin: options.frequentMin, recentDays: options.recentDays, nowMs: options.nowMs }); }
@@ -436,4 +448,4 @@ function MediaKeys(options) {
     return { keys: (options.entries || []).map(entry => { try { return keyOf({ type: 'bilibili', url: entry.url }); } catch { return null; } }) };
   } catch (error) { return { error: String(error && error.message || error) }; }
 }
-module.exports = { MediaKeys, Open, Apply, TransferPrepare, TransferImport, TransferExport, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, QueueRun, ArrangeEntries, Search, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, NotesNormalize, NotesChapters, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop };
+module.exports = { MediaKeys, Open, Apply, TransferPrepare, TransferImport, TransferExport, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, QueueRun, ArrangeEntries, Search, SongPlaces, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, NotesNormalize, NotesChapters, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop };

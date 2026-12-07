@@ -57,3 +57,32 @@ test('App.Search exposes shared search contract, rejects broken JSON, and is wir
   assert.match(bundle, /Search: function \(json\)/);
   assert.match(runner, /const Search = json =>/);
 });
+test('Places lists only songs found in two or more lists, with the same paths as search and the tree', () => {
+  const { Places, MediaOf } = require('../src/ui/library-search.js'), Tree = require('../src/ui/library-tree.js');
+  const data = Data(), song = (id, extra) => ({ id, type: 'bilibili', title: id, url: 'https://www.bilibili.com/video/av9/', ...extra });
+  data.playlists[0].entries = [song('x1', { mediaId: 'm1' }), song('x2', { mediaId: 'm1' })];
+  data.playlists[1].entries = [{ id: 'l1', type: 'local', title: 'l', fileName: 'a.mp3' }];
+  data.playlists[2].entries = [song('x3', { mediaId: 'm1', url: 'https://www.bilibili.com/video/BV1xx411c7mD/' }), song('once')];
+  data.playlists[3].entries = [{ id: 'l2', type: 'local', title: 'l', fileName: 'a.mp3' }];
+  const before = structuredClone(data), places = Places(data);
+  assert.deepEqual([...places.keys()].sort(), ['local:a.mp3', 'm1']);
+  assert.deepEqual(places.get('m1').map(p => p.playlistId), ['a', 'shared']);
+  const shared = places.get('m1')[1];
+  assert.equal(shared.pathText, Index(data).records.find(r => r.entry.id === 'x3').pathText);
+  assert.equal(shared.pathText, ['ホーム', ...Tree.Path(data, 'shared').map(p => p.name)].join(' ＞ '));
+  assert.equal(MediaOf(data.playlists[0].entries[0]), 'm1');
+  assert.deepEqual(data, before);
+});
+test('App.SongPlaces returns one list worth of places and is wired for iPhone', () => {
+  const fs = require('node:fs'), path = require('node:path');
+  const App = require('../src/core/library-app.cjs');
+  const entry = id => ({ id, type: 'bilibili', title: id, url: 'https://www.bilibili.com/video/av5/' });
+  const text = JSON.stringify({ version: 3, rootPlaylistIds: ['p1'], playlists: [{ id: 'p1', name: '親', childIds: ['p2'], entries: [entry('a'), { ...entry('solo'), url: 'https://www.bilibili.com/video/av6/' }] }, { id: 'p2', name: '子', childIds: [], entries: [entry('b')] }], settings: {} });
+  const result = App.SongPlaces({ text, playlistId: 'p1' });
+  assert.deepEqual(Object.keys(result.entries), ['a']);
+  assert.deepEqual(result.entries.a[1], { playlistId: 'p2', entryId: 'b', path: 'ホーム ＞ 親 ＞ 子', chain: ['p1', 'p2'] });
+  assert.ok(App.SongPlaces({ text: '{', playlistId: 'p1' }).error);
+  const read = (...parts) => fs.readFileSync(path.join(__dirname, '..', ...parts), 'utf8');
+  assert.match(read('scripts', 'build-shared-bundle.cjs'), /SongPlaces: function \(json\)/);
+  assert.match(read('shared', 'runtime', 'fixture-runner.js'), /const SongPlaces = json =>/);
+});
