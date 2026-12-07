@@ -666,12 +666,6 @@ final class PlaylistOfflineTargetTests: XCTestCase {
 final class DownloadRegressionTests: XCTestCase {
     private var directory: URL!
 
-    private final class FinishedDownloadTask: URLSessionDownloadTask, @unchecked Sendable {
-        override var response: URLResponse? {
-            HTTPURLResponse(url: URL(string: "https://upos.bilivideo.com/a/x")!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)
-        }
-    }
-
     override func setUpWithError() throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("favecus-dl-reg-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -701,27 +695,25 @@ final class DownloadRegressionTests: XCTestCase {
         let jobs = directory.appendingPathComponent("download-jobs")
         try FileManager.default.createDirectory(at: jobs, withIntermediateDirectories: true)
         let transfers = BackgroundTransfers(configuration: .ephemeral, identifier: "test-\(UUID().uuidString)", jobsDirectory: jobs, stagingRoot: media)
-        let session = URLSession(configuration: .ephemeral)
-        defer { session.invalidateAndCancel() }
+        let response = HTTPURLResponse(url: URL(string: "https://upos.bilivideo.com/a/x")!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)
         for index in 0..<50 {
             let id = "finish-race-\(index)"
             let job = DownloadJob(id: id, key: "key", kind: "audio", title: "test", quality: 0, duration: 1, layout: "dash", streams: [JobStream(urls: [], size: 4, ext: "m4a")], createdAt: 0)
             try JSONEncoder().encode(job).write(to: jobs.appendingPathComponent("\(id).json"))
             let source = directory.appendingPathComponent("received-\(index)")
             try Data([1, 2, 3, 4]).write(to: source)
-            let task = FinishedDownloadTask()
-            task.taskDescription = "\(id)#0"
+            let description = "\(id)#0"
             let group = DispatchGroup()
             group.enter()
             DispatchQueue.global().async {
-                transfers.urlSession(session, downloadTask: task, didFinishDownloadingTo: source)
+                transfers.handleFinishedDownload(taskDescription: description, response: response, originalURL: nil, location: source)
                 group.leave()
             }
             transfers.remove(id)
             group.wait()
             XCTAssertFalse(FileManager.default.fileExists(atPath: transfers.staging(id).path), "削除と移動が競合しても残留しない")
             // 削除済みの通知も、作業フォルダを再作成しない。
-            transfers.urlSession(session, downloadTask: task, didFinishDownloadingTo: source)
+            transfers.handleFinishedDownload(taskDescription: description, response: response, originalURL: nil, location: source)
             XCTAssertFalse(FileManager.default.fileExists(atPath: transfers.staging(id).path))
         }
     }

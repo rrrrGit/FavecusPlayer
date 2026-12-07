@@ -97,8 +97,7 @@ final class PlayHistoryStore: ObservableObject {
         let value = candidate ?? text
         guard !value.isEmpty else { return false }
         do {
-            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(value.utf8).write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try AtomicJsonFile.writeData(Data(value.utf8), to: fileURL)
             return true
         } catch {
             return false
@@ -320,16 +319,22 @@ final class PlayTimeStore {
         }
     }
 
-    private static func monthOf(_ date: Date) -> String {
+    private static let jstCalendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = jst
-        let c = calendar.dateComponents([.year, .month], from: date)
+        return calendar
+    }()
+    private static let monthRegex = try! NSRegularExpression(pattern: #"^\d{4}-(?:0[1-9]|1[0-2])$"#)
+
+    private static func monthOf(_ date: Date) -> String {
+        let c = jstCalendar.dateComponents([.year, .month], from: date)
         return String(format: "%04d-%02d", c.year ?? 1970, c.month ?? 1)
     }
 
     private static func clean(_ raw: [String: Double]) -> [String: Double] {
         let valid = raw.filter { key, value in
-            key.range(of: #"^\d{4}-(?:0[1-9]|1[0-2])$"#, options: .regularExpression) != nil && value.isFinite && value >= 0
+            let range = NSRange(key.startIndex..<key.endIndex, in: key)
+            return monthRegex.firstMatch(in: key, range: range) != nil && value.isFinite && value >= 0
         }
         if valid.count <= maxMonths { return valid }
         return Dictionary(uniqueKeysWithValues: valid.sorted { $0.key < $1.key }.suffix(maxMonths))
@@ -380,9 +385,7 @@ final class PlayTimeStore {
 
     func stats(months count: Int = 12, now: Date = Date()) -> (totalSeconds: Int, byMonth: [String: Int]) {
         let totalSeconds = Int(months.values.reduce(0, +).rounded())
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = Self.jst
-        let c = calendar.dateComponents([.year, .month], from: now)
+        let c = Self.jstCalendar.dateComponents([.year, .month], from: now)
         let baseYear = c.year ?? 1970, baseMonth = c.month ?? 1
         let span = max(1, min(60, count))
         var byMonth: [String: Int] = [:]

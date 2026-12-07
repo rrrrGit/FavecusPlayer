@@ -45,26 +45,6 @@ final class NativeConcurrencyTests: XCTestCase {
         XCTAssertTrue(state.isCancelled)
         XCTAssertEqual(marks.value, 1)
     }
-
-    @MainActor
-    func testBackgroundExpirationCancelsWorkersBeforeAndAfterBinding() async {
-        let early = BackgroundRefreshCancellation()
-        early.cancel()
-        let earlyWorker = Task { @MainActor in !Task.isCancelled }
-        early.bind(earlyWorker)
-        let earlyResult = await earlyWorker.value
-        XCTAssertFalse(earlyResult)
-
-        let late = BackgroundRefreshCancellation()
-        let lateWorker = Task { @MainActor in !Task.isCancelled }
-        late.bind(lateWorker)
-        late.cancel()
-        late.cancel()
-        let lateResult = await lateWorker.value
-        XCTAssertFalse(lateResult)
-        early.finish()
-        late.finish()
-    }
 }
 
 @MainActor

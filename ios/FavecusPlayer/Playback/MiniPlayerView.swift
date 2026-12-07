@@ -3,14 +3,12 @@ import SwiftUI
 /// 画面下のミニプレイヤー：画像・曲名・再生/一時停止・次へ。押すと再生画面が開く。曲がないときは何も出さない。
 struct MiniPlayerBar: View {
     @ObservedObject var player: PlaybackEngine
-    @ObservedObject private var progress: PlaybackProgress
     @ObservedObject private var artwork: ArtworkStore
     let services: Services
     @Binding var showPlayer: Bool
 
     init(player: PlaybackEngine, services: Services, showPlayer: Binding<Bool>) {
         self.player = player
-        _progress = ObservedObject(wrappedValue: player.progress)
         self.services = services
         _showPlayer = showPlayer
         _artwork = ObservedObject(wrappedValue: services.artwork)
@@ -19,13 +17,9 @@ struct MiniPlayerBar: View {
     var body: some View {
         VStack(spacing: 0) {
             if let current = player.current {
-                GeometryReader { proxy in
-                    Rectangle().fill(Theme.accent)
-                        .frame(width: proxy.size.width * CGFloat(min(1, progress.position / max(progress.duration, 1))), height: 2)
-                }
-                .frame(height: 2)
+                MiniPlayerProgressBar(progress: player.progress)
                 HStack(spacing: 12) {
-                    ArtworkTile(image: image(for: current), title: current.title, side: 64)
+                    ArtworkTile(image: image(for: current), side: 64)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(current.title).font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.text).lineLimit(1)
                         if player.isPreparing { Text("取得中…").font(.system(size: 10)).foregroundStyle(Theme.muted) }
@@ -55,6 +49,19 @@ struct MiniPlayerBar: View {
     private func image(for current: PlaybackEngine.NowPlaying) -> UIImage? {
         _ = artwork.revision
         return artwork.image(for: services.downloads?.entryKeys[current.entryId])
+    }
+}
+
+/// 0.5秒ごとの再生進捗更新をバーだけに限定するサブビュー。
+private struct MiniPlayerProgressBar: View {
+    @ObservedObject var progress: PlaybackProgress
+
+    var body: some View {
+        GeometryReader { proxy in
+            Rectangle().fill(Theme.accent)
+                .frame(width: proxy.size.width * CGFloat(min(1, progress.position / max(progress.duration, 1))), height: 2)
+        }
+        .frame(height: 2)
     }
 }
 

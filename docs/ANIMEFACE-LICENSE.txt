@@ -1,0 +1,42 @@
+lbpcascade_animeface — Third-Party Cascade Data License & Provenance
+
+Source repository:
+  https://github.com/nagadomi/lbpcascade_animeface
+Original file:
+  https://raw.githubusercontent.com/nagadomi/lbpcascade_animeface/master/lbpcascade_animeface.xml
+Original XML SHA-256:
+  9376D30AC38DB6BDA2A68B88B3B76BBD7E6AA33AF47F7F5C76BC88CA75F1CE30
+
+Bundled compact JSON file (shared by Windows and iOS builds):
+  src/core/lbpcascade_animeface.json
+Bundled JSON SHA-256:
+  8EB7B239F67CA111283D538FDAFEFBAA62A8727E9A95E79B0242601AE3FB7C72
+
+Conversion notes:
+  Parsed <width>, <height>, <features>/<rect>, and <stages> (20 stages, 642 features,
+  771 weak classifiers) from lbpcascade_animeface.xml into compact JSON with float
+  thresholds/leaf values rounded to 6 decimal places. No weights or topology altered.
+
+------------------------------------------------------------------------
+
+The MIT License (MIT)
+
+Copyright (C) 2011 by nagadomi@nurs.or.jp
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.

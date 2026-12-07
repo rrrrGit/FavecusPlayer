@@ -7,7 +7,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.7.6"
+    MARKETING_VERSION: "0.7.7"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   FavecusPlayer:
@@ -18,6 +18,9 @@ targets:
       # 端末共通JS（node scripts/build-shared-bundle.cjs で生成。Gitには含めない）
       - path: ../shared/dist/favecus-core.js
         buildPhase: resources
+      # PC・iPhone共通のアニメ顔LBPカスケードデータ（MIT、出典・SHA-256は docs/ANIMEFACE-LICENSE.txt）
+      - path: ../src/core/lbpcascade_animeface.json
+        buildPhase: resources
     # ファイルアプリ・共有シートの「このアプリで開く」にZIPを出すための宣言（App拡張は作らない：AltStoreのApp ID上限のため）。
     # 生成するplistは、GENERATE_INFOPLIST_FILE の項目と統合される。
     info:
@@ -26,18 +29,21 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
         # アラーム（AlarmKit、iOS 26以降）の許可の確認に表示する説明
         NSAlarmKitUsageDescription: 設定した時刻に、選んだ曲の音でアラームを鳴らすために使います
-        # 画面を閉じた・ロックした状態でも音声の再生を続ける・毎日0:00以降の稼働履歴同期
+        # 画面を閉じた・ロックした状態でも音声の再生を続ける
         UIBackgroundModes:
           - audio
-          - fetch
-        BGTaskSchedulerPermittedIdentifiers:
-          - dev.favecus.player.activity-sync
         CFBundleDocumentTypes:
           - CFBundleTypeName: FavecusPlayerアーカイブ
             CFBundleTypeRole: Viewer
             LSHandlerRank: Alternate
             LSItemContentTypes:
               - public.zip-archive
+        # ショートカット等から「favecus://add?url=…」で楽曲追加画面を開くためのURLスキーム（App拡張は作らずApp IDを消費しない）。
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.favecus.player
+            CFBundleTypeRole: Viewer
+            CFBundleURLSchemes:
+              - favecus
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.favecus.player

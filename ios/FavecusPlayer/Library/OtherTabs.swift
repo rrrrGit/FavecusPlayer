@@ -30,6 +30,15 @@ private struct DownloadItem: Identifiable {
     var id: String { record.id }
 }
 
+private struct DownloadListSnapshot {
+    var active: [DownloadItem] = []
+    var problems: [DownloadItem] = []
+    var saved: [DownloadItem] = []
+    var savedCount = 0
+    var savedBytes: Int64 = 0
+    var busy = false
+}
+
 private struct DownloadsList: View {
     @ObservedObject var store: LibraryStore
     @ObservedObject var downloads: DownloadService
@@ -39,56 +48,61 @@ private struct DownloadsList: View {
     @State private var now = Date()
     @State private var reloading = false
     @State private var free: Int64?
+    @State private var snapshot = DownloadListSnapshot()
     /// 一覧に出す件数の上限（超えた分は、記録だけが残り、一覧には出さない）。
     private static let problemLimit = 10
     private static let savedLimit = 50
 
-    private var items: [DownloadItem] {
-        var seen = Set<String>()
-        var result: [DownloadItem] = []
-        for entry in store.document?.playlists.flatMap(\.entries) ?? [] where entry.type == "bilibili" {
-            guard let key = downloads.entryKeys[entry.id] else { continue }
-            for kind in ["audio", "video"] {
-                if let record = downloads.record(key: key, kind: kind), record.state != .notDownloaded, seen.insert(record.id).inserted {
-                    result.append(DownloadItem(entry: entry, key: key, record: record))
-                }
-            }
-        }
-        return result
-    }
-
-    private var summary: String {
-        let saved = ByteCountFormatter.string(fromByteCount: downloads.savedBytes, countStyle: .file)
+    private func summaryText(savedBytes: Int64) -> String {
+        let saved = ByteCountFormatter.string(fromByteCount: savedBytes, countStyle: .file)
         guard let free else { return "保存済み \(saved)" }
         return "保存済み \(saved)・空き \(ByteCountFormatter.string(fromByteCount: free, countStyle: .file))"
     }
 
-    private var groupedItems: (active: [DownloadItem], problems: [DownloadItem], saved: [DownloadItem]) {
+    /// 進み具合（downloads.progress）の連続更新ごとに全プレイリスト走査・ソートを繰り返さないよう、状態変化時だけ集計する。
+    private func refreshSnapshot() {
+        var seen = Set<String>()
         var active: [DownloadItem] = []
         var problems: [DownloadItem] = []
         var saved: [DownloadItem] = []
-        for item in items {
-            if item.record.state.inProgress { active.append(item) }
-            else if downloads.isRecentProblem(item.record, now: now) { problems.append(item) }
-            else if item.record.state == .completed { saved.append(item) }
+        for entry in store.document?.playlists.flatMap(\.entries) ?? [] where entry.type == "bilibili" {
+            guard let key = downloads.entryKeys[entry.id] else { continue }
+            for kind in ["audio", "video"] {
+                guard let record = downloads.record(key: key, kind: kind), record.state != .notDownloaded, seen.insert(record.id).inserted else { continue }
+                let item = DownloadItem(entry: entry, key: key, record: record)
+                if record.state.inProgress { active.append(item) }
+                else if downloads.isRecentProblem(record, now: now) { problems.append(item) }
+                else if record.state == .completed { saved.append(item) }
+            }
         }
         problems.sort { $0.record.updatedAt > $1.record.updatedAt }
         saved.sort { $0.record.updatedAt > $1.record.updatedAt }
-        return (active, problems, saved)
+        var savedCount = 0
+        var savedBytes: Int64 = 0
+        var busy = false
+        for record in downloads.records.values {
+            if record.state == .completed {
+                savedCount += 1
+                savedBytes += record.bytes
+            } else if record.state.inProgress {
+                busy = true
+            }
+        }
+        snapshot = DownloadListSnapshot(active: active, problems: problems, saved: saved, savedCount: savedCount, savedBytes: savedBytes, busy: busy)
     }
 
     var body: some View {
-        let grouped = groupedItems
-        let active = grouped.active
-        let problems = grouped.problems
-        let saved = grouped.saved
-        let savedCount = downloads.records.values.filter { $0.state == .completed }.count
-        let busy = downloads.records.values.contains { $0.state.inProgress }
-        List {
+        let active = snapshot.active
+        let problems = snapshot.problems
+        let saved = snapshot.saved
+        let savedCount = snapshot.savedCount
+        let savedBytes = snapshot.savedBytes
+        let busy = snapshot.busy
+        return List {
             Section {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(summary).font(.caption).foregroundStyle(Theme.muted)
+                        Text(summaryText(savedBytes: savedBytes)).font(.caption).foregroundStyle(Theme.muted)
                         if busy && savedCount > 0 { Text("保存中のものがあるため、削除できません。").font(.caption2).foregroundStyle(Theme.muted) }
                     }
                     Spacer()
@@ -149,7 +163,7 @@ private struct DownloadsList: View {
             }
         }
         .confirmationDialog(
-            "保存した音声・動画 \(savedCount)件（\(ByteCountFormatter.string(fromByteCount: downloads.savedBytes, countStyle: .file))）を、この端末から削除します。曲やプレイリストは消えません。再生を停止します。元に戻せません。",
+            "保存した音声・動画 \(savedCount)件（\(ByteCountFormatter.string(fromByteCount: savedBytes, countStyle: .file))）を、この端末から削除します。曲やプレイリストは消えません。再生を停止します。元に戻せません。",
             isPresented: $confirmDeleteAll, titleVisibility: .visible
         ) {
             Button("すべて削除", role: .destructive) {
@@ -163,11 +177,16 @@ private struct DownloadsList: View {
         }
         .scrollContentBackground(.hidden)
         .background(Theme.background)
-        .onAppear { free = downloads.freeBytes(); now = Date() }
+        .onAppear { free = downloads.freeBytes(); now = Date(); refreshSnapshot() }
+        .onChange(of: downloads.records) { _ in refreshSnapshot() }
+        .onChange(of: downloads.entryKeys) { _ in refreshSnapshot() }
+        .onChange(of: store.document) { _ in refreshSnapshot() }
+        .onChange(of: now) { _ in refreshSnapshot() }
         .task {
             // 一定時間を過ぎた失敗の表示を消す。この画面を開いている間は、受信が止まった取得も検知する
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 30_000_000_000)
+                guard !Task.isCancelled else { break }
                 now = Date()
                 free = downloads.freeBytes()
                 await downloads.reconcile()
@@ -235,7 +254,6 @@ struct SettingsTab: View {
     @AppStorage("downloadVideoHeight") private var videoHeight = 720
     @AppStorage("weightedShuffle") private var weighted = true
     @AppStorage("volumeLeveling") private var leveling = true
-    @AppStorage(Crossfade.defaultsKey) private var crossfade = 0
     @State private var confirmResetCounts = false
 
     var body: some View {
@@ -248,6 +266,8 @@ struct SettingsTab: View {
                 Section("データ") {
                     if hasImporter { Button { openPicker() } label: { Label("ZIPを取り込む", systemImage: "square.and.arrow.down") } }
                     if hasExporter { Button { openExport() } label: { Label("ZIPへ出力する", systemImage: "square.and.arrow.up") } }
+                    NavigationLink { TitleCleanupWordsView(store: store) } label: { Label("自動消去単語", systemImage: "text.badge.minus") }
+                    NavigationLink { ShareShortcutGuideView() } label: { Label("共有シートから曲を追加", systemImage: "arrow.up.right.square") }
                 }
                 Section {
                     Toggle("Wi-Fi接続時のみ保存", isOn: $wifiOnly)
@@ -276,15 +296,6 @@ struct SettingsTab: View {
                 } footer: {
                     Text("音量が大きい曲だけを、小さくします（大きくはしません）。保存済み・ローカルの曲が対象で、初めて再生する曲は、音量を測るため、数秒だけ遅れて反映されます。測った結果は、この端末に覚えます。")
                 }
-                Section {
-                    Picker("クロスフェード", selection: $crossfade) {
-                        ForEach(Crossfade.choices, id: \.self) { Text($0 == 0 ? "しない" : "\($0)秒").tag($0) }
-                    }
-                } header: {
-                    Text("曲のつなぎ目")
-                } footer: {
-                    Text("曲の終わりに、次の曲を重ねて始めます。ローカルの曲どうしだけで、動画の表示中・1曲リピート・「この曲の終わりまで」のおやすみタイマー中・保存済みやオンラインのBilibiliの曲には使いません。")
-                }
                 Section("自動リストと統計") {
                     if let autoSettings = services.player?.autoSettings {
                         NavigationLink { AutoListSettingsView(store: autoSettings, player: services.player) } label: { Label("自動リストの設定", systemImage: "list.bullet.rectangle") }
@@ -310,5 +321,124 @@ struct SettingsTab: View {
             }
         }
         .miniPlayer(services, showPlayer: $showPlayer)
+    }
+}
+
+/// iOS標準の「ショートカット」アプリから、Bilibiliの「共有」→「もっと」で楽曲追加画面を開くための案内。
+/// App Extensionを増やさずAltStoreのApp ID上限を消費しない構成。
+struct ShareShortcutGuideView: View {
+    @Environment(\.openURL) private var openURL
+    @State private var copied = false
+
+    var body: some View {
+        List {
+            Section {
+                Text("Bilibiliアプリの「共有」→「もっと」から FavecusPlayer の楽曲追加画面を開けます。iOS標準の「ショートカット」アプリで1回だけ設定してください（App IDは消費しません）。")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+            }
+            Section("ショートカットの作り方") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("1. 「ショートカット」アプリを開き、右上の「＋」で新規作成（名前例：FavecusPlayerに追加）")
+                    Text("2. 画面下の「i」（詳細）→「共有シートに表示」をオンにし、受け入れる種類を「URL・テキスト」にする")
+                    Text("3. アクション「URLをエンコード」を追加し、入力に「ショートカットの入力」を選ぶ")
+                    Text("4. アクション「URL」を追加し、下の文字列の後ろに「URLエンコードされたテキスト」を繋げる")
+                    Text("5. アクション「URLを開く」を追加し、手順4の「URL」を指定する")
+                }
+                .font(.footnote)
+                .foregroundStyle(Theme.text)
+                .padding(.vertical, 4)
+            }
+            Section("手順4で使うURLの先頭") {
+                Text(IncomingAddLink.templateURL)
+                    .font(.system(.footnote, design: .monospaced))
+                    .foregroundStyle(Theme.accent)
+                    .textSelection(.enabled)
+                Button {
+                    Clipboard.copy(IncomingAddLink.templateURL)
+                    copied = true
+                } label: {
+                    Label(copied ? "コピーしました" : "URLの先頭をコピー", systemImage: copied ? "checkmark" : "doc.on.doc")
+                }
+                Button {
+                    if let url = URL(string: "shortcuts://") { openURL(url) }
+                } label: {
+                    Label("「ショートカット」アプリを開く", systemImage: "arrow.up.forward.app")
+                }
+            }
+            Section("使い方") {
+                Text("Bilibiliの動画画面で「共有」→「もっと」を押し、下側の一覧から作成したショートカットを選ぶと、URLが入った状態で FavecusPlayer の楽曲追加画面が開きます。よく使う場合は「アクションを編集」から上部に固定できます。")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .navigationTitle("共有シートから曲を追加")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 曲名から自動で取り除く語句の設定（PC版と同期。最大200語句）。
+struct TitleCleanupWordsView: View {
+    @ObservedObject var store: LibraryStore
+    @State private var draft = ""
+
+    private var words: [String] { store.document?.settings?.titleCleanupWords ?? [] }
+
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 8) {
+                    TextField("例：ニコカラ、純k投屏", text: $draft)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .onSubmit { addWord() }
+                    Button("追加") { addWord() }
+                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || words.count >= 200)
+                }
+            } header: {
+                Text("自動消去する語句（\(words.count) / 200）")
+            } footer: {
+                Text("登録した語句に一致する部分を曲名から自動で取り除きます。PC版と同期されます。追加した語句は既存の曲名にも適用されます。")
+            }
+            Section("登録済みの語句") {
+                if words.isEmpty {
+                    Text("登録されている語句はありません").font(.footnote).foregroundStyle(Theme.muted)
+                } else {
+                    ForEach(words, id: \.self) { word in
+                        HStack {
+                            Text(word)
+                            Spacer()
+                            Button(role: .destructive) { removeWord(word) } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.muted)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(word)を削除")
+                        }
+                    }
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .navigationTitle("自動消去単語")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func addWord() {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, words.count < 200 else { return }
+        let lower = trimmed.lowercased()
+        if words.contains(where: { $0.lowercased() == lower }) { draft = ""; return }
+        let next = words + [trimmed]
+        draft = ""
+        Task { await store.applyTitleCleanupWords(next, updatedAt: Int(Date().timeIntervalSince1970 * 1000), bySync: false, applyExisting: true) }
+    }
+
+    private func removeWord(_ word: String) {
+        let next = words.filter { $0 != word }
+        Task { await store.applyTitleCleanupWords(next, updatedAt: Int(Date().timeIntervalSince1970 * 1000), bySync: false, applyExisting: false) }
     }
 }

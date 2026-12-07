@@ -25,7 +25,9 @@ struct LibraryRootView: View {
     @State private var showPicker = false
     @State private var showImport = false
     @State private var pendingImport = false
-    @State private var waitingForImportDismissal = false
+    @State private var sharedAddRequest: SharedAddRequest?
+    @State private var pendingSharedAdd: SharedAddRequest?
+    @State private var waitingForModalDismissal = false
     @State private var showExport = false
     @State private var showSync = false
     @State private var alarmDemo: AlarmDemoMode?
@@ -33,6 +35,8 @@ struct LibraryRootView: View {
     @State private var insightsDemo: String?
     @State private var showBilibili = false
     @State private var showDiagnostics = false
+    @State private var initialLoadDone = false
+    @State private var lastHandledText = ""
 
     private var services: Services { Services(player: player, downloads: downloads, artwork: artwork) }
 
@@ -72,10 +76,13 @@ struct LibraryRootView: View {
         }
         .task {
             await store.load()
+            lastHandledText = store.currentText
+            initialLoadDone = true
+            let initialEntries = store.document?.playlists.flatMap(\.entries) ?? []
             player?.restoreLast() // 前回の曲を、一時停止の状態で表示する（鳴らさない）
-            await downloads?.start() // 保存の記録を先に読み込み、アラーム再生やオフライン再生を待たせない
-            await downloads?.refreshKeys(entries: store.document?.playlists.flatMap(\.entries) ?? [])
-            downloads?.ensureLocalFrames(entries: store.document?.playlists.flatMap(\.entries) ?? [], mediaDirectory: store.mediaDirectory)
+            if let downloads, !downloads.isStarted { await downloads.start() } // 保存の記録を先に読み込み、アラーム再生やオフライン再生を待たせない
+            await downloads?.refreshKeys(entries: initialEntries)
+            downloads?.ensureLocalFrames(entries: initialEntries, mediaDirectory: store.mediaDirectory)
             await onLibraryLoaded()
             await sync?.start() // 同期が有効なら、状態を読み込んで同期を始める
             // 画面確認用（シミュレーターのスクリーンショット）：起動引数で、タブ・階層・再生画面を指定する。通常の起動では何もしない。
@@ -97,15 +104,21 @@ struct LibraryRootView: View {
             #endif
         }
         .onChange(of: store.document) { document in
+            guard initialLoadDone, store.currentText != lastHandledText else { return }
+            lastHandledText = store.currentText
+            let entries = document?.playlists.flatMap(\.entries) ?? []
             Task {
-                await downloads?.refreshKeys(entries: document?.playlists.flatMap(\.entries) ?? [])
-                downloads?.ensureLocalFrames(entries: document?.playlists.flatMap(\.entries) ?? [], mediaDirectory: store.mediaDirectory)
+                await downloads?.refreshKeys(entries: entries)
+                downloads?.ensureLocalFrames(entries: entries, mediaDirectory: store.mediaDirectory)
                 await onDocumentChanged()
             }
         }
-        .sheet(isPresented: $showDiagnostics, onDismiss: finishImportDismissal) { PlaceholderView() }
-        .sheet(item: $alarmDemo, onDismiss: finishImportDismissal) { AlarmDemoView(mode: $0, store: store, downloads: downloads) }
-        .sheet(isPresented: Binding(get: { insightsDemo != nil }, set: { if !$0 { insightsDemo = nil } }), onDismiss: finishImportDismissal) {
+        .onChange(of: store.state) { state in
+            if state == .ready { presentPendingModal() }
+        }
+        .sheet(isPresented: $showDiagnostics, onDismiss: finishModalDismissal) { PlaceholderView() }
+        .sheet(item: $alarmDemo, onDismiss: finishModalDismissal) { AlarmDemoView(mode: $0, store: store, downloads: downloads) }
+        .sheet(isPresented: Binding(get: { insightsDemo != nil }, set: { if !$0 { insightsDemo = nil } }), onDismiss: finishModalDismissal) {
             NavigationStack {
                 switch insightsDemo {
                 case "auto": if let autoSettings = player?.autoSettings { AutoListSettingsView(store: autoSettings, player: player) }
@@ -128,25 +141,40 @@ struct LibraryRootView: View {
             }
         }
         .onOpenURL { url in
+            if let rawText = IncomingAddLink.parse(url) {
+                requestSharedAddPresentation(rawText: rawText)
+                return
+            }
             // 「このアプリで開く」で渡されたZIP（ファイルアプリ・共有シート）。
             guard let importer, url.isFileURL, url.pathExtension.lowercased() == "zip" else { return }
             importer.begin(url: url)
             requestImportPresentation()
         }
-        .sheet(isPresented: $showBilibili, onDismiss: finishImportDismissal) {
+        .sheet(isPresented: $showBilibili, onDismiss: finishModalDismissal) {
             if let bilibili { BilibiliSheet(account: bilibili, isPresented: $showBilibili) }
         }
-        .sheet(isPresented: $showSync, onDismiss: finishImportDismissal) {
+        .sheet(isPresented: $showSync, onDismiss: finishModalDismissal) {
             if let sync { SyncSheet(sync: sync, isPresented: $showSync) }
         }
-        .sheet(isPresented: $showExport, onDismiss: finishImportDismissal) {
+        .sheet(isPresented: $showExport, onDismiss: finishModalDismissal) {
             if let exporter { ExportSheet(coordinator: exporter, isPresented: $showExport) }
         }
-        .sheet(isPresented: $showImport) {
+        .sheet(isPresented: $showImport, onDismiss: finishModalDismissal) {
             if let importer { ImportSheet(coordinator: importer, isPresented: $showImport) }
         }
+        .sheet(item: $sharedAddRequest, onDismiss: finishModalDismissal) { request in
+            AddSongSheet(
+                store: store,
+                downloads: downloads,
+                playlistId: "",
+                playlistName: "",
+                isPresented: Binding(get: { sharedAddRequest != nil }, set: { if !$0 { sharedAddRequest = nil } }),
+                initialText: request.rawText,
+                allowPlaylistSelection: true
+            )
+        }
         .onReceive(NotificationCenter.default.publisher(for: .openFullPlayer)) { _ in showPlayer = true } // 再生ボタンを押したとき、再生画面を大きく開く
-        .fullScreenCover(isPresented: $showPlayer, onDismiss: { applyReveal(); finishImportDismissal() }) {
+        .fullScreenCover(isPresented: $showPlayer, onDismiss: { applyReveal(); finishModalDismissal() }) {
             if let player {
                 FullPlayerView(player: player, services: services, isPresented: $showPlayer) { chain, entryId in
                     guard let last = chain.last else { return }
@@ -172,13 +200,31 @@ struct RevealTarget: Equatable {
     let entryId: String?
 }
 
+private struct SharedAddRequest: Identifiable, Equatable {
+    let id = UUID()
+    let rawText: String
+}
+
 extension LibraryRootView {
     private func requestImportPresentation() {
         guard !showImport else { return }
         pendingImport = true
+        pendingSharedAdd = nil
+        dismissOtherModals(keepImport: true, keepSharedAdd: false)
+    }
+
+    private func requestSharedAddPresentation(rawText: String) {
+        pendingSharedAdd = SharedAddRequest(rawText: rawText)
+        pendingImport = false
+        dismissOtherModals(keepImport: false, keepSharedAdd: false)
+    }
+
+    private func dismissOtherModals(keepImport: Bool, keepSharedAdd: Bool) {
         // シートのアニメーションが終わるまで、次の表示はonDismissに任せる。
-        let dismissingSheet = showSync || showBilibili || showExport || showDiagnostics || alarmDemo != nil || insightsDemo != nil || showPlayer
-        waitingForImportDismissal = waitingForImportDismissal || dismissingSheet
+        let dismissingImport = !keepImport && showImport
+        let dismissingSharedAdd = !keepSharedAdd && sharedAddRequest != nil
+        let dismissingSheet = showSync || showBilibili || showExport || showDiagnostics || alarmDemo != nil || insightsDemo != nil || showPlayer || dismissingImport || dismissingSharedAdd
+        waitingForModalDismissal = waitingForModalDismissal || dismissingSheet
         showSync = false
         showBilibili = false
         showExport = false
@@ -187,23 +233,32 @@ extension LibraryRootView {
         insightsDemo = nil
         showPlayer = false
         showPicker = false
+        if dismissingImport { showImport = false }
+        if dismissingSharedAdd { sharedAddRequest = nil }
         if !dismissingSheet {
             Task { @MainActor in
                 await Task.yield()
-                presentPendingImport()
+                presentPendingModal()
             }
         }
     }
 
-    private func presentPendingImport() {
-        guard pendingImport, !waitingForImportDismissal, !showPicker, !showPlayer, !showSync, !showBilibili, !showExport, !showDiagnostics, alarmDemo == nil, insightsDemo == nil else { return }
-        pendingImport = false
-        showImport = true
+    private func presentPendingModal() {
+        guard !waitingForModalDismissal, !showPicker, !showPlayer, !showSync, !showBilibili, !showExport, !showDiagnostics, !showImport, sharedAddRequest == nil, alarmDemo == nil, insightsDemo == nil else { return }
+        if pendingImport {
+            pendingImport = false
+            showImport = true
+            return
+        }
+        if let request = pendingSharedAdd, store.state == .ready {
+            pendingSharedAdd = nil
+            sharedAddRequest = request
+        }
     }
 
-    private func finishImportDismissal() {
-        waitingForImportDismissal = false
-        presentPendingImport()
+    private func finishModalDismissal() {
+        waitingForModalDismissal = false
+        presentPendingModal()
     }
 
     fileprivate func applyReveal() {
@@ -245,10 +300,16 @@ private struct BlockedView: View {
 }
 
 /// 各タブの下に出す、ミニプレイヤー。
+/// NavigationStackの外側にsafeAreaInsetを付けると内部List/ScrollViewの下余白へ反映されず末尾が隠れるため、
+/// VStackで領域を上下に分けて、どのタブ・遷移先でも下端がミニプレイヤーの上端で終わるようにする。
 extension View {
     func miniPlayer(_ services: Services, showPlayer: Binding<Bool>) -> some View {
-        safeAreaInset(edge: .bottom, spacing: 0) {
-            if let player = services.player { MiniPlayerBar(player: player, services: services, showPlayer: showPlayer) }
+        VStack(spacing: 0) {
+            self
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let player = services.player {
+                MiniPlayerBar(player: player, services: services, showPlayer: showPlayer)
+            }
         }
     }
 }

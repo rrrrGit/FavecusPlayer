@@ -4,7 +4,7 @@ function PlayingRow() {
   if (!current) return null;
   const own = entryRows.get(current.entryId); if (own) return own;
   const playlist = playlistRows.get(current.playlistId); if (playlist) return playlist;
-  for (const [id, row] of [...playlistRows].reverse()) if (tree.Walk(state, [id]).some(p => p.id === current.playlistId)) return row;
+  for (const [id, row] of [...playlistRows].reverse()) if (tree.RawWalk(state, [id]).some(p => p.id === current.playlistId)) return row;
   return null;
 }
 function UpdateCurrentRows() {
@@ -47,14 +47,21 @@ function RenderTimeline(focusNext = false) {
   const row = (track, label, className) => { const line = Element('div', `timeline-row ${className}`); line.append(Element('small', '', label), Element('strong', '', track.title)); list.append(line); return line; };
   for (const track of data.history) row(track, '再生済み', 'timeline-history');
   if (data.current) row(data.current, '現在の曲', 'timeline-current');
+  const editable = Number.isInteger(queueInfo.editableUpcoming) ? queueInfo.editableUpcoming : data.upcoming.length;
+  const hasEditableTracks = data.upcoming.slice(0, editable).some(track => !!track.id);
+  if (queueInfo.repeat !== 'one' && editable > 0 && hasEditableTracks) {
+    const bar = Element('div', 'timeline-toolbar');
+    bar.append(Element('span', '', `これからの予定 ${editable}曲`), Button('キューをクリア', 'timeline-action timeline-clear', () => { queueFollower?.Interact(); return api.queueClear(); }, 'これからの再生予定をすべて外す'));
+    list.append(bar);
+  }
   let first;
   for (const [index, track] of data.upcoming.entries()) {
     const line = row(track, `次の${index + 1}曲目`, 'timeline-future'); if (!first) first = line;
-    // 並べ替え・この曲へ移る（1曲リピート中は、同じ曲が並ぶだけなので出さない）
-    if (queueInfo.repeat !== 'one' && track.id) {
+    // 並べ替え・削除・この曲へ移る（1曲リピート中や次周プレビュー行は編集不可）
+    if (queueInfo.repeat !== 'one' && track.id && index < editable) {
       const actions = Element('span', 'timeline-actions');
       const make = (text, label, run, disabled) => { const b = Button(text, 'timeline-action', () => { queueFollower?.Interact(); return run(); }, label); b.disabled = !!disabled; return b; };
-      actions.append(make('▲', '1つ前へ', () => api.queueReorder(index, index - 1), index === 0), make('▼', '1つ後ろへ', () => api.queueReorder(index, index + 1), index >= data.upcoming.length - 1), make('▶', 'この曲へ移る', () => PlaybackAction(() => api.queueJump(track.id))));
+      actions.append(make('▲', '1つ前へ', () => api.queueReorder(index, index - 1), index === 0), make('▼', '1つ後ろへ', () => api.queueReorder(index, index + 1), index >= editable - 1), make('▶', 'この曲へ移る', () => PlaybackAction(() => api.queueJump(track.id))), make('×', 'キューから外す', () => api.queueRemove(index)));
       line.append(actions);
     }
   }
@@ -158,6 +165,8 @@ function RenderEntries() {
   if (!items.length) {
     const empty = Element('div', 'empty-list'); empty.append(Element('strong', '', '＋'), Element('span', '', filter ? '一致する動画がありません。' : '動画を追加すると、ここに再生リストが表示されます。')); list.append(empty);
   }
+  const liveEntries = new Map();
+  for (const p of state.playlists) for (const e of p.entries) liveEntries.set(e.id, e);
   const nodes = [];
   let lazyCount = 0;
   for (const item of items) {
@@ -189,7 +198,7 @@ function RenderEntries() {
       const play = Button('', 'icon-button', () => PlayEntry(entry), `${EntryTitle(entry)}を再生する`);
       play.innerHTML = '<svg aria-hidden="true"><use href="icons.svg#play"/></svg>'; row.append(play);
       const info = Button('', 'entry-info', () => PlayEntry(entry), `${EntryTitle(entry)}を再生`);
-      const latest = state.playlists.find(p => p.id === ownerId)?.entries.find(e => e.id === entry.id) || entry;
+      const latest = liveEntries.get(entry.id) || entry;
       info.append(Element('strong', '', EntryTitle(entry)), Element('small', '', entry.type !== 'local' ? `${EntryDuration(latest)} · ${entry.videoId} · P${entry.part || 1}` : `${EntryDuration(latest)} · このPCに保存したファイル`));
       info.dataset.durationEntry = entry.id;
       const badge = Element('span', 'entry-type'); PaintSavedBadge(badge, entry); row.append(info, badge);
@@ -266,7 +275,8 @@ function Render() {
   if (!state) return;
   document.body.style.setProperty('--sidebar-width', `${state.settings.sidebarWidth || 218}px`);
   window.FavecusTreeView($('playlists'), state, { expanded: expandedLists, activeId: allListsView ? null : state.activePlaylistId, drag: playlistDrag, onSelect: id => { allListsView = false; return Run(() => Action({ type: 'select', playlistId: id })); }, onDrop: !state.settings.playlistSort || state.settings.playlistSort === 'manual' ? DropPlaylist : null });
-  $('all-count').textContent = `${state.playlists.reduce((n, p) => n + p.entries.length, 0)}曲`;
+  const totalEntries = state.playlists.reduce((n, p) => n + p.entries.length, 0);
+  $('all-count').textContent = `${totalEntries}曲`;
   $('all-count').title = `${state.playlists.length}リストの登録曲数（重複登録を含む）`;
   $('all-lists').setAttribute('aria-pressed', String(allListsView));
   $('home').classList.toggle('hidden', !allListsView);
@@ -278,9 +288,10 @@ function Render() {
   const parentId = allListsView || !p ? null : tree.Parent(state, p.id);
   $('playlist-up').classList.toggle('hidden', !parentId);
   $('playlist-up').title = parentId ? `親「${state.playlists.find(list => list.id === parentId)?.name || ''}」へ戻る` : '親プレイリストへ戻る';
-  $('shuffle-play').disabled = !count; $('play-all').disabled = !count; $('list-title').textContent = allListsView ? 'ホーム' : (p?.name || ''); $('list-menu').classList.toggle('hidden', allListsView || !p); $('entry-count').textContent = allListsView ? `${state.playlists.length} リスト · ${state.playlists.reduce((n, list) => n + list.entries.length, 0)} 曲（再生対象 ${count} 曲）` : `${count} 曲`; $('queue-count').textContent = count;
+  $('shuffle-play').disabled = !count; $('play-all').disabled = !count; $('list-title').textContent = allListsView ? 'ホーム' : (p?.name || ''); $('list-menu').classList.toggle('hidden', allListsView || !p); $('entry-count').textContent = allListsView ? `${state.playlists.length} リスト · ${totalEntries} 曲（再生対象 ${count} 曲）` : `${count} 曲`; $('queue-count').textContent = count;
   $('new-child-list').classList.toggle('hidden', allListsView);
-  $('all-normal').disabled = $('all-shuffle').disabled = !tree.Entries(state, '*').length;
+  const hasAnyPlayable = allListsView && p ? count > 0 : tree.Walk(state, tree.Roots(state), true).some(list => list.entries.length > 0);
+  $('all-normal').disabled = $('all-shuffle').disabled = !hasAnyPlayable;
   $('shuffle').setAttribute('aria-pressed', String(state.settings.shuffle));
   const repeatLabel = `リピート ${ { off: 'オフ', all: '全体', one: '1曲' }[state.settings.repeat] }`;
   $('repeat').textContent = state.settings.repeat === 'one' ? '↻¹' : '↻';

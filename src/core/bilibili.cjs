@@ -25,7 +25,7 @@ function CollectionURL(input) {
 }
 
 class BilibiliAccount {
-  constructor(fetch) { this.fetch = fetch; this.cache = new Map(); }
+  constructor(fetch) { this.fetch = fetch; this.cache = new Map(); this.inFlight = new Map(); }
   async Request(endpoint, query = {}) {
     const url = new URL(`https://api.bilibili.com${endpoint}`);
     for (const [key, value] of Object.entries(query)) url.searchParams.set(key, String(value));
@@ -59,12 +59,22 @@ class BilibiliAccount {
   async Details(id) {
     const video = ParseBilibili(id), key = video.videoId;
     const cached = this.cache.get(key);
-    if (cached && Date.now() - cached.at < 60000) return cached.value;
-    const data = await this.Request('/x/web-interface/view', key.startsWith('BV') ? { bvid: key } : { aid: key.slice(2) });
-    if (!data || !Array.isArray(data.pages)) throw new Error('この動画のリスト情報を取得できません。動画が公開されているか確認してください。');
-    if (this.cache.size >= 10) this.cache.delete(this.cache.keys().next().value);
-    this.cache.set(key, { at: Date.now(), value: data });
-    return data;
+    if (cached && Date.now() - cached.at < 60000) {
+      this.cache.delete(key); this.cache.set(key, cached);
+      return cached.value;
+    }
+    const existing = this.inFlight.get(key);
+    if (existing) return existing;
+    const task = (async () => {
+      const data = await this.Request('/x/web-interface/view', key.startsWith('BV') ? { bvid: key } : { aid: key.slice(2) });
+      if (!data || !Array.isArray(data.pages)) throw new Error('この動画のリスト情報を取得できません。動画が公開されているか確認してください。');
+      this.cache.delete(key);
+      if (this.cache.size >= 32) this.cache.delete(this.cache.keys().next().value);
+      this.cache.set(key, { at: Date.now(), value: data });
+      return data;
+    })().finally(() => { if (this.inFlight.get(key) === task) this.inFlight.delete(key); });
+    this.inFlight.set(key, task);
+    return task;
   }
   async Resolve(input) {
     const lines = String(input || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);

@@ -18,6 +18,8 @@ final class LibraryStore: ObservableObject {
     private(set) var restoredThisLaunch = false
     /// ライブラリが変わった通知（引数：同期自身の書き込みか）。同期が、利用者の編集だけで再実行を予約するために使う。
     var onChange: (@MainActor (Bool) -> Void)?
+    /// 自動消去単語を利用者が変更した通知（同期の extras 再実行を予約する）。
+    var onTitleWordsChange: (@MainActor () -> Void)?
     /// メディアの置き場にある実体のファイル名（再生できるローカル曲の判断に使う）。
     @Published private(set) var mediaFiles: Set<String> = []
 
@@ -194,8 +196,24 @@ final class LibraryStore: ObservableObject {
         }
     }
 
+    /// 自動消去単語の更新（同期受信時は bySync=true・既存曲名は変えない。利用者編集時は既存曲名にも適用し同期を予約する）。
+    func applyTitleCleanupWords(_ words: [String], updatedAt: Int, bySync: Bool = false, applyExisting: Bool = false) async {
+        let previous = chain
+        let task = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self else { return }
+            let ok = await self.run(
+                ["type": "title-cleanup-words", "words": words, "updatedAt": updatedAt, "applyExisting": applyExisting],
+                bySync: bySync
+            )
+            if ok && !bySync { self.onTitleWordsChange?() }
+        }
+        chain = task
+        await task.value
+    }
+
     @discardableResult
-    private func run(_ action: [String: Any]) async -> Bool {
+    private func run(_ action: [String: Any], bySync: Bool = false) async -> Bool {
         guard let core, state == .ready else { return false }
         do {
             let request: [String: Any] = ["text": text, "action": action, "ids": Self.freshIds(count: Self.idsNeeded(for: action)), "now": Self.now(), "keepTrash": true]
@@ -211,7 +229,7 @@ final class LibraryStore: ObservableObject {
             }
             let decoded = try JSONDecoder().decode(LibraryDocument.self, from: Data(updated.utf8))
             try persist(updated) // 保存できなければ、画面も更新しない
-            try show(updated, decoded: decoded)
+            try show(updated, decoded: decoded, bySync: bySync)
             // 削除は、保存に成功したあとに、最近削除へ保管する（複数の曲を外したときは、曲ごと）
             if let items = result.trashItems { for kept in items { trash.add(json: kept) } } else if let kept = result.trash { trash.add(json: kept) }
             return true
@@ -249,7 +267,8 @@ final class LibraryStore: ObservableObject {
         let parsed = try decoded ?? JSONDecoder().decode(LibraryDocument.self, from: Data(newText.utf8))
         text = newText
         document = parsed
-        mediaFiles = Self.listMedia(mediaDirectory)
+        let nextMedia = Self.listMedia(mediaDirectory)
+        if mediaFiles != nextMedia { mediaFiles = nextMedia }
         onChange?(bySync)
     }
 
@@ -268,7 +287,12 @@ final class LibraryStore: ObservableObject {
         return min(needed, 20500)
     }
 
-    nonisolated static func now() -> String { ISO8601DateFormatter().string(from: Date()) }
+    nonisolated private static let isoFormatterLock = NSLock()
+    nonisolated(unsafe) private static let isoFormatter = ISO8601DateFormatter()
+
+    nonisolated static func now() -> String {
+        isoFormatterLock.withLock { isoFormatter.string(from: Date()) }
+    }
 
     static func json(_ object: [String: Any]) throws -> String {
         let data = try JSONSerialization.data(withJSONObject: object)

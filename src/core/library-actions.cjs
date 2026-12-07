@@ -4,13 +4,13 @@
 // ctx：{ createId(), now()（ISO文字列）, cleanTitle(text) }。乱数・時刻・曲名の整形は注入する。
 // URLからの追加・移動/コピー（Transfer）・ZIP・設定は端末ごとの処理のため、ここには含めない。
 const Tree = require('../ui/library-tree.js');
-const { ValidateIcon } = require('./playlist-icon-data.cjs');
 const { MAX_PLAYLISTS, MAX_ENTRIES, CleanText, ValidatePlaylistCount } = require('./library-data.cjs');
+const { ValidateTitleWords, TitleCleaner } = require('./title-cleanup.cjs');
 const { LibraryMediaKey, PlanMediaIds } = require('./library-identity.cjs');
 const { ParseBilibili } = require('./urls.cjs');
 const Trash = require('./trash.cjs');
 
-const TYPES = new Set(['create', 'select', 'rename', 'playlist-properties', 'delete', 'playlist-move', 'playlist-attach', 'playlist-reorder', 'remove', 'title', 'move', 'reorder', 'add-video', 'restore', 'remove-many', 'entries-transfer']);
+const TYPES = new Set(['create', 'select', 'rename', 'playlist-properties', 'delete', 'playlist-move', 'playlist-attach', 'playlist-reorder', 'remove', 'title', 'move', 'reorder', 'add-video', 'restore', 'remove-many', 'entries-transfer', 'title-cleanup-words']);
 
 function Playlist(data, id) {
   const result = data.playlists.find(p => p.id === id);
@@ -23,7 +23,7 @@ function Entry(data, playlistId, entryId) {
   return result;
 }
 function NewPlaylist(ctx, name = 'お気に入り') {
-  return { id: ctx.createId(), name: CleanText(name, 60) || '無題のリスト', icon: '', entries: [], childIds: [], createdAt: ctx.now(), lastAddedAt: '', includeInAll: true };
+  return { id: ctx.createId(), name: CleanText(name, 60) || '無題のリスト', entries: [], childIds: [], createdAt: ctx.now(), lastAddedAt: '', includeInAll: true };
 }
 // idを親（parentId、なければ最上位）の子にする。move=trueなら元の親から外す。
 function Parent(data, ctx, id, parentId, move) {
@@ -73,6 +73,18 @@ function Apply(data, action, ctx) {
   if (!action || typeof action !== 'object' || !TYPES.has(action.type)) return false;
   // 最近削除からの復元（規則は trash.cjs）。全部成功か、例外（呼び出し側が操作前へ戻す）。
   if (action.type === 'restore') { Trash.Restore(data, action.item); return true; }
+  if (action.type === 'title-cleanup-words') {
+    const words = ValidateTitleWords(action.words);
+    data.settings = { ...(data.settings && typeof data.settings === 'object' ? data.settings : {}), titleCleanupWords: words };
+    if (Number.isFinite(action.updatedAt) && action.updatedAt >= 0) {
+      data.settings.titleCleanupWordsUpdatedAt = Math.floor(action.updatedAt);
+    }
+    if (action.applyExisting === true) {
+      const cleanTitle = TitleCleaner(words);
+      for (const list of data.playlists) for (const entry of list.entries) entry.title = cleanTitle(entry.title);
+    }
+    return true;
+  }
   if (action.type === 'entries-transfer') { TransferEntries(data, ctx, action); return true; }
   if (action.type === 'remove-many') {
     // 複数の曲を、このリストから外す（最近削除には、曲ごとに保管する）。見つかった曲だけ外し、1つも見つからなければ例外。
@@ -99,7 +111,6 @@ function Apply(data, action, ctx) {
   else if (action.type === 'playlist-properties') {
     if (typeof action.includeInAll !== 'boolean') throw new Error('全体再生の設定が正しくありません。');
     p.name = CleanText(action.name, 60) || p.name; p.includeInAll = action.includeInAll;
-    if (Object.hasOwn(action, 'icon')) p.icon = ValidateIcon(action.icon);
   } else if (action.type === 'delete') {
     if (data.playlists.length === 1) throw new Error('最後の再生リストは削除できません。');
     const parent = Tree.Parent(data, p.id);
@@ -125,14 +136,32 @@ function Apply(data, action, ctx) {
     if (index >= 0 && target >= 0 && target < p.entries.length) [p.entries[index], p.entries[target]] = [p.entries[target], p.entries[index]];
   } else if (action.type === 'add-video') {
     // Bilibiliの動画1件を、このリストの末尾へ追加（iPhone版の「曲を追加」）。同じ動画（av/BVの別表記を含む）がこのリストにあれば追加しない。
-    const item = ParseBilibili(action.url), keyOf = LibraryMediaKey(data.videoAliases || []);
-    if (p.entries.some(e => keyOf(e) === keyOf(item))) throw new Error('この動画は、このリストにすでにあります。');
+    const item = ParseBilibili(action.url), keyOf = LibraryMediaKey(data.videoAliases || []), itemKey = keyOf(item);
+    if (p.entries.some(e => keyOf(e) === itemKey)) throw new Error('この動画は、このリストにすでにあります。');
     if (data.playlists.reduce((n, q) => n + q.entries.length, 0) >= MAX_ENTRIES) throw new Error('登録数の上限は全リスト合計10000件です。');
     const duration = Number.isFinite(action.duration) && action.duration > 0 ? { duration: Math.min(action.duration, 604800) } : {};
-    p.entries.push({ ...item, title: ctx.cleanTitle(action.title) || item.videoId, ...duration, id: ctx.createId(), addedAt: ctx.now() });
+    const added = { ...item, title: ctx.cleanTitle(action.title) || item.videoId, ...duration, id: ctx.createId(), addedAt: ctx.now() };
+    let reusedMediaId = null, allHaveMediaId = true;
+    const usedMediaIds = new Set();
+    for (const q of data.playlists) for (const e of q.entries) {
+      if (e.mediaId) {
+        usedMediaIds.add(e.mediaId);
+        if (!reusedMediaId && keyOf(e) === itemKey) reusedMediaId = e.mediaId;
+      } else {
+        allHaveMediaId = false;
+      }
+    }
+    p.entries.push(added);
     p.lastAddedAt = ctx.now();
-    // 新しい曲のメディア識別番号：同じ動画（av/BVの別表記を含む）が他のリストにあれば、その番号を再利用する（Windows版のSaveと同じ割り当て）
-    for (const [entry, mediaId] of PlanMediaIds(data.playlists, ctx.createId, keyOf)) if (!Object.hasOwn(entry, 'mediaId')) entry.mediaId = mediaId;
+    if (allHaveMediaId) {
+      let assignedMediaId = reusedMediaId;
+      if (!assignedMediaId) {
+        do { assignedMediaId = ctx.createId(); } while (usedMediaIds.has(assignedMediaId));
+      }
+      added.mediaId = assignedMediaId;
+    } else {
+      for (const [entry, mediaId] of PlanMediaIds(data.playlists, ctx.createId, keyOf)) if (!Object.hasOwn(entry, 'mediaId')) entry.mediaId = mediaId;
+    }
   } else if (action.type === 'reorder') {
     const index = p.entries.findIndex(e => e.id === action.entryId);
     const target = p.entries.findIndex(e => e.id === action.targetId);

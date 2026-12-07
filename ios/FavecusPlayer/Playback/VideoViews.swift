@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import SwiftUI
 
 // 動画の表示（向きの制限・最大化・映像の層）。MiniPlayerView.swift から分けたもの（動作は同じ）。
@@ -19,95 +20,301 @@ enum OrientationLock {
     }
 }
 
-/// 動画の最大化（横画面）：映像だけを大きく映す。タップで操作の表示を切り替え、画面を上から下へスワイプする（または左上の ✕）と、元の大きさへ戻る。
-/// 向きは、出ている間だけ横。ステータスバーとホームバーは隠す。
-struct FullscreenVideoView: View {
+/// 動画の全画面（横画面）オーバーレイ：操作UI・シークバー・ダブルタップ/ピンチ拡大・下スワイプ縮小を担う。
+/// 映像本体（VideoSurface）は FullPlayerView 側で1つだけ共有し、切り替え時のちらつきと位置ズレを防ぐ。
+struct FullscreenVideoOverlay: View {
     @ObservedObject var player: PlaybackEngine
-    @Binding var isPresented: Bool
+    @ObservedObject var progress: PlaybackProgress
+    @ObservedObject var pip: PictureInPictureBridge
+    @Binding var fillMode: Bool
+    @Binding var dragOffset: CGFloat
+    let onClose: () -> Void
+
     @State private var controlsVisible = true
-    @State private var dragOffset: CGFloat = 0
+    @State private var scrubbing: Double?
+    @State private var hideTask: Task<Void, Never>?
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
-            VideoSurface(player: player.videoPlayer).ignoresSafeArea()
+            // タップ（操作表示切替）・ダブルタップ（全体表示/画面いっぱい切替）の全面受け口
             Color.clear
                 .contentShape(Rectangle())
-                .onTapGesture { withAnimation { controlsVisible.toggle() } }
+                .ignoresSafeArea()
+                .onTapGesture(count: 2) {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { fillMode.toggle() }
+                    scheduleAutoHide()
+                }
+                .onTapGesture(count: 1) {
+                    withAnimation(.easeInOut(duration: 0.2)) { controlsVisible.toggle() }
+                    if controlsVisible { scheduleAutoHide() } else { hideTask?.cancel() }
+                }
+
             if controlsVisible {
-                VStack {
-                    HStack {
-                        Button { close() } label: {
-                            Image(systemName: "xmark").font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
-                                .frame(width: 44, height: 44).background(Circle().fill(Color.black.opacity(0.55)))
+                VStack(spacing: 0) {
+                    // 上段：閉じる・曲名・全体表示/画面いっぱい切替
+                    HStack(spacing: 12) {
+                        Button { onClose() } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .background(Circle().fill(Color.black.opacity(0.55)))
                         }
                         .accessibilityLabel("最大化を終わる")
-                        Spacer()
+
+                        if let title = player.current?.title, !title.isEmpty {
+                            Text(title)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .shadow(color: .black.opacity(0.75), radius: 3, y: 1)
+                        }
+                        Spacer(minLength: 8)
+                        if pip.isPossible {
+                            Button {
+                                pip.toggle()
+                                scheduleAutoHide()
+                            } label: {
+                                Image(systemName: pip.isActive ? "pip.exit" : "pip.enter")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 38, height: 36)
+                                    .background(Capsule().fill(Color.black.opacity(0.55)))
+                            }
+                            .accessibilityLabel(pip.isActive ? "ピクチャ・イン・ピクチャを終了" : "ピクチャ・イン・ピクチャで再生")
+                        }
+                        Button {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { fillMode.toggle() }
+                            scheduleAutoHide()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: fillMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 12, weight: .bold))
+                                Text(fillMode ? "全体に戻す" : "画面いっぱい")
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .frame(height: 36)
+                            .background(Capsule().fill(Color.black.opacity(0.55)))
+                        }
+                        .accessibilityLabel(fillMode ? "動画全体を表示" : "画面いっぱいに拡大")
                     }
+
                     Spacer()
+
+                    // 中央：前曲・再生/一時停止・次曲
                     HStack(spacing: 36) {
-                        Button { player.previous() } label: {
+                        Button {
+                            player.previous()
+                            scheduleAutoHide()
+                        } label: {
                             Image(systemName: "backward.end.fill").font(.system(size: 24)).foregroundStyle(.white)
                                 .frame(width: 56, height: 56).background(Circle().fill(Color.black.opacity(0.55)))
                         }
                         .accessibilityLabel("前の曲")
-                        Button { player.toggle() } label: {
+                        Button {
+                            player.toggle()
+                            scheduleAutoHide()
+                        } label: {
                             Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 28)).foregroundStyle(.white)
-                                .frame(width: 64, height: 64).background(Circle().fill(Color.black.opacity(0.55)))
+                                .frame(width: 64, height: 64).background(Circle().fill(Color.black.opacity(0.6)))
                         }
                         .accessibilityLabel(player.isPlaying ? "一時停止" : "再生")
-                        Button { player.next() } label: {
+                        Button {
+                            player.next()
+                            scheduleAutoHide()
+                        } label: {
                             Image(systemName: "forward.end.fill").font(.system(size: 24)).foregroundStyle(.white)
                                 .frame(width: 56, height: 56).background(Circle().fill(Color.black.opacity(0.55)))
                         }
                         .accessibilityLabel("次の曲")
                     }
+
                     Spacer()
-                    Text("画面を上から下へスワイプすると、元に戻ります").font(.system(size: 11)).foregroundStyle(.white.opacity(0.7))
+
+                    // 下段：シークバーと操作ヒント
+                    VStack(spacing: 6) {
+                        HStack(spacing: 10) {
+                            Text(formatTime(scrubbing ?? progress.position))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.9))
+                                .frame(minWidth: 36, alignment: .leading)
+                            Slider(
+                                value: Binding(
+                                    get: { scrubbing ?? min(progress.position, max(progress.duration, 1)) },
+                                    set: { scrubbing = $0 }
+                                ),
+                                in: 0...max(progress.duration, 1)
+                            ) { editing in
+                                if editing {
+                                    hideTask?.cancel()
+                                } else if let value = scrubbing {
+                                    player.seek(to: value)
+                                    scrubbing = nil
+                                    scheduleAutoHide()
+                                }
+                            }
+                            .tint(Theme.accent)
+                            Text(formatTime(progress.duration))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.9))
+                                .frame(minWidth: 36, alignment: .trailing)
+                        }
+                        Text("下へスワイプで戻る ・ ダブルタップやピンチで拡大切替")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color.black.opacity(0.5))
+                    )
                 }
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
                 .transition(.opacity)
             }
         }
-        .offset(y: dragOffset)
         .gesture(
             DragGesture(minimumDistance: 20)
                 .onChanged { value in
-                    // 縦の動きが主のときだけ、下へ引く動きに追従する
-                    if abs(value.translation.height) > abs(value.translation.width) { dragOffset = max(0, value.translation.height) }
+                    // 縦の動きが主のときだけ、下へ引く動きに映像を縮小追従させる
+                    if abs(value.translation.height) > abs(value.translation.width) {
+                        hideTask?.cancel()
+                        dragOffset = max(0, value.translation.height)
+                    }
                 }
                 .onEnded { value in
                     let vertical = abs(value.translation.height) > abs(value.translation.width)
-                    if vertical && value.translation.height > 100 { close() } else { withAnimation { dragOffset = 0 } }
+                    if vertical && (value.translation.height > 90 || value.predictedEndTranslation.height > 160) {
+                        onClose()
+                    } else {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { dragOffset = 0 }
+                        if controlsVisible { scheduleAutoHide() }
+                    }
                 }
         )
-        .statusBarHidden(true)
-        .persistentSystemOverlays(.hidden)
-        .onAppear { OrientationLock.set(.landscape) }
-        .onDisappear { OrientationLock.set(.portrait) }
+        .simultaneousGesture(
+            MagnificationGesture()
+                .onEnded { scale in
+                    if scale > 1.12 && !fillMode {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { fillMode = true }
+                    } else if scale < 0.88 && fillMode {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { fillMode = false }
+                    }
+                }
+        )
+        .onAppear { scheduleAutoHide() }
+        .onDisappear { hideTask?.cancel() }
     }
 
-    /// 元の大きさへ戻す（ゆっくり消える）。
-    private func close() {
-        withAnimation(.easeInOut(duration: 0.25)) { isPresented = false }
+    private func scheduleAutoHide() {
+        hideTask?.cancel()
+        hideTask = Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled, scrubbing == nil, dragOffset == 0 else { return }
+            withAnimation(.easeInOut(duration: 0.25)) { controlsVisible = false }
+        }
     }
 }
 
-/// 動画の映像（AVPlayerのプレイヤー層）。
+/// SwiftUI 側（ボタン表示・トグル）と VideoSurface の AVPictureInPictureController を結ぶ橋渡し。
+@MainActor
+final class PictureInPictureBridge: ObservableObject {
+    @Published var isPossible = false
+    @Published var isActive = false
+    fileprivate weak var layerView: VideoSurface.LayerView?
+
+    func toggle() {
+        layerView?.togglePictureInPicture()
+    }
+
+    func stopIfActive() {
+        layerView?.stopPictureInPicture()
+    }
+}
+
+/// 動画の映像（AVPlayerのプレイヤー層＋Picture-in-Picture）。
 struct VideoSurface: UIViewRepresentable {
     let player: AVPlayer?
+    var videoGravity: AVLayerVideoGravity = .resizeAspect
+    var pipBridge: PictureInPictureBridge? = nil
 
-    final class LayerView: UIView {
+    final class LayerView: UIView, AVPictureInPictureControllerDelegate {
         weak var currentPlayer: AVPlayer?
         var isInBackground = UIApplication.shared.applicationState == .background
         var observers: [NSObjectProtocol] = []
-        deinit { observers.forEach { NotificationCenter.default.removeObserver($0) } }
+        private var pipController: AVPictureInPictureController?
+        private nonisolated(unsafe) var possibleObservation: NSKeyValueObservation?
+        private var isPiPStarting = false
+        private nonisolated(unsafe) var detachTask: Task<Void, Never>?
+        weak var pipBridge: PictureInPictureBridge?
+
+        deinit {
+            detachTask?.cancel()
+            possibleObservation?.invalidate()
+            observers.forEach { NotificationCenter.default.removeObserver($0) }
+        }
+
         override class var layerClass: AnyClass { AVPlayerLayer.self }
         var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer } // swiftlint:disable:this force_cast
 
+        var isPiPActiveOrStarting: Bool {
+            isPiPStarting || (pipController?.isPictureInPictureActive == true)
+        }
+
         func updatePlayer(_ player: AVPlayer?) {
             currentPlayer = player
-            if !isInBackground, playerLayer.player !== player { playerLayer.player = player }
+            if !isInBackground || isPiPActiveOrStarting {
+                if playerLayer.player !== player { playerLayer.player = player }
+            }
+            if player != nil, pipBridge != nil {
+                setupPictureInPictureIfNeeded()
+            }
+        }
+
+        func setupPictureInPictureIfNeeded() {
+            guard pipController == nil, AVPictureInPictureController.isPictureInPictureSupported() else {
+                syncBridgeState()
+                return
+            }
+            guard let controller = AVPictureInPictureController(playerLayer: playerLayer) else { return }
+            controller.delegate = self
+            controller.canStartPictureInPictureAutomaticallyFromInline = true
+            pipController = controller
+            possibleObservation = controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] _, _ in
+                Task { @MainActor in self?.syncBridgeState() }
+            }
+            syncBridgeState()
+        }
+
+        func togglePictureInPicture() {
+            setupPictureInPictureIfNeeded()
+            guard let pipController else { return }
+            if pipController.isPictureInPictureActive {
+                pipController.stopPictureInPicture()
+            } else if pipController.isPictureInPicturePossible {
+                isPiPStarting = true
+                pipController.startPictureInPicture()
+            }
+        }
+
+        func stopPictureInPicture() {
+            if pipController?.isPictureInPictureActive == true {
+                pipController?.stopPictureInPicture()
+            }
+            isPiPStarting = false
+            syncBridgeState()
+        }
+
+        private func syncBridgeState() {
+            guard let pipBridge else { return }
+            let possible = pipController?.isPictureInPicturePossible == true
+            let active = pipController?.isPictureInPictureActive == true
+            if pipBridge.isPossible != possible { pipBridge.isPossible = possible }
+            if pipBridge.isActive != active { pipBridge.isActive = active }
         }
 
         func observeApplicationState() {
@@ -115,28 +322,90 @@ struct VideoSurface: UIViewRepresentable {
             let center = NotificationCenter.default
             observers = [
                 center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-                    self?.isInBackground = true
-                    self?.playerLayer.player = nil
+                    guard let self else { return }
+                    self.isInBackground = true
+                    self.detachTask?.cancel()
+                    // PiP が有効なときは自動 PiP 開始を妨げないよう一瞬待ってから、PiP に入らなかった場合（画面ロック等）だけ層を外す
+                    if self.pipController != nil {
+                        if self.isPiPActiveOrStarting { return }
+                        self.detachTask = Task { @MainActor [weak self] in
+                            try? await Task.sleep(nanoseconds: 350_000_000)
+                            guard let self, !Task.isCancelled, self.isInBackground, !self.isPiPActiveOrStarting else { return }
+                            self.playerLayer.player = nil
+                        }
+                    } else {
+                        self.playerLayer.player = nil
+                    }
                 },
                 center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-                    self?.isInBackground = false
-                    self?.playerLayer.player = self?.currentPlayer
+                    guard let self else { return }
+                    self.detachTask?.cancel()
+                    self.isInBackground = false
+                    self.playerLayer.player = self.currentPlayer
                 }
             ]
+        }
+
+        // MARK: AVPictureInPictureControllerDelegate
+
+        nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+            Task { @MainActor in
+                self.isPiPStarting = true
+                self.detachTask?.cancel()
+                if self.playerLayer.player !== self.currentPlayer { self.playerLayer.player = self.currentPlayer }
+                self.syncBridgeState()
+            }
+        }
+
+        nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+            Task { @MainActor in
+                self.isPiPStarting = false
+                self.syncBridgeState()
+            }
+        }
+
+        nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+            Task { @MainActor in
+                self.isPiPStarting = false
+                if self.isInBackground { self.playerLayer.player = nil }
+                self.syncBridgeState()
+            }
+        }
+
+        nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+            Task { @MainActor in
+                self.isPiPStarting = false
+                if self.isInBackground { self.playerLayer.player = nil }
+                self.syncBridgeState()
+            }
+        }
+
+        nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+            Task { @MainActor in
+                OpenPlayer.request()
+                completionHandler(true)
+            }
         }
     }
 
     func makeUIView(context: Context) -> LayerView {
         let view = LayerView()
         view.backgroundColor = .black
-        view.playerLayer.videoGravity = .resizeAspect
+        view.playerLayer.videoGravity = videoGravity
+        view.pipBridge = pipBridge
+        pipBridge?.layerView = view
         view.updatePlayer(player)
-        // 画面が見えなくなる間（ロック・ホームへ戻る）は、映像の層をプレイヤーから外す。つないだままだと、iOSが映像の再生を止めるため。
+        // 画面が見えなくなる間（ロック等）は、PiP 中を除き映像の層をプレイヤーから外す（音声の背面再生を保つため）。
         view.observeApplicationState()
         return view
     }
 
     func updateUIView(_ view: LayerView, context: Context) {
+        view.pipBridge = pipBridge
+        pipBridge?.layerView = view
+        if view.playerLayer.videoGravity != videoGravity {
+            view.playerLayer.videoGravity = videoGravity
+        }
         view.updatePlayer(player)
     }
 }

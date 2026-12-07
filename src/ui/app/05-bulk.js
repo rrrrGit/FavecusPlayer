@@ -35,7 +35,7 @@ function BindSelection(row, entry) {
   row.prepend(box);
   const toggle = () => {
     if (selectedEntries.has(entry.id)) selectedEntries.delete(entry.id); else selectedEntries.set(entry.id, EntryRefOf(entry));
-    box.checked = selectedEntries.has(entry.id); row.classList.toggle('selected', box.checked); UpdateBulkBar();
+    box.checked = selectedEntries.has(entry.id); row.classList.toggle('selected', box.checked); UpdateBulkBar(false);
   };
   box.addEventListener('click', event => { event.stopPropagation(); toggle(); });
   // 選んでいる間は、行のどこを押しても、再生せず、選ぶ・外すだけ（中の再生・メニューのボタンより先に受ける）
@@ -43,11 +43,11 @@ function BindSelection(row, entry) {
   row.classList.toggle('selected', box.checked);
 }
 
-function UpdateBulkBar() {
+function UpdateBulkBar(prune = true) {
   let bar = $('bulk-bar');
   if (!bar) {
     bar = Element('div', 'bulk-bar hidden'); bar.id = 'bulk-bar'; bar.setAttribute('role', 'toolbar'); bar.setAttribute('aria-label', '選んだ曲の操作');
-    const actions = [['bulk-all', 'すべて選ぶ', () => BulkSelectAll()], ['bulk-none', '選びなおす', () => { selectedEntries.clear(); UpdateBulkBar(); RenderEntries(); }],
+    const actions = [['bulk-all', 'すべて選ぶ', () => BulkSelectAll()], ['bulk-none', '選びなおす', () => { selectedEntries.clear(); UpdateBulkBar(false); RenderEntries(); }],
       ['bulk-move', '移動', () => BulkTransfer('move')], ['bulk-copy', '追加', () => BulkTransfer('copy')], ['bulk-like', '♡ お気に入り', () => BulkFavorite(true)], ['bulk-unlike', '♥ 外す', () => BulkFavorite(false)],
       ['bulk-save', '保存', () => BulkSave()], ['bulk-remove', 'リストから外す', () => BulkRemove()]];
     const countEl = Element('span', 'bulk-count', ''); countEl.setAttribute('aria-live', 'polite');
@@ -55,9 +55,11 @@ function UpdateBulkBar() {
     for (const [id, label, run] of actions) { const b = Button(label, `button secondary${id === 'bulk-remove' ? ' danger' : ''}`, () => Run(run)); b.id = id; bar.append(b); }
     $('entries').before?.(bar);
   }
-  // 無くなった曲・表示外になった曲は、選びから外す
-  const visibleIds = new Set(DisplayedEntries().map(e => e.id));
-  for (const id of [...selectedEntries.keys()]) if (!visibleIds.has(id)) selectedEntries.delete(id);
+  // 無くなった曲・表示外になった曲は、選びから外す（単一チェック切替時は全件走査を省く）
+  if (prune && selectedEntries.size) {
+    const visibleIds = new Set(DisplayedEntries().map(e => e.id));
+    for (const id of [...selectedEntries.keys()]) if (!visibleIds.has(id)) selectedEntries.delete(id);
+  }
   const count = selectedEntries.size;
   bar.classList.toggle('hidden', !selectionMode);
   bar.querySelector('.bulk-count').textContent = `${count}曲を選択中`;
@@ -106,7 +108,11 @@ async function BulkRemove() {
   const refs = SelectedRefs(); if (!refs.length) return;
   if (!confirm(`選んだ${refs.length}曲を、リストから外します。「最近削除」から、30日間、元に戻せます。`)) return;
   const byList = new Map();
-  for (const ref of refs) byList.set(ref.playlistId, [...(byList.get(ref.playlistId) || []), ref.entryId]);
+  for (const ref of refs) {
+    let list = byList.get(ref.playlistId);
+    if (!list) { list = []; byList.set(ref.playlistId, list); }
+    list.push(ref.entryId);
+  }
   let removed = 0;
   try {
     for (const [playlistId, entryIds] of byList) {

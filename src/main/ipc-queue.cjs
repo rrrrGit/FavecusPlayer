@@ -11,6 +11,18 @@ module.exports = function RegisterQueue(ctx) {
     if (ok) { S.queue = next; Emit('queue', QueueState()); }
     return { ok };
   });
+  Handle('queue:remove', index => {
+    if (!S.current?.playlistId) return { ok: false };
+    const next = S.queue.Clone(), ok = next.RemoveUpcoming(Number(index));
+    if (ok) { S.queue = next; Emit('queue', QueueState()); }
+    return { ok };
+  });
+  Handle('queue:clear', () => {
+    if (!S.current?.playlistId) return { ok: false };
+    const next = S.queue.Clone(), ok = next.ClearUpcoming();
+    if (ok) { S.queue = next; Emit('queue', QueueState()); }
+    return { ok };
+  });
   // 「次に再生」「最後に追加」：再生中のキューへ、この曲を足す（再生していないときは、何もしない）
   Handle('queue:insert', (playlistId, entryId, where) => {
     if (!S.current?.playlistId) return { ok: false, idle: true };

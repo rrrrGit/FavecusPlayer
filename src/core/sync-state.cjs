@@ -8,6 +8,7 @@ const Order = require('./sync-order.cjs');
 
 const ID = /^[a-f0-9-]{36}$/;
 const KINDS = Object.freeze({ playlist: 'p', edge: 'e', track: 't', alias: 'a' });
+const PREFIX = Object.freeze({ p: 'playlist', e: 'edge', t: 'track', a: 'alias' });
 const ROOT = 'ROOT';
 const Text = max => value => typeof value === 'string' && value.length <= max;
 const SCHEMA = Object.freeze({
@@ -21,14 +22,14 @@ const PlaylistId = id => `p:${id}`, TrackId = id => `t:${id}`, EdgeId = (parent,
 function ParseId(id) {
   const match = /^([peta]):(.+)$/.exec(String(id));
   if (!match) throw new Error('レコードIDが正しくありません。');
-  const kind = Object.keys(KINDS).find(name => KINDS[name] === match[1]);
+  const kind = PREFIX[match[1]];
   if (kind === 'edge') {
     const parts = /^(ROOT|[a-f0-9-]{36}):([a-f0-9-]{36})$/.exec(match[2]);
     if (!parts) throw new Error('辺のIDが正しくありません。');
     return { kind, parent: parts[1], child: parts[2] };
   }
   if (kind === 'alias') { if (!/^[1-9]\d{0,17}$/.test(match[2])) throw new Error('対応のIDが正しくありません。'); return { kind, aid: match[2] }; }
-  if (!kind || !ID.test(match[2])) throw new Error('IDの形式が正しくありません。');
+  if (!ID.test(match[2])) throw new Error('IDの形式が正しくありません。');
   return { kind, id: match[2] };
 }
 const Canonical = value => Array.isArray(value) ? `[${value.map(Canonical).join(',')}]` : value && typeof value === 'object'

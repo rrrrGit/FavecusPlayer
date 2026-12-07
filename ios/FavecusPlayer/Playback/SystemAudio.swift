@@ -7,7 +7,7 @@ import MediaPlayer
 @MainActor
 protocol SystemAudioHooks: AnyObject {
     func activate()
-    func update(title: String?, position: Double, duration: Double, playing: Bool, artwork: UIImage?, rate: Double)
+    func update(title: String?, subtitle: String?, position: Double, duration: Double, playing: Bool, artwork: UIImage?, rate: Double, favorite: Bool?)
     func clear()
 }
 
@@ -20,6 +20,7 @@ protocol PlaybackControls: AnyObject {
     func next()
     func previous()
     func seek(to seconds: Double)
+    func toggleFavorite()
     var isPlayingNow: Bool { get }
 }
 
@@ -37,8 +38,7 @@ final class SystemAudio: SystemAudioHooks {
         observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] notification in
             let type = (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init(rawValue:))
             let options = (notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt).map(AVAudioSession.InterruptionOptions.init(rawValue:))
-            let suspended = (notification.userInfo?[AVAudioSessionInterruptionWasSuspendedKey] as? Bool) ?? false
-            Task { @MainActor in self?.interruption(type: type, options: options, wasSuspended: suspended) }
+            Task { @MainActor in self?.interruption(type: type, options: options) }
         })
         observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] notification in
             let reason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
@@ -68,11 +68,11 @@ final class SystemAudio: SystemAudioHooks {
         configureCommands()
     }
 
-    private func interruption(type: AVAudioSession.InterruptionType?, options: AVAudioSession.InterruptionOptions?, wasSuspended: Bool) {
+    private func interruption(type: AVAudioSession.InterruptionType?, options: AVAudioSession.InterruptionOptions?) {
         switch type {
         case .began:
             // 再生中だったときだけ、終わったあとに再開する（利用者が止めていた曲を勝手に鳴らさない）。
-            resumeAfterInterruption = !wasSuspended && controls?.isPlayingNow == true
+            resumeAfterInterruption = controls?.isPlayingNow == true
             controls?.pause()
         case .ended:
             if resumeAfterInterruption, options?.contains(.shouldResume) == true { controls?.resume() }
@@ -86,12 +86,16 @@ final class SystemAudio: SystemAudioHooks {
         guard !configured else { return }
         configured = true
         let commands = MPRemoteCommandCenter.shared()
+        commands.likeCommand.localizedTitle = "お気に入り"
+        commands.likeCommand.localizedShortTitle = "お気に入り"
+        commands.likeCommand.isEnabled = false
         commandTargets = [
             (commands.playCommand, commands.playCommand.addTarget { [weak self] _ in self.map { $0.run { $0.resume() } } ?? .commandFailed }),
             (commands.pauseCommand, commands.pauseCommand.addTarget { [weak self] _ in self.map { $0.run { $0.pause() } } ?? .commandFailed }),
             (commands.togglePlayPauseCommand, commands.togglePlayPauseCommand.addTarget { [weak self] _ in self.map { $0.run { $0.toggle() } } ?? .commandFailed }),
             (commands.nextTrackCommand, commands.nextTrackCommand.addTarget { [weak self] _ in self.map { $0.run { $0.next() } } ?? .commandFailed }),
             (commands.previousTrackCommand, commands.previousTrackCommand.addTarget { [weak self] _ in self.map { $0.run { $0.previous() } } ?? .commandFailed }),
+            (commands.likeCommand, commands.likeCommand.addTarget { [weak self] _ in self.map { $0.run { $0.toggleFavorite() } } ?? .commandFailed }),
             (commands.changePlaybackPositionCommand, commands.changePlaybackPositionCommand.addTarget { [weak self] event in
                 guard let self, let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
                 let position = event.positionTime
@@ -112,7 +116,7 @@ final class SystemAudio: SystemAudioHooks {
     private var artworkSource: UIImage?
     private var artworkItem: MPMediaItemArtwork?
 
-    func update(title: String?, position: Double, duration: Double, playing: Bool, artwork: UIImage?, rate: Double) {
+    func update(title: String?, subtitle: String?, position: Double, duration: Double, playing: Bool, artwork: UIImage?, rate: Double, favorite: Bool?) {
         guard let title else { artworkSource = nil; artworkItem = nil; clear(); return }
         if artwork !== artworkSource {
             artworkSource = artwork
@@ -125,11 +129,24 @@ final class SystemAudio: SystemAudioHooks {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
             MPNowPlayingInfoPropertyPlaybackRate: playing ? rate : 0.0
         ]
+        if let subtitle, !subtitle.isEmpty {
+            // ロック画面の曲名の下（2行目）にプレイリスト名を表示する
+            info[MPMediaItemPropertyArtist] = subtitle
+        }
         if let artworkItem { info[MPMediaItemPropertyArtwork] = artworkItem }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+
+        let like = MPRemoteCommandCenter.shared().likeCommand
+        let enabled = favorite != nil
+        let active = favorite ?? false
+        if like.isEnabled != enabled { like.isEnabled = enabled }
+        if like.isActive != active { like.isActive = active }
     }
 
     func clear() {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        let like = MPRemoteCommandCenter.shared().likeCommand
+        like.isEnabled = false
+        like.isActive = false
     }
 }

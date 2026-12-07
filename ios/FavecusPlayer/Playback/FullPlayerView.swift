@@ -7,15 +7,19 @@ import SwiftUI
 /// 動画に切り替えられるのは、保存済みのBilibili動画、または映像のあるローカルファイル。
 struct FullPlayerView: View {
     @ObservedObject var player: PlaybackEngine
-    @ObservedObject private var progress: PlaybackProgress
     @ObservedObject private var artwork: ArtworkStore
     let services: Services
     @Binding var isPresented: Bool
-    @State private var scrubbing: Double?
     @State private var hint: String?
     @State private var location: [PlaybackEngine.LocationItem] = []
     @State private var maximized = false
+    @State private var transitionBackdrop = false
+    @State private var videoFillMode = false
+    @State private var fullscreenDragOffset: CGFloat = 0
+    @State private var mediaSlotFrame: CGRect = .zero
+    @State private var transitionTask: Task<Void, Never>?
     @State private var queueOpen = false
+    @StateObject private var pip = PictureInPictureBridge()
     /// シャッフル・リピートを切り替えた直後だけ、状態の文字を出す。
     @State private var toggleNote: String?
     @State private var toggleNoteTask: Task<Void, Never>?
@@ -24,7 +28,6 @@ struct FullPlayerView: View {
 
     init(player: PlaybackEngine, services: Services, isPresented: Binding<Bool>, reveal: @escaping (_ chain: [String], _ entryId: String?) -> Void = { _, _ in }) {
         self.player = player
-        _progress = ObservedObject(wrappedValue: player.progress)
         self.services = services
         self.reveal = reveal
         _isPresented = isPresented
@@ -37,62 +40,102 @@ struct FullPlayerView: View {
         return player.current.flatMap { artwork.image(for: services.downloads?.entryKeys[$0.entryId]) }
     }
 
+    private var fullscreenDragProgress: CGFloat {
+        maximized ? min(1, max(0, fullscreenDragOffset / 240)) : 0
+    }
+
     var body: some View {
-        GeometryReader { geo in
-        let width = geo.size.width
-        VStack(spacing: 0) {
-            topBar
-            if queueOpen {
-                compactHeader
-            } else {
-                Spacer(minLength: 10)
-                media(width: width)
-                // 曲名・所在は、映像のすぐ下へ。操作（再生位置・ボタン）は、下へ寄せる
-                titleBlock
+        ZStack {
+            // 1. 通常プレイヤー画面（画面サイズ内へ収め、全画面・回転中は隠して横向き崩れを見せない）
+            GeometryReader { geo in
+                let width = geo.size.width
+                VStack(spacing: 0) {
+                    topBar
+                    if queueOpen {
+                        compactHeader
+                    } else {
+                        Spacer(minLength: 10)
+                        media(width: width)
+                        // 曲名・所在は、映像のすぐ下へ。操作（再生位置・ボタン）は、下へ寄せる
+                        titleBlock
+                            .padding(.horizontal, 24)
+                            .padding(.top, 16)
+                        Spacer(minLength: 20)
+                    }
+                    VStack(spacing: 18) {
+                        PlayerSeekBar(progress: player.progress, entryId: player.current?.entryId) { value in
+                            player.seek(to: value)
+                        }
+                        controls
+                    }
                     .padding(.horizontal, 24)
-                    .padding(.top, 16)
-                Spacer(minLength: 20)
-            }
-            VStack(spacing: 18) {
-                VStack(spacing: 4) {
-                    Slider(value: Binding(get: { scrubbing ?? min(progress.position, max(progress.duration, 1)) }, set: { scrubbing = $0 }), in: 0...max(progress.duration, 1)) { editing in
-                        if !editing, let value = scrubbing { player.seek(to: value); scrubbing = nil }
+                    .padding(.top, queueOpen ? 12 : 0)
+                    if queueOpen {
+                        QueuePanel(player: player, close: { withAnimation(.easeInOut(duration: 0.3)) { queueOpen = false } })
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else {
+                        queueHandle
                     }
-                    .tint(Theme.accent)
-                    HStack {
-                        Text(formatTime(scrubbing ?? progress.position))
-                        Spacer()
-                        Text(formatTime(progress.duration))
-                    }
-                    .font(.system(size: 10)).foregroundStyle(Theme.muted)
                 }
-                controls
+                .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
             }
-            .padding(.horizontal, 24)
-            .padding(.top, queueOpen ? 12 : 0)
-            if queueOpen {
-                QueuePanel(player: player, close: { withAnimation(.easeInOut(duration: 0.3)) { queueOpen = false } })
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else {
-                queueHandle
+            .background(
+                LinearGradient(colors: [Color(hex: 0x1B1E2A), Theme.background], startPoint: .top, endPoint: .center).ignoresSafeArea()
+            )
+            .opacity(maximized || transitionBackdrop ? 0 : 1)
+            .allowsHitTesting(!maximized && !transitionBackdrop)
+
+            // 2. 全画面・回転中の黒背景（縦向きへ戻る途中も維持し、裏の崩れたUIを隠す）
+            if maximized || transitionBackdrop {
+                Color.black
+                    .ignoresSafeArea()
+                    .opacity(1 - fullscreenDragProgress * 0.45)
+                    .allowsHitTesting(false)
             }
-        }
-        .background(
-            LinearGradient(colors: [Color(hex: 0x1B1E2A), Theme.background], startPoint: .top, endPoint: .center).ignoresSafeArea()
-        )
-        // 最大化は、再生画面の上に重ねて、ゆっくり現れる（画面を入れ替える下からの表示では、横向きへの切り替えとあわせて急に見えるため）
-        .overlay {
+
+            // 3. 通常画面と全画面で共有する単一の映像レイヤー（画面全体100%座標系で配置）
+            if player.videoMode && !queueOpen {
+                sharedVideoLayer
+            }
+
+            // 4. 全画面オーバーレイ（操作UI・シークバー・下スワイプ・ダブルタップ/ピンチ拡大）
             if maximized {
-                FullscreenVideoView(player: player, isPresented: $maximized).preferredColorScheme(.dark)
-                    .transition(.opacity)
-                    .zIndex(1)
+                FullscreenVideoOverlay(
+                    player: player,
+                    progress: player.progress,
+                    pip: pip,
+                    fillMode: $videoFillMode,
+                    dragOffset: $fullscreenDragOffset,
+                    onClose: { exitFullscreen() }
+                )
+                .preferredColorScheme(.dark)
+                .transition(.opacity)
+                .zIndex(2)
             }
         }
+        .onPreferenceChange(MediaSlotFrameKey.self) { frame in
+            // 縦向き通常表示中の枠だけを記憶し、横向き回転中の値は採用しない
+            if !maximized && !transitionBackdrop && frame.width > 0 && frame.height > 0 {
+                mediaSlotFrame = frame
+            }
+        }
+        .statusBarHidden(maximized)
+        .persistentSystemOverlays(maximized ? .hidden : .automatic)
         .onChange(of: player.videoMode) { on in
             hint = nil // 切り替えたら、「動画を保存していません」の表示は消す
-            if !on { withAnimation(.easeInOut(duration: 0.25)) { maximized = false } } // 動画でなくなったら（曲が変わった・失敗した）、最大化を閉じる
+            if !on {
+                pip.stopIfActive()
+                exitFullscreen()
+            } // 動画でなくなったら（曲が変わった・失敗した）、PiP・最大化を閉じる
         }
-        .onChange(of: player.current?.entryId) { _ in hint = nil; scrubbing = nil } // 曲が変わったら、前の曲の表示・操作状態を消す
+        .onChange(of: player.current?.entryId) { _ in hint = nil } // 曲が変わったら、前の曲の表示状態を消す
+        .onDisappear {
+            transitionTask?.cancel()
+            toggleNoteTask?.cancel()
+            pip.stopIfActive()
+            if maximized || transitionBackdrop { OrientationLock.set(.portrait) }
+        }
         .task(id: (player.current?.entryId ?? "") + "/" + (player.current?.playlistId ?? "")) { location = await player.location() }
         .alert("お知らせ", isPresented: Binding(get: { isPresented && player.message != nil }, set: { if !$0 && isPresented { player.message = nil } })) {
             Button("コピー") { Clipboard.copy(player.message ?? ""); player.message = nil }
@@ -100,6 +143,92 @@ struct FullPlayerView: View {
         } message: {
             Text(player.message ?? "")
         }
+    }
+
+    /// 通常表示枠と横全画面（画面100%）の間を1つの VideoSurface で滑らかに往復する。
+    private var sharedVideoLayer: some View {
+        GeometryReader { fullGeo in
+            let fullFrame = fullGeo.frame(in: .global)
+            let fallbackHeight = min(fullGeo.size.width * 0.72, 320)
+            let slotReady = mediaSlotFrame.width > 0 && mediaSlotFrame.height > 0
+            let targetWidth = maximized ? fullGeo.size.width : (slotReady ? mediaSlotFrame.width : fullGeo.size.width)
+            let targetHeight = maximized ? fullGeo.size.height : (slotReady ? mediaSlotFrame.height : fallbackHeight)
+            let targetX = maximized ? fullGeo.size.width / 2 : (slotReady ? (mediaSlotFrame.midX - fullFrame.minX) : fullGeo.size.width / 2)
+            let targetY = maximized ? fullGeo.size.height / 2 : (slotReady ? (mediaSlotFrame.midY - fullFrame.minY) : fullGeo.size.height * 0.34)
+            let dragProgress = fullscreenDragProgress
+            let dragScale = 1 - dragProgress * 0.22
+            let dragCorner = dragProgress * 20
+
+            ZStack(alignment: .bottomTrailing) {
+                VideoSurface(
+                    player: player.videoPlayer,
+                    videoGravity: maximized && videoFillMode ? .resizeAspectFill : .resizeAspect,
+                    pipBridge: pip
+                )
+                .allowsHitTesting(false)
+
+                if !maximized && !transitionBackdrop {
+                    HStack(spacing: 6) {
+                        if pip.isPossible {
+                            Button { pip.toggle() } label: {
+                                Image(systemName: pip.isActive ? "pip.exit" : "pip.enter")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 44, height: 44)
+                                    .background(Circle().fill(Color.black.opacity(0.55)))
+                            }
+                            .accessibilityLabel(pip.isActive ? "ピクチャ・イン・ピクチャを終了" : "ピクチャ・イン・ピクチャで再生")
+                        }
+                        Button { enterFullscreen() } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .background(Circle().fill(Color.black.opacity(0.55)))
+                        }
+                        .accessibilityLabel("動画を最大化")
+                    }
+                    .padding(6)
+                }
+            }
+            .frame(width: targetWidth, height: targetHeight)
+            .clipShape(RoundedRectangle(cornerRadius: dragCorner, style: .continuous))
+            .scaleEffect(dragScale)
+            .offset(y: maximized ? fullscreenDragOffset * 0.75 : 0)
+            .position(x: targetX, y: targetY)
+        }
+        .ignoresSafeArea()
+        .zIndex(1)
+    }
+
+    private func enterFullscreen() {
+        guard !maximized else { return }
+        transitionTask?.cancel()
+        fullscreenDragOffset = 0
+        transitionBackdrop = true
+        OrientationLock.set(.landscape)
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
+            maximized = true
+        }
+    }
+
+    private func exitFullscreen() {
+        guard maximized || transitionBackdrop else { return }
+        transitionTask?.cancel()
+        // 黒背景を維持したまま即座に縦回転を始め、横向きで崩れた縦UIを一瞬も見せない
+        transitionBackdrop = true
+        OrientationLock.set(.portrait)
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
+            maximized = false
+            fullscreenDragOffset = 0
+            videoFillMode = false
+        }
+        transitionTask = Task {
+            try? await Task.sleep(nanoseconds: 280_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                transitionBackdrop = false
+            }
         }
     }
 
@@ -227,21 +356,8 @@ struct FullPlayerView: View {
         ZStack {
             Color.black
             if player.videoMode {
-                if !maximized {
-                    VideoSurface(player: player.videoPlayer)
-                }
-                VStack {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        Button { withAnimation(.easeInOut(duration: 0.25)) { maximized = true } } label: {
-                            Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
-                                .frame(width: 44, height: 44).background(Circle().fill(Color.black.opacity(0.55)))
-                        }
-                        .accessibilityLabel("動画を最大化")
-                    }
-                }
-                .padding(6)
+                // 映像本体はルートの sharedVideoLayer で1つだけ描画するため、ここは位置とサイズの枠だけを担う
+                Color.clear
             } else if let image {
                 Image(uiImage: image).resizable().scaledToFit()
             } else {
@@ -250,6 +366,11 @@ struct FullPlayerView: View {
         }
         .frame(width: width, height: min(width * 0.72, 320))
         .clipped()
+        .background(
+            GeometryReader { proxy in
+                Color.clear.preference(key: MediaSlotFrameKey.self, value: proxy.frame(in: .global))
+            }
+        )
     }
 
     /// 有効なシャッフル・リピートは、丸く塗る（無効は、塗らず、灰色）。色が見えにくくても、塗りの有無で分かる。
@@ -353,57 +474,156 @@ struct QueuePanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Button(action: close) {
-                VStack(spacing: 6) {
+            VStack(spacing: 6) {
+                Button(action: close) {
                     Capsule().fill(Theme.faint).frame(width: 36, height: 4)
-                    HStack {
-                        Text("再生キュー").font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.text)
-                        Spacer()
-                        Image(systemName: "chevron.down").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.muted)
-                    }
-                    .padding(.horizontal, 24)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 10)
+                        .contentShape(Rectangle())
                 }
-                .padding(.top, 10).padding(.bottom, 8).contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel("再生キューを閉じる")
+                HStack(spacing: 12) {
+                    Button(action: close) {
+                        Text("再生キュー").font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.text)
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
+                    if !player.upcoming.isEmpty {
+                        Button {
+                            player.upcoming = []
+                            Task { await player.clearQueue() }
+                        } label: {
+                            Text("クリア")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(Theme.warning)
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .background(Capsule().fill(Theme.control))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("再生キューをすべてクリア")
+                    }
+                    Button(action: close) {
+                        Image(systemName: "chevron.down").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.muted)
+                            .frame(width: 32, height: 32).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("再生キューを閉じる")
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 8)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("再生キューを閉じる")
             .gesture(DragGesture(minimumDistance: 20).onEnded { value in
                 if value.translation.height > 30 { close() }
             })
-            List {
-                if let current = player.current {
-                    HStack(spacing: 8) {
-                        Image(systemName: player.isPlaying ? "speaker.wave.2.fill" : "speaker.fill").foregroundStyle(Theme.accent)
-                        Text(current.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.accent).lineLimit(1)
-                        Spacer()
-                        Text("再生中").font(.system(size: 11)).foregroundStyle(Theme.muted)
-                    }
-                    .listRowBackground(Color.clear)
-                    .moveDisabled(true)
-                }
-                ForEach(player.upcoming) { entry in
-                    Button { Task { await player.playQueued(entry.id) } } label: {
-                        Text(entry.title.isEmpty ? "（無題）" : entry.title).font(.system(size: 14)).foregroundStyle(Theme.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-                    .listRowBackground(Color.clear)
-                }
-                .onMove { source, destination in
-                    guard let from = source.first else { return }
-                    let to = destination > from ? destination - 1 : destination
-                    guard from != to, player.upcoming.indices.contains(from), player.upcoming.indices.contains(to) else { return }
-                    player.upcoming.move(fromOffsets: source, toOffset: destination)
-                    Task { await player.moveQueued(from: from, to: to) }
-                }
-                if player.upcoming.isEmpty {
-                    Text(player.repeatMode == .off ? "このあとの曲はありません" : "この周の最後です。このあと、最初から続きます").font(.system(size: 12)).foregroundStyle(Theme.muted)
+            ScrollViewReader { proxy in
+                List {
+                    ForEach(Array(player.queueHistory.enumerated()), id: \.offset) { _, entry in
+                        Button { Task { await player.playQueuedHistory(entry.id) } } label: {
+                            HStack(spacing: 8) {
+                                Text(entry.title.isEmpty ? "（無題）" : entry.title)
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(Theme.muted)
+                                    .lineLimit(2)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text("再生済み")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.faint)
+                            }
+                        }
+                        .buttonStyle(.plain)
                         .listRowBackground(Color.clear)
+                        .moveDisabled(true)
+                        .deleteDisabled(true)
+                    }
+                    if let current = player.current {
+                        HStack(spacing: 8) {
+                            Image(systemName: player.isPlaying ? "speaker.wave.2.fill" : "speaker.fill").foregroundStyle(Theme.accent)
+                            Text(current.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.accent).lineLimit(1)
+                            Spacer()
+                            Text("再生中").font(.system(size: 11)).foregroundStyle(Theme.muted)
+                        }
+                        .id("queue-current")
+                        .listRowBackground(Color.clear)
+                        .moveDisabled(true)
+                        .deleteDisabled(true)
+                    }
+                    ForEach(player.upcoming) { entry in
+                        Button { Task { await player.playQueued(entry.id) } } label: {
+                            Text(entry.title.isEmpty ? "（無題）" : entry.title).font(.system(size: 14)).foregroundStyle(Theme.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Color.clear)
+                    }
+                    .onDelete { offsets in
+                        let indices = offsets.sorted(by: >)
+                        player.upcoming.remove(atOffsets: offsets)
+                        Task {
+                            for idx in indices { await player.removeQueued(at: idx) }
+                        }
+                    }
+                    .onMove { source, destination in
+                        guard let from = source.first else { return }
+                        let to = destination > from ? destination - 1 : destination
+                        guard from != to, player.upcoming.indices.contains(from), player.upcoming.indices.contains(to) else { return }
+                        player.upcoming.move(fromOffsets: source, toOffset: destination)
+                        Task { await player.moveQueued(from: from, to: to) }
+                    }
+                    if player.upcoming.isEmpty {
+                        Text(player.repeatMode == .off ? "このあとの曲はありません" : "この周の最後です。このあと、最初から続きます").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                            .listRowBackground(Color.clear)
+                            .moveDisabled(true)
+                            .deleteDisabled(true)
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .environment(\.editMode, .constant(.active)) // 右端に「≡」（並べ替え）を出す
+                .task {
+                    await player.refreshQueue()
+                    if player.current != nil {
+                        proxy.scrollTo("queue-current", anchor: .top)
+                    }
+                }
+                .onChange(of: player.current?.entryId) { id in
+                    guard id != nil else { return }
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        proxy.scrollTo("queue-current", anchor: .top)
+                    }
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .environment(\.editMode, .constant(.active)) // 右端に「≡」（並べ替え）を出す
         }
-        .task { await player.refreshQueue() }
+    }
+}
+
+/// 0.5秒ごとの再生進捗更新をシークバーだけに限定するサブビュー。
+private struct PlayerSeekBar: View {
+    @ObservedObject var progress: PlaybackProgress
+    let entryId: String?
+    let onSeek: (Double) -> Void
+    @State private var scrubbing: Double?
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Slider(value: Binding(get: { scrubbing ?? min(progress.position, max(progress.duration, 1)) }, set: { scrubbing = $0 }), in: 0...max(progress.duration, 1)) { editing in
+                if !editing, let value = scrubbing { onSeek(value); scrubbing = nil }
+            }
+            .tint(Theme.accent)
+            HStack {
+                Text(formatTime(scrubbing ?? progress.position))
+                Spacer()
+                Text(formatTime(progress.duration))
+            }
+            .font(.system(size: 10)).foregroundStyle(Theme.muted)
+        }
+        .onChange(of: entryId) { _ in scrubbing = nil }
+    }
+}
+
+private struct MediaSlotFrameKey: PreferenceKey {
+    static var defaultValue: CGRect { .zero }
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next != .zero { value = next }
     }
 }

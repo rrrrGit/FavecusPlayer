@@ -44,6 +44,7 @@ final class SleepTimer: ObservableObject {
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled else { break }
                 self?.tick()
             }
         }

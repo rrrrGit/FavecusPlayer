@@ -17,18 +17,18 @@ const { MigrateShared } = require('./offline-migration.cjs');
 const { OfflineCleanup, ValidateCleanup } = require('./offline-cleanup.cjs');
 const Token = /^[a-f0-9]{64}\.(mp4|m4a)$/;
 const Key = (url, kind) => createHash('sha256').update(DownloadIdentity(url, kind).key).digest('hex');
-function AtomicJSON(file, value) { const tmp = `${file}.${randomUUID()}.tmp`; try { fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { flag: 'wx' }); fs.renameSync(tmp, file); } finally { try { fs.rmSync(tmp, { force: true }); } catch {} } }
+function AtomicJSON(file, value) { const encoded = JSON.stringify(value, null, 2), tmp = `${file}.${randomUUID()}.tmp`; try { fs.writeFileSync(tmp, encoded, { flag: 'wx' }); fs.renameSync(tmp, file); return encoded; } finally { try { fs.rmSync(tmp, { force: true }); } catch {} } }
 function ReadJSON(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return fallback; throw e; } }
 class OfflineLibrary {
-  constructor({ directory, previousDirectories = [], settingsFile, fetch, ffmpeg, changed = () => {}, diagnostic = () => {}, libraryData = () => null, identify = () => {}, referenceData, resolve, cover, thumbnail = RemoteImage, assemble = Assemble, transfer = DownloadStream }) {
-    Object.assign(this, { settingsFile, fetch, ffmpeg, changed, diagnostic, libraryData, assemble, transfer, thumbnail }); this.active = new Map();
+  constructor({ directory, previousDirectories = [], settingsFile, fetch, ffmpeg, changed = () => {}, diagnostic = () => {}, libraryData = () => null, identify = () => {}, referenceData, resolve, cover, thumbnail = RemoteImage, improveCover = null, assemble = Assemble, transfer = DownloadStream }) {
+    Object.assign(this, { settingsFile, fetch, ffmpeg, changed, diagnostic, libraryData, assemble, transfer, thumbnail, improveCover }); this.active = new Map();
     this.cover = cover || ((...args) => new BilibiliDownloadSource(fetch, identify).Cover(...args));
     this.resolve = resolve || ((...args) => new BilibiliDownloadSource(fetch, identify).Resolve(...args)); this.job = null; this.controller = null; this.done = Promise.resolve();
     let settings = {}; try { settings = ReadJSON(settingsFile, {}); } catch { this.warning = '保存先の設定を読み込めません。標準の保存先を使用します。'; }
     this.directory = path.resolve(typeof settings.directory === 'string' && path.isAbsolute(settings.directory) ? settings.directory : directory);
     this.preferSaved = settings.preferSaved !== false;
     if (!fs.existsSync(this.directory) && previousDirectories.some(p => path.resolve(p) === this.directory)) { this.directory = path.resolve(directory); this.SaveSettings(); }
-    this.realDir = null; this.cachedAliases = null; this.cachedKeyOf = null;
+    this.realDir = null; this.cachedAliases = null; this.cachedKeyOf = null; this.recordIndex = null;
     this.ReadIndex(); this.cleanup = new OfflineCleanup(this, referenceData);
   }
   KeyOf() {
@@ -36,19 +36,40 @@ class OfflineLibrary {
     if (!this.cachedKeyOf || this.cachedAliases !== aliases) {
       this.cachedAliases = aliases;
       this.cachedKeyOf = LibraryMediaKey(aliases);
+      this.recordIndex = null;
     }
     return this.cachedKeyOf;
   }
+  RecordIndex(keyOf = this.KeyOf()) {
+    if (this.recordIndex && this.recordIndex.records === this.records && this.recordIndex.keyOf === keyOf) return this.recordIndex;
+    const byUrl = new Map(), byKey = new Map();
+    const push = (map, k, record) => {
+      if (!k) return;
+      let list = map.get(k);
+      if (!list) { list = []; map.set(k, list); }
+      list.push(record);
+    };
+    for (const record of this.records.values()) {
+      push(byUrl, record.url, record);
+      if (Array.isArray(record.aliases)) for (const a of record.aliases) if (a !== record.url) push(byUrl, a, record);
+      try { push(byKey, keyOf({ type: 'bilibili', url: record.url }), record); } catch {}
+    }
+    this.recordIndex = { records: this.records, keyOf, byUrl, byKey };
+    return this.recordIndex;
+  }
   ReadIndex() {
-    this.realDir = null;
+    this.realDir = null; this.recordIndex = null;
     this.records = new Map(); this.cleanupRecords = []; this.indexBytes = null; this.indexError = '';
     try {
-      const data = ReadJSON(path.join(this.directory, 'index.json'), { version: 1, files: [] });
+      const indexFile = path.join(this.directory, 'index.json');
+      let raw = null, data = { version: 1, files: [] };
+      try { raw = fs.readFileSync(indexFile, 'utf8'); data = JSON.parse(raw); }
+      catch (e) { if (e.code !== 'ENOENT') throw e; }
       if (data.version !== 1 || !Array.isArray(data.files) || data.files.length > 20000) throw new Error('invalid index');
       if (Object.hasOwn(data, 'cleanupVersion') && data.cleanupVersion !== 1 || Object.hasOwn(data, 'cleanup') && data.cleanupVersion !== 1) throw new Error('invalid cleanup version');
       for (const r of data.files) { this.ValidateRecord(r); this.records.set(r.token, r); }
       this.cleanupRecords = ValidateCleanup(this, Object.hasOwn(data, 'cleanup') ? data.cleanup : []);
-      this.indexBytes = fs.existsSync(path.join(this.directory, 'index.json')) ? fs.readFileSync(path.join(this.directory, 'index.json'), 'utf8') : null;
+      this.indexBytes = raw;
     } catch { this.records.clear(); this.indexError = '保存一覧を読み込めません。index.jsonを保持したまま、別の保存先を選択してください。'; }
   }
   ValidateRecord(r) {
@@ -70,10 +91,11 @@ class OfflineLibrary {
   File(token) { const r = this.records.get(token); if (!r || !Token.test(token)) return null; try { const file = this.ResolvePath(r.file), stat = fs.statSync(file); return stat.isFile() && stat.size === r.bytes ? { ...r, path: file } : null; } catch { return null; } }
   Find(entry, preferred = 'video', exact = false) {
     if (entry?.type !== 'bilibili') return null;
-    const url = ParseBilibili(entry.url).url, keyOf = this.KeyOf(), key = keyOf(entry);
+    const url = ParseBilibili(entry.url).url, keyOf = this.KeyOf(), key = keyOf(entry), index = this.RecordIndex(keyOf);
+    const urlHits = index.byUrl.get(url) || [], keyHits = index.byKey.get(key) || [];
     for (const kind of exact ? [preferred] : [preferred, preferred === 'video' ? 'audio' : 'video']) {
       const r = this.File(`${Key(url, kind)}.${kind === 'video' ? 'mp4' : 'm4a'}`); if (r) return r;
-      for (const record of this.records.values()) if (record.kind === kind && (record.aliases?.includes(url) || keyOf({ type: 'bilibili', url: record.url }) === key)) {
+      for (const list of [urlHits, keyHits]) for (const record of list) if (record.kind === kind) {
         const alias = this.File(record.token); if (alias) return alias;
       }
     }
@@ -85,22 +107,25 @@ class OfflineLibrary {
     if (!cover || !Number.isSafeInteger(cover.bytes) || cover.bytes <= 0 || cover.bytes > 3 * 1024 * 1024) return null;
     try { const file = this.ResolvePath(cover.file), stat = fs.statSync(file); return stat.isFile() && stat.size === cover.bytes ? ImageData(fs.readFileSync(file)) : null; } catch { return null; }
   }
+  async SaveCoverData(record, data, rawURL) {
+    const bytes = Buffer.from(String(data || '').split(',')[1] || '', 'base64'), verified = ImageData(bytes), extension = verified.match(/^data:image\/(png|jpeg|webp);/)[1];
+    const relative = `${record.file.slice(0, record.file.lastIndexOf('.'))}.thumbnail-${randomUUID().slice(0, 8)}.${extension}`, target = this.ResolvePath(relative);
+    const handle = await fs.promises.open(target, 'wx');
+    try { await handle.writeFile(bytes); } catch (error) { await handle.close(); await fs.promises.rm(target, { force: true }).catch(() => {}); throw error; }
+    await handle.close();
+    return { ...record, thumbnailURL: rawURL || record.thumbnailURL || null, thumbnail: { file: relative, bytes: bytes.length } };
+  }
   async SaveCover(record, rawURL, signal) {
     signal.throwIfAborted();
     if (record.layout === 4) for (const kind of ['video', 'audio']) {
       const other = this.Find({ type: 'bilibili', url: record.url }, kind, true);
       if (other?.layout === 4 && path.posix.dirname(other.file) === path.posix.dirname(record.file) && this.Cover(other.token)) {
-        return { ...record, thumbnailURL: other.thumbnailURL || rawURL, thumbnail: other.thumbnail };
+        return { ...record, thumbnailURL: other.thumbnailURL || rawURL, thumbnail: other.thumbnail, ...(other.thumbnailImproved ? { thumbnailImproved: true } : {}) };
       }
     }
     if (!rawURL) return record;
     const url = ImageURL(rawURL), data = await this.thumbnail(this.fetch, url, signal); signal.throwIfAborted();
-    const bytes = Buffer.from(data.split(',')[1] || '', 'base64'), verified = ImageData(bytes), extension = verified.match(/^data:image\/(png|jpeg|webp);/)[1];
-    const relative = `${record.file.slice(0, record.file.lastIndexOf('.'))}.thumbnail-${randomUUID().slice(0, 8)}.${extension}`, target = this.ResolvePath(relative);
-    const handle = await fs.promises.open(target, 'wx');
-    try { await handle.writeFile(bytes); } catch (error) { await handle.close(); await fs.promises.rm(target, { force: true }).catch(() => {}); throw error; }
-    await handle.close();
-    return { ...record, thumbnailURL: url, thumbnail: { file: relative, bytes: bytes.length } };
+    return this.SaveCoverData(record, data, url);
   }
   Failure(entry, error, phase) {
     const details = DownloadDiagnostic(error, phase), recordId = randomUUID();
@@ -117,7 +142,7 @@ class OfflineLibrary {
   CommitRecords(records, { cleanup = this.cleanupRecords } = {}) {
     ValidateCleanup(this, cleanup); fs.mkdirSync(this.directory, { recursive: true });
     const value = this.IndexValue(records, cleanup);
-    AtomicJSON(path.join(this.directory, 'index.json'), value); this.records = new Map(records); this.cleanupRecords = cleanup; this.indexBytes = JSON.stringify(value, null, 2);
+    const encoded = AtomicJSON(path.join(this.directory, 'index.json'), value); this.records = new Map(records); this.recordIndex = null; this.cleanupRecords = cleanup; this.indexBytes = encoded;
   }
   ScheduleCleanup() { this.cleanup.Request(); }
   FlushCleanup() { this.cleanup.Flush(); }
@@ -130,7 +155,7 @@ class OfflineLibrary {
     const aliases = new Map();
     for (const pair of this.libraryData()?.videoAliases || []) { aliases.set(`av${pair.aid}`, pair); aliases.set(pair.bvid, pair); }
     const available = [...this.records.values()].filter(r => this.File(r.token)).flatMap(r => {
-      const video = VideoIdentity(r), urls = VideoIdentity(r, aliases.get(video.videoId)).aliases;
+      const video = VideoIdentity(r), alias = aliases.get(video.videoId), urls = alias ? VideoIdentity(r, alias).aliases : video.aliases;
       return [...new Set([r.url, ...(r.aliases || []), ...urls])].map(url => ({ url, kind: r.kind, height: r.height }));
     });
     return { directory: this.directory, preferSaved: this.preferSaved, warning: this.indexError || this.cleanup?.warning || this.warning || '', job: JobTiming(this.job), available };
@@ -154,8 +179,10 @@ class OfflineLibrary {
     } finally { if (this.estimateController === controller) this.estimateController = null; }
   }
   TrackPath(entry, kind, height, playlistId, playlistName, data = this.libraryData() || this.layoutData) {
-    const url = ParseBilibili(entry.url).url, keyOf = LibraryMediaKey(data?.videoAliases), key = keyOf(entry);
-    const shared = [...this.records.values()].find(r => r.layout === 4 && (r.aliases?.includes(url) || keyOf({ type: 'bilibili', url: r.url }) === key) && this.File(r.token));
+    const url = ParseBilibili(entry.url).url, keyOf = data === this.libraryData() ? this.KeyOf() : LibraryMediaKey(data?.videoAliases), key = keyOf(entry);
+    const index = this.RecordIndex(keyOf);
+    const candidates = [...(index.byUrl.get(url) || []), ...(index.byKey.get(key) || [])];
+    const shared = candidates.find(r => r.layout === 4 && this.File(r.token));
     const folder = shared ? path.posix.dirname(shared.file) : SharedFolder(entry, data);
     return `${folder}/${TrackFile(kind, height)}`;
   }
@@ -203,8 +230,9 @@ class OfflineLibrary {
   }
   Cancel() { if (this.controller && !this.controller.signal.aborted) { this.cancelRequested = true; this.job.status = 'cancelling'; this.controller.abort(new Error('保存を中止しました。')); this.Notify(); } return this.Snapshot(); }
   async Reuse(entry, cached, signal, task) {
-    this.liveEstimate?.Saved(entry, cached, !!this.Cover(cached.token));
-    if (!this.Cover(cached.token)) {
+    const hasCover = !!this.Cover(cached.token);
+    this.liveEstimate?.Saved(entry, cached, hasCover);
+    if (!hasCover) {
       task.phase = '保存済みのサムネイルを補完中'; task.stage = 'cover'; this.Notify();
       let updated;
       try {
@@ -298,16 +326,48 @@ class OfflineLibrary {
       const destination = this.ResolvePath(relative); await fs.promises.mkdir(path.dirname(destination), { recursive: true }); this.ResolvePath(relative);
       await fs.promises.copyFile(output, destination, fs.constants.COPYFILE_EXCL); finalFile = destination; signal.throwIfAborted(); const bytes = (await fs.promises.stat(finalFile)).size; if (!bytes) throw new Error('保存されたファイルが空です。');
       let record = { token, file: relative, layout: 4, playlistId: ownerId, url: recordURL, aliases: [...new Set([recordURL, ...(plan.aliases || [])])], thumbnailURL: plan.thumbnailURL || null, kind: plan.kind, bytes, duration, height: plan.height, requestedHeight: this.job.height, savedAt: new Date().toISOString() };
+      let createdCoverFile = null;
       if (plan.thumbnailURL) {
         task.phase = 'サムネイルを保存中'; task.stage = 'cover'; this.Notify();
-        try { record = await this.SaveCover(record, plan.thumbnailURL, signal); coverFile = this.ResolvePath(record.thumbnail.file); }
-        catch (error) {
+        try {
+          const beforeThumb = record.thumbnail?.file || null;
+          record = await this.SaveCover(record, plan.thumbnailURL, signal);
+          coverFile = record.thumbnail ? this.ResolvePath(record.thumbnail.file) : null;
+          let shared = false;
+          if (record.thumbnail?.file) {
+            for (const r of this.records.values()) { if (r.thumbnail?.file === record.thumbnail.file) { shared = true; break; } }
+          }
+          if (coverFile && record.thumbnail?.file !== beforeThumb && !shared) createdCoverFile = coverFile;
+        } catch (error) {
           if (signal.aborted) throw error;
           this.CoverWarning(entry, error);
           const prev = this.records.get(token);
           if (prev?.thumbnail && path.posix.dirname(prev.file) === path.posix.dirname(record.file) && this.Cover(prev.token)) {
-            record = { ...record, thumbnailURL: prev.thumbnailURL || record.thumbnailURL, thumbnail: prev.thumbnail };
+            record = { ...record, thumbnailURL: prev.thumbnailURL || record.thumbnailURL, thumbnail: prev.thumbnail, ...(prev.thumbnailImproved ? { thumbnailImproved: true } : {}) };
           }
+        }
+      }
+      if (this.improveCover && !record.thumbnailImproved) {
+        task.phase = '高画質サムネイルを確認中'; task.stage = 'cover'; this.Notify();
+        try {
+          let coverData = null;
+          if (record.thumbnail?.file) {
+            try { coverData = ImageData(await fs.promises.readFile(this.ResolvePath(record.thumbnail.file))); } catch {}
+          }
+          const upgraded = await this.improveCover({ entry, plan, record, file: finalFile, coverData, signal });
+          signal.throwIfAborted();
+          if (upgraded?.image && upgraded.image !== coverData) {
+            const oldCreated = createdCoverFile;
+            record = await this.SaveCoverData(record, upgraded.image, record.thumbnailURL);
+            record.thumbnailImproved = true;
+            coverFile = this.ResolvePath(record.thumbnail.file);
+            createdCoverFile = coverFile;
+            if (oldCreated && oldCreated !== coverFile) await fs.promises.rm(oldCreated, { force: true }).catch(() => {});
+          } else if (upgraded?.improved) {
+            record.thumbnailImproved = true;
+          }
+        } catch (error) {
+          if (signal.aborted) throw error;
         }
       }
       signal.throwIfAborted(); const previous = this.records.get(token); this.CommitRecord(record); committed = true; await this.CleanupRecord(previous, record);

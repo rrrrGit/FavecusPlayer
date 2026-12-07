@@ -31,6 +31,8 @@ final class DownloadService: ObservableObject, MediaProvider {
     private var reconciling = false
     private var removingAll = false
     private var started = false                  // 記録を読み込み終えるまで、取得の結果を処理しない（読み込み前に仕上げて、記録を失わないため）
+    var isStarted: Bool { started }
+    private var artworkPostChain: Task<Void, Never>?
     private var jobRecords: [String: String] = [:] // ジョブID → 記録ID（進み具合の表示用）
     private var fetching: [String: Task<URL, Error>] = [:]
     private var batchTask: Task<Void, Never>?
@@ -44,6 +46,13 @@ final class DownloadService: ObservableObject, MediaProvider {
     private var batchStopped = false
     /// プレイリスト単位の保存の進み具合（保存を始めた曲数／全体）。実行していなければnil。
     @Published private(set) var batch: (done: Int, total: Int)?
+    /// プレイリスト単位の自動オフライン保存（端末内専用）。
+    var autoDownloads: AutoDownloadStore?
+    private var autoDownloadAttempted: Set<String> = []
+    private var autoDownloadPaused = false
+    private var autoDownloadTask: Task<Void, Never>?
+    private var autoDownloadDocumentProvider: (() -> LibraryDocument?)?
+    private let wifiMonitor = WiFiStatusMonitor()
     private var served: [URL] = []                // 直近に再生へ渡した一時ファイル（容量の整理で消さない）
     private static let cacheLimit: Int64 = 500 * 1024 * 1024
 
@@ -259,6 +268,11 @@ final class DownloadService: ObservableObject, MediaProvider {
         } catch { return nil }
     }
 
+    private func cachedOrResolvedKey(for entry: EntryItem) async -> String? {
+        if let cached = entryKeys[entry.id] { return cached }
+        return await key(for: entry)
+    }
+
     /// 曲を追加するときの動画情報（曲名・長さ）。
     func videoInfo(url: String) async throws -> VideoInfo { try await bilibili.info(url: url) }
 
@@ -268,33 +282,45 @@ final class DownloadService: ObservableObject, MediaProvider {
         await ensureFrame(key: key, url: url, coverURL: thumbnailURL)
     }
 
-    /// 曲のサムネイルを、動画の特定の場面（60秒付近）で用意する。優先順：保存済みの動画ファイル → 公式のプレビュー画像（videoshot）→（場面が得られない動画だけ）表紙の画像。
-    /// 拒否・制限（ログイン要・混雑など）が出たときは、続けて別の通信をしない。
+    /// 曲のサムネイルを用意する（表紙優先・PC版と統一）。
+    /// ・未ダウンロード／音声のみ保存：高画質の表紙（pic）を取得（低解像度 videoshot 通信は行わない）。
+    /// ・ダウンロード済み動画あり（条件A）：表紙が単色・暗転・未取得のときだけ動画ファイルから最良フレームを採用し、スマートクロップ焦点を算出。
     /// 戻り値：制限（ログイン要・混雑など）が出て、続けて要求してはいけないとき true。
     @discardableResult
     func ensureFrame(key: String, url: String, coverURL: String?) async -> Bool {
-        guard let artwork, !artwork.hasFrame(for: key) else { return false }
-        // 場面が得られなかった動画は、60秒のあいだ、同じ要求を繰り返さない
+        guard let artwork else { return false }
+        let savedVideo = savedFile(key: key, kind: "video")
+        if savedVideo == nil, artwork.hasCover(for: key) { return false }
+        if savedVideo != nil, artwork.hasImage(for: key), artwork.hasFocus(for: key) { return false }
+        // 取得に失敗した動画は、60秒のあいだ同じ要求を繰り返さない
         if let failedAt = frameFailures[key], Date().timeIntervalSince(failedAt) < 60 { return false }
-        if let file = savedFile(key: key, kind: "video"), await artwork.makeFrame(fromFile: file, key: key) { return false }
-        do {
-            let cell = try await bilibili.shotCell(url: url)
-            if await artwork.makeFrame(fromSheet: cell, key: key) { return false }
-        } catch {
-            if (error as? BilibiliError)?.stopBatch == true { return true }
+        var resolvedCover = coverURL
+        if !artwork.hasCover(for: key), resolvedCover == nil {
+            do {
+                resolvedCover = try await bilibili.info(url: url).thumbnailURL
+            } catch {
+                if (error as? BilibiliError)?.stopBatch == true { return true }
+            }
         }
-        await artwork.fetch(key: key, urlString: coverURL)
+        if let file = savedVideo {
+            await artwork.prepareForDownloadedVideo(file: file, key: key, coverURL: resolvedCover)
+        } else {
+            await artwork.fetch(key: key, urlString: resolvedCover)
+        }
         if !artwork.hasImage(for: key) { frameFailures[key] = Date() }
         return false
     }
 
     /// このリストの曲のサムネイルを、順に取得する（1秒ずつ間隔をあけ、制限が出たら止める。利用者が押したときだけ）。
     func ensureFrames(entries: [EntryItem]) async {
-        guard artwork != nil, framesTask == nil else { return } // 実行中は、重ねて始めない
+        guard let artwork, framesTask == nil else { return } // 実行中は、重ねて始めない
         framesTask = Task {}
         defer { framesTask = nil }
         for entry in entries where entry.type == "bilibili" {
-            guard let url = entry.url, let key = entryKeys[entry.id], artwork?.hasFrame(for: key) == false else { continue }
+            guard let url = entry.url, let key = entryKeys[entry.id] else { continue }
+            let savedVideo = savedFile(key: key, kind: "video")
+            if savedVideo == nil, artwork.hasCover(for: key) { continue }
+            if savedVideo != nil, artwork.hasImage(for: key), artwork.hasFocus(for: key) { continue }
             if await ensureFrame(key: key, url: url, coverURL: nil) {
                 message = "サムネイルの取得を止めました：Bilibiliから制限の応答がありました。時間を置いてください。"
                 return
@@ -315,7 +341,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 guard let name = entry.fileName else { continue }
                 let key = "local:" + name
                 let file = mediaDirectory.appendingPathComponent(name)
-                if artwork.hasFrame(for: key) || artwork.knownWithoutFrame(key) || !FileManager.default.fileExists(atPath: file.path) { continue }
+                if (artwork.hasVideoFrame(for: key) && artwork.hasFocus(for: key)) || artwork.knownWithoutFrame(key) || !FileManager.default.fileExists(atPath: file.path) { continue }
                 _ = await artwork.makeFrame(fromFile: file, key: key)
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
@@ -401,7 +427,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 saved.bytes = record.bytes
                 if record.kind == "video", let artwork {
                     let length = record.duration
-                    Task { await artwork.makeFrame(fromFile: destination, key: key, duration: length, force: true) }
+                    enqueueArtworkPost { await artwork.prepareForDownloadedVideo(file: destination, key: key, duration: length) }
                 }
                 if await save(saved) { imported += 1 } else { try? FileManager.default.removeItem(at: destination); failed += 1 }
             } catch { failed += 1 }
@@ -452,7 +478,7 @@ final class DownloadService: ObservableObject, MediaProvider {
         let previous = chain
         let task = Task { [weak self] in
             await previous?.value
-            guard let self, !self.removingAll, !Task.isCancelled, let key = await self.key(for: entry) else { return }
+            guard let self, !self.removingAll, !Task.isCancelled, let key = await self.cachedOrResolvedKey(for: entry) else { return }
             guard !self.removingAll else { return }
             if let existing = self.record(key: key, kind: kind), existing.state.inProgress || (existing.state == .completed && self.savedFile(key: key, kind: kind) != nil) { return }
             let task = Task { await self.begin(key: key, kind: kind, url: url, title: entry.title, height: height) }
@@ -480,19 +506,71 @@ final class DownloadService: ObservableObject, MediaProvider {
             for (index, entry) in targets.enumerated() {
                 if Task.isCancelled || self.batchStopped { break }
                 self.batch = (index, targets.count)
-                guard let key = await self.key(for: entry) else { continue }
+                guard let key = await self.cachedOrResolvedKey(for: entry) else { continue }
                 if Task.isCancelled || self.batchStopped || self.batchID != mine { break }
                 if let existing = self.record(key: key, kind: kind), existing.state.inProgress || (existing.state == .completed && self.savedFile(key: key, kind: kind) != nil) { continue }
                 self.save(entry: entry, kind: kind, height: height)
                 await self.chain?.value
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
-            if self.batchID == mine { self.batch = nil; self.batchTargets = [] } // 新しいまとめての保存が始まっていたら、その表示を消さない
+            if self.batchID == mine {
+                self.batch = nil
+                self.batchTargets = []
+                if !Task.isCancelled && !self.batchStopped {
+                    self.scheduleAutoDownload(delayNanoseconds: 2_000_000_000)
+                }
+            } // 新しいまとめての保存が始まっていたら、その表示を消さない
+        }
+    }
+
+    /// 自動オフライン保存ストアとライブラリ参照を接続し、Wi-Fi 復帰時の自動トリガーを有効化する。
+    func bindAutoDownloads(_ store: AutoDownloadStore, documentProvider: @escaping () -> LibraryDocument?) {
+        autoDownloads = store
+        autoDownloadDocumentProvider = documentProvider
+        wifiMonitor.onWiFiConnected = { [weak self] in
+            self?.scheduleAutoDownload(delayNanoseconds: 1_500_000_000)
+        }
+    }
+
+    /// 起動時・曲追加時・同期反映時・設定変更時に、未保存の自動保存対象曲だけを静かにキューへ投入する。
+    func scheduleAutoDownload(resetPause: Bool = false, clearAttempted: Bool = false, delayNanoseconds: UInt64 = 1_500_000_000) {
+        if resetPause { autoDownloadPaused = false }
+        if clearAttempted { autoDownloadAttempted.removeAll() }
+        guard !autoDownloadPaused, autoDownloads != nil else { return }
+        autoDownloadTask?.cancel()
+        autoDownloadTask = Task { [weak self] in
+            if delayNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: delayNanoseconds)
+            }
+            guard let self, !Task.isCancelled, !self.autoDownloadPaused else { return }
+            guard self.batch == nil, self.running.isEmpty, self.transfers.jobs().isEmpty else { return }
+            if UserDefaults.standard.bool(forKey: "downloadWiFiOnly"), self.wifiMonitor.hasKnownStatus, !self.wifiMonitor.isOnWiFi {
+                return
+            }
+            guard let store = self.autoDownloads, let doc = self.autoDownloadDocumentProvider?() else { return }
+            store.prune(validPlaylistIds: Set(doc.playlists.map(\.id)))
+            let pending = store.collectPending(
+                document: doc,
+                isSaved: { [weak self] entry, kind in
+                    guard let self, let key = self.entryKeys[entry.id] else { return false }
+                    if let rec = self.record(key: key, kind: kind),
+                       rec.state.inProgress || (rec.state == .completed && self.savedFile(key: key, kind: kind) != nil) {
+                        return true
+                    }
+                    return false
+                },
+                attempted: self.autoDownloadAttempted
+            )
+            guard let first = pending.first, !first.entries.isEmpty else { return }
+            self.autoDownloadAttempted.formUnion(first.attemptKeys)
+            self.saveAll(entries: first.entries, kind: first.kind)
         }
     }
 
     /// まとめての保存を止め、取得中のものも取り消す（entries：対象の曲）。
     func cancelAll() {
+        autoDownloadPaused = true
+        autoDownloadTask?.cancel()
         batchTask?.cancel()
         batch = nil
         let targets = batchTargets
@@ -575,7 +653,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 JobStream(urls: stream.urls, size: stream.size, ext: media.layout == "dash" && media.streams.count == 2 && index == 1 ? "m4a" : "mp4")
             }
             try Task.checkCancellation() // ここから先は、ジョブを作って取得を始める
-            let made = DownloadJob(id: UUID().uuidString.lowercased(), key: key, kind: kind, title: title, quality: media.height ?? 0, duration: media.duration, layout: media.layout, streams: streams, createdAt: Date().timeIntervalSince1970)
+            let made = DownloadJob(id: UUID().uuidString.lowercased(), key: key, kind: kind, title: title, quality: media.height ?? 0, duration: media.duration, layout: media.layout, streams: streams, createdAt: Date().timeIntervalSince1970, referer: url, thumbnailURL: media.thumbnailURL, thumbnailVideo: media.thumbnailVideo)
             job = made
             jobRecords[made.id] = made.recordId
             try transfers.start(made)
@@ -681,10 +759,14 @@ final class DownloadService: ObservableObject, MediaProvider {
             record.duration = duration
             record.bytes = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.int64Value ?? 0
             record.message = nil
-            // 動画を保存できたら、サムネイルを、そのファイルの場面（高画質）に置き換える
-            if job.kind == "video", let artwork {
-                let key = job.key, length = job.duration
-                Task { await artwork.makeFrame(fromFile: destination, key: key, duration: length, force: true) }
+            // 案A／案2：動画保存はローカル2段階探索→勝った1箇所を1080p Range取得（360p/720p保存時）、音声保存は表紙不良時のみ代表3時点を1080p Range取得する
+            if let artwork {
+                let key = job.key, length = job.duration, thumbURL = job.thumbnailURL, thumbVideo = job.thumbnailVideo, referer = job.referer, quality = job.quality
+                if job.kind == "video" {
+                    enqueueArtworkPost { await artwork.prepareForDownloadedVideo(file: destination, key: key, coverURL: thumbURL, duration: length, videoHeight: quality, thumbnailVideo: thumbVideo, referer: referer) }
+                } else {
+                    enqueueArtworkPost { await artwork.prepareForDownloadedAudio(key: key, coverURL: thumbURL, duration: length, thumbnailVideo: thumbVideo, referer: referer) }
+                }
             }
         } catch {
             if (error as? DownloadError)?.isCancelled == true || error is CancellationError {
@@ -780,20 +862,34 @@ final class DownloadService: ObservableObject, MediaProvider {
         return destination
     }
 
+    /// 大量ダウンロード完了時に 1920px サムネイル抽出タスクが並列爆発しないよう直列化する。
+    private func enqueueArtworkPost(_ work: @escaping @MainActor () async -> Void) {
+        let previous = artworkPostChain
+        artworkPostChain = Task {
+            await previous?.value
+            await work()
+        }
+    }
+
     /// 一時ファイルが上限を超えたら、古いものから消す（いま取得したもの・直近に再生へ渡したものは消さない。自分のキャッシュだけ）。
     private func trimCache(keeping: [URL]) {
-        let manager = FileManager.default
-        guard let names = try? manager.contentsOfDirectory(atPath: cacheDirectory.path) else { return }
-        var items: [(url: URL, date: Date, size: Int64)] = names.filter { !$0.hasPrefix(".") }.compactMap { name in
-            let url = cacheDirectory.appendingPathComponent(name)
-            guard let attributes = try? manager.attributesOfItem(atPath: url.path) else { return nil }
-            return (url, (attributes[.modificationDate] as? Date) ?? .distantPast, (attributes[.size] as? NSNumber)?.int64Value ?? 0)
-        }
-        items.sort { $0.date < $1.date }
-        var total = items.reduce(0) { $0 + $1.size }
-        for item in items where total > Self.cacheLimit && !keeping.contains(item.url) {
-            try? manager.removeItem(at: item.url)
-            total -= item.size
+        let cacheDir = cacheDirectory
+        let keep = Set(keeping)
+        let limit = Self.cacheLimit
+        Task.detached(priority: .utility) {
+            let manager = FileManager.default
+            guard let names = try? manager.contentsOfDirectory(atPath: cacheDir.path) else { return }
+            var items: [(url: URL, date: Date, size: Int64)] = names.filter { !$0.hasPrefix(".") }.compactMap { name in
+                let url = cacheDir.appendingPathComponent(name)
+                guard let attributes = try? manager.attributesOfItem(atPath: url.path) else { return nil }
+                return (url, (attributes[.modificationDate] as? Date) ?? .distantPast, (attributes[.size] as? NSNumber)?.int64Value ?? 0)
+            }
+            items.sort { $0.date < $1.date }
+            var total = items.reduce(0) { $0 + $1.size }
+            for item in items where total > limit && !keep.contains(item.url) {
+                try? manager.removeItem(at: item.url)
+                total -= item.size
+            }
         }
     }
 }

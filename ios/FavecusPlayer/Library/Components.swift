@@ -15,7 +15,14 @@ final class ServicesObserver: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     init(downloads: DownloadService?, artwork: ArtworkStore) {
-        let signals: [ObservableObjectPublisher] = [downloads?.objectWillChange, Optional(artwork.objectWillChange)].compactMap { $0 }
+        // 進み具合（downloads.$progress）の連続更新でホーム・一覧全体を再描画しないよう、状態・キー・サムネイルの変化だけを監視する
+        var signals: [AnyPublisher<Void, Never>] = [
+            artwork.$revision.dropFirst().map { _ in () }.eraseToAnyPublisher()
+        ]
+        if let downloads {
+            signals.append(downloads.$records.dropFirst().map { _ in () }.eraseToAnyPublisher())
+            signals.append(downloads.$entryKeys.dropFirst().map { _ in () }.eraseToAnyPublisher())
+        }
         Publishers.MergeMany(signals)
             .throttle(for: .milliseconds(300), scheduler: DispatchQueue.main, latest: true)
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -26,7 +33,6 @@ final class ServicesObserver: ObservableObject {
 /// 曲の画像。PC版と同じ16:9の枠。サムネイルがなければ、音符の代わりの画像を出す。
 struct ArtworkTile: View {
     let image: UIImage?
-    let title: String
     /// 幅（高さは16:9。PC版の曲の画像枠と同じ比率で、画像は切らずに収める）。
     var side: CGFloat = 72
     var corner: CGFloat = 5
@@ -46,38 +52,78 @@ struct ArtworkTile: View {
     }
 }
 
-/// 正方形のカード用の画像（ホーム）。サムネイルは中央を切り出して全面に敷く。
-struct SquareCover: View {
-    let image: UIImage?
+/// 焦点（focus）があればそこを中心に、なければ中央を基準に scaledToFill で切り抜く共通画像ビュー。
+struct FocusedCoverImage: View {
+    let image: UIImage
+    var focus: ArtworkFocus? = nil
 
     var body: some View {
         GeometryReader { proxy in
-            ZStack {
-                Theme.panel
-                if let image {
-                    Image(uiImage: image).resizable().scaledToFill().frame(width: proxy.size.width, height: proxy.size.height).clipped()
-                } else {
-                    Image(systemName: "music.note.list").font(.system(size: proxy.size.width * 0.28)).foregroundStyle(Color(hex: 0x50586F))
-                }
+            let w = proxy.size.width
+            let h = proxy.size.height
+            if let focus, image.size.width > 0, image.size.height > 0, w > 0, h > 0 {
+                let scale = max(w / image.size.width, h / image.size.height)
+                let drawW = image.size.width * scale
+                let drawH = image.size.height * scale
+                let maxDX = max(0, (drawW - w) / 2)
+                let maxDY = max(0, (drawH - h) / 2)
+                let dx = min(maxDX, max(-maxDX, (0.5 - focus.x) * drawW))
+                let dy = min(maxDY, max(-maxDY, (0.5 - focus.y) * drawH))
+                Image(uiImage: image)
+                    .resizable()
+                    .frame(width: drawW, height: drawH)
+                    .offset(x: dx, y: dy)
+                    .frame(width: w, height: h)
+                    .clipped()
+            } else {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: w, height: h)
+                    .clipped()
+            }
+        }
+    }
+}
+
+/// 正方形のカード用の画像（ホーム）。focus（ダウンロード済み動画のスマートクロップ焦点）があればそこを中心に、なければ中央を切り抜く。
+struct SquareCover: View {
+    let image: UIImage?
+    var focus: ArtworkFocus? = nil
+
+    var body: some View {
+        ZStack {
+            Theme.panel
+            if let image {
+                FocusedCoverImage(image: image, focus: focus)
+            } else {
+                Image(systemName: "music.note.list").font(.system(size: 36)).foregroundStyle(Color(hex: 0x50586F))
             }
         }
         .aspectRatio(1, contentMode: .fit)
     }
 }
 
-/// リストの画像：そのリストの先頭の曲のサムネイル。曲がなければ（または画像がなければ）、子のリストの先頭から探す。
+/// リストの画像とスマートクロップ焦点：そのリストの先頭の曲のサムネイル。曲がなければ子のリストの先頭から探す。
 @MainActor
-func firstCover(of list: PlaylistItem, document: LibraryDocument?, services: Services, depth: Int = 0) -> UIImage? {
+func firstCoverInfo(of list: PlaylistItem, document: LibraryDocument?, services: Services, depth: Int = 0) -> (image: UIImage, focus: ArtworkFocus?)? {
     _ = services.artwork.revision
-    if let custom = PlaylistIcon.image(from: list.icon) { return custom } // 自分で設定した画像を先に使う
     for entry in list.entries {
-        if let key = services.downloads?.entryKeys[entry.id], let image = services.artwork.image(for: key) { return image }
+        if let key = services.downloads?.entryKeys[entry.id], let image = services.artwork.image(for: key) {
+            return (image, services.artwork.focus(for: key))
+        }
     }
     guard depth < 4, let document else { return nil }
     for child in document.children(of: list.id) {
-        if let image = firstCover(of: child, document: document, services: services, depth: depth + 1) { return image }
+        if let info = firstCoverInfo(of: child, document: document, services: services, depth: depth + 1) { return info }
     }
     return nil
+}
+
+/// リストの画像：そのリストの先頭の曲のサムネイル。曲がなければ（または画像がなければ）、子のリストの先頭から探す。
+@MainActor
+func firstCover(of list: PlaylistItem, document: LibraryDocument?, services: Services, depth: Int = 0) -> UIImage? {
+    firstCoverInfo(of: list, document: document, services: services, depth: depth)?.image
 }
 
 /// 時間の表示（m:ss）。
@@ -116,7 +162,7 @@ struct SongActionSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 14) {
-                ArtworkTile(image: image, title: title, side: 112, corner: 8)
+                ArtworkTile(image: image, side: 112, corner: 8)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title.isEmpty ? "（無題）" : title).font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(3)
                     Text(subtitle).font(.system(size: 12)).foregroundStyle(Theme.muted)
@@ -176,8 +222,8 @@ struct SongRow: View {
     var context: String?
     /// このリストから曲を外す（nil なら出さない）。
     var onRemove: (() -> Void)?
-    /// 曲の操作に足す項目（曲名の変更・別のリストへ移動など）。
-    var extra: [RowAction] = []
+    /// 曲の操作に足す項目（曲名の変更・別のリストへ移動など）。メニューを開いたときだけ構築する。
+    var extra: () -> [RowAction] = { [] }
 
     var body: some View {
         if let player = services.player {
@@ -206,7 +252,7 @@ private struct RowLayout: View {
     /// 保存済み（PC版と同じ「DL済み」の印）。
     let saved: Bool
     let progress: Double?
-    let actions: [RowAction]
+    let actions: () -> [RowAction]
     let tap: () -> Void
     @State private var showActions = false
 
@@ -217,7 +263,7 @@ private struct RowLayout: View {
             }
             HStack(spacing: 10) {
                 ZStack {
-                    ArtworkTile(image: image, title: title, side: 68)
+                    ArtworkTile(image: image, side: 68)
                     if current {
                         Color.black.opacity(0.5).clipShape(RoundedRectangle(cornerRadius: 5))
                         Image(systemName: playing ? "speaker.wave.2.fill" : "speaker.fill").foregroundStyle(Theme.accent)
@@ -254,7 +300,7 @@ private struct RowLayout: View {
         .listRowBackground(current ? Theme.currentRow : Theme.background)
         .listRowSeparatorTint(Theme.rowLine)
         .sheet(isPresented: $showActions) {
-            SongActionSheet(title: title, subtitle: meta, image: image, actions: actions)
+            SongActionSheet(title: title, subtitle: meta, image: image, actions: actions())
         }
         .onAppear { if DemoMenu.take() { showActions = true } }
     }
@@ -281,20 +327,30 @@ private struct LocalSongRow: View {
     @ObservedObject var artwork: ArtworkStore
     let key: String?
     var onRemove: (() -> Void)?
-    var extra: [RowAction] = []
+    var extra: () -> [RowAction] = { [] }
 
-    var body: some View {
-        _ = artwork.revision
-        let playable = player.canPlay(entry)
+    private func buildActions(playable: Bool) -> [RowAction] {
         var actions: [RowAction] = []
         if playable { actions.append(RowAction(icon: "play.fill", title: "再生") { OpenPlayer.request(after: 0.45); Task { await player.play(entryId: entry.id, scope: scope) } }) }
         if playable { actions.append(contentsOf: queueActions(entry: entry, scope: scope, player: player)) }
-        _ = player.favoriteRevision // お気に入りが変わったら、表示を更新する
         if let favorite = player.favoriteAction(key: key) { actions.append(favorite) }
-        actions.append(contentsOf: extra)
+        if let fileURL = player.localFile(for: entry) {
+            actions.append(RowAction(icon: "square.and.arrow.up", title: "ファイルを共有・ファイルに保存") {
+                MediaSharePresenter.present(source: fileURL, title: entry.title)
+            })
+        }
+        actions.append(contentsOf: extra())
         if let onRemove { actions.append(RowAction(icon: "minus.circle", title: "このリストから外す", destructive: true, run: onRemove)) }
+        return actions
+    }
+
+    var body: some View {
+        _ = artwork.revision
+        _ = player.favoriteRevision // お気に入りが変わったら、表示を更新する
+        let playable = player.canPlay(entry)
         return RowLayout(number: number, title: entry.title, meta: metaText(for: entry) + (context.map { " · " + $0 } ?? ""), status: playable ? nil : "この端末にファイルがありません", image: artwork.image(for: key),
-                         current: player.current?.entryId == entry.id, playing: player.isPlaying, dimmed: !playable, saved: false, progress: nil, actions: actions,
+                         current: player.current?.entryId == entry.id, playing: player.isPlaying, dimmed: !playable, saved: false, progress: nil,
+                         actions: { buildActions(playable: playable) },
                          tap: { Task { await player.play(entryId: entry.id, scope: scope) } })
     }
 }
@@ -308,21 +364,19 @@ private struct BiliSongRow: View {
     @ObservedObject var downloads: DownloadService
     @ObservedObject var artwork: ArtworkStore
     var onRemove: (() -> Void)?
-    var extra: [RowAction] = []
+    var extra: () -> [RowAction] = { [] }
 
     private var key: String? { downloads.entryKeys[entry.id] }
     private func record(_ kind: String) -> DeviceMediaRecord? { key.flatMap { downloads.record(key: $0, kind: kind) } }
 
-    private var status: String? {
-        let audio = record("audio"), video = record("video")
+    private func statusText(key: String?, audio: DeviceMediaRecord?, video: DeviceMediaRecord?) -> String? {
         if audio?.state.inProgress == true || video?.state.inProgress == true { return "保存中" }
         return key.flatMap { downloads.problemStatus(key: $0) }
     }
 
-    private var actions: [RowAction] {
+    private func buildActions() -> [RowAction] {
         var result = [RowAction(icon: "play.fill", title: "再生") { OpenPlayer.request(after: 0.45); Task { await player.play(entryId: entry.id, scope: scope) } }]
         if player.canPlay(entry) { result.append(contentsOf: queueActions(entry: entry, scope: scope, player: player)) }
-        _ = player.favoriteRevision // お気に入りが変わったら、表示を更新する
         if let favorite = player.favoriteAction(key: key) { result.append(favorite) }
         if let key {
             for (kind, label) in [("audio", "音声"), ("video", "動画")] {
@@ -335,20 +389,34 @@ private struct BiliSongRow: View {
                     result.append(RowAction(icon: kind == "video" ? "film" : "arrow.down.circle", title: kind == "video" ? "動画を保存（\(DownloadService.preferredHeight)p）" : "\(label)を保存") { downloads.save(entry: entry, kind: kind) })
                 }
             }
+            if record("video")?.state == .completed, let videoURL = downloads.savedFile(key: key, kind: "video") {
+                result.append(RowAction(icon: "square.and.arrow.up", title: "動画を共有・ファイルに保存") {
+                    MediaSharePresenter.present(source: videoURL, title: entry.title)
+                })
+            }
+            if record("audio")?.state == .completed, let audioURL = downloads.savedFile(key: key, kind: "audio") {
+                result.append(RowAction(icon: "square.and.arrow.up", title: "音声を共有・ファイルに保存") {
+                    MediaSharePresenter.present(source: audioURL, title: entry.title)
+                })
+            }
         }
-        result.append(contentsOf: extra)
+        result.append(contentsOf: extra())
         if let onRemove { result.append(RowAction(icon: "minus.circle", title: "このリストから外す", destructive: true, run: onRemove)) }
         return result
     }
 
     var body: some View {
         _ = artwork.revision // 画像が増えたら描き直す
-        let saved = record("audio")?.state == .completed || record("video")?.state == .completed
-        let activeKind = record("audio")?.state.inProgress == true ? "audio" : (record("video")?.state.inProgress == true ? "video" : nil)
-        return RowLayout(number: number, title: entry.title, meta: metaText(for: entry) + (context.map { " · " + $0 } ?? ""), status: status, image: artwork.image(for: key),
+        _ = player.favoriteRevision // お気に入りが変わったら、表示を更新する
+        let entryKey = key
+        let audio = entryKey.flatMap { downloads.record(key: $0, kind: "audio") }
+        let video = entryKey.flatMap { downloads.record(key: $0, kind: "video") }
+        let saved = audio?.state == .completed || video?.state == .completed
+        let activeKind = audio?.state.inProgress == true ? "audio" : (video?.state.inProgress == true ? "video" : nil)
+        return RowLayout(number: number, title: entry.title, meta: metaText(for: entry) + (context.map { " · " + $0 } ?? ""), status: statusText(key: entryKey, audio: audio, video: video), image: artwork.image(for: entryKey),
                          current: player.current?.entryId == entry.id, playing: player.isPlaying, dimmed: false, saved: saved,
-                         progress: activeKind.flatMap { kind in key.flatMap { downloads.progress["\($0)|\(kind)"] } },
-                         actions: actions,
+                         progress: activeKind.flatMap { kind in entryKey.flatMap { downloads.progress["\($0)|\(kind)"] } },
+                         actions: { buildActions() },
                          tap: { Task { await player.play(entryId: entry.id, scope: scope) } })
     }
 }
@@ -363,23 +431,5 @@ enum OpenPlayer {
     static func request(after delay: TimeInterval = 0) {
         if delay <= 0 { NotificationCenter.default.post(name: .openFullPlayer, object: nil); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { NotificationCenter.default.post(name: .openFullPlayer, object: nil) }
-    }
-}
-
-/// プレイリストの画像（PC版で設定した、PNGのdata URL）。形式が正しくなければ使わない（nil）。
-enum PlaylistIcon {
-    private static let cache: NSCache<NSString, UIImage> = {
-        let c = NSCache<NSString, UIImage>()
-        c.countLimit = 64
-        return c
-    }()
-
-    static func image(from value: String?) -> UIImage? {
-        guard let value, value.hasPrefix("data:image/png;base64,"), value.count <= 180_000 else { return nil }
-        let key = value as NSString
-        if let cached = cache.object(forKey: key) { return cached }
-        guard let data = Data(base64Encoded: String(value.dropFirst("data:image/png;base64,".count))), let image = UIImage(data: data) else { return nil }
-        cache.setObject(image, forKey: key)
-        return image
     }
 }

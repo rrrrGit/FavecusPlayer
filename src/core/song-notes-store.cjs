@@ -9,22 +9,31 @@ const KEY = /^[A-Za-z0-9:._-]{1,220}$/;
 
 class SongNotesStore {
   constructor(file) {
-    this.file = file; this.records = {};
+    this.file = file; this.records = Object.create(null);
     const data = ReadJson(file);
     if (data?.version === 1 && data.records && typeof data.records === 'object') {
-      for (const [key, record] of Object.entries(data.records).slice(0, MAX_SONGS)) if (KEY.test(key) && !Notes.IsEmpty(record)) this.records[key] = Notes.Normalize(record);
+      for (const [key, record] of Object.entries(data.records).slice(0, MAX_SONGS)) {
+        if (!KEY.test(key)) continue;
+        const normalized = Notes.Normalize(record);
+        if (normalized.artist || normalized.tags.length || normalized.memo || normalized.chapters.length) this.records[key] = normalized;
+      }
     }
   }
-  Get(key) { return this.records[key] ? Notes.Normalize(this.records[key]) : null; }
-  Has(key) { return !!this.records[key]; }
+  Get(key) {
+    if (typeof key !== 'string' || !Object.hasOwn(this.records, key)) return null;
+    const r = this.records[key];
+    return { artist: r.artist, tags: r.tags.slice(), memo: r.memo, chapters: r.chapters.map(c => ({ at: c.at, title: c.title })) };
+  }
+  Has(key) { return typeof key === 'string' && Object.hasOwn(this.records, key); }
   // 空にしたときは、記録を消す。キーが正しくない・上限を超えるときは、例外。
   Set(key, record) {
     if (typeof key !== 'string' || !KEY.test(key)) throw new Error('この曲は、まだ識別できないため、情報を保存できません。');
     const normalized = Notes.Normalize(record);
-    const hadPrev = Object.hasOwn(this.records, key), prev = this.records[key];
-    if (Notes.IsEmpty(normalized)) delete this.records[key];
+    const empty = !normalized.artist && !normalized.tags.length && !normalized.memo && !normalized.chapters.length;
+    const hadPrev = Object.hasOwn(this.records, key), prev = hadPrev ? this.records[key] : undefined;
+    if (empty) delete this.records[key];
     else {
-      if (!this.records[key] && Object.keys(this.records).length >= MAX_SONGS) throw new Error('保存できる曲の情報の数の上限です。');
+      if (!hadPrev && Object.keys(this.records).length >= MAX_SONGS) throw new Error('保存できる曲の情報の数の上限です。');
       this.records[key] = normalized;
     }
     if (!this.Save()) {
@@ -36,17 +45,17 @@ class SongNotesStore {
   }
   MigrateAliases(aliases) {
     const canonical = CanonicalMediaKey(aliases);
-    const prevRecords = { ...this.records };
+    const prevRecords = Object.assign(Object.create(null), this.records);
     let changed = false;
     for (const oldKey of Object.keys(this.records)) {
       const nextKey = canonical(oldKey);
       if (!nextKey || nextKey === oldKey || !KEY.test(nextKey)) continue;
-      const oldRec = this.records[oldKey], cur = this.records[nextKey];
+      const oldRec = this.records[oldKey], cur = Object.hasOwn(this.records, nextKey) ? this.records[nextKey] : null;
       const merged = cur
         ? Notes.Normalize({ artist: cur.artist || oldRec.artist, tags: [...oldRec.tags, ...cur.tags], memo: cur.memo || oldRec.memo, chapters: [...oldRec.chapters, ...cur.chapters] })
         : oldRec;
       delete this.records[oldKey];
-      if (!Notes.IsEmpty(merged)) this.records[nextKey] = merged;
+      if (merged.artist || merged.tags.length || merged.memo || merged.chapters.length) this.records[nextKey] = merged;
       changed = true;
     }
     if (!changed) return false;

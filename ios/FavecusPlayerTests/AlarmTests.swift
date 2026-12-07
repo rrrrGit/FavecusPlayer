@@ -18,14 +18,16 @@ final class AlarmTests: XCTestCase {
     final class FakeScheduler: AlarmScheduling, @unchecked Sendable {
         var scheduled: [UUID: AlarmItem] = [:]
         var soundNames: [UUID: String?] = [:]
+        var songTitles: [UUID: String?] = [:]
         var failure: AlarmError?
         var waitBeforeSchedule: (() async -> Void)?
         func requestAuthorization() async -> AlarmAuthorization { failure == nil ? .authorized : .denied }
-        func schedule(_ item: AlarmItem, soundName: String?) async throws {
+        func schedule(_ item: AlarmItem, soundName: String?, songTitle: String?) async throws {
             if let waitBeforeSchedule { await waitBeforeSchedule() }
             if let failure { throw failure }
             scheduled[item.id] = item
             soundNames[item.id] = soundName
+            songTitles[item.id] = songTitle
         }
         func cancel(id: UUID) async { scheduled[id] = nil }
         func scheduledIDs() async -> Set<UUID>? { Set(scheduled.keys) }
@@ -239,6 +241,22 @@ final class AlarmTests: XCTestCase {
         await sut.save(reverted)
         XCTAssertFalse(FileManager.default.fileExists(atPath: oldCaf.path), "既定の音に戻すと旧 .caf を削除する")
         XCTAssertNil(sut.notice, "保存成功時は過去の notice を消す")
+    }
+
+    func testAlertTitleCombinesLabelAndSongTitle() {
+        XCTAssertEqual(AlarmAlertTitle.make(label: "", songTitle: "ココロのカタチとイロとオト"), "ココロのカタチとイロとオト")
+        XCTAssertEqual(AlarmAlertTitle.make(label: "朝", songTitle: "ココロのカタチとイロとオト"), "朝・ココロのカタチとイロとオト")
+        XCTAssertEqual(AlarmAlertTitle.make(label: "朝", songTitle: nil), "朝")
+        XCTAssertEqual(AlarmAlertTitle.make(label: "  ", songTitle: "  "), "アラーム")
+    }
+
+    func testSavePassesResolvedSongTitleToScheduler() async {
+        let scheduler = FakeScheduler()
+        let sut = service(scheduler)
+        sut.soundTitle = { key in key == "bili:BV1FLUnBCEgo:p1" ? "ココロのカタチとイロとオト" : nil }
+        let item = AlarmItem(hour: 9, minute: 10, label: "", sound: AlarmSound(mediaKey: "bili:BV1FLUnBCEgo:p1", startSeconds: 0, durationSeconds: 30))
+        await sut.save(item)
+        XCTAssertEqual(scheduler.songTitles[item.id] ?? nil, "ココロのカタチとイロとオト")
     }
 }
 

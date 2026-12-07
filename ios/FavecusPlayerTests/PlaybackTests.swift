@@ -538,4 +538,109 @@ final class PlaybackTests: XCTestCase {
         engine.setShuffle(true)
         try await waitFor { engine.shuffle && engine.upcoming.first?.id == b.id }
     }
+
+    func testLockScreenPublishesPlaylistSubtitleAndTogglesFavorite() async throws {
+        @MainActor
+        final class FakeSystemAudio: SystemAudioHooks {
+            var lastTitle: String?
+            var lastSubtitle: String?
+            var lastFavorite: Bool?
+            func activate() {}
+            func update(title: String?, subtitle: String?, position: Double, duration: Double, playing: Bool, artwork: UIImage?, rate: Double, favorite: Bool?) {
+                lastTitle = title
+                lastSubtitle = subtitle
+                lastFavorite = favorite
+            }
+            func clear() { lastTitle = nil; lastSubtitle = nil; lastFavorite = nil }
+        }
+
+        let core = try SharedCore(bundle: Bundle(for: SharedCore.self))
+        let (storeReady, _, _) = try await prepare()
+        let system = FakeSystemAudio()
+        let backend = FakeBackend()
+        let favorites = FavoritesStore(directory: directory.appendingPathComponent("fav-lock-test", isDirectory: true), core: core)
+        let engine = PlaybackEngine(core: core, store: storeReady, backend: backend, favorites: favorites, makeSystem: { _ in system })
+        let scope = try parentId(storeReady)
+        let a = try entry(storeReady, "ローカルA")
+        let expectedPlaylist = try XCTUnwrap(storeReady.document?.playlists.first { $0.entries.contains(where: { $0.id == a.id }) }?.name)
+
+        await engine.play(entryId: a.id, scope: scope)
+        try await waitFor { system.lastTitle == "ローカルA" && system.lastFavorite == false }
+        XCTAssertEqual(system.lastSubtitle, expectedPlaylist, "ロック画面2行目にプレイリスト名が出る")
+
+        engine.toggleFavorite()
+        try await waitFor { system.lastFavorite == true }
+        XCTAssertTrue(engine.isFavorite(key: "local:" + (a.fileName ?? "")))
+
+        engine.toggleFavorite()
+        try await waitFor { system.lastFavorite == false }
+        XCTAssertFalse(engine.isFavorite(key: "local:" + (a.fileName ?? "")))
+    }
+
+    func testRemoveQueuedAndClearQueueUpdateUpcomingWithoutStoppingPlayback() async throws {
+        let (store, engine, backend) = try await prepare()
+        let scope = try parentId(store)
+        let a = try entry(store, "ローカルA")
+        await engine.play(entryId: a.id, scope: scope)
+        await engine.refreshQueue()
+        let before = engine.upcoming.map(\.id)
+        XCTAssertGreaterThanOrEqual(before.count, 1, "後続曲がキューに入っている")
+
+        await engine.removeQueued(at: 0)
+        XCTAssertEqual(engine.upcoming.map(\.id), Array(before.dropFirst()), "指定した1曲だけキューから外れる")
+        XCTAssertEqual(engine.current?.entryId, a.id, "再生中の曲は維持される")
+        XCTAssertTrue(backend.isPlaying)
+
+        await engine.clearQueue()
+        XCTAssertTrue(engine.upcoming.isEmpty, "キュー全クリアで予定が空になる")
+        XCTAssertEqual(engine.current?.entryId, a.id, "全クリアでも再生中の曲は止まらない")
+    }
+
+    func testQueueHistoryTracksPlayedSongsAndPlayQueuedHistoryJumpsBack() async throws {
+        let (store, engine, _) = try await prepare()
+        let scope = try parentId(store)
+        let a = try entry(store, "ローカルA")
+        await engine.play(entryId: a.id, scope: scope)
+        await engine.refreshQueue()
+        XCTAssertTrue(engine.queueHistory.isEmpty, "再生開始直後は再生済み履歴が空")
+        let nextId = try XCTUnwrap(engine.upcoming.first?.id)
+
+        await engine.goNext()
+        await engine.refreshQueue()
+        XCTAssertEqual(engine.current?.entryId, nextId)
+        XCTAssertEqual(engine.queueHistory.map(\.id), [a.id], "次の曲へ進むと直前の曲が再生済み履歴へ入る")
+
+        await engine.playQueuedHistory(a.id)
+        await engine.refreshQueue()
+        XCTAssertEqual(engine.current?.entryId, a.id, "再生済み履歴の曲を選ぶとその曲へさかのぼって再生できる")
+        XCTAssertEqual(engine.upcoming.first?.id, nextId, "さかのぼったあとの後続キューも復元される")
+    }
+
+    func testPlaylistEntryFilterMatchesKanaFullwidthAndMultipleTokens() {
+        let items = [
+            EntryItem(id: "1", title: "君色シグナル", type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/BV1RK4y1a7Po/", videoId: "BV1RK4y1a7Po", part: 1, duration: 286, addedAt: nil),
+            EntryItem(id: "2", title: "Ｆｕｔｕｒｅ　Ｓｏｎｇ", type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/BV1xx411c7mD/?p=2", videoId: "BV1xx411c7mD", part: 2, duration: 200, addedAt: nil),
+            EntryItem(id: "3", title: "ローカル曲", type: "local", fileName: "demo-track.m4a", url: nil, videoId: nil, part: nil, duration: 120, addedAt: nil)
+        ]
+        XCTAssertEqual(PlaylistEntryFilter.filter(items, query: "  ").count, 3)
+        XCTAssertEqual(PlaylistEntryFilter.filter(items, query: "しぐなる").map(\.id), ["1"], "ひらがな・カタカナ同一視")
+        XCTAssertEqual(PlaylistEntryFilter.filter(items, query: "future p2").map(\.id), ["2"], "全角半角・大小・パート番号のAND検索")
+        XCTAssertEqual(PlaylistEntryFilter.filter(items, query: "BV1RK4y1a7Po").map(\.id), ["1"], "動画ID一致")
+        XCTAssertEqual(PlaylistEntryFilter.filter(items, query: "demo-track").map(\.id), ["3"], "ローカルファイル名一致")
+    }
+
+    func testPlaybackShortcutLogicResolvesPlaylistsAndNestedFirstPlayableEntry() {
+        let e1 = EntryItem(id: "e1", title: "再生不可", type: "local", fileName: "missing.m4a", url: nil, videoId: nil, part: nil, duration: nil, addedAt: nil)
+        let e2 = EntryItem(id: "e2", title: "子リストの曲", type: "local", fileName: "ok.m4a", url: nil, videoId: nil, part: nil, duration: nil, addedAt: nil)
+        let parent = PlaylistItem(id: "p-root", name: "アニソン", childIds: ["p-child"], entries: [e1], includeInAll: true)
+        let child = PlaylistItem(id: "p-child", name: "OP集", childIds: ["p-root"], entries: [e2], includeInAll: true)
+        let doc = LibraryDocument(rootPlaylistIds: ["p-root"], playlists: [parent, child], activePlaylistId: "p-root")
+
+        let entities = PlaybackShortcutLogic.playlists(from: doc)
+        XCTAssertEqual(entities.map(\.name), ["アニソン", "OP集"])
+        let found = PlaybackShortcutLogic.firstPlayableEntryId(in: "p-root", document: doc) { $0.fileName == "ok.m4a" }
+        XCTAssertEqual(found, "e2", "親に再生可能曲がなくても子リストから安全に見つける（循環でも無限再帰しない）")
+        let none = PlaybackShortcutLogic.firstPlayableEntryId(in: "p-root", document: doc) { _ in false }
+        XCTAssertNil(none)
+    }
 }

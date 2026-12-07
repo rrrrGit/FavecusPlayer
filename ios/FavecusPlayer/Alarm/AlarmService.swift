@@ -9,15 +9,16 @@ final class AlarmService: ObservableObject {
     private let scheduler: AlarmScheduling
     /// 音の曲のファイルを探す（メディアキー→ファイル）と、作った音の置き場（Library/Sounds）。どちらかがなければ、既定の音。
     var soundSource: ((String) -> URL?)?
-    var soundsDirectory: URL?
+    /// 鳴動画面のタイトル欄に表示する曲名を探す（メディアキー→曲名）。
+    var soundTitle: ((String) -> String?)?
+    var soundsDirectory: URL? { didSet { soundFormatMigrated = false } }
+    private var soundFormatMigrated = false
     /// 「ランダム」の抽選（保存済みの曲から1曲選び、最初の30秒の音にして返す）。曲がなければ nil。
     var randomPicker: (() -> AlarmSound?)?
     var now: () -> Date = { Date() }
     var isLibraryReady: () -> Bool = { true }
     /// 「曲を再生」で起動・処理中のアラームID（resync 中にランダム再抽選で書き換えないため）。
     var pendingPlayAlarmId: (() -> String?)?
-    /// 稼働履歴の記録用コールバック（種別, 詳細）。曲名・ファイルパスは含めない。
-    var activityLog: ((String, [String: String]) -> Void)?
     private var resyncing = false
     private var needsResync = false
     private var opChain: Task<Void, Never>?
@@ -51,7 +52,8 @@ final class AlarmService: ObservableObject {
         guard item.isValid else { notice = AlarmError.invalid.localizedDescription; return }
         if item.randomSound && rollRandom { roll(&item) }
         if item.enabled {
-            do { try await scheduler.schedule(item, soundName: await prepareSound(item)) } catch {
+            let songTitle = item.sound.flatMap { soundTitle?($0.mediaKey) }
+            do { try await scheduler.schedule(item, soundName: await prepareSound(item), songTitle: songTitle) } catch {
                 // 予約できなかったアラームは、無効のまま保存し、理由を知らせる
                 item.enabled = false
                 notice = error.localizedDescription
@@ -65,18 +67,9 @@ final class AlarmService: ObservableObject {
             try store.save(next)
             alarms = next
             if item.sound == nil, let url = soundURL(id: item.id) { try? FileManager.default.removeItem(at: url) }
-            activityLog?("alarm.save", [
-                "id": String(item.id.uuidString.prefix(8)),
-                "time": String(format: "%02d:%02d", item.hour, item.minute),
-                "weekdays": item.weekdays.sorted().map(String.init).joined(separator: ","),
-                "enabled": item.enabled ? "1" : "0",
-                "random": item.randomSound ? "1" : "0",
-                "hasSound": item.sound != nil ? "1" : "0"
-            ])
         } catch {
             await scheduler.cancel(id: item.id)
             notice = error.localizedDescription
-            activityLog?("alarm.save_failed", ["id": String(item.id.uuidString.prefix(8))])
         }
     }
 
@@ -97,7 +90,6 @@ final class AlarmService: ObservableObject {
         do { try store.save(next); alarms = next } catch { notice = error.localizedDescription; return }
         await scheduler.cancel(id: id)
         if let url = soundURL(id: id) { try? FileManager.default.removeItem(at: url) }
-        activityLog?("alarm.remove", ["id": String(id.uuidString.prefix(8))])
     }
 
     // MARK: 音
@@ -112,6 +104,26 @@ final class AlarmService: ObservableObject {
     static func soundFileName(id: UUID) -> String { "alarm-\(id.uuidString).caf" }
 
     private func soundURL(id: UUID) -> URL? { soundsDirectory?.appendingPathComponent(Self.soundFileName(id: id)) }
+    private var formatVersionURL: URL? { soundsDirectory?.appendingPathComponent(".sound-format-version") }
+
+    private func needsSoundFormatMigration() -> Bool {
+        if soundFormatMigrated { return false }
+        guard let url = formatVersionURL else { return false }
+        let saved = (try? String(contentsOf: url, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if saved == String(AlarmSoundMaker.formatVersion) {
+            soundFormatMigrated = true
+            return false
+        }
+        return true
+    }
+
+    private func markSoundFormatMigrated() {
+        guard let dir = soundsDirectory, let url = formatVersionURL else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if (try? Data("\(AlarmSoundMaker.formatVersion)\n".utf8).write(to: url, options: .atomic)) != nil {
+            soundFormatMigrated = true
+        }
+    }
 
     /// 選んだ曲の範囲から、音のファイルを作り直す。作れなければ（曲の保存がない等）、知らせて既定の音にする。
     private func prepareSound(_ item: AlarmItem) async -> String? {
@@ -159,56 +171,59 @@ final class AlarmService: ObservableObject {
         guard let live = liveIDs else { return }
         let ready = isLibraryReady()
         let pending = pendingPlayAlarmId?() ?? AlarmPlayRequest.peek()
-        var retiredCount = 0
-        var rescheduledCount = 0
-        var rerolledCount = 0
-        for item in alarms where item.enabled && !live.contains(item.id) {
-            if item.weekdays.isEmpty {
-                var done = item
-                done.enabled = false
-                var next = alarms
-                if let index = next.firstIndex(where: { $0.id == item.id }) { next[index] = done }
-                do {
-                    try store.save(next)
-                    alarms = next
-                    retiredCount += 1
-                    if let url = soundURL(id: item.id) { try? FileManager.default.removeItem(at: url) }
-                } catch {
-                    notice = "アラームの状態を保存できませんでした：\(error.localizedDescription)"
-                }
-            } else {
-                // ランダム期限切れは直後の再抽選＋再予約へ1回で任せる（二重生成を避ける）
-                if ready && item.randomSound && (item.rolledFor ?? .distantPast) <= now() && item.id.uuidString != pending { continue }
-                var soundName = soundFileIfReady(item)
-                if soundName == nil, item.sound != nil {
-                    guard ready else { continue }
-                    soundName = await prepareSound(item)
-                }
-                do {
-                    try await scheduler.schedule(item, soundName: soundName)
-                    rescheduledCount += 1
-                } catch { notice = error.localizedDescription }
+        var regenerated: Set<UUID> = []
+        let expiredIds = alarms.filter { $0.enabled && !live.contains($0.id) && $0.weekdays.isEmpty }.map(\.id)
+        if !expiredIds.isEmpty {
+            let expiredSet = Set(expiredIds)
+            var next = alarms
+            for index in next.indices where expiredSet.contains(next[index].id) {
+                next[index].enabled = false
             }
+            do {
+                try store.save(next)
+                alarms = next
+                for id in expiredIds {
+                    if let url = soundURL(id: id) { try? FileManager.default.removeItem(at: url) }
+                }
+            } catch {
+                notice = "アラームの状態を保存できませんでした：\(error.localizedDescription)"
+            }
+        }
+        for item in alarms where item.enabled && !live.contains(item.id) && !item.weekdays.isEmpty {
+            // ランダム期限切れは直後の再抽選＋再予約へ1回で任せる（二重生成を避ける）
+            if ready && item.randomSound && (item.rolledFor ?? .distantPast) <= now() && item.id.uuidString != pending { continue }
+            var soundName = soundFileIfReady(item)
+            if soundName == nil, item.sound != nil {
+                guard ready else { continue }
+                soundName = await prepareSound(item)
+                if soundName != nil { regenerated.insert(item.id) }
+            }
+            do {
+                let songTitle = item.sound.flatMap { soundTitle?($0.mediaKey) }
+                try await scheduler.schedule(item, soundName: soundName, songTitle: songTitle)
+            } catch { notice = error.localizedDescription }
         }
         if ready {
             // 「ランダム」：鳴る時刻を過ぎていたら、次の1回の曲を抽選し直す（「曲を再生」で開かれる途中の曲は、変えない）
             for item in alarms where item.enabled && item.randomSound && (item.rolledFor ?? .distantPast) <= now() && item.id.uuidString != pending {
                 await performSave(item, rollRandom: true, clearNotice: false)
-                rerolledCount += 1
+                regenerated.insert(item.id)
+            }
+            // 旧版の音声フォーマット（44.1kHz固定・明瞭化EQなし）で作られた既存アラーム音声を、起動時に1回だけ新フォーマットへ作り直す
+            if needsSoundFormatMigration() {
+                var skippedPending = false
+                for item in alarms where item.enabled && item.sound != nil && !regenerated.contains(item.id) {
+                    if item.id.uuidString == pending { skippedPending = true; continue }
+                    guard let sound = item.sound, soundFileIfReady(item) != nil, soundSource?(sound.mediaKey) != nil else { continue }
+                    if let soundName = await prepareSound(item) {
+                        let songTitle = soundTitle?(sound.mediaKey)
+                        try? await scheduler.schedule(item, soundName: soundName, songTitle: songTitle)
+                    }
+                }
+                if !skippedPending { markSoundFormatMigrated() }
             }
             cleanupOrphanSounds()
         }
-        var detail: [String: String] = [
-            "liveCount": String(live.count),
-            "enabledCount": String(alarms.filter(\.enabled).count),
-            "rescheduled": String(rescheduledCount),
-            "retired": String(retiredCount),
-            "rerolled": String(rerolledCount)
-        ]
-        if let snapshots, !snapshots.isEmpty {
-            detail["osAlarms"] = snapshots.map { "\(String($0.id.uuidString.prefix(8))):\($0.state)" }.sorted().joined(separator: ",")
-        }
-        activityLog?("alarm.resync", detail)
     }
 
     private func cleanupOrphanSounds() {

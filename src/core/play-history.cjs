@@ -18,12 +18,25 @@ function Clean(raw) {
   items.sort((a, b) => b.at - a.at);
   return items.slice(0, MAX_ITEMS);
 }
+function InsertSorted(list, key, atMs) {
+  const at = Math.floor(atMs);
+  if (list[0] && list[0].key === key && Math.abs(at - list[0].at) < SAME_SONG_MS) {
+    const next = list.slice();
+    next[0] = { key, at: Math.max(at, list[0].at) };
+    return next;
+  }
+  const next = list.slice();
+  const item = { key, at };
+  let idx = 0;
+  while (idx < next.length && next[idx].at >= at) idx++;
+  next.splice(idx, 0, item);
+  return next.length > MAX_ITEMS ? next.slice(0, MAX_ITEMS) : next;
+}
 // 1回の再生を足す（新しい配列を返す）。時刻が過去に戻っていても、並びは新しい順を保つ。
 function Add(items, key, atMs) {
-  if (typeof key !== 'string' || !KEY.test(key) || !Number.isFinite(atMs) || atMs <= 0) return Clean({ items });
   const list = Clean({ items });
-  if (list[0] && list[0].key === key && Math.abs(atMs - list[0].at) < SAME_SONG_MS) { list[0] = { key, at: Math.floor(Math.max(atMs, list[0].at)) }; return list; }
-  return Clean({ items: [{ key, at: Math.floor(atMs) }, ...list] });
+  if (typeof key !== 'string' || !KEY.test(key) || !Number.isFinite(atMs) || atMs <= 0) return list;
+  return InsertSorted(list, key, atMs);
 }
 // 最近聴いた曲のキー（新しい順。同じ曲は、いちばん新しい1回だけ）。
 function RecentKeys(items, limit = 100) {
@@ -44,7 +57,7 @@ function AddState(state, key, atMs) {
   if (typeof key !== 'string' || !KEY.test(key) || !Number.isFinite(atMs) || atMs <= 0) return { state: s, added: null, syncable: false };
   const syncable = IsSyncKey(key);
   const at = syncable && s.clearedAt > 0 ? Math.max(Math.floor(atMs), s.clearedAt + 1) : Math.floor(atMs);
-  const items = Add(s.items, key, at);
+  const items = InsertSorted(s.items, key, at);
   return { state: { ...s, items }, added: { key, at }, syncable };
 }
 function ClearState(state, nowMs = 1) {

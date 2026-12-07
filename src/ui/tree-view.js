@@ -13,11 +13,13 @@
       const query = options.query?.trim() || '';
       const entryCountCache = new Map();
       const matchCache = new Map();
-      const parentsByChild = new Map();
-      for (const p of data.playlists) for (const child of p.childIds || []) {
-        let list = parentsByChild.get(child);
-        if (!list) { list = []; parentsByChild.set(child, list); }
-        list.push(p.id);
+      const parentsByChild = options.checkboxes && options.selectChildren ? new Map() : null;
+      if (parentsByChild) {
+        for (const p of data.playlists) for (const child of p.childIds || []) {
+          let list = parentsByChild.get(child);
+          if (!list) { list = []; parentsByChild.set(child, list); }
+          list.push(p.id);
+        }
       }
       const hasMatch = (id, seen = new Set()) => {
         if (matchCache.has(id)) return matchCache.get(id);
@@ -99,10 +101,12 @@
           });
           row.addEventListener('drop', event => { const dragged = options.drag.value; if (!dragged || dragged.id === id) return; const mode = zone(event); if (mode !== 'child' && dragged.parentId !== parentId) return; event.preventDefault(); options.drag.value = null; clearMarks(); options.onDrop(dragged, id, mode, parentId); });
         }
-        container.append(row);
+        rows.push(row);
         if (open) for (const child of children) visit(child, id, depth + 1, `${path}/${child}`, lineage);
       }
+      const rows = [];
       for (const id of tree.Ordered(data, tree.Roots(data))) visit(id, null, 0, id);
+      if (rows.length) container.append(...rows);
       container.scrollTop = scrollTop;
     }
     function clearMarks() { for (const row of container.querySelectorAll('.tree-row')) row.classList.remove('drop-before', 'drop-after', 'drop-child', 'dragging'); }

@@ -69,7 +69,8 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     @Published var shuffle = false
     /// 再生速度（利用者の設定。この端末内だけ。次の曲にも引き継ぐ）。
     @Published var speed = PlaybackSpeed.stored()
-    /// 再生キュー：いまの周で、これから再生する曲（共通JSのQueueList）。
+    /// 再生キュー：再生済みの履歴と、いまの周でこれから再生する曲（共通JSのQueueList）。
+    @Published var queueHistory: [EntryItem] = []
     @Published var upcoming: [EntryItem] = []
     @Published var repeatMode: RepeatMode = .off
     @Published var message: String?
@@ -104,9 +105,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     var history: PlayHistoryStore?
     /// 月ごとの再生時間（バックグラウンド再生を含む）。この端末内だけ。
     let playTime = PlayTimeStore()
-    /// クロスフェードを、この曲では、すでに始めた（同じ曲で、何度も始めない）。
-    var crossfadeStartedFor: String?
-    var crossfadePending = false
     let autoSettings = AutoListSettingsStore()
     /// 曲の情報（アーティスト・タグ・メモ・チャプター）。この端末内だけ。変わったら notesRevision が増える。
     let notes = SongNotesStore()
@@ -128,11 +126,15 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     private var playSession = 0
     private var loadedSession = 0
     private var libraryObserver: AnyCancellable?
+    private var entryIndex: [String: EntryItem] = [:]
     private var extrasObservers = Set<AnyCancellable>()
     private var foregroundObserver: NSObjectProtocol?
     let provider: MediaProvider?
     /// ロック画面に出す、曲のサムネイル（アプリが設定する）。
     var artworkProvider: ((EntryItem) -> UIImage?)?
+    private var favoriteKeyCache: (entryId: String, key: String)?
+    private var favoriteKeyLookupId: String?
+    private var favoriteKeyLookupTask: Task<Void, Never>?
     private var artworkCache: (id: String, image: UIImage)?
     private var lastArtworkLookup = Date.distantPast
     private var lastArtworkEntry: String?
@@ -162,7 +164,9 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         sleepTimer.onFade = { [weak self] factor in self?.backend.volume = Float(factor) }
         sleepTimer.onExpire = { [weak self] in self?.pause() }
         // ライブラリの編集・削除・同期の反映で、再生中の曲がなくなったら止める（Windows版と同じ規則を共通JSで判断）。
-        libraryObserver = store.$document.dropFirst().sink { [weak self] _ in
+        rebuildEntryIndex(store.document)
+        libraryObserver = store.$document.dropFirst().sink { [weak self] doc in
+            self?.rebuildEntryIndex(doc)
             Task { @MainActor in await self?.resync() }
         }
         foregroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -181,6 +185,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         favorites.$revision.dropFirst().sink { [weak self] _ in
             self?.favoriteRevision += 1
             self?.extrasRevision += 1
+            self?.refresh()
         }.store(in: &extrasObservers)
         counts?.$revision.dropFirst().sink { [weak self] _ in
             self?.extrasRevision += 1
@@ -225,6 +230,19 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         return entry.type == "bilibili" && entry.url != nil && provider != nil
     }
 
+    /// 端末内に実在するローカル曲のファイルURL（共有・ファイルに保存用）。パス区切り等を含む不正名は拒否する。
+    func localFile(for entry: EntryItem) -> URL? {
+        guard entry.type == "local",
+              let fileName = entry.fileName,
+              !fileName.isEmpty,
+              !fileName.contains("/"),
+              !fileName.contains("\\"),
+              !fileName.contains(".."),
+              store.mediaFiles.contains(fileName) else { return nil }
+        let url = store.mediaDirectory.appendingPathComponent(fileName)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
     private func playableIds() -> [String] {
         (store.document?.playlists ?? []).flatMap(\.entries).filter(canPlay).map(\.id)
     }
@@ -232,8 +250,18 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     /// 再生中の曲（ライブラリの登録情報）。
     var currentEntry: EntryItem? { current.flatMap { entry($0.entryId) } }
 
+    private func rebuildEntryIndex(_ document: LibraryDocument?) {
+        var map: [String: EntryItem] = [:]
+        for playlist in document?.playlists ?? [] {
+            for entry in playlist.entries where map[entry.id] == nil {
+                map[entry.id] = entry
+            }
+        }
+        entryIndex = map
+    }
+
     func entry(_ id: String) -> EntryItem? {
-        store.document?.playlists.lazy.flatMap(\.entries).first { $0.id == id }
+        entryIndex[id]
     }
 
     // MARK: 操作
@@ -248,7 +276,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
             }
         }
         failureStreak = 0
-        crossfadePending = false
         generation += 1
         let mine = generation
         // そのリストに、並べ替え・絞り込みを選んでいるときは、その順で再生する（明示の曲の並びがあるときは、それを優先）
@@ -306,6 +333,22 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         return await countKeys(for: [target]).first ?? nil
     }
 
+    /// ロック画面のお気に入りボタンから、再生中の曲のお気に入りを切り替える。
+    func toggleFavorite() {
+        guard let entryId = current?.entryId else { return }
+        if let cached = favoriteKeyCache, cached.entryId == entryId {
+            _ = setFavorite(key: cached.key, !isFavorite(key: cached.key))
+            refresh()
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self, self.current?.entryId == entryId, let key = await self.currentFavoriteKey() else { return }
+            self.favoriteKeyCache = (entryId, key)
+            _ = self.setFavorite(key: key, !self.isFavorite(key: key))
+            self.refresh()
+        }
+    }
+
     /// 曲の行・メニューの「お気に入り」の操作。
     func favoriteAction(key: String?) -> RowAction? {
         guard let key else { return nil }
@@ -313,12 +356,22 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         return RowAction(icon: on ? "heart.slash" : "heart", title: on ? "お気に入りから外す" : "お気に入りにする") { [weak self] in self?.setFavorite(key: key, !on) }
     }
 
-    /// 曲の再生回数のキー：Bilibiliは同期用メディアキー、ローカルは「local:ファイル名」。
+    /// 曲の再生回数のキー：Bilibiliは同期用メディアキー、ローカルは「local:ファイル名」。計算済みキャッシュがある曲は JSC 呼び出しを省く。
     func countKeys(for entries: [EntryItem]) async -> [String?] {
-        let online = entries.filter { $0.type == "bilibili" }
-        let keys = await provider?.syncKeys(for: online) ?? online.map { _ in nil }
         var byId: [String: String] = [:]
-        for (entry, key) in zip(online, keys) { if let key { byId[entry.id] = key } }
+        var missing: [EntryItem] = []
+        var missingSeen = Set<String>()
+        for entry in entries where entry.type == "bilibili" {
+            if let cached = provider?.cachedSyncKey(for: entry) {
+                byId[entry.id] = cached
+            } else if missingSeen.insert(entry.id).inserted {
+                missing.append(entry)
+            }
+        }
+        if !missing.isEmpty {
+            let keys = await provider?.syncKeys(for: missing) ?? missing.map { _ in nil }
+            for (entry, key) in zip(missing, keys) { if let key { byId[entry.id] = key } }
+        }
         return entries.map { entry in
             guard entry.type == "local" else { return byId[entry.id] }
             guard let name = entry.fileName, name.range(of: "^[A-Za-z0-9._-]{1,200}$", options: .regularExpression) != nil else { return nil } // 共通の台帳のキーの形に合わない名前は、数えない
@@ -331,7 +384,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     func previous() { Task { await goPrevious() } }
 
     func goNext() async {
-        crossfadePending = false
         if restoredPending {
             await prepareRestoredQueue()
             restoredPending = false
@@ -340,7 +392,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     }
 
     func goPrevious() async {
-        crossfadePending = false
         if restoredPending { await playRestored(fromStart: true); return } // 読み込み前：この曲の頭から再生する
         // 再生位置が数秒進んでいれば、前の曲ではなく、この曲の頭へ戻る（一般的なプレイヤーの動作）。
         if position > 3 { seek(to: 0); return }
@@ -368,7 +419,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         refresh()
         if restarted {
             position = 0
-            system?.update(title: current?.title, position: 0, duration: duration, playing: isPlaying, artwork: currentArtwork(), rate: speed)
+            pushSystem(position: 0, playing: isPlaying)
         }
         playTime.observe(position: position, paused: false, rate: speed)
     }
@@ -376,7 +427,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     func pause() {
         if restoredPending {
             isPlaying = false
-            system?.update(title: current?.title, position: position, duration: duration, playing: false, artwork: currentArtwork(), rate: speed)
+            pushSystem(position: position, playing: false)
             return
         }
         backend.pause()
@@ -391,20 +442,19 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     }
 
     func seek(to seconds: Double) {
-        crossfadeStartedFor = nil
         endedAtTail = false
         videoFallbackPosition = nil
         if restoredPending {
             let clamped = duration > 0 ? min(max(0, seconds), duration) : max(0, seconds)
             position = clamped
-            system?.update(title: current?.title, position: clamped, duration: duration, playing: false, artwork: currentArtwork(), rate: speed)
+            pushSystem(position: clamped, playing: false)
             return
         }
         backend.seek(to: seconds)
         refresh()
         let clamped = duration > 0 ? min(max(0, seconds), duration) : max(0, seconds)
         position = clamped
-        system?.update(title: current?.title, position: clamped, duration: duration, playing: isPlaying, artwork: currentArtwork(), rate: speed)
+        pushSystem(position: clamped, playing: isPlaying)
     }
 
     func stop() {
@@ -414,14 +464,16 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         levelingTask = nil
         countsBeginTask?.cancel()
         countsBeginTask = nil
+        favoriteKeyLookupTask?.cancel()
+        favoriteKeyLookupTask = nil
+        favoriteKeyLookupId = nil
+        favoriteKeyCache = nil
         restoringPlayTask?.cancel()
         restoringPlayTask = nil
         restoredQueueTask?.cancel()
         restoredQueueTask = nil
         playSession += 1
         loadedSession = 0
-        crossfadeStartedFor = nil
-        crossfadePending = false
         restoredPending = false
         restoredQueuePrepared = false
         endedAtTail = false
@@ -433,6 +485,8 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         videoAvailable = false
         backend.stop()
         current = nil
+        queueHistory = []
+        upcoming = []
         scope = nil
         scopeEntryIds = nil
         refresh()
@@ -468,7 +522,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     }
 
     func advance(direction: Int, automatic: Bool) async {
-        guard let sync = syncRequest() else { crossfadePending = false; return }
+        guard let sync = syncRequest() else { return }
         generation += 1
         let mine = generation
         let request: [String: Any] = ["direction": direction, "repeat": repeatMode.rawValue, "automatic": automatic, "sync": sync]
@@ -477,7 +531,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         if result?.stopped == true { stop(); return } // 現在の曲がライブラリからなくなった（Windows版と同じく止める）
         guard let result, let id = result.id, let playlistId = result.playlistId else {
             // 最後まで再生した（リピートなし）／前がない：止める。曲の表示は残す。
-            crossfadePending = false
             endedAtTail = direction > 0
             backend.pause()
             refresh()
@@ -513,19 +566,22 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     }
 
     func load(id: String, playlistId: String) async {
-        guard let target = entry(id) else { crossfadePending = false; return }
+        guard let target = entry(id) else { return }
         generation += 1
         levelingGeneration += 1
         levelingTask?.cancel()
         levelingTask = nil
         countsBeginTask?.cancel()
         countsBeginTask = nil
+        favoriteKeyLookupTask?.cancel()
+        favoriteKeyLookupTask = nil
+        favoriteKeyLookupId = nil
+        favoriteKeyCache = nil
         restoringPlayTask?.cancel()
         restoringPlayTask = nil
         restoredQueueTask?.cancel()
         restoredQueueTask = nil
         playSession += 1
-        crossfadeStartedFor = nil
         endedAtTail = false
         videoFallbackPosition = nil
         let mine = generation
@@ -566,8 +622,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
             guard mine == generation else { return } // 取得している間に、別の曲を選ばれた・止められた
             isPreparing = false
         }
-        backend.crossfade = crossfadePending ? Double(Crossfade.seconds(stored: UserDefaults.standard.integer(forKey: Crossfade.defaultsKey))) : 0 // 重ねて始めるのは、つなぎ目の自動の曲送りのときだけ
-        crossfadePending = false
         loadedSession = playSession
         backend.load(url: file)
         applyLeveling(file: file, generation: mine)
@@ -796,7 +850,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
 
     private func tick() {
         refresh()
-        startCrossfadeIfDue()
         saveResume()
         if isPlaying && position > 0.5 {
             failureStreak = 0 // 実際に再生できたら、失敗の連続を数え直す
@@ -853,10 +906,54 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         return image
     }
 
+    private func currentPlaylistName() -> String? {
+        guard let current, let name = store.document?.playlist(current.playlistId)?.name.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+        return name
+    }
+
+    /// ロック画面のお気に入りボタン用の状態（キー未解決の間は非同期で1回だけ引いて refresh する）。
+    private func currentFavoriteState() -> Bool? {
+        guard let current else {
+            favoriteKeyCache = nil
+            favoriteKeyLookupId = nil
+            favoriteKeyLookupTask?.cancel()
+            favoriteKeyLookupTask = nil
+            return nil
+        }
+        if let cached = favoriteKeyCache, cached.entryId == current.entryId {
+            return isFavorite(key: cached.key)
+        }
+        if favoriteKeyLookupId != current.entryId {
+            favoriteKeyLookupTask?.cancel()
+            let targetId = current.entryId
+            favoriteKeyLookupId = targetId
+            favoriteKeyLookupTask = Task { @MainActor [weak self] in
+                guard let self, let key = await self.currentFavoriteKey() else { return }
+                guard !Task.isCancelled, self.current?.entryId == targetId else { return }
+                self.favoriteKeyCache = (targetId, key)
+                self.refresh()
+            }
+        }
+        return nil
+    }
+
+    private func pushSystem(position: Double, playing: Bool) {
+        system?.update(
+            title: current?.title,
+            subtitle: currentPlaylistName(),
+            position: position,
+            duration: duration,
+            playing: playing,
+            artwork: currentArtwork(),
+            rate: speed,
+            favorite: currentFavoriteState()
+        )
+    }
+
     func refresh() {
         isPlaying = backend.isPlaying
         position = backend.position
         duration = backend.duration
-        system?.update(title: current?.title, position: position, duration: duration, playing: isPlaying, artwork: currentArtwork(), rate: speed)
+        pushSystem(position: position, playing: isPlaying)
     }
 }

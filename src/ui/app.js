@@ -36,7 +36,7 @@ function Time(seconds) {
   const n = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
   return n >= 3600 ? `${Math.floor(n / 3600)}:${String(Math.floor(n / 60) % 60).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}` : `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`;
 }
-function Transport() { return TransportState({ current, playback, entries: PlaybackEntries() }); }
+function Transport() { return TransportState({ current, playback, entries: HasView() ? [] : PlaybackEntries() }); }
 function PlayingPath() {
   const queued = queueInfo?.timeline?.current;
   const scope = queued && queued.id === current.entryId && queued.playlistId === current.playlistId ? queueInfo.playlistId : current.queuePlaylistId || '*';
@@ -44,6 +44,16 @@ function PlayingPath() {
     playingLocation = { state, owner: current.playlistId, scope, path: ['ホーム', ...tree.Path(state, current.playlistId, scope).map(p => p.name)].join(' ＞ ') };
   }
   return playingLocation.path;
+}
+let transportEntryCache = null;
+function CurrentTransportEntry() {
+  if (!current || !state) return null;
+  if (transportEntryCache && transportEntryCache.state === state && transportEntryCache.playlistId === current.playlistId && transportEntryCache.entryId === current.entryId) {
+    return transportEntryCache.entry;
+  }
+  const entry = state.playlists.find(p => p.id === current.playlistId)?.entries.find(e => e.id === current.entryId) || current.entry;
+  transportEntryCache = { state, playlistId: current.playlistId, entryId: current.entryId, entry };
+  return entry;
 }
 function UpdateTransport() {
   RenderResume(); RenderFavorite();
@@ -53,7 +63,7 @@ function UpdateTransport() {
   const path = internal ? PlayingPath() : '';
   $('now-artist').textContent = internal ? `${path}${!data ? ' · 読み込み中' : data.paused ? ' · 一時停止' : ''}` : canStart ? '▶ で最初の動画から再生' : '動画を選んで再生';
   SetTitle($('now-artist'), internal ? `${path}${data?.artist ? `\nアーティスト：${data.artist}` : ''}` : $('now-artist').textContent);
-  const entry = internal ? state.playlists.find(p => p.id === current.playlistId)?.entries.find(e => e.id === current.entryId) || current.entry : null;
+  const entry = internal ? CurrentTransportEntry() : null;
   $('now-saved').classList.toggle('hidden', !entry);
   if (entry) {
     PaintSavedBadge($('now-saved'), entry, current.offline ? `現在は保存済みの${current.offline.kind === 'audio' ? '音声' : '動画'}から再生しています。` : entry.type === 'bilibili' ? '現在はオンラインで再生しています。' : 'ローカルファイルから再生しています。');
@@ -82,31 +92,46 @@ function UpdateDuration(id, duration) {
   for (const p of state.playlists) for (const e of p.entries) if (e.id === id) { e.duration = duration; target = e; }
   if (!target) return;
   const text = target.type === 'bilibili' ? `${EntryDuration(target)} · ${target.videoId} · P${target.part || 1}` : `${EntryDuration(target)} · このPCに保存したファイル`;
-  for (const info of $('entries').querySelectorAll('.entry-info')) if (info.dataset.durationEntry === id) info.querySelector('small').textContent = text;
+  for (const info of $('entries').querySelectorAll('.entry-info')) if (info.dataset.durationEntry === id) {
+    info.querySelector('small').textContent = text;
+    const row = info.closest?.('.entry');
+    if (row) { delete row.durationEntry; durationObserver?.unobserve(row); }
+  }
 }
 function PumpDurations() {
   while (foreground && durationPending < 2 && durationQueue.size && api.entryDuration) {
     const [id, entry] = durationQueue.entries().next().value; durationQueue.delete(id); if (durationFailures.has(id)) continue; durationPending++;
-    api.entryDuration(entry.playlistId, id).then(value => { if (value > 0) UpdateDuration(id, value); else durationFailures.add(id); }).catch(() => durationFailures.add(id)).finally(() => { durationPending--; PumpDurations(); });
+    api.entryDuration(entry.playlistId, id).then(value => { if (value > 0) { entry.duration = value; UpdateDuration(id, value); } else durationFailures.add(id); }).catch(() => durationFailures.add(id)).finally(() => { durationPending--; PumpDurations(); });
   }
 }
+let lastModalBlocked = null;
 function BackgroundInteractive(enabled) {
   if (!document.querySelectorAll) return;
   const blocked = $('modal').open;
-  for (const node of document.querySelectorAll('.sidebar, main, .transport, .titlebar')) node.inert = blocked;
+  if (lastModalBlocked !== blocked) {
+    lastModalBlocked = blocked;
+    for (const node of document.querySelectorAll('.sidebar, main, .transport, .titlebar')) node.inert = blocked;
+  }
   enabled = enabled && foreground && !blocked;
   const resumed = enabled && !backgroundTitlesEnabled;
+  const changed = enabled !== backgroundTitlesEnabled;
   backgroundTitlesEnabled = enabled;
   searchArtwork?.SetEnabled(enabled && allListsView && homeSearchActive);
   homeArtwork?.SetEnabled(enabled && allListsView && !homeSearchActive);
-  for (const node of document.querySelectorAll(enabled ? '[data-saved-title]' : '.sidebar [title], main [title], .transport [title]')) {
-    if (enabled) { if (!node.hasAttribute('title')) node.title = node.dataset.savedTitle; delete node.dataset.savedTitle; }
-    else { node.dataset.savedTitle = node.title; node.removeAttribute('title'); }
+  if (changed) {
+    for (const node of document.querySelectorAll(enabled ? '[data-saved-title]' : '.sidebar [title], main [title], .transport [title]')) {
+      if (enabled) { if (!node.hasAttribute('title')) node.title = node.dataset.savedTitle; delete node.dataset.savedTitle; }
+      else { node.dataset.savedTitle = node.title; node.removeAttribute('title'); }
+    }
   }
   if (resumed) { RenderPlayer(); RenderSleep(); RenderSpeed(); }
 }
 if (typeof IntersectionObserver !== 'undefined') durationObserver = new IntersectionObserver(changes => {
-  for (const { target, isIntersecting } of changes) if (target.durationEntry) { const e = target.durationEntry; if (isIntersecting && !durationFailures.has(e.id)) durationQueue.set(e.id, e); else durationQueue.delete(e.id); }
+  for (const { target, isIntersecting } of changes) if (target.durationEntry) {
+    const e = target.durationEntry;
+    if (e.duration > 0) { delete target.durationEntry; durationObserver.unobserve(target); continue; }
+    if (isIntersecting && !durationFailures.has(e.id)) durationQueue.set(e.id, e); else durationQueue.delete(e.id);
+  }
   PumpDurations();
 }, { root: $('entries'), rootMargin: '60px' });
 document.addEventListener('pointerdown', event => {
@@ -136,9 +161,11 @@ document.addEventListener('keydown', event => {
   if (!keys || event.isComposing || !foreground || $('modal').open || dragged || playlistDrag.value || event.defaultPrevented || event.isTrusted === false || keys.Editing(event.target)) return;
   if (event.target?.closest?.('#entries, #queue-timeline') && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && ['ArrowUp', 'ArrowDown', 'Space'].includes(event.code)) return;
   if ((event.code === 'Space' || event.code === 'Enter') && event.target?.closest?.('button, [role="button"], [role="menuitem"], a[href], summary')) return;
-  const registered = keys.Action(state?.settings.keybindings, { code: event.code, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey, metaKey: event.metaKey, repeat: false, isComposing: false }); if (!registered) return;
+  const action = keys.Action(state?.settings.keybindings, event);
+  const registered = action || (event.repeat && keys.Action(state?.settings.keybindings, { code: event.code, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey, metaKey: event.metaKey, repeat: false, isComposing: false }));
+  if (!registered) return;
   event.preventDefault(); event.stopPropagation();
-  const action = keys.Action(state?.settings.keybindings, event); if (!action) return;
+  if (!action) return;
   if (['next', 'previous', 'toggle'].includes(action)) queueFollower?.Resume();
   void Run(() => api.shortcut({ scope: ViewScope(), code: event.code, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey, metaKey: event.metaKey, repeat: event.repeat }));
 }, true);

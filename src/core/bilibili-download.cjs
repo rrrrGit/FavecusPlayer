@@ -6,7 +6,7 @@ const { ImageURL, SignQuery, MediaURL, SelectStreams, ApiData, ViewQuery, Resolv
 class BilibiliDownloadSource {
   constructor(fetch, identify = () => {}) { this.fetch = fetch; this.identify = identify; }
   async Cover(entry, signal) {
-    const video = ParseBilibili(entry.url), query = video.videoId.startsWith('BV') ? { bvid: video.videoId } : { aid: video.videoId.slice(2) };
+    const video = ParseBilibili(entry.url), query = ViewQuery(video);
     const data = this.Data(await this.Request('/x/web-interface/view', query, signal));
     if (VideoIdentity(entry, data).verified) this.identify(entry, data);
     const raw = data.pages?.find(p => p.page === video.part)?.first_frame || data.pic;

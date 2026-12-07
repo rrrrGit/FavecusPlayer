@@ -8,11 +8,13 @@ import UIKit
 extension PlaybackEngine {
     // MARK: 再生キュー
 
-    /// 再生キューの表示を、共通JSの再生順に合わせる。
+    /// 再生キューの表示を、共通JSの再生順（再生済み履歴＋これからの予定）に合わせる。
     func refreshQueue() async {
         guard let text = try? await core.callAsync("QueueList", "{}"),
               let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any], object["error"] == nil,
               let ids = object["upcoming"] as? [String] else { return }
+        let historyIds = object["history"] as? [String] ?? []
+        queueHistory = historyIds.compactMap { entry($0) }
         upcoming = ids.compactMap { entry($0) }
     }
 
@@ -41,23 +43,22 @@ extension PlaybackEngine {
         await refreshQueue()
     }
 
+    /// 再生キューから、これから再生する曲の index 番目を1曲だけ外す（ライブラリからは消さない）。
+    func removeQueued(at index: Int) async {
+        let text = String(decoding: (try? JSONSerialization.data(withJSONObject: ["index": index])) ?? Data(), as: UTF8.self)
+        _ = try? await core.callAsync("QueueRemove", text)
+        await refreshQueue()
+    }
+
+    /// 再生中の曲は止めずに、これから再生する予定の曲をすべて空にする。
+    func clearQueue() async {
+        _ = try? await core.callAsync("QueueClear", "{}")
+        await refreshQueue()
+    }
+
     /// 曲を持つリストのID（自動リスト・すべて、のときも、実際の所属を使う）。
     private func ownerListId(of item: EntryItem) -> String? {
         store.document?.playlists.first { $0.entries.contains { $0.id == item.id } }?.id
-    }
-
-    /// 曲の終わりが近く、次の曲が、この端末で、すぐ鳴らせるとき（ローカル・保存済み）、次の曲を重ねて始める（設定の秒数。0ならしない）。
-    func startCrossfadeIfDue() {
-        let seconds = Crossfade.seconds(stored: UserDefaults.standard.integer(forKey: Crossfade.defaultsKey))
-        // ローカルの曲どうしだけ（保存済みのBilibiliの曲は、読み込みの前に再生を止めるため、重ならない）。「この曲の終わりまで」のおやすみタイマー中は、いまの曲で止めるため、始めない
-        guard seconds > 0, let current, !isPreparing, !videoMode, sleepTimer.mode != .endOfSong, let next = upcoming.first else { return }
-        let ready = next.type == "local" && canPlay(next)
-        guard Crossfade.shouldStart(seconds: seconds, position: position, duration: duration, isPlaying: isPlaying, repeatOne: repeatMode == .one, nextIsReady: ready, alreadyStarted: crossfadeStartedFor == current.entryId) else { return }
-        crossfadeStartedFor = current.entryId
-        crossfadePending = true
-        Task {
-            await advance(direction: 1, automatic: true)
-        }
     }
 
     /// 「次に再生」（where: "next"）・「キューの最後に追加」（where: "end"）。再生していないときは、何もしない。
@@ -80,10 +81,20 @@ extension PlaybackEngine {
     func playQueued(_ id: String) async {
         guard let canPlayEntry = entry(id), canPlay(canPlayEntry) else { return }
         failureStreak = 0
-        crossfadePending = false
         generation += 1
         let mine = generation
         guard let result = await queue("QueueJump", ["id": id]), let target = result.id, let playlistId = result.playlistId else { return }
+        guard mine == generation else { return }
+        await load(id: target, playlistId: playlistId)
+    }
+
+    /// 再生キューの再生済み履歴から曲を選んだ：その曲へさかのぼって移る。
+    func playQueuedHistory(_ id: String) async {
+        guard let canPlayEntry = entry(id), canPlay(canPlayEntry) else { return }
+        failureStreak = 0
+        generation += 1
+        let mine = generation
+        guard let result = await queue("QueueJumpHistory", ["id": id]), let target = result.id, let playlistId = result.playlistId else { return }
         guard mine == generation else { return }
         await load(id: target, playlistId: playlistId)
     }

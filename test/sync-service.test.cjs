@@ -89,13 +89,13 @@ test('edits made in the store while a sync is in flight are kept and applied tog
   await a.service.SyncNow(); await b.service.SyncNow(); assert.equal(JSON.stringify(Names(a)), JSON.stringify(Names(b)));
 });
 
-test('received changes keep device-only data: icons, local file names and existing media ids', async () => {
+test('received changes keep device-only data: local file names and existing media ids', async () => {
   const server = FakeServer(), a = Device(server), b = Device(server);
   Create(a, '共有'); Add(a, Playlist(a, '共有').id, 5); await Join(a);
   Create(b, '共有2'); Add(b, Playlist(b, '共有2').id, 5); const mediaId = Playlist(b, '共有2').entries[0].mediaId; assert.ok(mediaId);
   await Join(b); await a.service.SyncNow(); await b.service.SyncNow();
   assert.equal(Playlist(b, '共有2').entries[0].mediaId, mediaId, '既存のmediaIdは保持');
-  assert.ok(b.store.data.playlists.every(p => typeof p.icon === 'string'));
+  assert.ok(b.store.data.playlists.every(p => !Object.hasOwn(p, 'icon')));
 });
 
 test('failures keep the outbox and the library: offline, paused, signed out', async () => {

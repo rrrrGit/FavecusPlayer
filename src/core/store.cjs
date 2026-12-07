@@ -4,7 +4,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Tree = require('../ui/library-tree.js');
 const Keys = require('../ui/keybindings.js');
-const { ValidateIcon } = require('./playlist-icon.cjs');
 const { randomUUID } = require('node:crypto');
 const { ParseBilibili, ParseVideo, ShareTitle, MEDIA_EXTENSIONS } = require('./urls.cjs');
 const { ReadJSON, ExportJSON } = require('./library-json.cjs');
@@ -17,9 +16,9 @@ const LibraryData = require('./library-data.cjs');
 const Actions = require('./library-actions.cjs');
 const { MAX_PLAYLISTS, MAX_ENTRIES, MEDIA_NAME, CleanText, ValidatePlaylistCount } = LibraryData;
 const MAX_JSON = 32 * 1024 * 1024;
-const DEFAULT_SETTINGS = { releaseRepository: '', discordThumbnailSize: 'small', weightedShuffle: true, volumeLeveling: true, mediaKeysEnabled: true, discordThumbnail: true, discordVideoLink: true, discordEnabled: false, discordClientId: '', discordImageKey: 'favecus_player_music', hideWhenPaused: true, thumbnailMode: false, autoThumbnailEnabled: true, autoThumbnailMinutes: 5, taskbarEmbed: true, taskbarWidth: 500, taskbarOffset: 0, repeat: 'off', shuffle: false, volume: 1, sidebarWidth: 218 };
+const DEFAULT_SETTINGS = { releaseRepository: '', discordThumbnailSize: 'small', weightedShuffle: true, volumeLeveling: true, trackChangeNotice: false, mediaKeysEnabled: true, discordThumbnail: true, discordVideoLink: true, discordEnabled: false, discordClientId: '', discordImageKey: 'favecus_player_music', hideWhenPaused: true, thumbnailMode: false, autoThumbnailEnabled: true, autoThumbnailMinutes: 5, taskbarEmbed: true, taskbarWidth: 500, taskbarOffset: 0, repeat: 'off', shuffle: false, volume: 1, sidebarWidth: 218 };
 
-function NewPlaylist(name = 'お気に入り') { return { id: randomUUID(), name: CleanText(name, 60) || '無題のリスト', icon: '', entries: [], childIds: [], createdAt: new Date().toISOString(), lastAddedAt: '', includeInAll: true }; }
+function NewPlaylist(name = 'お気に入り') { return { id: randomUUID(), name: CleanText(name, 60) || '無題のリスト', entries: [], childIds: [], createdAt: new Date().toISOString(), lastAddedAt: '', includeInAll: true }; }
 function Defaults() {
   const first = NewPlaylist();
   return { version: 3, activePlaylistId: first.id, rootPlaylistIds: [first.id], playlists: [first], settings: ValidateSettings({}) };
@@ -32,8 +31,9 @@ function ValidateSettings(input) {
   s.titleCleanupWords = ValidateTitleWords(input?.titleCleanupWords);
   s.keybindings = Keys.Validate(input?.keybindings);
   s.playlistSort = Tree.SortModes.includes(input?.playlistSort) ? input.playlistSort : 'manual';
-  for (const key of ['weightedShuffle', 'volumeLeveling', 'mediaKeysEnabled', 'discordThumbnail', 'discordVideoLink', 'discordEnabled', 'hideWhenPaused', 'shuffle', 'thumbnailMode', 'autoThumbnailEnabled', 'taskbarEmbed']) if (typeof input?.[key] === 'boolean') s[key] = input[key];
+  for (const key of ['weightedShuffle', 'volumeLeveling', 'trackChangeNotice', 'mediaKeysEnabled', 'discordThumbnail', 'discordVideoLink', 'discordEnabled', 'hideWhenPaused', 'shuffle', 'thumbnailMode', 'autoThumbnailEnabled', 'taskbarEmbed']) if (typeof input?.[key] === 'boolean') s[key] = input[key];
   if (Number.isSafeInteger(input?.weightedShuffleAt) && input.weightedShuffleAt >= 0) s.weightedShuffleAt = input.weightedShuffleAt;
+  if (Number.isSafeInteger(input?.titleCleanupWordsUpdatedAt) && input.titleCleanupWordsUpdatedAt >= 0) s.titleCleanupWordsUpdatedAt = input.titleCleanupWordsUpdatedAt;
   if (Number.isFinite(input?.autoThumbnailMinutes)) s.autoThumbnailMinutes = Math.round(Math.max(1, Math.min(120, input.autoThumbnailMinutes)));
   if (Number.isFinite(input?.sidebarWidth)) s.sidebarWidth = Math.round(Math.max(170, Math.min(400, input.sidebarWidth)));
   if (Number.isFinite(input?.taskbarWidth)) s.taskbarWidth = Math.round(Math.max(260, Math.min(520, input.taskbarWidth)));
@@ -104,7 +104,7 @@ class Store {
     const assignments = PlanMediaIds(this.data.playlists, randomUUID, LibraryMediaKey(videoAliases));
     const next = { ...this.data, identityVersion: IDENTITY_SCHEMA_VERSION, videoAliases, playlists: this.data.playlists.map(p => ({ ...p, entries: p.entries.map(e => ({ ...e, mediaId: assignments.get(e) })) })) };
     const encoded = JSON.stringify(next, null, 2);
-    if (Buffer.byteLength(encoded, 'utf8') > MAX_JSON) throw new Error('保存データの上限（32MB）を超えました。プレイリスト画像や登録数を減らしてください。');
+    if (Buffer.byteLength(encoded, 'utf8') > MAX_JSON) throw new Error('保存データの上限（32MB）を超えました。登録数を減らしてください。');
     const temp = `${this.file}.${randomUUID()}.tmp`, bakTemp = `${this.file}.bak.${randomUUID()}.tmp`;
     try {
       fs.writeFileSync(temp, encoded, { mode: 0o600, flag: 'wx' });
@@ -121,7 +121,8 @@ class Store {
     this.data.identityVersion = IDENTITY_SCHEMA_VERSION;
     this.data.videoAliases = videoAliases;
     for (const [entry, mediaId] of assignments) entry.mediaId = mediaId;
-    this.committedJSON = encoded; this.committedData = next; this.referenceCache = null;
+    this.committedJSON = encoded; this.committedData = next;
+    try { const s = fs.statSync(this.file, { bigint: true }); this.referenceCache = [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':'); } catch { this.referenceCache = null; }
     try { this.options.committed?.(); } catch {}
   }
   SavedData() {
@@ -159,7 +160,6 @@ class Store {
     if ((this.data.videoAliases || []).some(r => r.aid === record.aid && r.bvid === record.bvid)) return false;
     const aliases = VideoAliases([...(this.data.videoAliases || []), record]);
     if (aliases.length === (this.data.videoAliases || []).length) return false;
-    PlanMediaIds(this.data.playlists, randomUUID, this.IdentityKey());
     const before = this.data, next = structuredClone(before), keyOf = LibraryMediaKey(aliases), winners = new Map();
     for (const p of next.playlists) for (const e of p.entries) {
       const key = keyOf(e);
@@ -233,12 +233,21 @@ class Store {
       return this.AddItems(action.destinationIds ?? action.playlistId, this.InputItems(action));
     }
     else if (action.type === 'settings') {
-      // 「再生回数が少ない曲を優先する」を利用者が変えたときは、変更時刻を付ける（別の端末との同期で、新しい変更が勝つ。同期から反映するときは、action.settings に時刻が含まれる）
-      const stamped = Object.hasOwn(action.settings || {}, 'weightedShuffle') && !Object.hasOwn(action.settings, 'weightedShuffleAt') && action.settings.weightedShuffle !== this.data.settings.weightedShuffle
-        ? { ...action.settings, weightedShuffleAt: Date.now() } : action.settings;
+      // 「再生回数が少ない曲を優先する」「自動消去単語」を利用者が変えたときは変更時刻を付ける（同期から反映するときは時刻が含まれる）
+      const incoming = action.settings && typeof action.settings === 'object' ? action.settings : null;
+      let stamped = incoming || action.settings;
+      const fromSyncTitleWords = !!incoming && Object.hasOwn(incoming, 'titleCleanupWordsUpdatedAt');
+      if (incoming) {
+        if (Object.hasOwn(incoming, 'weightedShuffle') && !Object.hasOwn(incoming, 'weightedShuffleAt') && incoming.weightedShuffle !== this.data.settings.weightedShuffle) {
+          stamped = { ...stamped, weightedShuffleAt: Date.now() };
+        }
+        if (Object.hasOwn(incoming, 'titleCleanupWords') && !fromSyncTitleWords) {
+          stamped = { ...stamped, titleCleanupWordsUpdatedAt: Date.now() };
+        }
+      }
       const settings = ValidateSettings({ ...this.data.settings, ...stamped });
       this.data.settings = settings;
-      if (Object.hasOwn(action.settings || {}, 'titleCleanupWords')) {
+      if (incoming && Object.hasOwn(incoming, 'titleCleanupWords') && !fromSyncTitleWords) {
         const cleanTitle = TitleCleaner(settings.titleCleanupWords);
         for (const list of this.data.playlists) for (const entry of list.entries) entry.title = cleanTitle(entry.title);
       }
@@ -292,7 +301,7 @@ class Store {
       return this.Playlist(id);
     });
     if (targetId !== undefined && (targets.length !== 1 || !targets[0].entries.some(e => e.id === targetId) || typeof after !== 'boolean')) throw new Error('挿入先の楽曲が見つかりません。挿入位置を選び直してください。');
-    const keyOf = this.IdentityKey(), same = e => keyOf(e) === keyOf(entry);
+    const keyOf = this.IdentityKey(), entryKey = keyOf(entry), same = e => keyOf(e) === entryKey;
     const operations = targets.map(p => ({ p, existing: p.entries.find(same) }));
     const added = operations.filter(o => !o.existing).length;
     const count = this.data.playlists.reduce((n, p) => n + p.entries.length, 0);
@@ -327,12 +336,18 @@ class Store {
         const source = this.Playlist(ref.playlistId);
         source.entries = source.entries.filter(e => e.id !== ref.entryId);
       }
+      const targetByKey = new Map(targets.map(p => {
+        const map = new Map();
+        for (const e of p.entries) { const k = keyOf(e); if (!map.has(k)) map.set(k, e); }
+        return [p.id, map];
+      }));
       for (const ref of sources) {
-        const destinations = []; let retainedId = false;
+        const destinations = [], refKey = keyOf(ref.entry); let retainedId = false;
         for (const p of targets) {
           if (p.id === ref.playlistId) continue;
-          let item = p.entries.find(e => keyOf(e) === keyOf(ref.entry));
-          if (!item) { item = { ...ref.entry, id: retainedId ? randomUUID() : ref.entry.id }; retainedId = true; p.entries.push(item); p.lastAddedAt = new Date().toISOString(); added++; }
+          const map = targetByKey.get(p.id);
+          let item = map.get(refKey);
+          if (!item) { item = { ...ref.entry, id: retainedId ? randomUUID() : ref.entry.id }; retainedId = true; p.entries.push(item); map.set(refKey, item); p.lastAddedAt = new Date().toISOString(); added++; }
           destinations.push({ playlistId: p.id, entryId: item.id });
         }
         mappings.push({ playlistId: ref.playlistId, entryId: ref.entryId, destinations });

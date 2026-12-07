@@ -19,7 +19,6 @@ async function SongInfoDialog(playlistId, entry) {
     const tags = $('notes-tags').value.split(/[,、，\n]/).map(tag => tag.trim()).filter(Boolean);
     const saved = await api.notesSet(playlistId, entry.id, { artist: $('notes-artist').value, tags, memo: $('notes-memo').value, chapterText: $('notes-chapters').value });
     Toast(saved ? '曲の情報を保存しました。' : '曲の情報を消しました。');
-    if (current && current.entryId === entry.id) await RefreshChapters();
   }, '保存する');
   $('notes-title').textContent = EntryTitle(entry);
   $('notes-artist').value = record.artist; $('notes-tags').value = record.tags.join(', '); $('notes-memo').value = record.memo; $('notes-chapters').value = record.chapterText || '';

@@ -1,11 +1,21 @@
 'use strict';
 const Tree = require('../ui/library-tree.js');
-const { ValidateIcon } = require('./playlist-icon-data.cjs');
 const { ParseBilibili, MEDIA_EXTENSIONS } = require('./urls.cjs');
 const { IDENTITY_SCHEMA_VERSION, MEDIA_ID, IdentityError, ValidateIdentityVersion, PlanMediaIds, LibraryMediaKey } = require('./library-identity.cjs');
 const MAX_PLAYLISTS = 999, MAX_ENTRIES = 10000;
 const ID = /^[a-f0-9-]{36}$/;
 const MEDIA_NAME = /^[a-f0-9-]{36}\.[a-z0-9]{2,5}$/;
+const CANONICAL_BILI = /^https:\/\/www\.bilibili\.com\/video\/(BV[a-zA-Z0-9]{10}|av[1-9]\d{0,17})\/(?:\?p=([1-9]\d{0,3}))?$/;
+function FastParseBilibili(raw) {
+  if (typeof raw === 'string') {
+    const m = CANONICAL_BILI.exec(raw);
+    if (m) {
+      const part = m[2] ? Number(m[2]) : 1;
+      if (part <= 1000) return { type: 'bilibili', videoId: m[1], part, url: part > 1 ? `https://www.bilibili.com/video/${m[1]}/?p=${part}` : `https://www.bilibili.com/video/${m[1]}/` };
+    }
+  }
+  return ParseBilibili(raw);
+}
 function CleanText(value, max = 180) { return String(value || '').replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, max); }
 function ValidatePlaylistCount(count) {
   if (count <= MAX_PLAYLISTS) return;
@@ -30,14 +40,14 @@ function ValidateLibrary(input, freshIds = false, createId = () => { throw new E
     if (input.version === 3 && (!ID.test(p.id || '') || !Array.isArray(p.childIds))) throw new Error('階層の識別情報が正しくありません。');
     const id = identifier(p.id); remap.set(p.id, id);
     const timestamp = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : '';
-    return { id, childIds: [], icon: ValidateIcon(p.icon), name: CleanText(p.name, 60) || '無題のリスト', createdAt: timestamp(p.createdAt), lastAddedAt: timestamp(p.lastAddedAt), includeInAll: p.includeInAll !== false, entries: p.entries.filter(e => !(input.version === 1 && e?.type === 'youtube')).map(e => {
+    return { id, childIds: [], name: CleanText(p.name, 60) || '無題のリスト', createdAt: timestamp(p.createdAt), lastAddedAt: timestamp(p.lastAddedAt), includeInAll: p.includeInAll !== false, entries: p.entries.filter(e => !(input.version === 1 && e?.type === 'youtube')).map(e => {
       if (!e || !['bilibili', 'local'].includes(e.type)) throw new Error('不明な種類の動画が含まれています。');
       const base = { id: identifier(e.id), title: CleanText(e.title), addedAt: CleanText(e.addedAt, 40), ...(Number.isFinite(e.duration) && e.duration > 0 ? { duration: Math.min(e.duration, 604800) } : {}) };
       if (!freshIds && [1, IDENTITY_SCHEMA_VERSION].includes(input.identityVersion)) {
         if (typeof e.mediaId !== 'string' || !MEDIA_ID.test(e.mediaId)) throw IdentityError('メディア識別番号がありません。保存データは変更していません。');
         base.mediaId = e.mediaId;
       }
-      if (e.type === 'bilibili') return { ...base, ...ParseBilibili(e.url) };
+      if (e.type === 'bilibili') return { ...base, ...FastParseBilibili(e.url) };
       if (!MEDIA_NAME.test(e.fileName || '') || !MEDIA_EXTENSIONS.has(e.fileName.slice(e.fileName.lastIndexOf('.')))) throw new Error('動画ファイルの参照先が正しくありません。');
       return { ...base, type: 'local', fileName: e.fileName };
     }) };

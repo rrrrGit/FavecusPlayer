@@ -1,8 +1,180 @@
 # FavecusPlayer 開発状況
 
-更新日：2026-12-03（日本時間）
-対象：v0.7.6（開発中） / `release/v0.7.6`（`main` の v0.7.5 マージ `8e6dd79` から作成）
-現在地：v0.7.5 は Release 公開・`main` 統合済み。`release/v0.7.6` にて全体検査（第4弾）に基づく全領域（共通コア・同期・PC Native/Main/IPC/UI・iPhone Swift/SwiftUI・Supabase・Scripts/CI/ルート設定）の是正および回帰テスト追加を実施。持ち越し：macOS/Xcode CI での Swift コンパイル・XCTest 確認、Windows実機での更新（特に0.6.6から）・動作の確認、iPhone実機の確認（アラーム・F1〜F5）、同期の見直し（D）、サムネイルの統一（E2）、E1（動画のみ保存の失敗3本。失敗の文待ち）、v0.7.6 リリース時のバージョン更新・配布物生成。
+更新日：2026-12-07（日本時間）
+対象：v0.7.7（リリース工程） / `release/v0.7.7`
+現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にてアプリ版数を `0.7.7` へ更新し、主要機能実装およびアプリ全体（Core JS / Windows Main・UI / iOS Media・Downloads・SwiftUI・Sync）の動作最適化と `simplify-code` を完了。説明書を v0.7.7 へ更新し、CIで Windows版を生成して Release を作成する。
+
+## v0.7.7 版数更新とアプリ全体の動作最適化・`simplify-code` 再実行（Step A〜D・2026-12-07）
+- **版数更新（`0.7.6` → `0.7.7`）**：`package.json`・`package-lock.json`・`ios/project.yml`・`ios/FavecusPlayer/AppInfo.swift`・`src/ui/index.html` を `0.7.7` へ更新。
+- **Step A（Core JS・共通ランタイム最適化、`c38fa4f`）**：
+  - `offline-library.cjs`（`RecordIndex` による `Find`/`TrackPath` の $O(1)$ 化、`AtomicJSON` 二重直列化回避）・`sync-session.cjs`（浅い CoW `CloneDevice`）・`sync-merge.cjs`（`DeepEqual` 短絡比較）・`short-url.cjs`（レスポンス破棄・正規表現整理）・`song-notes-store.cjs`（`Object.create(null)`・重複正規化削減）・`dash-frame.cjs`（`loadHeader` 失敗時キャッシュ解除）・`store.cjs`（保存直後の `referenceCache` 反映・不要 `PlanMediaIds` 削除）・`library-data.cjs`（正規 Bilibili URL の高速パース）・`shared/runtime/prelude.js`（1 パス UTF-8 / 128 テーブル `atob`）・`bilibili-resolve.cjs`（MD5 定数巻き上げ・候補事前ソート）・`bilibili.cjs`（`Details` の `inFlight` 統合＋LRU）・`anime-face.cjs`（バイリニア X 補間テーブル・1 パス輝度パッチ）・`thumbnail.cjs`（`med` から `tiny` 生成・`FrameQuality` 1 パス化・LRU 昇格）・`play-ledger.cjs` / `play-history.cjs` / `sync-library.cjs` / `discord.cjs` / `library-actions.cjs` / `sync-service.cjs` を最適化。
+- **Step B（Windows Main / IPC / UI JS 最適化、`2d4c62c`）**：
+  - `src/main.cjs`：`LoadThumbnail` のオフライン保存参照とオンライン既存キャッシュ時の不要な `pending` 抑止を修正、`appAssetNames` `Set` 化、`HasPlayableEntry` 軽量化、`presenceTimer` の有効時限定稼働、`DisposeActiveServices` 共通化。
+  - `src/main/ipc-library.cjs`・`src/ui/library-tree.js`・`src/ui/entry-view.js`・`src/ui/app/05-bulk.js`・`05-notes.js`・`06-list-view.js`・`src/ui/app.js`・`home-view.js`・`tree-view.js`・`icons.svg`：`Intl.Collator` 遅延キャッシュとソートキー事前計算、選択トグル時の全走査回避、`RenderEntries` の `liveEntries` マップ化、DOM バッチ追記・未使用シンボル削除。
+- **Step C（iOS Media / Artwork / Downloads / Playback / Alarm / Transfer 最適化、`b0bcf02`）**：
+  - `BilibiliHost.swift`（Cookie ヘッダーキャッシュ）・`ZipArchive.swift`（`zlib.crc32` ネイティブ化）・`Insights.swift`（`jstCalendar`・`monthRegex` 静的化）・`DashFrameFetcher.swift`（`FileHandle` 逐次書込・`Set` 化）・`ArtworkStore.swift`（`NSCache` 64 MB コスト上限・不在キー負キャッシュ・非同期書込とデコード）・`AnimeFaceDetector.swift`（X 補間テーブル事前計算）・`AlarmViews.swift` / `AlarmSoundViews.swift` / `AlarmSoundMaker.swift` / `AlarmService.swift`（ピッカー内一括画像読込の遅延化・背景ブラー分離・ハプティクス再利用・`Task.yield`・移行済みフラグキャッシュ・期限切れ単発アラームの一括保存）・`BackgroundTransfers.swift`（`jobsCache`・150ms 進捗間引き）・`DownloadService.swift`（`entryKeys` 再利用・サムネイル後処理の直列化・`trimCache` バックグラウンド化）・`PlaybackEngine.swift`（$O(1)$ `entryIndex`）・`TransferService.swift` / `MediaShareFile.swift`（正規表現・`CharacterSet` 静的化）。
+- **Step D（iOS SwiftUI / Library / Sync / App 最適化）**：
+  - `LibraryModel.swift`（`LibraryDocument.playlist(_:)` の $O(1)$ 索引化と `flattenedChoices()` 共通化）・`Components.swift`（`ServicesObserver` から `downloads.$progress` 除外、`SongRow.extra` の遅延クロージャ化、`ArtworkTile` 未使用引数削除）・`PlaylistDetailView.swift`（`HeroScrollTracker`＋`PinnedPlaylistBar` 分離でスクロール中のリスト全体再描画を解消、フィルタ／選択集計の重複排除）・`MiniPlayerView.swift` / `FullPlayerView.swift`（`PlaybackProgress` 購読をシークバー／進捗バー子ビューへ隔離）・`OtherTabs.swift`（`DownloadsList` スナップショット集計の進捗独立化）・`LibraryViews.swift` / `FavecusPlayerApp.swift`（起動時二重 `refreshKeys` 抑止・ショートカット準備の既存キャッシュ再利用・エイリアス変換共通化）・`SyncCoordinator.swift`（`signedInCache`・デバウンス共通化・重複 `invalidateSession` 削除）・`LibraryStore.swift`（`mediaFiles` 同値ガード）・`LibraryTab.swift` / `AutoLists.swift` / `AddSongSheet.swift` / `BulkViews.swift`（不要引数・未使用プロパティ・重複 DFS 削除）。
+- **最終再検査と修正**：アプリ全体（JS 層・Swift 層）の再検査で Critical 0 件を確認。検出した 6 点（`src/main.cjs`＋`src/core/thumbnail.cjs` の `HasCached` によるキャッシュキー一致化、`offline-library.cjs` の配列コピー削減、`03-downloads.js` の未使用分岐除去、`LibraryViews.swift` の `downloads.isStarted` ガード、`ArtworkStore.swift` の同一キー `fetch` 合流、`PlaybackEngine.swift` `countKeys` の `cachedSyncKey` 再利用）を修正。
+- **iPhone 版再生キューの履歴さかのぼり対応**：`src/core/queue.cjs`（`JumpToHistory`）・`src/core/library-app.cjs`（`QueueList` へ `history` 追加・`QueueJumpHistory`）・`shared/runtime/fixture-runner.js`・`scripts/build-shared-bundle.cjs`・`PlaybackEngine.swift`（`queueHistory`）・`PlaybackEngine+Queue.swift`（`playQueuedHistory`）・`FullPlayerView.swift`（`QueuePanel` 上部へ「再生済み」一覧と `ScrollViewReader` による初期位置合わせを追加）を実装。
+- **検証**：`node scripts/build-shared-bundle.cjs`・`node scripts/check.cjs`・全 Node テスト（`test/*.test.cjs`）・GitHub Actions（`Windows build` / `iOS build`）で確認。未検証：Windows 実 GUI・iPhone 実機・Bilibili／Supabase 実通信。
+
+## v0.7.7 低画質動画・音声のみ保存時の 1080p サムネイル部分取得と 1920px 上限化（PC・iPhone・2026-12-07）
+- **目的**：360p/720p 保存や音声のみ保存でも、動画全体をダウンロードせずに 1080p 相当の高画質サムネイルを得られるようにし、保存解像度上限を 1920px へ統一する。
+- **共通 JS**：
+  - `src/core/mp4-sidx.cjs`（新規）・`scripts/build-shared-bundle.cjs`：ISO BMFF（fMP4）の `sidx` ボックス解析（v0/v1）・目標秒数セグメント選択（`PickSegment`）・音声保存表紙不良時の代表 3 時点（`RepresentativeSeconds`）を純 JS で実装。
+  - `src/core/bilibili-resolve.cjs`：`SelectStreams` の DASH 応答に `segment_base` 付きの 1080p 以下最高画質ストリーム情報（`thumbnailVideo`）を添付（既存の保存ストリーム選択・非 DASH 互換は維持）。
+- **PC 版**：
+  - `src/core/dash-frame.cjs`（新規）：Cookie 非送信・許可 CDN のみの HTTP `Range` で `init`＋`sidx`（1 回）と選択 1 セグメントのみを取得し 1920px JPEG 切り出しを行う `CreateDashFrameExtractor` と、動画保存（ローカル 2 段階探索→勝った 1 箇所のみ 1080p Range 取得）・音声保存案 2（表紙正常時は追加通信ゼロ、表紙未取得／不良時のみ代表 3 時点を 1080p Range 取得）を統合した `ImproveDownloadedThumbnail` を追加。
+  - `src/core/thumbnail.cjs`・`src/core/offline-library.cjs`・`src/main.cjs`：`LocalImage` 上限を 1920px 化（候補走査は 720px で高速化し採用 1 コマのみ 1920px）、`SaveEntry` 完了時に高画質サムネイルを原子保存し `thumbnailImproved` を記録して再生時の低画質上書きを防止。`test/dash-frame.test.cjs` を追加。
+- **iPhone 版**：
+  - `ios/FavecusPlayer/Artwork/DashFrameFetcher.swift`（新規）：PC 版と同一規則の純 Swift `sidx` パーサー・HTTP `Range` 取得・`AVAssetImageGenerator` 1920px デコードを追加。
+  - `ios/FavecusPlayer/Bilibili/BilibiliService.swift`・`BackgroundTransfers.swift`・`ArtworkStore.swift`・`DownloadService.swift`：保存上限 `maxSavedSide` を 640px→1920px（表紙取得上限 4 MB）へ引き上げ、`prepareForDownloadedVideo`（勝った 1 箇所を 1080p Range 差し替え）と `prepareForDownloadedAudio`（案 2：表紙不良時のみ代表 3 時点を 1080p Range 取得）を接続。`ios/FavecusPlayerTests/ArtworkTests.swift` へテストを追加。
+- **検証**：`node scripts/build-shared-bundle.cjs`・`node scripts/check.cjs`・全 Node テスト（`test/*.test.cjs`）・GitHub Actions（`Windows build` / `iOS build`）で確認。未検証：Bilibili 実通信（実 1080p DASH `Range` 取得）・Windows 実 GUI・iPhone 実機表示。
+
+## v0.7.7 プレイリストのカスタム画像機能を削除（PC・共通コア・iPhone・2026-12-07）
+- **方針**：サムネイル高画質化＋共通スマートクロップへ統一したため、残存していたプレイリストのカスタム画像機能（`icon` 検証・保存・iPhone 側デコード表示）を機能ごと削除。既存の `library.json` や旧バックアップに `icon` フィールドが残っていても読み込みエラーにせず安全に無視し、次回保存時に除去する後方互換を維持。
+- **変更内容**：
+  - 削除：`src/core/playlist-icon.cjs`、`src/core/playlist-icon-data.cjs`。
+  - 共通・PC：`src/core/library-data.cjs`・`library-actions.cjs`・`store.cjs`・`sync-library.cjs`・`sync-merge.cjs`・`sync-session.cjs`・`scripts/build-shared-bundle.cjs`・`shared/runtime/fixture-runner.js`・`shared/fixtures/cases.json` から `icon` / `ValidateIcon` 処理を除去（`test/infra.test.cjs`・`test/new-core-060.test.cjs`・`test/sync-service.test.cjs` を更新し、旧データ `icon` の安全な無視テストを追加）。
+  - iPhone：`ios/FavecusPlayer/Library/Components.swift`（`PlaylistIcon` と `firstCoverInfo` のカスタム画像優先分岐を削除）・`ios/FavecusPlayer/Library/LibraryModel.swift`（`PlaylistItem.icon` を削除）。
+- **検証**：`node scripts/build-shared-bundle.cjs`・`node scripts/check.cjs`（220 JS ファイル OK）・全 Node テスト（722 件中 709 pass / 0 fail / 13 環境スキップ）・GitHub Actions（`Windows build` / `iOS build`）で確認。
+- **見送り判断（2026-12-07）**：実ライブラリ 40 曲計測の結果を踏まえ、歌詞表示（LRCLIB 正当ヒット 10%）およびアーティスト・タグ自動補完／検索／ブラウズ／同期（MusicBrainz 正当ヒット 57.5%）はいずれも v0.7.7 では見送りとした。
+
+## v0.7.7 第3優先：共通 プレイリスト単位の自動オフライン保存（端末ごと独立設定・2026-12-07）
+- **方針**：端末ごとに独立して設定を保持（同期スキーマ変更なし・既存データ無破壊）。プレイリストごとに「オフ / 音声を自動保存 / 動画を自動保存」＋「子リストも含める」を選べ、起動時・曲追加時・同期反映時・設定変更時（iPhone は Wi-Fi 復帰時も）に未保存の Bilibili 曲だけを自動で保存キューへ投入。手動 DL 進行中や手動キャンセル後は割り込まず、オフにしても保存済みファイルは削除しない。
+- **PC 版**：
+  - `src/core/auto-downloads.cjs`（新規）：`userData/auto-downloads.json` の原子保存（`.bak`・破損時退避）と未保存バッチ抽出（`NextPendingBatch`・セッション内重複試行防止）を実装。
+  - `src/main.cjs` / `src/main/ipc-downloads.cjs` / `src/main/ipc-library.cjs` / `src/preloads/ui.cjs` / `src/ui/app/02-add.js`：スケジューラ（`ScheduleAutoDownload`）を起動・曲追加・同期反映・設定変更へ接続し、プレイリスト編集モーダル（`ListMenu`）に自動オフライン保存設定（形式・画質・子リスト含む）を追加。`test/auto-downloads.test.cjs` を追加。
+- **iPhone 版**：
+  - `ios/FavecusPlayer/Downloads/AutoDownloadStore.swift`（新規）：`Application Support/FavecusPlayer/auto-downloads.json` の原子保存、`NWPathMonitor` による Wi-Fi 監視（`WiFiStatusMonitor`）、`PlaylistAutoDownloadSheet` を実装。
+  - `ios/FavecusPlayer/Downloads/DownloadService.swift` / `FavecusPlayerApp.swift` / `PlaylistDetailView.swift`：`scheduleAutoDownload` を起動・前面復帰・曲追加・同期反映・Wi-Fi 復帰へ接続（「Wi-Fi 接続時のみ保存」と「動画の画質」設定を厳守）し、プレイリスト右上メニューへ「自動オフライン保存」を追加。`ios/FavecusPlayerTests/AutoDownloadTests.swift` を追加。
+- **検証**：`node scripts/check.cjs`・全 Node テスト（`test/*.test.cjs`）・GitHub Actions（`Windows build` / `iOS build`）で確認。未検証：Windows 実 GUI・iPhone 実機での実 Bilibili 通信を伴う自動保存・Wi-Fi 切替挙動。
+
+## v0.7.7 第2優先パック：PCタスクバーボタン＆曲変更通知・iPhone動画PiP・ショートカット再生アクション（2026-12-06）
+- **PC 版：タスクバーホバー時のサムネイルツールバー ＆ 曲変更デスクトップ通知（既定 OFF）**：
+  - `src/core/thumbar.cjs`（新規）：Windows タスクバーのサムネイルホバー時に「前の曲 / 再生・一時停止 / 次の曲」を表示する `ThumbarController` を追加（20×20 BGRA ビットマップアイコンをコード生成し、状態変化時のみ `win.setThumbarButtons` を更新）。
+  - `src/core/track-notice.cjs`（新規）・`src/core/store.cjs`・`src/main.cjs`・`src/ui/app/04-settings.js`：「再生・表示」設定へ `trackChangeNotice`（既定 OFF）を追加し、バックグラウンド再生中に曲が切り替わったときのみ音なし（`silent: true`）のデスクトップ通知を表示・クリックで前面復帰するようにした。`test/thumbar-notice.test.cjs` を追加。
+- **iPhone 版：動画の Picture-in-Picture（PiP・背面小窓再生）**：
+  - `ios/FavecusPlayer/Playback/VideoViews.swift` / `FullPlayerView.swift`：`AVPictureInPictureController`（`canStartPictureInPictureAutomaticallyFromInline = true`）と `PictureInPictureBridge` を追加。動画モード再生中にホームへ戻ると自動 PiP、通常動画枠右下と全画面右上のボタンから手動 PiP 切替に対応。PiP 非アクティブ時（画面ロック等）は従来通り背面でレイヤーを外して音声再生を継続。
+- **iPhone 版：ショートカット用再生アクション（App Intents・App ID 追加消費なし）**：
+  - `ios/FavecusPlayer/Playback/PlaybackShortcuts.swift`（新規）・`FavecusPlayerApp.swift`（`prepareForShortcut`）：iOS「ショートカット」アプリへ「プレイリストを再生（シャッフル切替可）」「すべての曲を再生」「自動リストを再生（お気に入り・よく聴く曲・最近追加・未再生・最近聴いた曲）」「再生 / 一時停止」「曲を送る / 戻す」の 5 アクションを公開。`PlaybackTests.swift` へロジックテストを追加。
+- **検証**：`node scripts/check.cjs`・全 Node テスト（`test/*.test.cjs`）・GitHub Actions（`Windows build` / `iOS build`）で確認。未検証：Windows 実 GUI（タスクバーホバー／通知表示）、iPhone 実機での PiP 動作・ショートカットアプリ実行。
+
+## v0.7.7 第1優先パック：キュー編集・リスト内検索・b23.tv展開・保存ファイル表示・一括動画保存・クロスフェード整理（2026-12-06）
+- **共通：再生キュー個別削除・キュー全クリア**：
+  - `src/core/queue.cjs`（`RemoveUpcoming` / `ClearUpcoming`、`dismissed`/`cleared` により `Sync` で勝手に復活しない制御）・`src/core/library-app.cjs`・`shared/runtime/fixture-runner.js`・`test/queue.test.cjs` を拡張。
+  - PC 版：`src/main/ipc-queue.cjs`（`queue:remove` / `queue:clear`）・`src/preloads/ui.cjs`・`src/main.cjs`（`editableUpcoming`）・`src/ui/app/06-list-view.js`・`src/ui/style.css` へ「×（キューから外す）」「キューをクリア」を追加。
+  - iPhone 版：`ios/FavecusPlayer/Playback/PlaybackEngine+Queue.swift`（`removeQueued` / `clearQueue`）・`FullPlayerView.swift`（`QueuePanel` の `.onDelete`＋「クリア」ボタン）を追加。
+- **PC 版：`b23.tv` 短縮 URL 展開 ＆ 曲メニュー「保存ファイルをエクスプローラーで表示」**：
+  - `src/core/short-url.cjs`（新規・Cookie 非送信・1 ホップ転送先が公式 Bilibili 動画ページのときのみ展開）を `src/main/ipc-library.cjs` の `library:prepare-add` へ接続。
+  - `src/main/ipc-downloads.cjs`（`downloads:reveal`）・`src/preloads/ui.cjs`・`src/ui/app/03-downloads.js`（`EntryMenu`）へ保存済み動画／音声／ローカルファイルを `shell.showItemInFolder` で開く導線を追加。`test/short-url.test.cjs` を追加。
+- **iPhone 版：プレイリスト内検索・一括選択バーの動画保存・クロスフェード削除**：
+  - `ios/FavecusPlayer/Library/PlaylistDetailView.swift` にリスト内検索バー＋`PlaylistEntryFilter`（全角半角・かなカナ・空白 AND）を追加し、一括選択バーの「保存」ボタンから音声／動画保存を選べる確認ダイアログを追加。
+  - 実効性が低く二重 `AVPlayer` を抱えていた iPhone 版クロスフェード機能（`Crossfade.swift` / `CrossfadeTests.swift` および `OtherTabs.swift` / `PlayerBackend.swift` / `PlaybackEngine*.swift` の関連処理）を削除し再生基盤を簡素化。`PlaybackTests.swift` へキュー削除・リスト内検索テストを追加。
+- **検証**：`node scripts/build-shared-bundle.cjs`・`node scripts/check.cjs`・全 Node テスト（`test/*.test.cjs`）・GitHub Actions（`Windows build` / `iOS build`）で確認。未検証：Windows 実 GUI・Bilibili 実通信（`b23.tv` 実展開）・iPhone 実機操作。
+
+## v0.7.7 iPhone 曲メニューからの保存済み動画・音声ファイル共有／ファイルアプリ保存（2026-12-06）
+- **目的**：アプリ内サンドボックス（`Application Support`）に保存された動画（`.mp4`）・音声（`.m4a`）・ローカル曲ファイルを、既存データ構造を変えずに iOS 標準の共有シート（「ファイルに保存」「ビデオを保存」「AirDrop」等）から取り出せるようにする。
+- **変更内容**：
+  - `ios/FavecusPlayer/Transfer/MediaShareFile.swift`（新規）：曲名から安全なファイル名（例：`君色シグナル.mp4`・UTF-8 255 バイト上限対応）を生成して一時ディレクトリへ独立複製（APFS 上は Copy-on-Write）する `MediaShareFile` と、最前面 ViewController から `UIActivityViewController` を表示して終了後に一時フォルダを掃除する `MediaSharePresenter` を追加。
+  - `ios/FavecusPlayer/Playback/PlaybackEngine.swift`：`localFile(for:)` を追加（パス区切り等を検証し実在ローカル曲の URL を返却）。
+  - `ios/FavecusPlayer/Library/Components.swift`：`BiliSongRow` へ「動画を共有・ファイルに保存」「音声を共有・ファイルに保存」（それぞれ保存完了済みのとき表示）、`LocalSongRow` へ「ファイルを共有・ファイルに保存」を追加。
+  - `ios/FavecusPlayerTests/MediaShareTests.swift`（新規）：ファイル名サニタイズ・独立複製・元ファイル保護・古い一時フォルダ自動掃除のテストを追加。
+- **検証**：GitHub Actions `iOS build`（XcodeGen・Swift ビルド・シミュレーター XCTest・unsigned IPA）で確認予定。未検証：iPhone 実機での共有シート表示・「ファイルに保存」操作。
+
+## v0.7.7 iPhone アラーム範囲選択の波形ドラッグ UI 刷新（2026-12-06）
+- **目的**：従来の「開始位置・長さ」スライダー 2 本から、波形を見ながらサビ頭・範囲を直感的に合わせられるビジュアル区間選択 UI へ刷新する（App ID 追加消費なし・既存 `AlarmSound` データ形式維持）。
+- **変更内容**：
+  - `ios/FavecusPlayer/Alarm/AudioWaveform.swift`（新規）：保存済み音声／動画から 22.05 kHz モノラルで振幅波形をバックグラウンド抽出する `AudioWaveform` と、拡大波形スクロール・左右ハンドル伸縮（1〜30 秒）・全体ミニマップジャンプ・`−1秒/+1秒` 微調整・短尺曲対応の純粋計算 `AlarmRangeState` を追加。
+  - `ios/FavecusPlayer/Alarm/AlarmSoundViews.swift` / `AlarmViews.swift`：`AlarmSongCatalog` へ `ArtworkStore` を接続し、`AlarmRangeEditor` をジャケット背景ぼかし＋正方形ジャケット（スマートクロップ焦点反映）＋全体ミニマップ＋拡大波形スクロール＋左右ミントハンドル＋再生位置連動試聴（`AVAudioPlayer` 不可の動画コンテナは `AVPlayer` フォールバック）＋下部フル幅保存ボタンへ刷新。
+  - `ios/FavecusPlayerTests/AlarmSoundTests.swift`：実 WAV 波形強弱抽出テストと `AlarmRangeState` のスクロール／ハンドル／ミニマップ／微調整／短尺曲境界テストを追加。
+- **検証**：インタラクティブ HTML プレビューで操作感・配色を確認。GitHub Actions `iOS build`（Run `47627422737`・XcodeGen・Swift ビルド・シミュレーター XCTest 全件・unsigned IPA）で通過確認。未検証：iPhone 実機でのドラッグ操作感と実曲波形表示。
+
+## v0.7.7 iPhone アラーム鳴動時の音のこもり改善（2026-12-06）
+- **症状**：通常再生・試聴では iPhone 本体スピーカーでもクリアだが、AlarmKit でのアラーム鳴動時だけ高域が抜けて遠くくぐもって聞こえる。
+- **変更内容**：
+  - `ios/FavecusPlayer/Alarm/AlarmSoundMaker.swift`：
+    - 元トラックのサンプルレート（32〜48 kHz、主に 48 kHz / 44.1 kHz）をそのまま維持し、44.1 kHz 強制ダウンサンプリングを廃止（変換が必要なときも `AVSampleRateConverterAlgorithm_Mastering` を指定）。
+    - `AVChannelLayoutKey`（`kAudioChannelLayoutTag_Stereo`）を CAF 出力へ明示。
+    - アラーム専用 `.caf` 書き出し時のみ（元の保存曲ファイルは不変）、純 Swift の2次 IIR バイクワッドフィルタ `ClarityEQ`（120 Hz ハイパス＋3.5 kHz / +3.5 dB ハイシェルフ）を適用し、EQ＋フェードイン後の真のピークを −0.7 dBFS（0.92）へ 2 パス正規化して音割れなく明瞭度を補正。
+  - `ios/FavecusPlayer/Alarm/AlarmService.swift`：`formatVersion = 2` と `Sounds/.sound-format-version` マーカーを導入し、アプリ起動後の `resync()` で旧フォーマットの既存アラーム音声（`.caf`）を 1 回だけ自動再生成・再予約するようにした。
+  - `ios/FavecusPlayerTests/AlarmSoundTests.swift`：`ClarityEQ` の周波数応答・48 kHz 維持と音割れ防止正規化・`resync()` での 1 回限り自動移行テストを追加。
+- **検証**：GitHub Actions `iOS build`（XcodeGen・Swift ビルド・シミュレーター XCTest・unsigned IPA）で確認。未検証：iPhone 実機での AlarmKit 実鳴動による聴感確認。
+
+## v0.7.7 サムネイル採用方針の統一・共通LBPアニメ顔検出・2段階探索（案A）とスマートクロップ（2026-12-06）
+- **方針統一（PC・iPhone とも表紙 `pic` 優先）**：オンライン曲・音声のみ保存曲では低解像度 `videoshot` 通信を行わず、高画質な表紙をそのまま採用。iPhone 版も `ArtworkStore` の優先順を `video-frames` → `covers` → 旧 `frames`（フォールバック読取のみ維持、既存ファイル非削除）へ変更し、大画面（ヒーロー・再生画面・ロック画面）の画質を改善。
+- **PC・iPhone 共通の軽量アニメ顔検出（`lbpcascade_animeface`・MIT・86.8 KB）**：
+  - `nagadomi/lbpcascade_animeface` の XML をコンパクト JSON（`src/core/lbpcascade_animeface.json`）へ変換して同梱（Windows `src/**/*` および `ios/project.yml` リソースで同一1ファイルを共有、ライセンス・出典・SHA-256 は `docs/ANIMEFACE-LICENSE.txt` と `docs/BUILD.md` に記録）。
+  - 追加ネイティブランタイムなしで動作する純 JS 実装（`src/core/anime-face.cjs`）と同一ロジックの純 Swift 実装（`ios/FavecusPlayer/Artwork/AnimeFaceDetector.swift`）を追加。顔領域の鮮明度・コントラストによるぼかし誤検出除去および半透明フェード顔減点、高信頼顔のサイズ・信頼度評価、16:9 内の中央 1:1 ジャケット＋左右ぼかし帯（ピラーボックス）自動保護を備える。
+- **ダウンロード済み動画・ローカル動画のベストコマ選定（案A・2段階探索 6→12候補）**：
+  - 既存表紙を評価し、正常かつ「アニメ顔あり」または「中央 1:1 ジャケット」なら高画質な既存表紙を維持（動画抽出なし）。
+  - 表紙なし・不良表紙（単色・暗転／白飛び＋字幕のみ・左右4:3黒帯／装飾帯の内側無地・ぼかし／白フェード・低スコア）・または「顔なし＆非ジャケット表紙」（イントロの空・背景など）のときは、動画から第1段階 6 候補（`[0.15, 0.28, 0.41, 0.54, 0.67, 0.80]`）を抽出し、アニメ顔が 0 件のときのみ第2段階 6 候補（`[0.21, 0.34, 0.47, 0.60, 0.73, 0.86]`・最大 12 候補）を追加探索。既存表紙が正常な場合は高画質ボーナス `+15` を加えた点数勝負で最良の 1 枚を採用し、16:9 表示・1:1 切り抜きともにその元画像を参照する（`src/core/thumbnail.cjs` `Thumbnails.Improve` / `AnalyzeImage` / `CandidateStages`、`ios/FavecusPlayer/Artwork/ArtworkStore.swift` `prepareForDownloadedVideo` / `bestFrame` / `analyzeImage`）。
+- **正方形・ヒーロー枠のスマートクロップ（ダウンロード済み動画＋ローカル動画に限定）**：
+  - PC・iPhone とも優先順を「中央 1:1 ジャケット保護 → LBP アニメ顔重心／主役顔 → （iOSのみ実写向け `VNDetectFaceRectanglesRequest` 補助）→ 実正方形窓＋四隅ロゴ減点＋中央 +12% ガードのヒューリスティック」へ統一。未ダウンロード曲は中央クロップ維持、ロック画面アートワーク比率は変更なし。
+- **検証**：実ダウンロード済み動画 200 本（重複表紙除外）でプレビュー比較検証を実施。`node scripts/check.cjs`・全 Node テスト（`test/*.test.cjs`）・`ios/FavecusPlayerTests/ArtworkTests.swift` を含む GitHub Actions `iOS build` / `Windows build` で確認。未検証：iPhone 実機・Windows 実 GUI での実動画ダウンロード後の切り抜き見た目。
+
+## v0.7.7 アプリ全体のコード最適化（`simplify-code` 4観点・2026-12-06）
+- **目的**：既存データ・保存形式・UI・操作挙動を完全に保ったまま、v0.7.7 差分・共通JS/コア層・Windows Main/UI 層・iOS Swift 層の重複・$O(N^2)$・不要再計算・コンパイラ警告・テスト不整合を整理。
+- **v0.7.7 差分＋CI修正（`771e09e`）**：`NativeConcurrencyTests.swift` から削除済み `BackgroundRefreshCancellation` のテストを除去し、`AlarmService.swift`（未使用カウンタ）・`ClipboardLink.swift`（`NSDataDetector` 静的キャッシュ化）・`AddSongSheet.swift`（`canAdd` 集約・`playlistChoices` 重複走査削減）・`FullPlayerView.swift`（未使用 `coordinateSpace` 削除・`fullscreenDragProgress` 集約・`toggleNoteTask` キャンセル）・`SystemAudio.swift`（`AVAudioSessionInterruptionReasonKey` 置換・`likeCommand` 変化時のみ反映）・`SyncCore.swift`（`@preconcurrency import JavaScriptCore`・`installHost` 整理）・`store.cjs`・`sync-counts.cjs` を整理。
+- **共通JS・コア層（12件）**：`sync-library.cjs`（`Materialize` エイリアス検証の $O(M^2) \to O(M)$ 化・`Set` 化）・`sync-state.cjs`（`ParseId` 逆引きテーブル化）・`sync-engine.cjs`（`MemorySyncRepository.PushNow` の毎回全レコード複製解消）・`library-identity.cjs`（`LibrarySyncKeyForms` 二重計算解消）・`library-app.cjs`（削除以外での二重 `JSON.parse` 抑止）・`library-actions.cjs`／`store.cjs`（`keyOf` 括り出し・`TransferMany` マップ化）・`library-archive.cjs`（`Prepare`/`Commit` の URL/ID `Set` 化）・`trash.cjs`（`Restore` 1パス集計）・`offline-cleanup.cjs`（`Flush` 内の毎回全体再検証解消）・`offline-library.cjs`（`ReadIndex` 1回読込・`Reuse` `Cover` 重複回避・`Snapshot` エイリアス未登録時の再計算回避）・`bilibili-download.cjs`（`ViewQuery` 再利用）。
+- **Windows Main/UI 層（12件＋バグ修正1件）**：`ui/library-tree.js`（`ids.length <= 1` 早期リターン・`Intl.Collator` 遅延キャッシュ・`WalkFromMap` 共有）・`ui/app.js`（再生中の不要な `PlaybackEntries()` 回避・長さ取得済み行の `durationObserver.unobserve`）・`ui/app/01-core.js`／`04-settings.js`（`SetTitle` の前面時 `closest` 走査回避と同値スキップ・`SetIcon` 同値スキップ）・`ui/app/05-bulk.js`（`BulkRemove` $O(N^2)$ 解消）・`ui/app/06-list-view.js`（`PlayingRow` `RawWalk` 化・`Render` 重複集計削減）・`ui/tree-view.js`（`parentsByChild` 必要時のみ構築）・`main.cjs`（`AutoEntries` 必要分のみ複製・`RunWithQueueRollback` 共通化・`OpenAccount` 二重 `accounts` 送信解消・`MakeContext()` への `get sync()` 追加で `titleCleanupWords` 変更時の即時 `ScheduleExtras()` 契約を修復）・`main/ipc-library.cjs`（`PublishLibraryUpdate` 共通化）。
+- **iOS Swift 層（12件＋補足）**：`ClipboardLink.swift`（`pasteboardHasLink` の `withCheckedContinuation` 復元）・`MediaProcessor.swift`／`TrashStore.swift`／`ResumeStore.swift`／`BackgroundTransfers.swift`＋`DownloadTests.swift`（Swift 6 / 非推奨 API 警告 4種解消）・`LibraryTab.swift`／`PlaylistDetailView.swift`／`Components.swift`／`OtherTabs.swift`（SwiftUI `body` 内の重複走査・メニュー配列先行生成の削減、`DownloadsList`/`SleepTimer` のキャンセル後ガード）・`FavoritesStore.swift`（正規表現静的キャッシュ）・`TrashStore.swift`／`LibraryStore.swift`（`ISO8601DateFormatter` 再利用）・`SyncCoordinator.swift`（未使用 `observer` 削除）・`SyncCoordinator`/`StoreSyncHost`/`PlayCountStore`/`Insights` の `AtomicJsonFile` 統一。
+- **検証**：`node scripts/build-shared-bundle.cjs`・`node scripts/check.cjs`・全 Node テスト（`test/*.test.cjs`）および GitHub Actions（`iOS build`・`Windows build`）で確認。未検証：iPhone 実機・Windows 実 GUI・実 Supabase/Bilibili 通信。
+
+## v0.7.7 稼働履歴の削除と自動消去単語（titleCleanupWords）の同期追加（2026-12-05）
+- **稼働履歴の削除**：v0.7.6 で追加した iPhone 版アプリ稼働履歴（Supabase 未反映のため）を削除。`ActivityLogStore.swift`・`ActivityLogTests.swift` を削除し、`supabase/schema.sql`（`sync_activity_logs`）・`sync-supabase.cjs`・`sync-runtime.cjs`・`fixture-runner.js`・`build-shared-bundle.cjs`・`fake-supabase.cjs`・`sync-supabase.test.cjs`・`ios/project.yml`（`fetch` / `BGTaskSchedulerPermittedIdentifiers`）・`FavecusPlayerApp.swift`・`SyncCoordinator.swift`・`AlarmService.swift` から関連コードを除去。
+- **自動消去単語（`titleCleanupWords`）の同期追加**：
+  - `supabase/schema.sql`：新テーブル `public.sync_title_words`（`words jsonb`・`updated_at bigint`・LWW トリガー・未来時刻クランプ・RLS）を追加（既存テーブル無変更・再実行安全）。
+  - 共通 JS：`sync-supabase.cjs`（`GetTitleWords` / `PutTitleWords`）・`sync-counts.cjs`（`SyncTitleWordsBlock`、既存 PC の `at=0` 登録語句も初回同期で自動送信）・`sync-runtime.cjs`・`library-actions.cjs`（`title-cleanup-words`）・`library-app.cjs`（`Apply` で `settings.titleCleanupWords` の `TitleCleaner` を自動適用）を追加。
+  - PC 版：`store.cjs` に `titleCleanupWordsUpdatedAt` を追加し、`main.cjs` の `SyncService.extras.titleWords` と `ipc-library.cjs` の `ScheduleExtras()` を接続。
+  - iPhone 版：`LibraryModel.swift`・`LibraryStore.swift`・`SyncCore.swift`・`StoreSyncHost.swift`・`FavecusPlayerApp.swift` を接続し、設定タブ「データ」に「自動消去単語」（`TitleCleanupWordsView`）を追加。
+- **検証**：`node scripts/build-shared-bundle.cjs`・`node scripts/check.cjs`・同期／ライブラリ Node テストで確認。未検証：macOS/Xcode での Swift ビルド・XCTest（Push 後の CI 待ち）、実 Supabase への `supabase/schema.sql` 再実行と PC⇔iPhone 実機同期。
+- **実 Supabase への適用（2026-12-07）**：適用前の本番定義は v0.7.5 の `schema.sql` と一致。HEAD の `schema.sql` 全体を SQL Editor で実行し成功（`sync_title_words` の追加、`sync_compact`・`sync_prefs_before` の更新）。適用後に11テーブルの RLS・権限・既存行数の不変、関数本体のハッシュ一致、トリガーを確認。使用量は Free 枠内（DB 6%・Egress 1%未満・MAU 1）、Advisor はエラー0（Security 警告4、Performance 警告24・情報1）。未検証：PC⇔iPhone 実機同期。
+
+## v0.7.7 iPhone 下部UIがミニプレイヤーに隠れる不具合の修正（2026-12-05）
+- **症状**：再生中に設定画面の「バージョン」やアラーム一覧の末尾など、各画面の最下部 UI がミニプレイヤー（`MiniPlayerBar`）の裏に隠れてスクロールしても止まらない状態になっていた。
+- **原因**：各タブの `NavigationStack` の外側に `.safeAreaInset(edge: .bottom)` で `MiniPlayerBar` を重ねていたため、内部の `List` / `ScrollView` の下部スクロール余白へミニプレイヤーの高さが反映されなかった。
+- **変更内容**：
+  - `ios/FavecusPlayer/Library/LibraryViews.swift`：`.miniPlayer(...)` を `safeAreaInset(edge: .bottom)` から `VStack(spacing: 0)` に変更し、`NavigationStack` と `MiniPlayerBar` の領域を上下に分離。どのタブ・遷移先でも末尾がミニプレイヤーの上端で確実に止まるようにした。
+  - `ios/FavecusPlayer/Library/LibraryComponents.swift`：`AddSongButton` に入れていたミニプレイヤー回避用の固定持ち上げ（`lift: 72`）を除去し、二重に浮くのを防いだ。
+- **検証**：画面録画で原因箇所を特定・差分確認。Swift ビルド・XCTest は `release/v0.7.7` Push 後の GitHub Actions（`iOS build`）で確認予定。未検証：iPhone 実機での各タブ末尾スクロールと `+` ボタン位置。
+
+## v0.7.7 iPhone ロック画面プレイヤーにお気に入りボタン・プレイリスト名表示を追加（2026-12-05）
+- **目的**：ロック画面の Now Playing（拡大・コンパクト両表示）の 2 行目にプレイリスト名を表示し、再生ボタン付近にお気に入りボタン（`MPRemoteCommandCenter.likeCommand`）を追加する（アーティスト名・アートワーク比率・前後ボタンは現状維持）。
+- **変更内容**：
+  - `ios/FavecusPlayer/Playback/SystemAudio.swift`：`SystemAudioHooks.update` に `subtitle`（`MPMediaItemPropertyArtist` として 2 行目にプレイリスト名を設定）と `favorite`（`likeCommand.isEnabled` / `isActive` を同期）を追加し、`PlaybackControls` に `toggleFavorite()` を追加。
+  - `ios/FavecusPlayer/Playback/PlaybackEngine.swift`：再生中の曲のプレイリスト名取得・メディアキーキャッシュによるお気に入り状態同期・`toggleFavorite()`・アプリ内お気に入り変更時の即時 `refresh()` 連動を追加。
+  - `ios/FavecusPlayerTests/PlaybackTests.swift`：`FakeSystemAudio` でプレイリスト名配信とお気に入りトグルの双方向同期を検証するテストを追加。
+- **検証**：HTML プレビューで仕様確認。Swift ビルド・XCTest は `release/v0.7.7` Push 後の GitHub Actions（`iOS build`）で確認予定。未検証：iPhone 実機ロック画面での `likeCommand` 表示・タップ動作。
+
+## v0.7.7 iPhone アラーム鳴動画面のタイトル曲名表示（2026-12-05）
+- **目的**：iOS 26 `AlarmKit` のフルスクリーンアラーム画面（時刻の上のタイトル欄）に、設定した曲の曲名を表示する（ラベル設定時は「ラベル・曲名」、未設定時は「曲名」、曲なし時は「アラーム」）。
+- **変更内容**：
+  - `ios/FavecusPlayer/Alarm/AlarmScheduler.swift`：`AlarmAlertTitle.make(label:songTitle:)` を追加し、`AlarmScheduling.schedule` に `songTitle` 引数を追加して `AlarmKitScheduler` の `AlarmPresentation.Alert.title` へ反映。
+  - `ios/FavecusPlayer/Alarm/AlarmSoundViews.swift` / `AlarmService.swift` / `FavecusPlayerApp.swift` / `AlarmDemo.swift`：`AlarmSongCatalog.title(forKey:)` と `AlarmService.soundTitle` を接続し、保存時・再同期時（ランダム再抽選含む）に曲名を渡すようにした。
+  - `ios/FavecusPlayerTests/AlarmTests.swift`：`AlarmAlertTitle.make` の 4 パターンと `AlarmService.save` からの曲名受け渡しテストを追加。
+- **検証**：HTML プレビューで確認。Swift ビルド・XCTest は `release/v0.7.7` Push 後の GitHub Actions（`iOS build`）で確認予定。未検証：iPhone 実機での AlarmKit 鳴動時の曲名表示（長い曲名の折り返し／省略含む）。
+
+## v0.7.7 iPhone 動画全画面の表示ズレ修正・シームレス遷移改善（2026-12-05）
+- **症状**：iPhone 版で動画を全画面にすると上 1/3 が黒く動画が下にズレて見切れ、全画面から戻るときに横向きで崩れた縦 UI が一瞬見えてから回転する違和感があった。
+- **原因**：`FullPlayerView` の通常 UI 用 `VStack`（横画面で高さ 600pt 超へ膨らむ）に `.overlay` で全画面を重ねていたこと、通常画面と全画面で `VideoSurface` を別インスタンスで切り替えていたこと、`OrientationLock.set(.portrait)` がフェードアウト完了後の `onDisappear` で呼ばれていたこと。
+- **変更内容**：
+  - `ios/FavecusPlayer/Playback/FullPlayerView.swift`：ルート `ZStack` で通常 UI を画面枠内に収め、単一の `VideoSurface`（`sharedVideoLayer`）を通常表示枠（`.global` 座標基準）と全画面（`.ignoresSafeArea()` 100%）の間でスプリングアニメーション共有する構成へ変更。終了時は黒背景（`transitionBackdrop`）を維持したまま即座に `OrientationLock.set(.portrait)` を呼ぶことで、戻り時の横 UI 映り込みとガクつきを解消。
+  - `ios/FavecusPlayer/Playback/VideoViews.swift`：`VideoSurface` に `videoGravity`（`.resizeAspect` ⇔ `.resizeAspectFill`）を追加し、`FullscreenVideoOverlay`（シークバー、3 秒自動非表示、ダブルタップ／ピンチ／ボタンでの全体表示⇔画面いっぱい切替、下スワイプ縮小追従戻り）を実装。
+- **検証**：インタラクティブ HTML プレビューで挙動案を比較・確定。Swift ビルド・XCTest は `release/v0.7.7` Push 後の GitHub Actions（`iOS build`）で確認予定。未検証：iPhone 実機での動画全画面・回転・スワイプ・ピンチ動作。
+
+## v0.7.7 iPhone 共有シートからの楽曲追加対応（2026-12-05）
+- **目的**：iPhone 版 Bilibili アプリの「共有」→「もっと」（iOS 標準共有シート）から、App ID を追加消費せずに FavecusPlayer の楽曲追加画面へ移動できるようにする。
+- **変更内容**：
+  - `ios/project.yml`：`CFBundleURLTypes` に URL スキーム `favecus` を追加（App Extension は増やさず AltStore の App ID 上限を消費しない）。
+  - `ios/FavecusPlayer/Library/ClipboardLink.swift`：`IncomingAddLink` を追加し、`favecus://add?url=…`（`text`/`u`・未エンコードの `&` を含む URL・パラメータなし含む）を解析。意図しない自動追加を防ぐため、解析結果の自動登録は行わず確認画面へ渡す。
+  - `ios/FavecusPlayer/Library/AddSongSheet.swift`：`initialText` と `allowPlaylistSelection` を追加。外部共有から開いたときは階層付きプレイリスト選択（前回選択リストを記憶）を表示し、`ClipboardLink.normalized` で `b23.tv` 短縮リンクを展開してから確認・追加できる。また URL 欄へ直接貼り付けた場合も `add()` 内で `ClipboardLink.normalized` を通し、キーボードの完了（`.onSubmit`）およびナビゲーションバー右上の「追加」ボタンから実行できるようにした。
+  - `ios/FavecusPlayer/Library/BulkViews.swift`：`BulkAddSheet`（URL をまとめて追加）でも各行を `ClipboardLink.normalized` に通してから追加するようにした。
+  - `ios/FavecusPlayer/Library/LibraryViews.swift`：`.onOpenURL` で `IncomingAddLink.parse` を受け取り、他モーダルや起動直後の読み込み中（`.loading`）との競合を避けて `AddSongSheet` を表示。
+  - `ios/FavecusPlayer/Library/OtherTabs.swift`：設定タブの「データ」へ `ShareShortcutGuideView`（「共有シートから曲を追加」）を追加し、iOS ショートカットの作成手順・テンプレートコピー・ショートカットアプリ起動導線を設置。
+  - `ios/FavecusPlayerTests/ClipboardLinkTests.swift`：`IncomingAddLink` の正常系・未エンコード救済・対象外 URL 拒否のテストを追加。
+- **検証**：`release/v0.7.7` Push 後の GitHub Actions（`iOS build`：XcodeGen・Swift ビルド・XCTest）で確認予定。未検証：iPhone 実機でのショートカット経由起動・Bilibili アプリからの共有遷移。
 
 ## v0.7.6 ダウンロード不可（PC・iPhone）原因調査と修正（2026-12-03）
 - **症状**：v0.7.5 で PC・iPhone とも保存が失敗。PC の `download-diagnostics.jsonl` は `phase=transfer`・HTTP 403／567（メタデータ取得は成功）。

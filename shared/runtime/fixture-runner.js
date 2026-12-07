@@ -18,7 +18,6 @@ const syncRuntime = require('../core/sync-runtime.cjs');
 const biliRuntime = require('../core/bilibili-runtime.cjs');
 const share = require('../core/library-share.cjs');
 const importIdentity = require('../core/import-identity.cjs');
-const iconData = require('../core/playlist-icon-data.cjs');
 const actions = require('../core/library-actions.cjs');
 const libraryApp = require('../core/library-app.cjs');
 const favCore = require('../core/favorites-core.cjs');
@@ -57,7 +56,6 @@ const CALLS = {
     const plan = importIdentity.PlanImportIdentity(existing, lists, roots, { keyOf: KeyOf, createId: Counter(), ...(options || {}) });
     return { playlists: plan.playlists, rootPlaylistIds: plan.rootPlaylistIds, idMap: [...plan.idMap.entries()] };
   },
-  ValidateIcon: value => iconData.ValidateIcon(value),
   SyncMediaKey: (entry, aliases) => libraryIdentity.LibrarySyncKey(aliases || [])(entry),
   SyncKeyForms: (entry, aliases) => libraryIdentity.LibrarySyncKeyForms(aliases || [])(entry),
   AuditIds: playlists => libraryIdentity.AuditIds(playlists),
@@ -228,7 +226,6 @@ const SyncState = () => JSON.stringify(syncRuntime.State());
 const SyncValidate = json => JSON.stringify(syncRuntime.ValidateConfig(JSON.parse(json)));
 const SyncSendCode = json => Json(() => syncRuntime.SendCode(JSON.parse(json)));
 const SyncVerifyCode = json => Json(() => syncRuntime.VerifyCode(json ? JSON.parse(json) : {}));
-const SyncPushActivityLogs = json => Json(() => syncRuntime.PushActivityLogs(json ? JSON.parse(json) : {}));
 const BiliResolveAsync = json => Json(() => biliRuntime.Resolve(JSON.parse(json)));
 const BiliProfile = () => Json(() => biliRuntime.Profile());
 const BiliInfoAsync = json => Json(() => biliRuntime.Info(JSON.parse(json)));
@@ -242,6 +239,9 @@ const AutoLists = json => JSON.stringify(libraryApp.AutoLists(JSON.parse(json ||
 const QueueList = json => JSON.stringify(libraryApp.QueueList(JSON.parse(json || '{}')));
 const QueueReorder = json => JSON.stringify(libraryApp.QueueReorder(JSON.parse(json)));
 const QueueJump = json => JSON.stringify(libraryApp.QueueJump(JSON.parse(json)));
+const QueueJumpHistory = json => JSON.stringify(libraryApp.QueueJumpHistory(JSON.parse(json)));
+const QueueRemove = json => JSON.stringify(libraryApp.QueueRemove(JSON.parse(json)));
+const QueueClear = json => JSON.stringify(libraryApp.QueueClear(JSON.parse(json || '{}')));
 const PlaylistPath = json => JSON.stringify(libraryApp.PlaylistPath(JSON.parse(json)));
 const LedgerOpen = json => JSON.stringify(libraryApp.LedgerOpen(JSON.parse(json)));
 const NotesNormalize = json => JSON.stringify(libraryApp.NotesNormalize(JSON.parse(json)));
@@ -273,4 +273,4 @@ const PlayStop = json => JSON.stringify(libraryApp.PlayStop(JSON.parse(json)));
 const TransferPrepare = json => JSON.stringify(libraryApp.TransferPrepare(JSON.parse(json)));
 const TransferImport = json => JSON.stringify(libraryApp.TransferImport(JSON.parse(json)));
 const TransferExport = json => JSON.stringify(libraryApp.TransferExport(JSON.parse(json)));
-module.exports = { RunCases, Observe, Bench, MediaKeys, LibraryOpen, LibraryApply, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueInsert, ArrangeEntries, Search, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, NotesNormalize, NotesChapters, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop, SyncOpen, SyncEnable, SyncCycle, SyncUnblock, SyncChanged, SyncReset, SyncState, SyncValidate, SyncSendCode, SyncVerifyCode, SyncPushActivityLogs, BiliResolveAsync, BiliInfoAsync, BiliShotsAsync, BiliProfile, TransferPrepare, TransferImport, TransferExport };
+module.exports = { RunCases, Observe, Bench, MediaKeys, LibraryOpen, LibraryApply, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, ArrangeEntries, Search, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, NotesNormalize, NotesChapters, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop, SyncOpen, SyncEnable, SyncCycle, SyncUnblock, SyncChanged, SyncReset, SyncState, SyncValidate, SyncSendCode, SyncVerifyCode, BiliResolveAsync, BiliInfoAsync, BiliShotsAsync, BiliProfile, TransferPrepare, TransferImport, TransferExport };

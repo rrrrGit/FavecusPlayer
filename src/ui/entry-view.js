@@ -21,32 +21,40 @@
   function IsActive(view) { const v = Normalize(view); return v.sort !== 'manual' || Object.keys(FILTERS).some(key => v[key] !== 'any'); }
   function IsFiltering(view) { const v = Normalize(view); return Object.keys(FILTERS).some(key => v[key] !== 'any'); }
 
+  let jaCollator = null;
+  const JaCollator = () => jaCollator || (jaCollator = new Intl.Collator('ja', { numeric: true, sensitivity: 'base' }));
   const text = entry => String(entry.title || entry.videoId || '');
-  const compareText = (a, b) => text(a).localeCompare(text(b), 'ja', { numeric: true, sensitivity: 'base' });
 
   // items：並べ替える対象（getEntry(item) で、曲を取り出す。既定は、曲そのもの）。
   // ctx：{ count(entry)＝再生回数, favorite(entry)＝お気に入り, saved(entry)＝この端末に保存済み }。ない関数は、0・false として扱う。
   // 返すのは、新しい配列。元の配列は変えない。同じ値の曲は、元の順を保つ。
   function Apply(items, view, ctx = {}, getEntry = item => item) {
     const v = Normalize(view);
-    const count = entry => Math.max(0, Number(ctx.count?.(entry)) || 0), favorite = entry => ctx.favorite?.(entry) === true, saved = entry => ctx.saved?.(entry) === true;
-    const rows = items.map((item, index) => ({ item, index, entry: getEntry(item) })).filter(({ entry }) => {
-      if (v.favorite !== 'any' && favorite(entry) !== (v.favorite === 'on')) return false;
-      if (v.saved !== 'any' && saved(entry) !== (v.saved === 'saved')) return false;
-      if (v.source !== 'any' && (entry.type === 'local' ? 'local' : 'bilibili') !== v.source) return false;
-      if (v.played !== 'any' && (count(entry) > 0) !== (v.played === 'played')) return false;
-      return true;
-    });
+    const needCount = v.played !== 'any' || v.sort === 'count-desc' || v.sort === 'count-asc';
+    const needFav = v.favorite !== 'any' || v.sort === 'favorite-first';
+    const needSaved = v.saved !== 'any';
+    const rows = [];
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index], entry = getEntry(item);
+      if (v.source !== 'any' && (entry.type === 'local' ? 'local' : 'bilibili') !== v.source) continue;
+      const fav = needFav ? ctx.favorite?.(entry) === true : false;
+      if (v.favorite !== 'any' && fav !== (v.favorite === 'on')) continue;
+      if (needSaved && (ctx.saved?.(entry) === true) !== (v.saved === 'saved')) continue;
+      const cnt = needCount ? Math.max(0, Number(ctx.count?.(entry)) || 0) : 0;
+      if (v.played !== 'any' && (cnt > 0) !== (v.played === 'played')) continue;
+      rows.push({ item, index, entry, cnt, fav, title: v.sort === 'title' ? text(entry) : '' });
+    }
+    const collator = v.sort === 'title' ? JaCollator() : null;
     const by = {
-      title: (a, b) => compareText(a.entry, b.entry),
-      'count-desc': (a, b) => count(b.entry) - count(a.entry),
-      'count-asc': (a, b) => count(a.entry) - count(b.entry),
+      title: (a, b) => collator.compare(a.title, b.title),
+      'count-desc': (a, b) => b.cnt - a.cnt,
+      'count-asc': (a, b) => a.cnt - b.cnt,
       'added-desc': (a, b) => String(b.entry.addedAt || '').localeCompare(String(a.entry.addedAt || '')),
       'added-asc': (a, b) => String(a.entry.addedAt || '').localeCompare(String(b.entry.addedAt || '')),
       // 長さが分からない曲（0）は、どちらの向きでも、最後に置く
       'duration-desc': (a, b) => (!(a.entry.duration > 0) - !(b.entry.duration > 0)) || (b.entry.duration || 0) - (a.entry.duration || 0),
       'duration-asc': (a, b) => (!(a.entry.duration > 0) - !(b.entry.duration > 0)) || (a.entry.duration || 0) - (b.entry.duration || 0),
-      'favorite-first': (a, b) => Number(favorite(b.entry)) - Number(favorite(a.entry))
+      'favorite-first': (a, b) => Number(b.fav) - Number(a.fav)
     }[v.sort];
     if (by) rows.sort((a, b) => by(a, b) || a.index - b.index);
     return rows.map(row => row.item);

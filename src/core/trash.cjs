@@ -68,8 +68,16 @@ function ValidItem(item) {
 function Restore(library, item) {
   if (!ValidItem(item)) throw new Error('保管されたデータが正しくないため、元に戻せません。');
   const keyOf = LibraryMediaKey(library.videoAliases || []);
-  const allEntries = () => library.playlists.flatMap(p => p.entries);
-  const mediaIds = new Map(allEntries().map(e => [keyOf(e), e.mediaId]));
+  const mediaIds = new Map(), existingEntryIds = new Set(), playlistIds = new Set();
+  let totalEntries = 0;
+  for (const p of library.playlists) {
+    playlistIds.add(p.id);
+    for (const e of p.entries) {
+      totalEntries++;
+      existingEntryIds.add(e.id);
+      mediaIds.set(keyOf(e), e.mediaId);
+    }
+  }
   const restoreEntry = entry => {
     const restored = Clone(entry), key = keyOf(restored);
     if (mediaIds.has(key)) restored.mediaId = mediaIds.get(key);
@@ -79,20 +87,20 @@ function Restore(library, item) {
   if (item.kind === 'entry') {
     const list = library.playlists.find(p => p.id === item.playlistId);
     if (!list) throw new Error('元のプレイリストがないため、曲を戻せません。先にプレイリストを戻してください。');
-    if (allEntries().some(e => e.id === item.entry.id)) throw new Error('この曲は、すでに戻っています。');
-    if (list.entries.some(e => keyOf(e) === keyOf(item.entry))) throw new Error('同じ動画が、そのプレイリストにすでにあります。');
-    if (allEntries().length + 1 > MAX_ENTRIES) throw new Error('登録数の上限は全リスト合計10000件です。');
+    if (existingEntryIds.has(item.entry.id)) throw new Error('この曲は、すでに戻っています。');
+    const targetKey = keyOf(item.entry);
+    if (list.entries.some(e => keyOf(e) === targetKey)) throw new Error('同じ動画が、そのプレイリストにすでにあります。');
+    if (totalEntries + 1 > MAX_ENTRIES) throw new Error('登録数の上限は全リスト合計10000件です。');
     list.entries.splice(Math.min(item.index, list.entries.length), 0, restoreEntry(item.entry));
     return;
   }
   const saved = Clone(item.playlist);
   saved.entries = saved.entries.map(restoreEntry);
-  if (library.playlists.some(p => p.id === saved.id)) throw new Error('このプレイリストは、すでに戻っています。');
-  const existing = new Set(allEntries().map(e => e.id));
-  if (saved.entries.some(e => existing.has(e.id))) throw new Error('このプレイリストの曲が、すでに別の場所にあるため、戻せません。');
-  if (allEntries().length + saved.entries.length > MAX_ENTRIES) throw new Error('登録数の上限は全リスト合計10000件です。');
+  if (playlistIds.has(saved.id)) throw new Error('このプレイリストは、すでに戻っています。');
+  if (saved.entries.some(e => existingEntryIds.has(e.id))) throw new Error('このプレイリストの曲が、すでに別の場所にあるため、戻せません。');
+  if (totalEntries + saved.entries.length > MAX_ENTRIES) throw new Error('登録数の上限は全リスト合計10000件です。');
   ValidatePlaylistCount(library.playlists.length + 1);
-  const exists = id => library.playlists.some(p => p.id === id);
+  const exists = id => playlistIds.has(id);
   const taken = new Set();
   let placed = false;
   for (const change of item.changes) {

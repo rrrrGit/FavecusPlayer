@@ -232,8 +232,47 @@ test('queue controls (reorder, jump, insert) are wired from UI through preload a
   assert.match(main, /PlayNext\(/);
   assert.match(main, /nextQueue\.catalog\.get\(id\)/);
   assert.match(app, /api\.queueReorder\(/);
+  assert.match(app, /api\.queueRemove\(/);
+  assert.match(app, /api\.queueClear\(/);
   assert.match(app, /api\.queueJump\(/);
   assert.match(app, /api\.queueInsert\(/);
+  assert.match(preload, /queueRemove: invoke\('queue:remove'\)/);
+  assert.match(preload, /queueClear: invoke\('queue:clear'\)/);
+  assert.match(main, /Handle\('queue:remove'/);
+  assert.match(main, /Handle\('queue:clear'/);
+});
+
+test('RemoveUpcoming and ClearUpcoming remove queued tracks without disturbing current playback and survive Sync', () => {
+  const queue = started(['a', 'b', 'c', 'd'], 'a');
+  const copy = queue.Clone();
+  assert.equal(copy.RemoveUpcoming(1), true);
+  assert.deepEqual(copy.Upcoming(), ['b', 'd']);
+  assert.deepEqual(queue.Upcoming(), ['b', 'c', 'd'], 'クローン元のキューは不変');
+  assert.equal(copy.RemoveUpcoming(-1), false);
+  assert.equal(copy.RemoveUpcoming(9), false);
+
+  // Sync でライブラリ同期しても手動で外した曲 c は復活せず、PlayNext で明示追加すれば再投入できる
+  copy.Sync('p', ['a', 'b', 'c', 'd'].map(E), 'a', false);
+  assert.deepEqual(copy.Upcoming(), ['b', 'd']);
+  assert.equal(copy.PlayNext(E('c')), true);
+  assert.deepEqual(copy.Upcoming(), ['c', 'b', 'd']);
+
+  // ClearUpcoming は再生中の曲だけ残し、Sync しても復活せず repeat=off で終了する
+  assert.equal(copy.ClearUpcoming(), true);
+  assert.deepEqual(copy.Upcoming(), []);
+  assert.equal(copy.ids[copy.index], 'a');
+  assert.equal(copy.Move(1, 'off'), null);
+  assert.deepEqual(copy.Timeline('all').upcoming, [], 'クリア後は repeat=all でも次周プレビューが復活しない');
+  copy.Sync('p', ['a', 'b', 'c', 'd'].map(E), 'a', false);
+  assert.deepEqual(copy.Upcoming(), []);
+  assert.equal(copy.ids[copy.index], 'a');
+  // クリア後に新しく「次に再生」で足せば、その曲だけ予定に入る
+  assert.equal(copy.AddToEnd(E('d')), true);
+  assert.deepEqual(copy.Upcoming(), ['d']);
+  assert.equal(copy.ClearUpcoming(), true);
+  assert.equal(copy.ClearUpcoming(), false, 'すでに空なら false');
+  assert.equal(typeof App.QueueRemove, 'function');
+  assert.equal(typeof App.QueueClear, 'function');
 });
 
 test('library-app QueueStart/QueueSync/QueuePeek guard failed starts and report stopped only when current disappears', () => {
@@ -388,4 +427,26 @@ test('Queue shuffle + repeat all with empty available and remaining extra entrie
   assert.equal(peeked, 'x');
   const moved = q.Move(1, 'all', false);
   assert.equal(moved, 'x');
+});
+
+test('QueueList exposes played history and QueueJumpHistory jumps back while restoring upcoming order', () => {
+  const ids = n => fiveEntries[n - 1].id;
+  assert.equal(App.QueueStart({ text: fiveLibraryText, scope: sixScope, entryId: ids(1), shuffle: false, playable: fivePlayable }).id, ids(1));
+  assert.deepEqual(App.QueueList().history, []);
+
+  assert.equal(App.QueueMove({ direction: 1, repeat: 'off' }).id, ids(2));
+  assert.equal(App.QueueMove({ direction: 1, repeat: 'off' }).id, ids(3));
+  assert.deepEqual(App.QueueList().history, [ids(1), ids(2)]);
+  assert.equal(App.QueueList().current, ids(3));
+  assert.deepEqual(App.QueueList().upcoming, [ids(4), ids(5)]);
+
+  // 再生済み履歴から1曲目へさかのぼると、2曲目以降が upcoming として復元される
+  const back = App.QueueJumpHistory({ id: ids(1) });
+  assert.equal(back.id, ids(1));
+  assert.equal(back.playlistId, sixScope);
+  assert.equal(App.QueueList().current, ids(1));
+  assert.deepEqual(App.QueueList().upcoming, [ids(2), ids(3), ids(4), ids(5)]);
+  assert.deepEqual(App.QueueList().history, [ids(1), ids(2), ids(3)]);
+  // 未再生の曲IDにはさかのぼれない
+  assert.equal(App.QueueJumpHistory({ id: ids(5) }).id, null);
 });

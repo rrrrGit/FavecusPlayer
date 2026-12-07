@@ -82,6 +82,30 @@ async function SyncHistoryBlock(histAdapter, repository, isAborted) {
   return { pushed: toPush.length, pulled: pulled.rows.length, clearedAt };
 }
 
+async function SyncTitleWordsBlock(wordsAdapter, repository, isAborted) {
+  if (isAborted?.()) return null;
+  const local = await wordsAdapter.Read();
+  if (!local || isAborted?.()) return null;
+  const localWords = Array.isArray(local.words) ? local.words : [];
+  const localAt = Number.isFinite(local.at) && local.at >= 0 ? Math.floor(local.at) : 0;
+  const remote = await repository.GetTitleWords();
+  if (isAborted?.()) return null;
+  let result = { pushed: 0, pulled: 0, at: localAt };
+  if (remote && remote.at > localAt) {
+    await wordsAdapter.Apply({ words: remote.words, at: remote.at });
+    if (isAborted?.()) return null;
+    result = { pushed: 0, pulled: remote.words.length, at: remote.at };
+  } else if ((!remote && (localAt > 0 || localWords.length > 0)) || (!!remote && localAt > remote.at)) {
+    const sendAt = localAt > 0 ? localAt : 1;
+    await repository.PutTitleWords({ words: localWords, at: sendAt });
+    if (isAborted?.()) return null;
+    if (sendAt !== localAt) await wordsAdapter.Apply({ words: localWords, at: sendAt });
+    result = { pushed: localWords.length, pulled: 0, at: sendAt };
+  }
+  if (typeof wordsAdapter.Pushed === 'function') await wordsAdapter.Pushed();
+  return result;
+}
+
 async function SyncExtras(adapter, repository, options = {}) {
   const isAborted = typeof options.isAborted === 'function' ? options.isAborted : null;
   const summary = {};
@@ -111,6 +135,10 @@ async function SyncExtras(adapter, repository, options = {}) {
   }
   if (adapter && adapter.history) {
     const failed = await run('history', () => SyncHistoryBlock(adapter.history, repository, isAborted));
+    if (failed) return { ok: false, missing: false, ...summary, error: String(failed.fatal && failed.fatal.message || failed.fatal) };
+  }
+  if (adapter && adapter.titleWords) {
+    const failed = await run('titleWords', () => SyncTitleWordsBlock(adapter.titleWords, repository, isAborted));
     if (failed) return { ok: false, missing: false, ...summary, error: String(failed.fatal && failed.fatal.message || failed.fatal) };
   }
   if (isAborted?.()) return { ok: false, aborted: true, missing, ...summary, error: '同期は中断されました。' };

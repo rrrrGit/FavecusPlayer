@@ -18,10 +18,17 @@ function IsPristine(library) {
   const lists = library.playlists || [];
   if (lists.length !== 1) return false;
   const only = lists[0];
-  return only.name === DEFAULT_NAME && !only.icon && (only.entries || []).length === 0 && (only.childIds || []).length === 0 && (library.rootPlaylistIds || []).length === 1 && (library.videoAliases || []).length === 0;
+  return only.name === DEFAULT_NAME && (only.entries || []).length === 0 && (only.childIds || []).length === 0 && (library.rootPlaylistIds || []).length === 1 && (library.videoAliases || []).length === 0;
 }
 const HasContent = library => (library.playlists || []).length > 1 || (library.playlists || []).some(p => (p.entries || []).length > 0);
 const Snapshot = device => ({ view: device.view, derivedEdges: new Set(device.derivedEdges) });
+const CloneDevice = device => ({
+  ...device,
+  state: { records: { ...(device.state?.records || {}) } },
+  outbox: (device.outbox || []).slice(),
+  conflicts: (device.conflicts || []).slice(),
+  derivedEdges: new Set(device.derivedEdges)
+});
 
 class SyncSession {
   // options: { adapter: { Library(), Context(), Apply(view)→変更したか, Recovered?(), Backup?() }, repository(): リポジトリ, persist(session): 状態の保存, now(), onApplied?(), deviceId(): 新しい端末ID }
@@ -79,8 +86,7 @@ class SyncSession {
   // 差分の取り込み→反映。取り込みと反映の間に編集が入ったとき（iPhone版は問い合わせが非同期）は、編集を取り消さず、やり直す。
   async Converge(base) {
     for (let attempt = 0; ; attempt++) {
-      // JSC の structuredClone はJSON用なので、Setは明示して複製する。
-      const before = { ...JSON.parse(JSON.stringify(this.device)), derivedEdges: new Set(this.device.derivedEdges) };
+      const before = CloneDevice(this.device);
       const previousBase = this.base;
       try { const token = await this.Reconcile(base); return await this.Apply(token); }
       catch (error) {
@@ -126,7 +132,7 @@ class SyncSession {
     let repository;
     try { repository = this.makeRepository(); } catch (error) { return { ok: false, error: error.message }; }
     const base = this.base, version = this.version;
-    const workingDevice = { ...JSON.parse(JSON.stringify(this.device)), derivedEdges: new Set(this.device.derivedEdges) };
+    const workingDevice = CloneDevice(this.device);
     const result = await E.Sync(workingDevice, repository, this.now(), await this.adapter.Context());
     if (context.isAborted?.()) return { ok: false, aborted: true, error: '同期は中断されました。' };
     this.device = workingDevice;

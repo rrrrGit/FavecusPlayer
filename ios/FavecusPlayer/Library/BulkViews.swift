@@ -10,18 +10,8 @@ struct PlaylistPickerSheet: View {
     let onPick: ([String]) -> Void
     @State private var selected: Set<String> = []
 
-    private struct Row: Identifiable { let id: String; let name: String; let depth: Int }
-
-    private var rows: [Row] {
-        guard let document else { return [] }
-        var result: [Row] = [], seen = Set<String>()
-        func visit(_ id: String, _ depth: Int) {
-            guard seen.insert(id).inserted, let list = document.playlist(id) else { return }
-            result.append(Row(id: id, name: list.name, depth: depth))
-            for child in list.childIds { visit(child, depth + 1) }
-        }
-        for id in document.rootPlaylistIds { visit(id, 0) }
-        return result
+    private var rows: [FlattenedPlaylistChoice] {
+        document?.flattenedChoices() ?? []
     }
 
     var body: some View {
@@ -124,8 +114,9 @@ struct BulkAddSheet: View {
         result = nil
         Task {
             var added = 0, skipped = 0, noTitle = 0, askTitles = downloads != nil
-            for (index, link) in links.enumerated() {
+            for (index, rawLink) in links.enumerated() {
                 progress = "\(index + 1)/\(links.count)を追加しています…"
+                let link = await ClipboardLink.normalized(rawLink)
                 var title = "", duration = 0.0
                 if askTitles, let downloads {
                     do { let info = try await downloads.videoInfo(url: link); title = info.title; duration = info.duration }

@@ -130,25 +130,14 @@ struct AddSongButton: View {
     let action: () -> Void
 
     var body: some View {
-        if let player { Floating(player: player, action: action) } else { button(lift: 0) }
-    }
-
-    private struct Floating: View {
-        @ObservedObject var player: PlaybackEngine
-        let action: () -> Void
-        var body: some View { AddSongButton.circle(action: action, lift: player.current != nil ? 72 : 0) }
-    }
-
-    private func button(lift: CGFloat) -> some View { Self.circle(action: action, lift: lift) }
-
-    fileprivate static func circle(action: @escaping () -> Void, lift: CGFloat) -> some View {
+        // ミニプレイヤーは親のVStackで独立領域になったため、追加の持ち上げ（lift）は不要
         Button(action: action) {
             Image(systemName: "plus").font(.system(size: 24, weight: .bold)).foregroundStyle(Theme.accentText)
                 .frame(width: 56, height: 56).background(Circle().fill(Theme.accent))
                 .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
         }
         .accessibilityLabel("このプレイリストへ曲を追加")
-        .padding(.trailing, 18).padding(.bottom, 14 + lift)
+        .padding(.trailing, 18).padding(.bottom, 14)
     }
 }
 

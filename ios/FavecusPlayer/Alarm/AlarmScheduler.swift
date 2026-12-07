@@ -13,11 +13,23 @@ struct AlarmSnapshot: Equatable {
     var state: String
 }
 
+/// AlarmKitの鳴動画面（時刻の上のタイトル欄）に表示する文字列を組み立てる。
+enum AlarmAlertTitle {
+    static func make(label: String, songTitle: String?) -> String {
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSong = (songTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanLabel.isEmpty && !cleanSong.isEmpty { return "\(cleanLabel)・\(cleanSong)" }
+        if !cleanSong.isEmpty { return cleanSong }
+        if !cleanLabel.isEmpty { return cleanLabel }
+        return "アラーム"
+    }
+}
+
 /// 端末のアラーム予約。実体はAlarmKit（iOS 26以降）。テストでは差し替える。
 protocol AlarmScheduling {
     func requestAuthorization() async -> AlarmAuthorization
-    /// soundName：アラームの音のファイル名（Library/Sounds にあるもの）。nil なら既定の音。
-    func schedule(_ item: AlarmItem, soundName: String?) async throws
+    /// soundName：アラームの音のファイル名（Library/Sounds にあるもの）。nil なら既定の音。songTitle：鳴動画面のタイトル欄に出す曲名。
+    func schedule(_ item: AlarmItem, soundName: String?, songTitle: String?) async throws
     func cancel(id: UUID) async
     /// OS側に予約が残っているアラームのID（取得できないときは nil）。
     func scheduledIDs() async -> Set<UUID>?
@@ -32,7 +44,7 @@ extension AlarmScheduling {
 /// iOS 26未満、またはAlarmKitのない環境。
 struct UnsupportedAlarmScheduler: AlarmScheduling {
     func requestAuthorization() async -> AlarmAuthorization { .unsupported }
-    func schedule(_ item: AlarmItem, soundName: String?) async throws { throw AlarmError.unsupported }
+    func schedule(_ item: AlarmItem, soundName: String?, songTitle: String?) async throws { throw AlarmError.unsupported }
     func cancel(id: UUID) async {}
     func scheduledIDs() async -> Set<UUID>? { nil }
 }
@@ -78,13 +90,13 @@ struct AlarmKitScheduler: AlarmScheduling {
         }
     }
 
-    func schedule(_ item: AlarmItem, soundName: String?) async throws {
+    func schedule(_ item: AlarmItem, soundName: String?, songTitle: String?) async throws {
         guard item.isValid else { throw AlarmError.invalid }
         guard await requestAuthorization() == .authorized else { throw AlarmError.notAuthorized }
         let time = Alarm.Schedule.Relative.Time(hour: item.hour, minute: item.minute)
         let repeats: Alarm.Schedule.Relative.Recurrence = item.weekdays.isEmpty ? .never : .weekly(Self.weekdays(item.weekdays))
         let schedule = Alarm.Schedule.relative(.init(time: time, repeats: repeats))
-        let title = item.label.isEmpty ? "アラーム" : item.label
+        let title = AlarmAlertTitle.make(label: item.label, songTitle: songTitle)
         let stop = AlarmButton(text: "停止", textColor: .white, systemImageName: "stop.circle")
         // 曲を選んだアラームだけ、「曲を再生」ボタンを出す（押すと、アラームを止めてアプリを開き、曲の全体を再生する）
         let hasSong = item.sound != nil
