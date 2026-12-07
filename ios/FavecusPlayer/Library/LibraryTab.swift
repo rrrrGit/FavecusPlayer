@@ -164,6 +164,7 @@ struct LibraryTab: View {
                     if target.listId != id { path = NavigationPath(target.chain) }
                     reveal = target
                 }
+                .id(id) // 移動で同じ深さの画面が別のリストになるとき、検索語や編集の状態を引き継がない
             }
             .navigationDestination(for: AutoListKind.self) { kind in
                 AutoListDetail(kind: kind, store: store, services: services)

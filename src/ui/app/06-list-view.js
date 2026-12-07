@@ -126,6 +126,18 @@ function PlacesOf(entry) {
   if (placesState !== state) { places = search.Places(state); placesState = state; }
   return places.get(search.MediaOf(entry)) || null;
 }
+// 一覧から選んだ曲へ移る。並べ替え・絞り込みの材料を待つ間は保留し、描き直しのあとで動かす。
+let placeTarget = null;
+function RevealPlace() {
+  if (!placeTarget) return;
+  const { playlistId, entryId } = placeTarget;
+  if (allListsView || state.activePlaylistId !== playlistId) { placeTarget = null; return; }
+  if (ListView(playlistId) && !listViewStats.get(playlistId)) return;
+  placeTarget = null;
+  const row = entryRows.get(entryId);
+  if (!row) { Toast('この曲は、いまの絞り込みでは表示されていません。「曲の表示」で確認してください。'); return; }
+  queueFollower?.Interact(); EnsureRowBuilt(row).scrollIntoView?.({ block: 'center' });
+}
 function ShowPlaces(entry, found) {
   OpenModal('この曲があるリスト', '', null);
   const box = Element('div', 'place-list');
@@ -133,7 +145,8 @@ function ShowPlaces(entry, found) {
   for (const item of found) {
     box.append(Button(item.playlistId === entry.playlistId ? `${item.pathText}（この行のリスト）` : item.pathText, 'button secondary place-row', async () => {
       CloseModal(); queueFollower?.Interact(); await OpenPlaylist(item.playlistId);
-      const row = entryRows.get(item.entryId); if (row) EnsureRowBuilt(row).scrollIntoView?.({ block: 'center' });
+      // 同じリストに同じ曲が複数あるときは、押した行へ戻る
+      placeTarget = { playlistId: item.playlistId, entryId: item.playlistId === entry.playlistId ? entry.id : item.entryId }; RevealPlace();
     }));
   }
   $('modal-body').append(box);
@@ -251,6 +264,7 @@ function RenderEntries() {
   list.scrollTop = scrollTop;
   UpdateCurrentRows(); RenderViewButton();
   $('play-all').disabled = PlaybackEntries().length === 0;
+  RevealPlace();
 }
 async function OpenPlaylist(id) {
   const result = await api.action({ type: 'select', playlistId: id });

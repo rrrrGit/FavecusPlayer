@@ -933,3 +933,22 @@ test('079 breadcrumb shows the current path as plain text and songs in several l
   await h.node('breadcrumb').querySelectorAll('.crumb')[0].events.click(); await new Promise(setImmediate);
   assert.equal(h.run('allListsView'), true); assert.equal(h.node('breadcrumb').textContent, 'ホーム');
 });
+
+test('079 moving to a song waits for the target list sort and returns to the pressed duplicate row', async t => {
+  const h = await Harness(t), s = h.store, first = s.Playlist(h.id);
+  s.Apply({ type: 'create', name: '移動先' }); const other = s.data.activePlaylistId;
+  s.Apply({ type: 'add', playlistId: other, urls: first.entries[0].url });
+  first.entries.splice(2, 0, { ...first.entries[0], id: 'duplicate-row' });
+  s.Apply({ type: 'select', playlistId: h.id }); h.emit('state', s.Snapshot());
+  let release; h.api.listStats = () => new Promise(resolve => release = resolve);
+  h.run(`window.FavecusEntryView = { Apply: rows => rows }; listViews = { '${other}': { sort: 'title' } };`);
+  h.run('globalThis.revealed = []; { const build = EnsureRowBuilt; EnsureRowBuilt = row => { const built = build(row); built.scrollIntoView = () => revealed.push(row.dataset.entryId); return built; }; }');
+  const open = async (rowIndex, placeIndex) => {
+    const badge = h.node('entries').querySelectorAll('.entry')[rowIndex].querySelector('.entry-places');
+    await badge.events.click(); await h.node('modal-body').querySelectorAll('.place-row')[placeIndex].events.click(); await new Promise(setImmediate);
+  };
+  await open(2, 0); assert.deepEqual(Array.from(h.run('revealed')), ['duplicate-row']);
+  await open(2, 1); assert.equal(s.data.activePlaylistId, other); assert.equal(h.run('revealed.length'), 1);
+  release({}); await new Promise(setImmediate);
+  assert.deepEqual(Array.from(h.run('revealed')), ['duplicate-row', s.Playlist(other).entries[0].id]);
+});

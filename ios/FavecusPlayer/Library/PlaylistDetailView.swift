@@ -18,6 +18,8 @@ struct PlaylistDetail: View {
     @State private var parentPath = ""
     @State private var places: [String: [SongPlace]] = [:]
     @State private var placesRequest: SongPlacesRequest?
+    /// 「Nリスト」を押した行の登録曲ID（閉じたあとの移動で使う）。
+    @State private var placesEntryId: String?
     @State private var editMode: EditMode = .inactive
     @State private var showAdd = false
     /// 「コピーしたリンクを追加」から開いた（貼り付けたら、そのまま追加する）。クリップボードにリンクらしいものがあるときだけ、ボタンを出す。
@@ -153,6 +155,7 @@ struct PlaylistDetail: View {
                     SongRow(entry: entry, scope: parentId, services: services, number: numbers[entry.id], onRemove: {
                         store.perform(["type": "remove", "playlistId": parentId, "entryId": entry.id])
                     }, extra: selecting ? { [] } : { songActions(entry) }, placeCount: places[entry.id]?.count, showPlaces: {
+                        placesEntryId = entry.id
                         placesRequest = SongPlacesRequest(id: entry.id, title: entry.title, listId: parentId, places: places[entry.id] ?? [])
                     })
                     .allowsHitTesting(!selecting) // 選んでいる間は、行を押すと、選ぶ・外すだけ（再生しない）
@@ -223,7 +226,9 @@ struct PlaylistDetail: View {
         }
         .onChange(of: reveal) { _ in scrollToRevealed(proxy) }
         .modifier(PlaylistLocations(document: store.document, player: services.player, playlistId: parentId, parentPath: $parentPath, places: $places, request: $placesRequest) { place in
-            openPlace(RevealTarget(chain: place.chain, listId: place.playlistId, entryId: place.entryId))
+            // 同じリストに同じ曲が複数あるときは、押した行へ戻る
+            let entryId = place.playlistId == parentId ? (placesEntryId ?? place.entryId) : place.entryId
+            openPlace(RevealTarget(chain: place.chain, listId: place.playlistId, entryId: entryId))
         })
         .onDrop(of: [.text], delegate: ClearDrag(dragging: $dragging))
         .environment(\.editMode, $editMode)
