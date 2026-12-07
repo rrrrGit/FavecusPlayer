@@ -25,26 +25,8 @@ struct AddSongSheet: View {
 
     static let lastPlaylistDefaultsKey = "lastSharedAddPlaylistId"
 
-    private struct PlaylistChoice: Identifiable {
-        let id: String
-        let name: String
-        let depth: Int
-
-        var label: String {
-            depth > 0 ? String(repeating: "　", count: depth) + name : name
-        }
-    }
-
-    private var playlistChoices: [PlaylistChoice] {
-        guard let document = store.document else { return [] }
-        var result: [PlaylistChoice] = [], seen = Set<String>()
-        func visit(_ id: String, _ depth: Int) {
-            guard seen.insert(id).inserted, let list = document.playlist(id) else { return }
-            result.append(PlaylistChoice(id: id, name: list.name, depth: depth))
-            for child in list.childIds { visit(child, depth + 1) }
-        }
-        for id in document.rootPlaylistIds { visit(id, 0) }
-        return result
+    private var playlistChoices: [FlattenedPlaylistChoice] {
+        store.document?.flattenedChoices() ?? []
     }
 
     private var effectivePlaylistId: String {
@@ -166,7 +148,7 @@ struct AddSongSheet: View {
         .preferredColorScheme(.dark)
     }
 
-    private func resolveInitialPlaylistId(in choices: [PlaylistChoice]) -> String {
+    private func resolveInitialPlaylistId(in choices: [FlattenedPlaylistChoice]) -> String {
         if !playlistId.isEmpty, choices.contains(where: { $0.id == playlistId }) { return playlistId }
         if let saved = UserDefaults.standard.string(forKey: Self.lastPlaylistDefaultsKey),
            choices.contains(where: { $0.id == saved }) { return saved }

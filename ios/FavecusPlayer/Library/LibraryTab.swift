@@ -40,10 +40,9 @@ struct LibraryTab: View {
     private var results: [(entry: EntryItem, list: PlaylistItem, key: String)] {
         guard !trimmedQuery.isEmpty else { return [] }
         guard services.player != nil else { return fallbackResults }
-        var lists: [String: PlaylistItem] = [:]
-        for list in document?.playlists ?? [] { lists[list.id] = list }
+        guard let document else { return [] }
         return hits.compactMap { hit in
-            guard let list = lists[hit.playlistId], let entry = list.entries.first(where: { $0.id == hit.entryId }) else { return nil }
+            guard let list = document.playlist(hit.playlistId), let entry = list.entries.first(where: { $0.id == hit.entryId }) else { return nil }
             return (entry, list, hit.playlistId + "/" + hit.entryId)
         }
     }
@@ -79,7 +78,9 @@ struct LibraryTab: View {
 
     /// HOME：プレイリストのカード（3列）。1枚ずつ長押しでつかめる。
     private var homeContent: some View {
-        ScrollView {
+        let rootLists = roots
+        let rootIds = rootLists.map(\.id)
+        return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
                     SectionLabel(text: "ホーム")
@@ -90,13 +91,13 @@ struct LibraryTab: View {
                     EditNotice(text: "編集中です。各カードの ✎ で名前を変更、ごみ箱で削除します。並べ替えは、編集中でなくても、カードを長押ししてつかみ、動かしたい場所のカードの上で離します。終わったら、右上のチェックを押します。")
                         .padding(.horizontal, 16).padding(.vertical, 4)
                 }
-                if roots.isEmpty {
+                if rootLists.isEmpty {
                     Text("プレイリストはありません。上の「新規プレイリスト」から作れます。").font(.system(size: 13)).foregroundStyle(Theme.muted)
                         .padding(.horizontal, 16).padding(.vertical, 8)
                 }
                 LazyVGrid(columns: columns, spacing: 10) {
-                    ForEach(Array(roots.enumerated()), id: \.element.id) { index, list in
-                        card(list, index: index)
+                    ForEach(rootLists) { list in
+                        card(list, siblingIds: rootIds)
                     }
                 }
                 .padding(.horizontal, 16).padding(.top, 8)
@@ -190,7 +191,7 @@ struct LibraryTab: View {
     }
 
     @ViewBuilder
-    private func card(_ list: PlaylistItem, index: Int) -> some View {
+    private func card(_ list: PlaylistItem, siblingIds: [String]) -> some View {
         let coverInfo = firstCoverInfo(of: list, document: document, services: services)
         let face = ZStack(alignment: .bottom) {
             SquareCover(image: coverInfo?.image, focus: coverInfo?.focus)
@@ -206,7 +207,7 @@ struct LibraryTab: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.coverLine, lineWidth: 1))
         Group {
             if editing {
-                face.overlay(alignment: .top) { editControls(list, index: index) }
+                face.overlay(alignment: .top) { editControls(list) }
             } else {
                 Button { path.append(list.id) } label: { face }.buttonStyle(.plain)
             }
@@ -217,12 +218,12 @@ struct LibraryTab: View {
             dragging = list.id
             return NSItemProvider(object: list.id as NSString)
         }
-        .onDrop(of: [.text], delegate: PlaylistReorderDrop(target: list.id, siblings: roots.map(\.id), dragging: $dragging) { id, target, after in
+        .onDrop(of: [.text], delegate: PlaylistReorderDrop(target: list.id, siblings: siblingIds, dragging: $dragging) { id, target, after in
             store.perform(["type": "playlist-reorder", "playlistId": id, "targetId": target, "after": after])
         })
     }
 
-    private func editControls(_ list: PlaylistItem, index: Int) -> some View {
+    private func editControls(_ list: PlaylistItem) -> some View {
         HStack(spacing: 4) {
             round("pencil", label: "名前を変更") { renaming = list; renameText = list.name }
             round("trash", label: "削除") { pendingDelete = list }
@@ -231,14 +232,12 @@ struct LibraryTab: View {
         .padding(6)
     }
 
-    private func round(_ icon: String, label: String, enabled: Bool = true, action: @escaping () -> Void) -> some View {
+    private func round(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon).font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
                 .frame(width: 32, height: 32).background(Circle().fill(Color.black.opacity(0.65)))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
-        .opacity(enabled ? 1 : 0.3)
-        .disabled(!enabled)
     }
 }

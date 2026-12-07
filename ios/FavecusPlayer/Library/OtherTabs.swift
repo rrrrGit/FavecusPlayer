@@ -30,6 +30,15 @@ private struct DownloadItem: Identifiable {
     var id: String { record.id }
 }
 
+private struct DownloadListSnapshot {
+    var active: [DownloadItem] = []
+    var problems: [DownloadItem] = []
+    var saved: [DownloadItem] = []
+    var savedCount = 0
+    var savedBytes: Int64 = 0
+    var busy = false
+}
+
 private struct DownloadsList: View {
     @ObservedObject var store: LibraryStore
     @ObservedObject var downloads: DownloadService
@@ -39,23 +48,10 @@ private struct DownloadsList: View {
     @State private var now = Date()
     @State private var reloading = false
     @State private var free: Int64?
+    @State private var snapshot = DownloadListSnapshot()
     /// 一覧に出す件数の上限（超えた分は、記録だけが残り、一覧には出さない）。
     private static let problemLimit = 10
     private static let savedLimit = 50
-
-    private var items: [DownloadItem] {
-        var seen = Set<String>()
-        var result: [DownloadItem] = []
-        for entry in store.document?.playlists.flatMap(\.entries) ?? [] where entry.type == "bilibili" {
-            guard let key = downloads.entryKeys[entry.id] else { continue }
-            for kind in ["audio", "video"] {
-                if let record = downloads.record(key: key, kind: kind), record.state != .notDownloaded, seen.insert(record.id).inserted {
-                    result.append(DownloadItem(entry: entry, key: key, record: record))
-                }
-            }
-        }
-        return result
-    }
 
     private func summaryText(savedBytes: Int64) -> String {
         let saved = ByteCountFormatter.string(fromByteCount: savedBytes, countStyle: .file)
@@ -63,25 +59,24 @@ private struct DownloadsList: View {
         return "保存済み \(saved)・空き \(ByteCountFormatter.string(fromByteCount: free, countStyle: .file))"
     }
 
-    private var groupedItems: (active: [DownloadItem], problems: [DownloadItem], saved: [DownloadItem]) {
+    /// 進み具合（downloads.progress）の連続更新ごとに全プレイリスト走査・ソートを繰り返さないよう、状態変化時だけ集計する。
+    private func refreshSnapshot() {
+        var seen = Set<String>()
         var active: [DownloadItem] = []
         var problems: [DownloadItem] = []
         var saved: [DownloadItem] = []
-        for item in items {
-            if item.record.state.inProgress { active.append(item) }
-            else if downloads.isRecentProblem(item.record, now: now) { problems.append(item) }
-            else if item.record.state == .completed { saved.append(item) }
+        for entry in store.document?.playlists.flatMap(\.entries) ?? [] where entry.type == "bilibili" {
+            guard let key = downloads.entryKeys[entry.id] else { continue }
+            for kind in ["audio", "video"] {
+                guard let record = downloads.record(key: key, kind: kind), record.state != .notDownloaded, seen.insert(record.id).inserted else { continue }
+                let item = DownloadItem(entry: entry, key: key, record: record)
+                if record.state.inProgress { active.append(item) }
+                else if downloads.isRecentProblem(record, now: now) { problems.append(item) }
+                else if record.state == .completed { saved.append(item) }
+            }
         }
         problems.sort { $0.record.updatedAt > $1.record.updatedAt }
         saved.sort { $0.record.updatedAt > $1.record.updatedAt }
-        return (active, problems, saved)
-    }
-
-    var body: some View {
-        let grouped = groupedItems
-        let active = grouped.active
-        let problems = grouped.problems
-        let saved = grouped.saved
         var savedCount = 0
         var savedBytes: Int64 = 0
         var busy = false
@@ -93,6 +88,16 @@ private struct DownloadsList: View {
                 busy = true
             }
         }
+        snapshot = DownloadListSnapshot(active: active, problems: problems, saved: saved, savedCount: savedCount, savedBytes: savedBytes, busy: busy)
+    }
+
+    var body: some View {
+        let active = snapshot.active
+        let problems = snapshot.problems
+        let saved = snapshot.saved
+        let savedCount = snapshot.savedCount
+        let savedBytes = snapshot.savedBytes
+        let busy = snapshot.busy
         return List {
             Section {
                 HStack {
@@ -172,7 +177,11 @@ private struct DownloadsList: View {
         }
         .scrollContentBackground(.hidden)
         .background(Theme.background)
-        .onAppear { free = downloads.freeBytes(); now = Date() }
+        .onAppear { free = downloads.freeBytes(); now = Date(); refreshSnapshot() }
+        .onChange(of: downloads.records) { _ in refreshSnapshot() }
+        .onChange(of: downloads.entryKeys) { _ in refreshSnapshot() }
+        .onChange(of: store.document) { _ in refreshSnapshot() }
+        .onChange(of: now) { _ in refreshSnapshot() }
         .task {
             // 一定時間を過ぎた失敗の表示を消す。この画面を開いている間は、受信が止まった取得も検知する
             while !Task.isCancelled {

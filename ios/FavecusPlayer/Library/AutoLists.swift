@@ -15,8 +15,6 @@ enum AutoListKind: String, CaseIterable, Hashable, Identifiable {
         case .history: return "最近聴いた曲"
         }
     }
-    var note: String { note(using: AutoListSettings()) }
-
     func note(using settings: AutoListSettings) -> String {
         let limit = settings.limits[rawValue] ?? AutoListSettings.defaultLimits[rawValue] ?? 50
         switch self {

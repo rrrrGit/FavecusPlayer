@@ -10,21 +10,87 @@ struct LibrarySettings: Decodable, Equatable {
     var titleCleanupWordsUpdatedAt: Double? = nil
 }
 
+/// プレイリスト選択画面（移動・追加・共有追加先）用の、親子階層を平坦化した選択肢。
+struct FlattenedPlaylistChoice: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let depth: Int
+
+    var label: String {
+        depth > 0 ? String(repeating: "　", count: depth) + name : name
+    }
+}
+
 /// 画面の表示用に読み取るだけのモデル。保存・編集の正本は共通JSが返すJSON文字列で、Swiftの構造体から書き戻さない
 /// （未知の項目を落とさないため）。
 struct LibraryDocument: Decodable, Equatable {
     var rootPlaylistIds: [String]
-    var playlists: [PlaylistItem]
+    var playlists: [PlaylistItem] { didSet { rebuildIndex() } }
     var activePlaylistId: String?
     var videoAliases: [VideoAlias]? = nil
     var settings: LibrarySettings? = nil
+    private var playlistIndex: [String: Int] = [:]
 
-    func playlist(_ id: String) -> PlaylistItem? { playlists.first { $0.id == id } }
+    private enum CodingKeys: String, CodingKey {
+        case rootPlaylistIds, playlists, activePlaylistId, videoAliases, settings
+    }
+
+    init(rootPlaylistIds: [String], playlists: [PlaylistItem], activePlaylistId: String? = nil, videoAliases: [VideoAlias]? = nil, settings: LibrarySettings? = nil) {
+        self.rootPlaylistIds = rootPlaylistIds
+        self.playlists = playlists
+        self.activePlaylistId = activePlaylistId
+        self.videoAliases = videoAliases
+        self.settings = settings
+        rebuildIndex()
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        rootPlaylistIds = try c.decode([String].self, forKey: .rootPlaylistIds)
+        playlists = try c.decode([PlaylistItem].self, forKey: .playlists)
+        activePlaylistId = try c.decodeIfPresent(String.self, forKey: .activePlaylistId)
+        videoAliases = try c.decodeIfPresent([VideoAlias].self, forKey: .videoAliases)
+        settings = try c.decodeIfPresent(LibrarySettings.self, forKey: .settings)
+        rebuildIndex()
+    }
+
+    private mutating func rebuildIndex() {
+        var index: [String: Int] = Dictionary(minimumCapacity: playlists.count)
+        for (i, item) in playlists.enumerated() where index[item.id] == nil {
+            index[item.id] = i
+        }
+        playlistIndex = index
+    }
+
+    static func == (lhs: LibraryDocument, rhs: LibraryDocument) -> Bool {
+        lhs.rootPlaylistIds == rhs.rootPlaylistIds
+            && lhs.playlists == rhs.playlists
+            && lhs.activePlaylistId == rhs.activePlaylistId
+            && lhs.videoAliases == rhs.videoAliases
+            && lhs.settings == rhs.settings
+    }
+
+    func playlist(_ id: String) -> PlaylistItem? {
+        playlistIndex[id].map { playlists[$0] }
+    }
 
     /// 親（nilなら最上位）の子リスト。見つからないIDは表示しない。
     func children(of parentId: String?) -> [PlaylistItem] {
         guard let parentId else { return rootPlaylistIds.compactMap { playlist($0) } }
         return (playlist(parentId)?.childIds ?? []).compactMap { playlist($0) }
+    }
+
+    /// 親子階層を深さ優先で平坦化したプレイリスト一覧（循環参照は1回だけ辿る）。
+    func flattenedChoices() -> [FlattenedPlaylistChoice] {
+        var result: [FlattenedPlaylistChoice] = []
+        var seen = Set<String>()
+        func visit(_ id: String, _ depth: Int) {
+            guard seen.insert(id).inserted, let list = playlist(id) else { return }
+            result.append(FlattenedPlaylistChoice(id: id, name: list.name, depth: depth))
+            for child in list.childIds { visit(child, depth + 1) }
+        }
+        for id in rootPlaylistIds { visit(id, 0) }
+        return result
     }
 }
 

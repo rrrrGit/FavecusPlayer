@@ -2,7 +2,20 @@
 
 更新日：2026-12-07（日本時間）
 対象：v0.7.7（開発中） / `release/v0.7.7`
-現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にて iPhone 版の共有シート連携・全画面/アラーム/ロック画面/ミニプレイヤー改修・稼働履歴削除と自動消去単語同期・アプリ全体の挙動不変最適化・サムネイル共通LBP顔検出と案A・アラーム音質改善を実施。
+現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にてアプリ版数を `0.7.7` へ更新し、主要機能実装およびアプリ全体（Core JS / Windows Main・UI / iOS Media・Downloads・SwiftUI・Sync）の動作最適化と `simplify-code` を完了。
+
+## v0.7.7 版数更新とアプリ全体の動作最適化・`simplify-code` 再実行（Step A〜D・2026-12-07）
+- **版数更新（`0.7.6` → `0.7.7`）**：`package.json`・`package-lock.json`・`ios/project.yml`・`ios/FavecusPlayer/AppInfo.swift`・`src/ui/index.html` を `0.7.7` へ更新。
+- **Step A（Core JS・共通ランタイム最適化、`c38fa4f`）**：
+  - `offline-library.cjs`（`RecordIndex` による `Find`/`TrackPath` の $O(1)$ 化、`AtomicJSON` 二重直列化回避）・`sync-session.cjs`（浅い CoW `CloneDevice`）・`sync-merge.cjs`（`DeepEqual` 短絡比較）・`short-url.cjs`（レスポンス破棄・正規表現整理）・`song-notes-store.cjs`（`Object.create(null)`・重複正規化削減）・`dash-frame.cjs`（`loadHeader` 失敗時キャッシュ解除）・`store.cjs`（保存直後の `referenceCache` 反映・不要 `PlanMediaIds` 削除）・`library-data.cjs`（正規 Bilibili URL の高速パース）・`shared/runtime/prelude.js`（1 パス UTF-8 / 128 テーブル `atob`）・`bilibili-resolve.cjs`（MD5 定数巻き上げ・候補事前ソート）・`bilibili.cjs`（`Details` の `inFlight` 統合＋LRU）・`anime-face.cjs`（バイリニア X 補間テーブル・1 パス輝度パッチ）・`thumbnail.cjs`（`med` から `tiny` 生成・`FrameQuality` 1 パス化・LRU 昇格）・`play-ledger.cjs` / `play-history.cjs` / `sync-library.cjs` / `discord.cjs` / `library-actions.cjs` / `sync-service.cjs` を最適化。
+- **Step B（Windows Main / IPC / UI JS 最適化、`2d4c62c`）**：
+  - `src/main.cjs`：`LoadThumbnail` のオフライン保存参照とオンライン既存キャッシュ時の不要な `pending` 抑止を修正、`appAssetNames` `Set` 化、`HasPlayableEntry` 軽量化、`presenceTimer` の有効時限定稼働、`DisposeActiveServices` 共通化。
+  - `src/main/ipc-library.cjs`・`src/ui/library-tree.js`・`src/ui/entry-view.js`・`src/ui/app/05-bulk.js`・`05-notes.js`・`06-list-view.js`・`src/ui/app.js`・`home-view.js`・`tree-view.js`・`icons.svg`：`Intl.Collator` 遅延キャッシュとソートキー事前計算、選択トグル時の全走査回避、`RenderEntries` の `liveEntries` マップ化、DOM バッチ追記・未使用シンボル削除。
+- **Step C（iOS Media / Artwork / Downloads / Playback / Alarm / Transfer 最適化、`b0bcf02`）**：
+  - `BilibiliHost.swift`（Cookie ヘッダーキャッシュ）・`ZipArchive.swift`（`zlib.crc32` ネイティブ化）・`Insights.swift`（`jstCalendar`・`monthRegex` 静的化）・`DashFrameFetcher.swift`（`FileHandle` 逐次書込・`Set` 化）・`ArtworkStore.swift`（`NSCache` 64 MB コスト上限・不在キー負キャッシュ・非同期書込とデコード）・`AnimeFaceDetector.swift`（X 補間テーブル事前計算）・`AlarmViews.swift` / `AlarmSoundViews.swift` / `AlarmSoundMaker.swift` / `AlarmService.swift`（ピッカー内一括画像読込の遅延化・背景ブラー分離・ハプティクス再利用・`Task.yield`・移行済みフラグキャッシュ・期限切れ単発アラームの一括保存）・`BackgroundTransfers.swift`（`jobsCache`・150ms 進捗間引き）・`DownloadService.swift`（`entryKeys` 再利用・サムネイル後処理の直列化・`trimCache` バックグラウンド化）・`PlaybackEngine.swift`（$O(1)$ `entryIndex`）・`TransferService.swift` / `MediaShareFile.swift`（正規表現・`CharacterSet` 静的化）。
+- **Step D（iOS SwiftUI / Library / Sync / App 最適化）**：
+  - `LibraryModel.swift`（`LibraryDocument.playlist(_:)` の $O(1)$ 索引化と `flattenedChoices()` 共通化）・`Components.swift`（`ServicesObserver` から `downloads.$progress` 除外、`SongRow.extra` の遅延クロージャ化、`ArtworkTile` 未使用引数削除）・`PlaylistDetailView.swift`（`HeroScrollTracker`＋`PinnedPlaylistBar` 分離でスクロール中のリスト全体再描画を解消、フィルタ／選択集計の重複排除）・`MiniPlayerView.swift` / `FullPlayerView.swift`（`PlaybackProgress` 購読をシークバー／進捗バー子ビューへ隔離）・`OtherTabs.swift`（`DownloadsList` スナップショット集計の進捗独立化）・`LibraryViews.swift` / `FavecusPlayerApp.swift`（起動時二重 `refreshKeys` 抑止・ショートカット準備の既存キャッシュ再利用・エイリアス変換共通化）・`SyncCoordinator.swift`（`signedInCache`・デバウンス共通化・重複 `invalidateSession` 削除）・`LibraryStore.swift`（`mediaFiles` 同値ガード）・`LibraryTab.swift` / `AutoLists.swift` / `AddSongSheet.swift` / `BulkViews.swift`（不要引数・未使用プロパティ・重複 DFS 削除）。
+- **検証**：全体再検査＋`node scripts/build-shared-bundle.cjs`・`node scripts/check.cjs`・全 Node テスト（`test/*.test.cjs`）・GitHub Actions（`Windows build` / `iOS build`）で確認予定。
 
 ## v0.7.7 低画質動画・音声のみ保存時の 1080p サムネイル部分取得と 1920px 上限化（PC・iPhone・2026-12-07）
 - **目的**：360p/720p 保存や音声のみ保存でも、動画全体をダウンロードせずに 1080p 相当の高画質サムネイルを得られるようにし、保存解像度上限を 1920px へ統一する。

@@ -7,11 +7,9 @@ import SwiftUI
 /// 動画に切り替えられるのは、保存済みのBilibili動画、または映像のあるローカルファイル。
 struct FullPlayerView: View {
     @ObservedObject var player: PlaybackEngine
-    @ObservedObject private var progress: PlaybackProgress
     @ObservedObject private var artwork: ArtworkStore
     let services: Services
     @Binding var isPresented: Bool
-    @State private var scrubbing: Double?
     @State private var hint: String?
     @State private var location: [PlaybackEngine.LocationItem] = []
     @State private var maximized = false
@@ -30,7 +28,6 @@ struct FullPlayerView: View {
 
     init(player: PlaybackEngine, services: Services, isPresented: Binding<Bool>, reveal: @escaping (_ chain: [String], _ entryId: String?) -> Void = { _, _ in }) {
         self.player = player
-        _progress = ObservedObject(wrappedValue: player.progress)
         self.services = services
         self.reveal = reveal
         _isPresented = isPresented
@@ -66,17 +63,8 @@ struct FullPlayerView: View {
                         Spacer(minLength: 20)
                     }
                     VStack(spacing: 18) {
-                        VStack(spacing: 4) {
-                            Slider(value: Binding(get: { scrubbing ?? min(progress.position, max(progress.duration, 1)) }, set: { scrubbing = $0 }), in: 0...max(progress.duration, 1)) { editing in
-                                if !editing, let value = scrubbing { player.seek(to: value); scrubbing = nil }
-                            }
-                            .tint(Theme.accent)
-                            HStack {
-                                Text(formatTime(scrubbing ?? progress.position))
-                                Spacer()
-                                Text(formatTime(progress.duration))
-                            }
-                            .font(.system(size: 10)).foregroundStyle(Theme.muted)
+                        PlayerSeekBar(progress: player.progress, entryId: player.current?.entryId) { value in
+                            player.seek(to: value)
                         }
                         controls
                     }
@@ -115,7 +103,7 @@ struct FullPlayerView: View {
             if maximized {
                 FullscreenVideoOverlay(
                     player: player,
-                    progress: progress,
+                    progress: player.progress,
                     pip: pip,
                     fillMode: $videoFillMode,
                     dragOffset: $fullscreenDragOffset,
@@ -141,7 +129,7 @@ struct FullPlayerView: View {
                 exitFullscreen()
             } // 動画でなくなったら（曲が変わった・失敗した）、PiP・最大化を閉じる
         }
-        .onChange(of: player.current?.entryId) { _ in hint = nil; scrubbing = nil } // 曲が変わったら、前の曲の表示・操作状態を消す
+        .onChange(of: player.current?.entryId) { _ in hint = nil } // 曲が変わったら、前の曲の表示状態を消す
         .onDisappear {
             transitionTask?.cancel()
             toggleNoteTask?.cancel()
@@ -571,6 +559,30 @@ struct QueuePanel: View {
             .environment(\.editMode, .constant(.active)) // 右端に「≡」（並べ替え）を出す
         }
         .task { await player.refreshQueue() }
+    }
+}
+
+/// 0.5秒ごとの再生進捗更新をシークバーだけに限定するサブビュー。
+private struct PlayerSeekBar: View {
+    @ObservedObject var progress: PlaybackProgress
+    let entryId: String?
+    let onSeek: (Double) -> Void
+    @State private var scrubbing: Double?
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Slider(value: Binding(get: { scrubbing ?? min(progress.position, max(progress.duration, 1)) }, set: { scrubbing = $0 }), in: 0...max(progress.duration, 1)) { editing in
+                if !editing, let value = scrubbing { onSeek(value); scrubbing = nil }
+            }
+            .tint(Theme.accent)
+            HStack {
+                Text(formatTime(scrubbing ?? progress.position))
+                Spacer()
+                Text(formatTime(progress.duration))
+            }
+            .font(.system(size: 10)).foregroundStyle(Theme.muted)
+        }
+        .onChange(of: entryId) { _ in scrubbing = nil }
     }
 }
 

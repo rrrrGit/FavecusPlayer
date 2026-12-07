@@ -29,8 +29,8 @@ struct PlaylistDetail: View {
     @State private var offlineRemovalDialogTitle = ""
     @State private var offlineRemovalKeys: [String] = []
     @State private var revealTask: Task<Void, Never>?
-    /// 先頭の画像が、画面の上端からどれだけ動いたか（上のバーを、スクロールに合わせて濃くするため）。
-    @State private var heroTop: CGFloat = 0
+    /// 先頭の画像のスクロール進捗を上部バーだけに伝え、リスト本体の毎フレーム再描画を避ける。
+    @State private var scrollBox = HeroScrollBox()
     @State private var dragging: String?
     /// 曲の並べ替え・絞り込み（選んでいるときだけ）。結果の曲のIDの並びは、共通JS（PC版と同じ規則）で求める。
     @State private var showView = false
@@ -77,7 +77,8 @@ struct PlaylistDetail: View {
         }
         return PlaylistEntryFilter.filter(base, query: searchQuery)
     }
-    private var isSearching: Bool { !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var trimmedQuery: String { searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var isSearching: Bool { !trimmedQuery.isEmpty }
     private var originalNumbers: [String: Int] {
         var result: [String: Int] = [:]
         for (index, entry) in entries.enumerated() { result[entry.id] = index + 1 }
@@ -89,13 +90,17 @@ struct PlaylistDetail: View {
 
     var body: some View {
         let shownEntries = shown
+        let childLists = children
+        let childIds = childLists.map(\.id)
+        let currentTrimmedQuery = trimmedQuery
+        let searching = !currentTrimmedQuery.isEmpty
         ScrollViewReader { proxy in
         List {
             hero
                 .listRowInsets(EdgeInsets())
                 .listRowSeparator(.hidden)
                 .listRowBackground(Theme.background)
-            titleBlock
+            titleBlock(childCount: childLists.count)
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                 .listRowSeparator(.hidden)
                 .listRowBackground(Theme.background)
@@ -120,14 +125,14 @@ struct PlaylistDetail: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Theme.background)
             }
-            ForEach(children) { list in childCard(list) }
+            ForEach(childLists) { list in childCard(list, siblingIds: childIds) }
             if entries.isEmpty { Text("曲はありません。右下の ＋ から追加できます。").font(.system(size: 13)).foregroundStyle(Theme.muted).listRowBackground(Theme.background) }
             if viewSetting != nil {
                 Text("並べ替え・絞り込みを選んでいます（\(shownEntries.count)/\(entries.count)曲）。選んだ順で再生します。").font(.system(size: 12)).foregroundStyle(Theme.accent).listRowBackground(Theme.background)
             }
-            if isSearching && shownEntries.isEmpty {
+            if searching && shownEntries.isEmpty {
                 HStack {
-                    Text("「\(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines))」に一致する曲がありません").font(.system(size: 13)).foregroundStyle(Theme.muted)
+                    Text("「\(currentTrimmedQuery)」に一致する曲がありません").font(.system(size: 13)).foregroundStyle(Theme.muted)
                     Spacer()
                     Button("クリア") { searchQuery = "" }.font(.system(size: 13))
                 }
@@ -135,18 +140,19 @@ struct PlaylistDetail: View {
             }
             let numbers = originalNumbers
             ForEach(shownEntries) { entry in
+                let isSelected = selecting && selection.contains(entry.id)
                 HStack(spacing: 8) {
                     if selecting {
-                        Image(systemName: selection.contains(entry.id) ? "checkmark.circle.fill" : "circle").font(.system(size: 20)).foregroundStyle(selection.contains(entry.id) ? Theme.accent : Theme.faint)
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle").font(.system(size: 20)).foregroundStyle(isSelected ? Theme.accent : Theme.faint)
                     }
                     SongRow(entry: entry, scope: parentId, services: services, number: numbers[entry.id], onRemove: {
                         store.perform(["type": "remove", "playlistId": parentId, "entryId": entry.id])
-                    }, extra: selecting ? [] : songActions(entry))
+                    }, extra: selecting ? { [] } : { songActions(entry) })
                     .allowsHitTesting(!selecting) // 選んでいる間は、行を押すと、選ぶ・外すだけ（再生しない）
                 }
                 .overlay { if selecting { Color.clear.contentShape(Rectangle()).onTapGesture { toggle(entry.id) } } }
             }
-            .onMove(perform: (viewSetting != nil || isSearching) ? nil : moveEntries)
+            .onMove(perform: (viewSetting != nil || searching) ? nil : moveEntries)
             Color.clear.frame(height: 90).listRowBackground(Theme.background).listRowSeparator(.hidden) // 右下の＋ボタンと再生バーに隠れないための余白
         }
         .listStyle(.plain)
@@ -167,7 +173,7 @@ struct PlaylistDetail: View {
                 Task { await services.player?.onListViewChanged(playlistId: parentId) }
             }
         }
-        .safeAreaInset(edge: .bottom) { if selecting { bulkBar } }
+        .safeAreaInset(edge: .bottom) { if selecting { bulkBar(shownEntries: shownEntries) } }
         .sheet(item: $transfer) { request in
             PlaylistPickerSheet(document: store.document, exclude: [parentId], title: request.mode == "move" ? "移動先のリスト" : "追加先のリスト", actionLabel: request.mode == "move" ? "移動する" : "追加する") { destinations in
                 store.perform(["type": "entries-transfer", "playlistId": parentId, "entryIds": request.entryIds, "destinationIds": destinations, "mode": request.mode])
@@ -197,7 +203,7 @@ struct PlaylistDetail: View {
             Button("キャンセル", role: .cancel) {}
         }
         .confirmationDialog("選んだBilibiliの曲を保存します", isPresented: $confirmBulkSave, titleVisibility: .visible) {
-            let targets = selectedEntries.filter { $0.type == "bilibili" }
+            let targets = shownEntries.filter { selection.contains($0.id) && $0.type == "bilibili" }
             Button("音声を保存（\(targets.count)曲）") {
                 services.downloads?.saveAll(entries: targets, kind: "audio")
                 selection = []; selecting = false
@@ -213,8 +219,20 @@ struct PlaylistDetail: View {
         .environment(\.editMode, $editMode)
         .toolbar(.hidden, for: .navigationBar)
         .background(SwipeBackEnabler()) // ナビゲーションバーを隠しても、画面の端からのスワイプで戻れるようにする
-        .onPreferenceChange(HeroTopKey.self) { heroTop = $0 }
-        .overlay(alignment: .top) { pinnedBar } // 上のメニューは、スクロールしても常に表示する
+        .onPreferenceChange(HeroTopKey.self) { scrollBox.tracker.update(heroTop: $0) }
+        .overlay(alignment: .top) {
+            PinnedPlaylistBar(
+                tracker: scrollBox.tracker,
+                title: parent?.name ?? "",
+                editing: editing,
+                topInset: Self.topInset,
+                canPlay: services.player != nil,
+                onBack: { dismiss() },
+                onDoneEdit: { withAnimation { editMode = .inactive } },
+                onPlay: { play(shuffled: false) },
+                menu: { menuButton }
+            )
+        } // 上のメニューは、スクロールしても常に表示する
         .overlay(alignment: .bottomTrailing) {
             if !selecting { AddSongButton(player: services.player) { showAdd = true } } // 曲を選んでいる間は、操作欄と重なるため隠す
         }
@@ -334,27 +352,6 @@ struct PlaylistDetail: View {
             .background(GeometryReader { Color.clear.preference(key: HeroTopKey.self, value: $0.frame(in: .global).minY) })
     }
 
-    /// 上に固定するバー：戻る・（スクロールすると）題名・再生・メニュー（編集中は終わるチェック）。スクロールするほど背景が濃くなる。
-    private var pinnedBar: some View {
-        let progress = min(1, max(0, (-heroTop - 120) / 100))
-        return HStack(spacing: 10) {
-            circle("chevron.left", label: "ひとつ前へ戻る") { dismiss() }
-            Text(parent?.name ?? "").font(.system(size: 16, weight: .bold)).foregroundStyle(Theme.text).lineLimit(1).opacity(progress)
-            Spacer(minLength: 0)
-            if editing {
-                circle("checkmark", label: "編集を終わる") { withAnimation { editMode = .inactive } }
-            } else {
-                if progress > 0.5 {
-                    circle("play.fill", label: "再生") { play(shuffled: false) }
-                        .disabled(services.player == nil)
-                }
-                menuButton
-            }
-        }
-        .padding(.horizontal, 12).padding(.top, Self.topInset + 8).padding(.bottom, 6)
-        .background(Theme.background.opacity(progress).ignoresSafeArea(edges: .top))
-    }
-
     private var menuButton: some View {
                         Menu {
                             Button { withAnimation { editMode = .active } } label: { Label("編集（曲の並べ替え・削除）", systemImage: "pencil") }
@@ -383,20 +380,11 @@ struct PlaylistDetail: View {
         UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first?.safeAreaInsets.top ?? 0
     }
 
-    private func circle(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
-                .frame(width: 44, height: 44).background(Circle().fill(Color.black.opacity(0.45)))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-    }
-
     /// 中央にプレイリスト名、その下に、ボタン（アイコンだけ）。
-    private var titleBlock: some View {
+    private func titleBlock(childCount: Int) -> some View {
         VStack(spacing: 12) {
             Text(parent?.name ?? "").font(.system(size: 26, weight: .bold)).foregroundStyle(Theme.text).multilineTextAlignment(.center).lineLimit(2)
-            Text("\(entries.count)曲" + (children.isEmpty ? "" : " ・ 子のプレイリスト \(children.count)")).font(.system(size: 12)).foregroundStyle(Theme.muted)
+            Text("\(entries.count)曲" + (childCount == 0 ? "" : " ・ 子のプレイリスト \(childCount)")).font(.system(size: 12)).foregroundStyle(Theme.muted)
             HStack(spacing: 12) {
                 Button { childName = ""; creatingChild = true } label: {
                     Image(systemName: "folder.badge.plus").font(.system(size: 18)).foregroundStyle(Theme.text)
@@ -425,10 +413,10 @@ struct PlaylistDetail: View {
 
     /// 子のプレイリスト：幅いっぱいのカード（≡・先頭の曲のサムネイル・名前・曲数・›）。長押しでつかんで並べ替える。
     @ViewBuilder
-    private func childCard(_ list: PlaylistItem) -> some View {
+    private func childCard(_ list: PlaylistItem, siblingIds: [String]) -> some View {
         let card = HStack(spacing: 12) {
             Image(systemName: "line.3.horizontal").font(.system(size: 14)).foregroundStyle(Theme.accent.opacity(0.85))
-            ArtworkTile(image: firstCover(of: list, document: store.document, services: services), title: list.name, side: 56, corner: 4)
+            ArtworkTile(image: firstCover(of: list, document: store.document, services: services), side: 56, corner: 4)
             Text(list.name).font(.system(size: 16, weight: .bold)).foregroundStyle(Theme.text).lineLimit(1)
             Spacer(minLength: 4)
             Text("\(list.entries.count)曲").font(.system(size: 13)).foregroundStyle(Theme.muted)
@@ -446,19 +434,13 @@ struct PlaylistDetail: View {
             dragging = list.id
             return NSItemProvider(object: list.id as NSString)
         }
-        .onDrop(of: [.text], delegate: PlaylistReorderDrop(target: list.id, siblings: children.map(\.id), dragging: $dragging) { id, target, after in
+        .onDrop(of: [.text], delegate: PlaylistReorderDrop(target: list.id, siblings: siblingIds, dragging: $dragging) { id, target, after in
             store.perform(["type": "playlist-reorder", "playlistId": id, "targetId": target, "after": after, "parentId": parentId])
         })
         .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
         .listRowSeparator(.hidden)
         .listRowBackground(Theme.background)
     }
-
-    private func toggle(_ id: String) {
-        if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
-    }
-
-    private var selectedEntries: [EntryItem] { shown.filter { selection.contains($0.id) } }
 
     /// 曲の操作に足す項目：曲名の変更・別のリストへ移動/追加。
     private func songActions(_ entry: EntryItem) -> [RowAction] {
@@ -468,21 +450,28 @@ struct PlaylistDetail: View {
          RowAction(icon: "plus.circle", title: "別のリストへ追加") { transfer = TransferRequest(entryIds: [entry.id], mode: "copy") }]
     }
 
+    private func toggle(_ id: String) {
+        if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
+    }
+
     /// 選んだ曲の操作（画面の下）。
-    private var bulkBar: some View {
-        VStack(spacing: 6) {
+    private func bulkBar(shownEntries: [EntryItem]) -> some View {
+        let picked = shownEntries.filter { selection.contains($0.id) }
+        let pickedIds = picked.map(\.id)
+        let allSelected = !shownEntries.isEmpty && selection.count == shownEntries.count
+        return VStack(spacing: 6) {
             HStack {
                 Text("\(selection.count)曲を選択中").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.accent)
                 Spacer()
-                Button(selection.count == shown.count ? "選びなおす" : "すべて選ぶ") { selection = selection.count == shown.count ? [] : Set(shown.map(\.id)) }.font(.system(size: 13))
+                Button(allSelected ? "選びなおす" : "すべて選ぶ") { selection = allSelected ? [] : Set(shownEntries.map(\.id)) }.font(.system(size: 13))
             }
             HStack(spacing: 0) {
-                barButton("arrow.right.circle", "移動") { transfer = TransferRequest(entryIds: selectedEntries.map(\.id), mode: "move") }
-                barButton("plus.circle", "追加") { transfer = TransferRequest(entryIds: selectedEntries.map(\.id), mode: "copy") }
-                barButton("heart", "お気に入り") { let items = selectedEntries; Task { await services.player?.setFavorites(entries: items, true) } }
-                barButton("heart.slash", "外す") { let items = selectedEntries; Task { await services.player?.setFavorites(entries: items, false) } }
+                barButton("arrow.right.circle", "移動") { transfer = TransferRequest(entryIds: pickedIds, mode: "move") }
+                barButton("plus.circle", "追加") { transfer = TransferRequest(entryIds: pickedIds, mode: "copy") }
+                barButton("heart", "お気に入り") { Task { await services.player?.setFavorites(entries: picked, true) } }
+                barButton("heart.slash", "外す") { Task { await services.player?.setFavorites(entries: picked, false) } }
                 if services.downloads != nil {
-                    let hasBili = selectedEntries.contains { $0.type == "bilibili" }
+                    let hasBili = picked.contains { $0.type == "bilibili" }
                     barButton("arrow.down.circle", "保存") { confirmBulkSave = true }
                         .disabled(!hasBili)
                         .opacity(hasBili ? 1 : 0.4)
@@ -572,6 +561,66 @@ struct PlaylistDetail: View {
         .padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.control))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.controlLine, lineWidth: 1))
+    }
+}
+
+/// スクロール進捗（0〜1）を上部固定バーだけに配信するための軽量トラッカー。
+@MainActor
+private final class HeroScrollTracker: ObservableObject {
+    @Published var progress: CGFloat = 0
+
+    func update(heroTop: CGFloat) {
+        let next = min(1, max(0, (-heroTop - 120) / 100))
+        if abs(progress - next) > 0.005 || (next == 0 && progress != 0) || (next == 1 && progress != 1) {
+            progress = next
+        }
+    }
+}
+
+/// PlaylistDetail 本体が HeroScrollTracker を購読しないように包むボックス。
+private struct HeroScrollBox {
+    let tracker = HeroScrollTracker()
+}
+
+/// 上に固定するバー：戻る・（スクロールすると）題名・再生・メニュー（編集中は終わるチェック）。
+private struct PinnedPlaylistBar<MenuContent: View>: View {
+    @ObservedObject var tracker: HeroScrollTracker
+    let title: String
+    let editing: Bool
+    let topInset: CGFloat
+    let canPlay: Bool
+    let onBack: () -> Void
+    let onDoneEdit: () -> Void
+    let onPlay: () -> Void
+    @ViewBuilder let menu: () -> MenuContent
+
+    var body: some View {
+        let progress = tracker.progress
+        HStack(spacing: 10) {
+            circle("chevron.left", label: "ひとつ前へ戻る", action: onBack)
+            Text(title).font(.system(size: 16, weight: .bold)).foregroundStyle(Theme.text).lineLimit(1).opacity(progress)
+            Spacer(minLength: 0)
+            if editing {
+                circle("checkmark", label: "編集を終わる", action: onDoneEdit)
+            } else {
+                if progress > 0.5 {
+                    circle("play.fill", label: "再生", action: onPlay)
+                        .disabled(!canPlay)
+                }
+                menu()
+            }
+        }
+        .padding(.horizontal, 12).padding(.top, topInset + 8).padding(.bottom, 6)
+        .background(Theme.background.opacity(progress).ignoresSafeArea(edges: .top))
+    }
+
+    private func circle(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
+                .frame(width: 44, height: 44).background(Circle().fill(Color.black.opacity(0.45)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }
 

@@ -76,8 +76,12 @@ final class AppEnvironment: ObservableObject {
     private var pendingAlarmId: String?
     private var playingPendingAlarm = false
 
+    private static func videoAliasDictionaries(from document: LibraryDocument?) -> [[String: String]] {
+        (document?.videoAliases ?? []).map { ["aid": $0.aid, "bvid": $0.bvid] }
+    }
+
     func migrateAliases() async {
-        let aliases = (store.document?.videoAliases ?? []).map { ["aid": $0.aid, "bvid": $0.bvid] }
+        let aliases = Self.videoAliasDictionaries(from: store.document)
         await player?.migrateAliases(aliases)
         downloads?.scheduleAutoDownload(resetPause: true, delayNanoseconds: 1_500_000_000)
     }
@@ -99,9 +103,14 @@ final class AppEnvironment: ObservableObject {
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
         }
-        await downloads?.start()
-        if let entries = store.document?.playlists.flatMap(\.entries), !entries.isEmpty {
-            await downloads?.refreshKeys(entries: entries)
+        if let downloads {
+            if !downloads.isStarted { await downloads.start() }
+            if let entries = store.document?.playlists.flatMap(\.entries), !entries.isEmpty {
+                let needsRefresh = entries.contains { $0.type == "bilibili" && downloads.entryKeys[$0.id] == nil }
+                if needsRefresh {
+                    await downloads.refreshKeys(entries: entries)
+                }
+            }
         }
     }
 
@@ -161,24 +170,24 @@ final class AppEnvironment: ObservableObject {
             let biliCore = try? BiliCore(bundle: .main, host: BilibiliHost(cookies: cookies))
             bilibili = biliCore.map { BilibiliAccount(cookies: cookies, core: $0) }
             let service = biliCore.map { BilibiliService(core: $0) }
+            let appDataDirectory = store.syncDirectory.deletingLastPathComponent()
+            let aliasesProvider: () -> [[String: String]] = { Self.videoAliasDictionaries(from: store.document) }
             // 保存（ダウンロード）とオンライン再生の取得。保存先は、バックアップ対象外のフォルダ。
-            let downloadsDirectory = store.syncDirectory.deletingLastPathComponent().appendingPathComponent("downloads", isDirectory: true)
+            let downloadsDirectory = appDataDirectory.appendingPathComponent("downloads", isDirectory: true)
             let caches = (try? FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)) ?? FileManager.default.temporaryDirectory
             let downloadService = service.map {
-                DownloadService(catalog: DownloadCatalog(url: downloadsDirectory.deletingLastPathComponent().appendingPathComponent("downloads.json"), mediaDirectory: downloadsDirectory),
-                                bilibili: $0, downloader: MediaDownloader(), transfers: BackgroundTransfers(configuration: BackgroundTransfers.backgroundConfiguration(), jobsDirectory: downloadsDirectory.deletingLastPathComponent().appendingPathComponent("download-jobs", isDirectory: true), stagingRoot: downloadsDirectory, wifiOnly: { UserDefaults.standard.bool(forKey: "downloadWiFiOnly") }), core: core, directory: downloadsDirectory, cacheDirectory: caches.appendingPathComponent("online", isDirectory: true),
-                                aliasesProvider: { (store.document?.videoAliases ?? []).map { ["aid": $0.aid, "bvid": $0.bvid] } })
+                DownloadService(catalog: DownloadCatalog(url: appDataDirectory.appendingPathComponent("downloads.json"), mediaDirectory: downloadsDirectory),
+                                bilibili: $0, downloader: MediaDownloader(), transfers: BackgroundTransfers(configuration: BackgroundTransfers.backgroundConfiguration(), jobsDirectory: appDataDirectory.appendingPathComponent("download-jobs", isDirectory: true), stagingRoot: downloadsDirectory, wifiOnly: { UserDefaults.standard.bool(forKey: "downloadWiFiOnly") }), core: core, directory: downloadsDirectory, cacheDirectory: caches.appendingPathComponent("online", isDirectory: true),
+                                aliasesProvider: aliasesProvider)
             }
-            let artworkStore = ArtworkStore(directory: downloadsDirectory.deletingLastPathComponent().appendingPathComponent("thumbnails", isDirectory: true))
+            let artworkStore = ArtworkStore(directory: appDataDirectory.appendingPathComponent("thumbnails", isDirectory: true))
             downloadService?.artwork = artworkStore
-            let autoDownloadStore = AutoDownloadStore(directory: store.syncDirectory.deletingLastPathComponent())
+            let autoDownloadStore = AutoDownloadStore(directory: appDataDirectory)
             downloadService?.bindAutoDownloads(autoDownloadStore) { [weak store] in store?.document }
             artwork = artworkStore
             downloads = downloadService
             if let downloadService { importer?.downloadImporter = { zip, records, entries in await downloadService.importDownloaded(from: zip, records: records, entries: entries) } }
             observer = ServicesObserver(downloads: downloadService, artwork: artworkStore)
-            let appDataDirectory = store.syncDirectory.deletingLastPathComponent()
-            let aliasesProvider: () -> [[String: String]] = { (store.document?.videoAliases ?? []).map { ["aid": $0.aid, "bvid": $0.bvid] } }
             let favoritesStore = FavoritesStore(directory: appDataDirectory, core: core, aliasesProvider: aliasesProvider)
             let engine = PlaybackEngine(core: core, store: store, backend: AVPlayerBackend(), provider: downloadService, favorites: favoritesStore, makeSystem: { SystemAudio(controls: $0) })
             let artworkLookup = downloadService

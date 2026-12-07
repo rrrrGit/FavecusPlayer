@@ -267,7 +267,8 @@ final class LibraryStore: ObservableObject {
         let parsed = try decoded ?? JSONDecoder().decode(LibraryDocument.self, from: Data(newText.utf8))
         text = newText
         document = parsed
-        mediaFiles = Self.listMedia(mediaDirectory)
+        let nextMedia = Self.listMedia(mediaDirectory)
+        if mediaFiles != nextMedia { mediaFiles = nextMedia }
         onChange?(bySync)
     }
 

@@ -15,7 +15,14 @@ final class ServicesObserver: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     init(downloads: DownloadService?, artwork: ArtworkStore) {
-        let signals: [ObservableObjectPublisher] = [downloads?.objectWillChange, Optional(artwork.objectWillChange)].compactMap { $0 }
+        // 進み具合（downloads.$progress）の連続更新でホーム・一覧全体を再描画しないよう、状態・キー・サムネイルの変化だけを監視する
+        var signals: [AnyPublisher<Void, Never>] = [
+            artwork.$revision.dropFirst().map { _ in () }.eraseToAnyPublisher()
+        ]
+        if let downloads {
+            signals.append(downloads.$records.dropFirst().map { _ in () }.eraseToAnyPublisher())
+            signals.append(downloads.$entryKeys.dropFirst().map { _ in () }.eraseToAnyPublisher())
+        }
         Publishers.MergeMany(signals)
             .throttle(for: .milliseconds(300), scheduler: DispatchQueue.main, latest: true)
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -26,7 +33,6 @@ final class ServicesObserver: ObservableObject {
 /// 曲の画像。PC版と同じ16:9の枠。サムネイルがなければ、音符の代わりの画像を出す。
 struct ArtworkTile: View {
     let image: UIImage?
-    let title: String
     /// 幅（高さは16:9。PC版の曲の画像枠と同じ比率で、画像は切らずに収める）。
     var side: CGFloat = 72
     var corner: CGFloat = 5
@@ -156,7 +162,7 @@ struct SongActionSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 14) {
-                ArtworkTile(image: image, title: title, side: 112, corner: 8)
+                ArtworkTile(image: image, side: 112, corner: 8)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title.isEmpty ? "（無題）" : title).font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(3)
                     Text(subtitle).font(.system(size: 12)).foregroundStyle(Theme.muted)
@@ -216,8 +222,8 @@ struct SongRow: View {
     var context: String?
     /// このリストから曲を外す（nil なら出さない）。
     var onRemove: (() -> Void)?
-    /// 曲の操作に足す項目（曲名の変更・別のリストへ移動など）。
-    var extra: [RowAction] = []
+    /// 曲の操作に足す項目（曲名の変更・別のリストへ移動など）。メニューを開いたときだけ構築する。
+    var extra: () -> [RowAction] = { [] }
 
     var body: some View {
         if let player = services.player {
@@ -257,7 +263,7 @@ private struct RowLayout: View {
             }
             HStack(spacing: 10) {
                 ZStack {
-                    ArtworkTile(image: image, title: title, side: 68)
+                    ArtworkTile(image: image, side: 68)
                     if current {
                         Color.black.opacity(0.5).clipShape(RoundedRectangle(cornerRadius: 5))
                         Image(systemName: playing ? "speaker.wave.2.fill" : "speaker.fill").foregroundStyle(Theme.accent)
@@ -321,7 +327,7 @@ private struct LocalSongRow: View {
     @ObservedObject var artwork: ArtworkStore
     let key: String?
     var onRemove: (() -> Void)?
-    var extra: [RowAction] = []
+    var extra: () -> [RowAction] = { [] }
 
     private func buildActions(playable: Bool) -> [RowAction] {
         var actions: [RowAction] = []
@@ -333,7 +339,7 @@ private struct LocalSongRow: View {
                 MediaSharePresenter.present(source: fileURL, title: entry.title)
             })
         }
-        actions.append(contentsOf: extra)
+        actions.append(contentsOf: extra())
         if let onRemove { actions.append(RowAction(icon: "minus.circle", title: "このリストから外す", destructive: true, run: onRemove)) }
         return actions
     }
@@ -358,7 +364,7 @@ private struct BiliSongRow: View {
     @ObservedObject var downloads: DownloadService
     @ObservedObject var artwork: ArtworkStore
     var onRemove: (() -> Void)?
-    var extra: [RowAction] = []
+    var extra: () -> [RowAction] = { [] }
 
     private var key: String? { downloads.entryKeys[entry.id] }
     private func record(_ kind: String) -> DeviceMediaRecord? { key.flatMap { downloads.record(key: $0, kind: kind) } }
@@ -394,7 +400,7 @@ private struct BiliSongRow: View {
                 })
             }
         }
-        result.append(contentsOf: extra)
+        result.append(contentsOf: extra())
         if let onRemove { result.append(RowAction(icon: "minus.circle", title: "このリストから外す", destructive: true, run: onRemove)) }
         return result
     }

@@ -48,6 +48,7 @@ final class SyncCoordinator: ObservableObject {
     private let host: StoreSyncHost
     private let vault: SessionVault
     private var config = SyncConfig()
+    private var signedInCache = false
     private var opened = false
     private var blockedReason = ""
     private var unblockable = false
@@ -70,6 +71,7 @@ final class SyncCoordinator: ObservableObject {
         self.host = host
         self.vault = vault
         config = Self.readConfig(configURL)
+        signedInCache = vault.get() != nil
         publish(state: config.enabled ? .idle : .off)
     }
 
@@ -85,7 +87,9 @@ final class SyncCoordinator: ObservableObject {
     }
 
     private func session() -> (json: [String: Any], userId: String)? {
-        guard let text = vault.get(), let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any], let userId = object["userId"] as? String else { return nil }
+        let text = vault.get()
+        signedInCache = text != nil
+        guard let text, let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any], let userId = object["userId"] as? String else { return nil }
         return (object, userId)
     }
 
@@ -95,7 +99,7 @@ final class SyncCoordinator: ObservableObject {
         next.message = blockedReason.isEmpty ? message : blockedReason
         next.enabled = config.enabled
         next.configured = !config.url.isEmpty && !config.anonKey.isEmpty
-        next.signedIn = vault.get() != nil
+        next.signedIn = signedInCache
         next.canUnblock = unblockable && !blockedReason.isEmpty
         next.email = config.email
         next.url = config.url
@@ -114,6 +118,7 @@ final class SyncCoordinator: ObservableObject {
         guard let normalized = result["config"] as? [String: Any], let cleanURL = normalized["url"] as? String, let key = normalized["anonKey"] as? String else { throw TransferError.message("接続先を確認できません。") }
         if cleanURL != config.url {
             host.clearSession()
+            signedInCache = false
         } // 別の接続先へ古いトークンを送らない
         opened = false // 設定が変わったら、同期のJSを開き直す（古い設定・トークンを使い続けない）
         config.url = cleanURL
@@ -134,6 +139,7 @@ final class SyncCoordinator: ObservableObject {
         if let error = result["error"] as? String { throw TransferError.message(error) }
         guard let session = result["session"], let data = try? JSONSerialization.data(withJSONObject: session) else { throw TransferError.message("サインインできませんでした。") }
         try host.setSession(String(decoding: data, as: UTF8.self))
+        signedInCache = true
         opened = false // アカウントが変わり得るので、同期のJSを開き直す
         config.email = email.trimmingCharacters(in: .whitespacesAndNewlines)
         try writeConfig()
@@ -142,6 +148,7 @@ final class SyncCoordinator: ObservableObject {
 
     func signOut() {
         host.clearSession()
+        signedInCache = false
         opened = false
         if config.enabled {
             disable()
@@ -267,7 +274,6 @@ final class SyncCoordinator: ObservableObject {
 
     func resetLink() {
         disable()
-        host.invalidateSession()
         let host = self.host
         let onReset = onResetExtras
         opened = false
@@ -289,6 +295,14 @@ final class SyncCoordinator: ObservableObject {
 
     // MARK: 同期
 
+    private func scheduleDebouncedSync() {
+        debounce?.cancel()
+        debounce = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if !Task.isCancelled { self?.request() }
+        }
+    }
+
     private func storeChanged(bySync: Bool) {
         let reset = pendingReset
         let previous = chain
@@ -298,11 +312,7 @@ final class SyncCoordinator: ObservableObject {
             _ = try? await self?.call("SyncChanged", [:])
         }
         guard config.enabled, !bySync, blockedReason.isEmpty else { return }
-        debounce?.cancel()
-        debounce = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            if !Task.isCancelled { self?.request() }
-        }
+        scheduleDebouncedSync()
     }
 
     func scheduleExtras() {
@@ -310,11 +320,7 @@ final class SyncCoordinator: ObservableObject {
         #if canImport(UIKit)
         guard UIApplication.shared.applicationState == .active else { return }
         #endif
-        debounce?.cancel()
-        debounce = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            if !Task.isCancelled { self?.request() }
-        }
+        scheduleDebouncedSync()
     }
 
     func request() {
