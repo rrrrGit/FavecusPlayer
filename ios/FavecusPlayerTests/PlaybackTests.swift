@@ -596,6 +596,26 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(engine.current?.entryId, a.id, "全クリアでも再生中の曲は止まらない")
     }
 
+    func testQueueHistoryTracksPlayedSongsAndPlayQueuedHistoryJumpsBack() async throws {
+        let (store, engine, _) = try await prepare()
+        let scope = try parentId(store)
+        let a = try entry(store, "ローカルA")
+        await engine.play(entryId: a.id, scope: scope)
+        await engine.refreshQueue()
+        XCTAssertTrue(engine.queueHistory.isEmpty, "再生開始直後は再生済み履歴が空")
+        let nextId = try XCTUnwrap(engine.upcoming.first?.id)
+
+        await engine.goNext()
+        await engine.refreshQueue()
+        XCTAssertEqual(engine.current?.entryId, nextId)
+        XCTAssertEqual(engine.queueHistory.map(\.id), [a.id], "次の曲へ進むと直前の曲が再生済み履歴へ入る")
+
+        await engine.playQueuedHistory(a.id)
+        await engine.refreshQueue()
+        XCTAssertEqual(engine.current?.entryId, a.id, "再生済み履歴の曲を選ぶとその曲へさかのぼって再生できる")
+        XCTAssertEqual(engine.upcoming.first?.id, nextId, "さかのぼったあとの後続キューも復元される")
+    }
+
     func testPlaylistEntryFilterMatchesKanaFullwidthAndMultipleTokens() {
         let items = [
             EntryItem(id: "1", title: "君色シグナル", type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/BV1RK4y1a7Po/", videoId: "BV1RK4y1a7Po", part: 1, duration: 286, addedAt: nil),

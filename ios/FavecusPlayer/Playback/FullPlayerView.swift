@@ -516,49 +516,83 @@ struct QueuePanel: View {
             .gesture(DragGesture(minimumDistance: 20).onEnded { value in
                 if value.translation.height > 30 { close() }
             })
-            List {
-                if let current = player.current {
-                    HStack(spacing: 8) {
-                        Image(systemName: player.isPlaying ? "speaker.wave.2.fill" : "speaker.fill").foregroundStyle(Theme.accent)
-                        Text(current.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.accent).lineLimit(1)
-                        Spacer()
-                        Text("再生中").font(.system(size: 11)).foregroundStyle(Theme.muted)
-                    }
-                    .listRowBackground(Color.clear)
-                    .moveDisabled(true)
-                    .deleteDisabled(true)
-                }
-                ForEach(player.upcoming) { entry in
-                    Button { Task { await player.playQueued(entry.id) } } label: {
-                        Text(entry.title.isEmpty ? "（無題）" : entry.title).font(.system(size: 14)).foregroundStyle(Theme.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-                    .listRowBackground(Color.clear)
-                }
-                .onDelete { offsets in
-                    let indices = offsets.sorted(by: >)
-                    player.upcoming.remove(atOffsets: offsets)
-                    Task {
-                        for idx in indices { await player.removeQueued(at: idx) }
-                    }
-                }
-                .onMove { source, destination in
-                    guard let from = source.first else { return }
-                    let to = destination > from ? destination - 1 : destination
-                    guard from != to, player.upcoming.indices.contains(from), player.upcoming.indices.contains(to) else { return }
-                    player.upcoming.move(fromOffsets: source, toOffset: destination)
-                    Task { await player.moveQueued(from: from, to: to) }
-                }
-                if player.upcoming.isEmpty {
-                    Text(player.repeatMode == .off ? "このあとの曲はありません" : "この周の最後です。このあと、最初から続きます").font(.system(size: 12)).foregroundStyle(Theme.muted)
+            ScrollViewReader { proxy in
+                List {
+                    ForEach(Array(player.queueHistory.enumerated()), id: \.offset) { _, entry in
+                        Button { Task { await player.playQueuedHistory(entry.id) } } label: {
+                            HStack(spacing: 8) {
+                                Text(entry.title.isEmpty ? "（無題）" : entry.title)
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(Theme.muted)
+                                    .lineLimit(2)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text("再生済み")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.faint)
+                            }
+                        }
+                        .buttonStyle(.plain)
                         .listRowBackground(Color.clear)
+                        .moveDisabled(true)
+                        .deleteDisabled(true)
+                    }
+                    if let current = player.current {
+                        HStack(spacing: 8) {
+                            Image(systemName: player.isPlaying ? "speaker.wave.2.fill" : "speaker.fill").foregroundStyle(Theme.accent)
+                            Text(current.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.accent).lineLimit(1)
+                            Spacer()
+                            Text("再生中").font(.system(size: 11)).foregroundStyle(Theme.muted)
+                        }
+                        .id("queue-current")
+                        .listRowBackground(Color.clear)
+                        .moveDisabled(true)
+                        .deleteDisabled(true)
+                    }
+                    ForEach(player.upcoming) { entry in
+                        Button { Task { await player.playQueued(entry.id) } } label: {
+                            Text(entry.title.isEmpty ? "（無題）" : entry.title).font(.system(size: 14)).foregroundStyle(Theme.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Color.clear)
+                    }
+                    .onDelete { offsets in
+                        let indices = offsets.sorted(by: >)
+                        player.upcoming.remove(atOffsets: offsets)
+                        Task {
+                            for idx in indices { await player.removeQueued(at: idx) }
+                        }
+                    }
+                    .onMove { source, destination in
+                        guard let from = source.first else { return }
+                        let to = destination > from ? destination - 1 : destination
+                        guard from != to, player.upcoming.indices.contains(from), player.upcoming.indices.contains(to) else { return }
+                        player.upcoming.move(fromOffsets: source, toOffset: destination)
+                        Task { await player.moveQueued(from: from, to: to) }
+                    }
+                    if player.upcoming.isEmpty {
+                        Text(player.repeatMode == .off ? "このあとの曲はありません" : "この周の最後です。このあと、最初から続きます").font(.system(size: 12)).foregroundStyle(Theme.muted)
+                            .listRowBackground(Color.clear)
+                            .moveDisabled(true)
+                            .deleteDisabled(true)
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .environment(\.editMode, .constant(.active)) // 右端に「≡」（並べ替え）を出す
+                .task {
+                    await player.refreshQueue()
+                    if player.current != nil {
+                        proxy.scrollTo("queue-current", anchor: .top)
+                    }
+                }
+                .onChange(of: player.current?.entryId) { id in
+                    guard id != nil else { return }
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        proxy.scrollTo("queue-current", anchor: .top)
+                    }
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .environment(\.editMode, .constant(.active)) // 右端に「≡」（並べ替え）を出す
         }
-        .task { await player.refreshQueue() }
     }
 }
 

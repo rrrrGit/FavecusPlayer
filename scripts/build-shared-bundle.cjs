@@ -105,6 +105,7 @@ ${parts.join(',\n')}
     AutoLists: function (json) { return runner().AutoLists(json); },
     QueueReorder: function (json) { return runner().QueueReorder(json); },
     QueueJump: function (json) { return runner().QueueJump(json); },
+    QueueJumpHistory: function (json) { return runner().QueueJumpHistory(json); },
     QueueInsert: function (json) { return runner().QueueInsert(json); },
     QueueRemove: function (json) { return runner().QueueRemove(json); },
     QueueClear: function (json) { return runner().QueueClear(json); },

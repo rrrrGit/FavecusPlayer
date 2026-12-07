@@ -136,6 +136,39 @@ class Queue {
     this.Remember(previous);
     return id;
   }
+  // 再生済みの曲（現在の周の現在位置より前、または前の周・履歴内）へさかのぼって移る。なければ null。
+  JumpToHistory(id) {
+    if (this.index < 0 || typeof id !== 'string' || !id) return null;
+    const previous = this.ids[this.index];
+    for (let at = this.index - 1; at >= 0; at--) {
+      if (this.ids[at] === id) {
+        this.index = at;
+        this.cycles[this.cycleIndex].seen.add(id);
+        this.Remember(previous);
+        return id;
+      }
+    }
+    for (let c = this.cycleIndex - 1; c >= 0; c--) {
+      const at = this.cycles[c].ids.lastIndexOf(id);
+      if (at >= 0) {
+        this.cycleIndex = c;
+        this.index = at;
+        this.cycles[c].seen.add(id);
+        this.Remember(previous);
+        return id;
+      }
+    }
+    if (this.history.includes(id)) {
+      const at = this.ids.indexOf(id);
+      if (at >= 0) {
+        this.index = at;
+        this.cycles[this.cycleIndex].seen.add(id);
+        this.Remember(previous);
+        return id;
+      }
+    }
+    return null;
+  }
   // 「次に再生」：この曲を、いま再生中の曲の次へ入れる（すでにキューにあれば、動かす）。再生中の曲は、そのまま。
   PlayNext(entry) { return this.Insert(entry, 'next'); }
   // 「キューの最後に追加」：この周の最後へ入れる（すでにキューにあれば、動かす）。

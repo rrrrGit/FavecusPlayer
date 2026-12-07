@@ -428,3 +428,25 @@ test('Queue shuffle + repeat all with empty available and remaining extra entrie
   const moved = q.Move(1, 'all', false);
   assert.equal(moved, 'x');
 });
+
+test('QueueList exposes played history and QueueJumpHistory jumps back while restoring upcoming order', () => {
+  const ids = n => fiveEntries[n - 1].id;
+  assert.equal(App.QueueStart({ text: fiveLibraryText, scope: sixScope, entryId: ids(1), shuffle: false, playable: fivePlayable }).id, ids(1));
+  assert.deepEqual(App.QueueList().history, []);
+
+  assert.equal(App.QueueMove({ direction: 1, repeat: 'off' }).id, ids(2));
+  assert.equal(App.QueueMove({ direction: 1, repeat: 'off' }).id, ids(3));
+  assert.deepEqual(App.QueueList().history, [ids(1), ids(2)]);
+  assert.equal(App.QueueList().current, ids(3));
+  assert.deepEqual(App.QueueList().upcoming, [ids(4), ids(5)]);
+
+  // 再生済み履歴から1曲目へさかのぼると、2曲目以降が upcoming として復元される
+  const back = App.QueueJumpHistory({ id: ids(1) });
+  assert.equal(back.id, ids(1));
+  assert.equal(back.playlistId, sixScope);
+  assert.equal(App.QueueList().current, ids(1));
+  assert.deepEqual(App.QueueList().upcoming, [ids(2), ids(3), ids(4), ids(5)]);
+  assert.deepEqual(App.QueueList().history, [ids(1), ids(2), ids(3)]);
+  // 未再生の曲IDにはさかのぼれない
+  assert.equal(App.QueueJumpHistory({ id: ids(5) }).id, null);
+});

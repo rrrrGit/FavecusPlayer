@@ -8,11 +8,13 @@ import UIKit
 extension PlaybackEngine {
     // MARK: 再生キュー
 
-    /// 再生キューの表示を、共通JSの再生順に合わせる。
+    /// 再生キューの表示を、共通JSの再生順（再生済み履歴＋これからの予定）に合わせる。
     func refreshQueue() async {
         guard let text = try? await core.callAsync("QueueList", "{}"),
               let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any], object["error"] == nil,
               let ids = object["upcoming"] as? [String] else { return }
+        let historyIds = object["history"] as? [String] ?? []
+        queueHistory = historyIds.compactMap { entry($0) }
         upcoming = ids.compactMap { entry($0) }
     }
 
@@ -82,6 +84,17 @@ extension PlaybackEngine {
         generation += 1
         let mine = generation
         guard let result = await queue("QueueJump", ["id": id]), let target = result.id, let playlistId = result.playlistId else { return }
+        guard mine == generation else { return }
+        await load(id: target, playlistId: playlistId)
+    }
+
+    /// 再生キューの再生済み履歴から曲を選んだ：その曲へさかのぼって移る。
+    func playQueuedHistory(_ id: String) async {
+        guard let canPlayEntry = entry(id), canPlay(canPlayEntry) else { return }
+        failureStreak = 0
+        generation += 1
+        let mine = generation
+        guard let result = await queue("QueueJumpHistory", ["id": id]), let target = result.id, let playlistId = result.playlistId else { return }
         guard mine == generation else { return }
         await load(id: target, playlistId: playlistId)
     }

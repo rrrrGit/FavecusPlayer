@@ -69,7 +69,8 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     @Published var shuffle = false
     /// 再生速度（利用者の設定。この端末内だけ。次の曲にも引き継ぐ）。
     @Published var speed = PlaybackSpeed.stored()
-    /// 再生キュー：いまの周で、これから再生する曲（共通JSのQueueList）。
+    /// 再生キュー：再生済みの履歴と、いまの周でこれから再生する曲（共通JSのQueueList）。
+    @Published var queueHistory: [EntryItem] = []
     @Published var upcoming: [EntryItem] = []
     @Published var repeatMode: RepeatMode = .off
     @Published var message: String?
@@ -484,6 +485,8 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         videoAvailable = false
         backend.stop()
         current = nil
+        queueHistory = []
+        upcoming = []
         scope = nil
         scopeEntryIds = nil
         refresh()
