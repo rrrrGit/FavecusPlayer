@@ -75,7 +75,7 @@ final class DownloadTests: XCTestCase {
         var duration = 3
     }
 
-    private func environment(_ fixture: Fixture, loggedIn: Bool = true, mediaStatus: Int = 200, disallowed: Bool = false, root: URL? = nil) throws -> (DownloadService, DownloadCatalog) {
+    private func environment(_ fixture: Fixture, loggedIn: Bool = true, mediaStatus: Int = 200, disallowed: Bool = false, root: URL? = nil, maxRetries: Int = 4, retryDelayNanoseconds: UInt64 = 10_000_000) throws -> (DownloadService, DownloadCatalog) {
         let root = root ?? directory!
         let cookies = BilibiliCookieVault(vault: MemoryVault())
         if loggedIn { try cookies.store(["SESSDATA": "test-session"]) }
@@ -107,7 +107,7 @@ final class DownloadTests: XCTestCase {
         let media = root.appendingPathComponent("downloads", isDirectory: true)
         let catalog = DownloadCatalog(url: root.appendingPathComponent("downloads.json"), mediaDirectory: media)
         let core = try SharedCore(bundle: Bundle(for: SharedCore.self))
-        let service = DownloadService(catalog: catalog, bilibili: BilibiliService(core: biliCore), downloader: MediaDownloader(configuration: StubProtocol.session().configuration), transfers: BackgroundTransfers(configuration: StubProtocol.session().configuration, identifier: "test-\(UUID().uuidString)", jobsDirectory: root.appendingPathComponent("download-jobs", isDirectory: true), stagingRoot: media), core: core, directory: media, cacheDirectory: root.appendingPathComponent("cache", isDirectory: true))
+        let service = DownloadService(catalog: catalog, bilibili: BilibiliService(core: biliCore), downloader: MediaDownloader(configuration: StubProtocol.session().configuration), transfers: BackgroundTransfers(configuration: StubProtocol.session().configuration, identifier: "test-\(UUID().uuidString)", jobsDirectory: root.appendingPathComponent("download-jobs", isDirectory: true), stagingRoot: media), core: core, directory: media, cacheDirectory: root.appendingPathComponent("cache", isDirectory: true), maxRetries: maxRetries, retryDelayNanoseconds: retryDelayNanoseconds)
         return (service, catalog)
     }
 
@@ -187,14 +187,107 @@ final class DownloadTests: XCTestCase {
         XCTAssertTrue(media.allSatisfy { ($0.value(forHTTPHeaderField: "User-Agent") ?? "").hasPrefix("Mozilla/5.0") && $0.value(forHTTPHeaderField: "Cookie") == nil })
     }
 
-    func testAnHttpErrorFromTheMediaHostFailsWithAMessageAndIsNotRetriedElsewhere() async throws {
-        let (service, _) = try environment(Fixture(audio: try makeAudio(seconds: 2)), mediaStatus: 403)
+    func testAnHttpRefusalFromTheMediaHostFailsImmediatelyAndIsNotRetriedElsewhere() async throws {
+        var fixture = Fixture(audio: try makeAudio(seconds: 2))
+        fixture.audioBackups = ["https://upos.bilivideo.com/a/backup.m4s"]
+        let (service, _) = try environment(fixture, mediaStatus: 412)
         await service.start()
         let key = try await requireKey(service)
         service.save(entry: entry)
         let record = try await wait(service, key: key, [.completed, .failed])
         XCTAssertEqual(record.state, .failed)
-        XCTAssertTrue(record.message?.contains("403") ?? false, record.message ?? "")
+        XCTAssertTrue(record.message?.contains("412") ?? false, record.message ?? "")
+        let media = StubProtocol.requests.filter { $0.url?.host == "upos.bilivideo.com" }
+        XCTAssertEqual(media.count, 1, "412の拒否は別候補へ切り替えず再試行もしない")
+    }
+
+    func testHttp403FromFirstMediaUrlFallsBackToNextCandidate() async throws {
+        let audio = try makeAudio(seconds: 2)
+        var fixture = Fixture(audio: audio)
+        fixture.audioURL = "https://upos.bilivideo.com/a/forbidden.m4s"
+        fixture.audioBackups = ["https://upos.bilivideo.com/a/good.m4s"]
+        let (service, _) = try environment(fixture)
+        let view: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "duration": 2, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 2]]]]
+        let play: [String: Any] = ["code": 0, "data": ["dash": ["audio": [["id": 30280, "bandwidth": 64000, "codecs": "mp4a.40.2", "baseUrl": fixture.audioURL, "backupUrl": fixture.audioBackups, "size": audio.count]], "video": [Any]()], "timelength": 2000]]
+        StubProtocol.install { request in
+            switch (request.url?.host, request.url?.path ?? "") {
+            case ("api.bilibili.com", "/x/web-interface/view"): return (200, try! JSONSerialization.data(withJSONObject: view))
+            case ("api.bilibili.com", "/x/player/playurl"): return (200, try! JSONSerialization.data(withJSONObject: play))
+            case ("upos.bilivideo.com", "/a/forbidden.m4s"): return (403, Data())
+            case ("upos.bilivideo.com", "/a/good.m4s"): return (200, audio)
+            default: return (404, Data())
+            }
+        }
+        await service.start()
+        let key = try await requireKey(service)
+        service.save(entry: entry)
+        let record = try await wait(service, key: key, [.completed, .failed])
+        XCTAssertEqual(record.state, .completed, record.message ?? "")
+        let media = StubProtocol.requests.filter { $0.url?.host == "upos.bilivideo.com" }
+        XCTAssertEqual(media.count, 2, "403のときは次の候補URLを試す")
+    }
+
+    func testHttp403RetriesFromResolveUpToFourTimesAndSucceedsOnFifthAttempt() async throws {
+        XCTAssertEqual(DownloadService.defaultMaxRetries, 4)
+        XCTAssertEqual(DownloadService.defaultRetryDelayNanoseconds, 5_000_000_000)
+        let audio = try makeAudio(seconds: 2)
+        let (service, _) = try environment(Fixture(audio: audio), maxRetries: 4, retryDelayNanoseconds: 10_000_000)
+        let view: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "duration": 2, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 2]]]]
+        let play: [String: Any] = ["code": 0, "data": ["dash": ["audio": [["id": 30280, "bandwidth": 64000, "codecs": "mp4a.40.2", "baseUrl": "https://upos.bilivideo.com/a/30280.m4s", "size": audio.count]], "video": [Any]()], "timelength": 2000]]
+        let lock = NSLock()
+        nonisolated(unsafe) var mediaAttempts = 0
+        StubProtocol.install { request in
+            switch (request.url?.host, request.url?.path ?? "") {
+            case ("api.bilibili.com", "/x/web-interface/view"): return (200, try! JSONSerialization.data(withJSONObject: view))
+            case ("api.bilibili.com", "/x/player/playurl"): return (200, try! JSONSerialization.data(withJSONObject: play))
+            case ("upos.bilivideo.com", "/a/30280.m4s"):
+                let count: Int = lock.withLock { mediaAttempts += 1; return mediaAttempts }
+                return count <= 4 ? (403, Data()) : (200, audio)
+            default: return (404, Data())
+            }
+        }
+        await service.start()
+        let key = try await requireKey(service)
+        service.save(entry: entry)
+        let record = try await wait(service, key: key, [.completed, .failed])
+        XCTAssertEqual(record.state, .completed, record.message ?? "")
+        let playCalls = StubProtocol.requests.filter { $0.url?.path == "/x/player/playurl" }.count
+        XCTAssertEqual(playCalls, 5, "初回＋再試行4回でresolveからやり直す")
+        XCTAssertEqual(mediaAttempts, 5)
+    }
+
+    func testHttp403ExceedingMaxRetriesFailsOnlyThatSongAndContinuesBatch() async throws {
+        let audio = try makeAudio(seconds: 2)
+        let (service, _) = try environment(Fixture(audio: audio), maxRetries: 4, retryDelayNanoseconds: 10_000_000)
+        let entryFail = EntryItem(id: "e-fail", title: "403曲", type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/BV1aaaaaaaaa/")
+        let entryOk = EntryItem(id: "e-ok", title: "正常曲", type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/BV1bbbbbbbbb/")
+        StubProtocol.install { request in
+            let query = request.url?.query ?? ""
+            switch (request.url?.host, request.url?.path ?? "") {
+            case ("api.bilibili.com", "/x/web-interface/view"):
+                let isFail = query.contains("BV1aaaaaaaaa")
+                let view: [String: Any] = ["code": 0, "data": ["bvid": isFail ? "BV1aaaaaaaaa" : "BV1bbbbbbbbb", "aid": isFail ? 1 : 2, "duration": 2, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": isFail ? 7 : 8, "duration": 2]]]]
+                return (200, try! JSONSerialization.data(withJSONObject: view))
+            case ("api.bilibili.com", "/x/player/playurl"):
+                let isFail = query.contains("BV1aaaaaaaaa")
+                let mediaUrl = isFail ? "https://upos.bilivideo.com/a/fail.m4s" : "https://upos.bilivideo.com/a/ok.m4s"
+                let play: [String: Any] = ["code": 0, "data": ["dash": ["audio": [["id": 30280, "bandwidth": 64000, "codecs": "mp4a.40.2", "baseUrl": mediaUrl, "size": audio.count]], "video": [Any]()], "timelength": 2000]]
+                return (200, try! JSONSerialization.data(withJSONObject: play))
+            case ("upos.bilivideo.com", "/a/fail.m4s"): return (403, Data())
+            case ("upos.bilivideo.com", "/a/ok.m4s"): return (200, audio)
+            default: return (404, Data())
+            }
+        }
+        await service.start()
+        _ = await service.refreshKeys(entries: [entryFail, entryOk])
+        service.saveAll(entries: [entryFail, entryOk], kind: "audio")
+        let failed = try await wait(service, key: "bili:BV1aaaaaaaaa:p1", [.completed, .failed])
+        let succeeded = try await wait(service, key: "bili:BV1bbbbbbbbb:p1", [.completed, .failed])
+        XCTAssertEqual(failed.state, .failed)
+        XCTAssertTrue(failed.message?.contains("403") ?? false, failed.message ?? "")
+        XCTAssertEqual(succeeded.state, .completed, succeeded.message ?? "")
+        let failMediaCalls = StubProtocol.requests.filter { $0.url?.path == "/a/fail.m4s" }.count
+        XCTAssertEqual(failMediaCalls, 5, "初回＋4回再試行後に正式エラー")
     }
 
     func testADisallowedMediaHostIsNeverContacted() async throws {
@@ -582,8 +675,9 @@ final class DownloadTests: XCTestCase {
         let (transfers, job) = try stalledJob(urls: ["https://upos.bilivideo.com/a/only"])
         let handled = await transfers.restartStalled(job.id, idleFor: 0)
         XCTAssertEqual(handled, 1)
-        guard case .failed(let text, let refused) = try XCTUnwrap(transfers.status(of: job).first) else { return XCTFail("失敗として残るはず") }
+        guard case .failed(let text, let refused, let retryable) = try XCTUnwrap(transfers.status(of: job).first) else { return XCTFail("失敗として残るはず") }
         XCTAssertFalse(refused)
+        XCTAssertTrue(retryable)
         XCTAssertTrue(text.contains("取得が進みません") && text.contains("候補 1/1"), text)
         XCTAssertFalse(text.contains("http") || text.contains("/a/only"), "診断の文にURL（パス・検索条件）を含めない: \(text)")
         XCTAssertTrue(text.contains("配信先 upos.bilivideo.com"), "原因の切り分けのため、ホスト名だけは出す: \(text)")
@@ -764,5 +858,14 @@ final class DownloadRegressionTests: XCTestCase {
         XCTAssertEqual(capturedHeaders?["Origin"], MediaHeaders.origin)
         XCTAssertEqual(capturedHeaders?["Range"], MediaHeaders.range)
         XCTAssertEqual(capturedHeaders?["Referer"], MediaHeaders.referer)
+    }
+
+    func testLegacyDownloadJobJsonDecodesWithDefaultRetryFields() throws {
+        let legacy = """
+        {"id":"j1","key":"bili:BV1aaaaaaaaa:p1","kind":"video","title":"曲","quality":1080,"duration":10,"layout":"dash","streams":[],"createdAt":100}
+        """
+        let decoded = try JSONDecoder().decode(DownloadJob.self, from: Data(legacy.utf8))
+        XCTAssertEqual(decoded.retryCount, 0)
+        XCTAssertEqual(decoded.requestedHeight, 1080)
     }
 }

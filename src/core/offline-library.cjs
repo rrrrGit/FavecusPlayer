@@ -16,12 +16,24 @@ const { DownloadDiagnostic } = require('./download-errors.cjs');
 const { MigrateShared } = require('./offline-migration.cjs');
 const { OfflineCleanup, ValidateCleanup } = require('./offline-cleanup.cjs');
 const Token = /^[a-f0-9]{64}\.(mp4|m4a)$/;
+const DEFAULT_MAX_RETRIES = 4;
+const DEFAULT_RETRY_DELAY_MS = 5000;
 const Key = (url, kind) => createHash('sha256').update(DownloadIdentity(url, kind).key).digest('hex');
+// HTTP 403・5xx・一時通信障害のみ通常手順のまま待機再試行する。認証切れ・レート制限・空き容量/権限エラー・保護動画は再試行しない。
+function ShouldRetryDownload(error, stage = '') {
+  if (!error || error.stopBatch) return false;
+  if (['ENOSPC', 'EACCES', 'EPERM', 'EBUSY', 'EROFS', 'ENAMETOOLONG', 'EINVAL', 'ENOENT'].includes(error.code)) return false;
+  if (stage === 'write' || stage === 'format') return false;
+  const details = DownloadDiagnostic(error, stage);
+  if (details.code === 'FP-DOWNLOAD-AUTH' || details.code === 'FP-DOWNLOAD-LIMIT') return false;
+  if (details.httpStatus === 403 || (Number.isInteger(details.httpStatus) && details.httpStatus >= 500)) return true;
+  return ['FP-DOWNLOAD-CONNECTION', 'FP-DOWNLOAD-TIMEOUT', 'FP-DOWNLOAD-INCOMPLETE'].includes(details.code);
+}
 function AtomicJSON(file, value) { const encoded = JSON.stringify(value, null, 2), tmp = `${file}.${randomUUID()}.tmp`; try { fs.writeFileSync(tmp, encoded, { flag: 'wx' }); fs.renameSync(tmp, file); return encoded; } finally { try { fs.rmSync(tmp, { force: true }); } catch {} } }
 function ReadJSON(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return fallback; throw e; } }
 class OfflineLibrary {
-  constructor({ directory, previousDirectories = [], settingsFile, fetch, ffmpeg, changed = () => {}, diagnostic = () => {}, libraryData = () => null, identify = () => {}, referenceData, resolve, cover, thumbnail = RemoteImage, improveCover = null, assemble = Assemble, transfer = DownloadStream }) {
-    Object.assign(this, { settingsFile, fetch, ffmpeg, changed, diagnostic, libraryData, assemble, transfer, thumbnail, improveCover }); this.active = new Map();
+  constructor({ directory, previousDirectories = [], settingsFile, fetch, ffmpeg, changed = () => {}, diagnostic = () => {}, libraryData = () => null, identify = () => {}, referenceData, resolve, cover, thumbnail = RemoteImage, improveCover = null, assemble = Assemble, transfer = DownloadStream, maxRetries = DEFAULT_MAX_RETRIES, retryDelayMs = DEFAULT_RETRY_DELAY_MS }) {
+    Object.assign(this, { settingsFile, fetch, ffmpeg, changed, diagnostic, libraryData, assemble, transfer, thumbnail, improveCover, maxRetries: Math.max(0, Number(maxRetries) || 0), retryDelayMs: Math.max(0, Number(retryDelayMs) || 0) }); this.active = new Map();
     this.cover = cover || ((...args) => new BilibiliDownloadSource(fetch, identify).Cover(...args));
     this.resolve = resolve || ((...args) => new BilibiliDownloadSource(fetch, identify).Resolve(...args)); this.job = null; this.controller = null; this.done = Promise.resolve();
     let settings = {}; try { settings = ReadJSON(settingsFile, {}); } catch { this.warning = '保存先の設定を読み込めません。標準の保存先を使用します。'; }
@@ -251,40 +263,59 @@ class OfflineLibrary {
         const entry = entries[next++], task = { title: entry.title || entry.videoId, phase: '動画情報を取得中', stage: 'metadata', bytes: 0, totalBytes: 0 };
         this.active.set(entry.url, task); this.Notify();
         try {
-          const cached = this.Find(entry, this.job.kind, true); let plan = null;
-          if (!eligible(cached)) {
-            plan = await this.resolve(entry, this.job.kind, signal, { height: this.job.height }); signal.throwIfAborted();
-            const part = ParseBilibili(entry.url).part;
-            const aliases = [...new Set([entry.url, plan.url, ...(plan.aliases || [])].map(url => {
-              const video = ParseBilibili(url);
-              if (video.part !== part) throw new Error('保存対象とパート番号が一致しません。');
-              return video.url;
-            }))];
-            if (aliases.length > 2) throw new Error('動画の別表記情報が正しくありません。');
-            plan = { ...plan, aliases };
-            this.liveEstimate?.Observe(entry, plan); this.Notify();
-          }
-          const urls = [...new Set([entry.url, cached?.url, ...(cached?.aliases || []), ...(plan?.aliases || [])].filter(Boolean).map(url => ParseBilibili(url).url))];
-          const keyOf = LibraryMediaKey(this.libraryData()?.videoAliases);
-          const keys = [...new Set(urls.flatMap(url => [url, keyOf({ type: 'bilibili', url })]).map(key => `${key}\n${this.job.kind}`))];
-          const previous = keys.map(key => locks.get(key)).filter(Boolean); let unlock;
-          const lock = new Promise(resolve => { unlock = resolve; });
-          for (const key of keys) locks.set(key, lock);
-          try {
-            await Promise.all(previous); signal.throwIfAborted();
-            const reused = urls.map(url => this.Find({ type: 'bilibili', url }, this.job.kind, true)).find(eligible);
-            if (reused) await this.Reuse(entry, reused, signal, task);
-            else {
-              if (!plan) throw new Error('保存済みデータが変更されました。保存を再実行してください。');
-              const free = await AvailableBytes(this.directory), bytes = PlanBytes(plan);
-              if (this.liveEstimate) this.liveEstimate.freeBytes = free;
-              if (free !== null && bytes !== null && free < bytes * 3.03 + (plan.thumbnailURL ? 3 * 1024 * 1024 : 0)) throw Object.assign(new Error('空き容量が不足しています。'), { code: 'ENOSPC' });
-              await this.SaveEntry(entry, plan, signal, task); this.job.completed++;
+          for (let attempt = 0; ; attempt++) {
+            task.stage = 'metadata';
+            task.phase = attempt === 0 ? '動画情報を取得中' : `動画情報を再取得中（${attempt}/${this.maxRetries}回目）`;
+            task.bytes = 0; task.totalBytes = 0;
+            this.Notify();
+            try {
+              const cached = this.Find(entry, this.job.kind, true); let plan = null;
+              if (!eligible(cached)) {
+                plan = await this.resolve(entry, this.job.kind, signal, { height: this.job.height }); signal.throwIfAborted();
+                const part = ParseBilibili(entry.url).part;
+                const aliases = [...new Set([entry.url, plan.url, ...(plan.aliases || [])].map(url => {
+                  const video = ParseBilibili(url);
+                  if (video.part !== part) throw new Error('保存対象とパート番号が一致しません。');
+                  return video.url;
+                }))];
+                if (aliases.length > 2) throw new Error('動画の別表記情報が正しくありません。');
+                plan = { ...plan, aliases };
+                this.liveEstimate?.Observe(entry, plan); this.Notify();
+              }
+              const urls = [...new Set([entry.url, cached?.url, ...(cached?.aliases || []), ...(plan?.aliases || [])].filter(Boolean).map(url => ParseBilibili(url).url))];
+              const keyOf = LibraryMediaKey(this.libraryData()?.videoAliases);
+              const keys = [...new Set(urls.flatMap(url => [url, keyOf({ type: 'bilibili', url })]).map(key => `${key}\n${this.job.kind}`))];
+              const previous = keys.map(key => locks.get(key)).filter(Boolean); let unlock;
+              const lock = new Promise(resolve => { unlock = resolve; });
+              for (const key of keys) locks.set(key, lock);
+              try {
+                await Promise.all(previous); signal.throwIfAborted();
+                const reused = urls.map(url => this.Find({ type: 'bilibili', url }, this.job.kind, true)).find(eligible);
+                if (reused) await this.Reuse(entry, reused, signal, task);
+                else {
+                  if (!plan) throw new Error('保存済みデータが変更されました。保存を再実行してください。');
+                  const free = await AvailableBytes(this.directory), bytes = PlanBytes(plan);
+                  if (this.liveEstimate) this.liveEstimate.freeBytes = free;
+                  if (free !== null && bytes !== null && free < bytes * 3.03 + (plan.thumbnailURL ? 3 * 1024 * 1024 : 0)) throw Object.assign(new Error('空き容量が不足しています。'), { code: 'ENOSPC' });
+                  await this.SaveEntry(entry, plan, signal, task); this.job.completed++;
+                }
+              } finally {
+                unlock(); for (const key of keys) if (locks.get(key) === lock) locks.delete(key);
+              }
+              this.job.finished++;
+              break;
+            } catch (error) {
+              if (signal.aborted) throw error;
+              if (attempt < this.maxRetries && ShouldRetryDownload(error, task.stage)) {
+                task.phase = `再試行待機中（${attempt + 1}/${this.maxRetries}回目）`;
+                task.bytes = 0; task.totalBytes = 0;
+                this.Notify();
+                if (this.retryDelayMs > 0) await delay(this.retryDelayMs, null, { signal });
+                continue;
+              }
+              throw error;
             }
-          } finally {
-            unlock(); for (const key of keys) if (locks.get(key) === lock) locks.delete(key);
           }
-          this.job.finished++;
         } catch (error) {
           if (!signal.aborted) {
             this.liveEstimate?.Failed(entry);
@@ -381,4 +412,4 @@ class OfflineLibrary {
     }
   }
 }
-module.exports = { OfflineLibrary, Key, SafeName };
+module.exports = { OfflineLibrary, Key, SafeName, ShouldRetryDownload };

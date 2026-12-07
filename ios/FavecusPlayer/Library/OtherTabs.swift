@@ -227,7 +227,9 @@ private struct DownloadsList: View {
         case .completed: return "\(kind)・" + (record.kind == "video" && record.quality > 0 ? "\(record.quality)p・" : "") + ByteCountFormatter.string(fromByteCount: record.bytes, countStyle: .file)
         case .failed: return "\(kind)・" + (record.message ?? "保存に失敗しました。")
         case .cancelled: return "\(kind)・取り消しました"
-        case .preparing: return "\(kind)・準備中"
+        case .preparing:
+            if let message = record.message, !message.isEmpty { return "\(kind)・\(message)" }
+            return "\(kind)・準備中"
         case .downloading: return "\(kind)・取得中"
         case .processing, .validating: return "\(kind)・仕上げ中"
         case .notDownloaded: return kind

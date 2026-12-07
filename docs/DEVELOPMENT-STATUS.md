@@ -1,8 +1,19 @@
 # FavecusPlayer 開発状況
 
 更新日：2026-12-07（日本時間）
-対象：v0.7.7（リリース工程） / `release/v0.7.7`
-現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にてアプリ版数を `0.7.7` へ更新し、主要機能実装およびアプリ全体（Core JS / Windows Main・UI / iOS Media・Downloads・SwiftUI・Sync）の動作最適化と `simplify-code` を完了。説明書を v0.7.7 へ更新し、CIで Windows版を生成して Release を作成する。
+対象：v0.7.8（開発中） / `release/v0.7.8`
+現在地：v0.7.7 は `main` 統合済み（`5f59aec`）。`release/v0.7.8` にて、動画・音声ダウンロード時の HTTP 403・一時エラーに対する 5 秒待機・最大 4 回（計 5 回）の自動再試行およびバッチ継続を PC 版・iPhone 版の両方へ実装。
+
+## v0.7.8 ダウンロード失敗時の自動再試行（5秒待機・最大4回）と HTTP 403 候補切替・バッチ継続（PC・iPhone・2026-12-07）
+- **背景・課題**：iPhone 版の配信取得（`BackgroundTransfers` / `MediaDownloader`）では HTTP 403 が `refused` 扱いになっていたため、別候補 URL（`backupUrl`）すら試さず即失敗し `batchStopped = true` で後続曲の保存もすべて中断していた。PC 版でも API 側の HTTP 403 でバッチ全体が中断し、配信側の全候補 403 時も配信 URL の再取得や待機再試行を行わず即失敗していた。
+- **共通・PC 版**：
+  - `src/core/bilibili-download.cjs`・`src/core/bilibili-runtime.cjs`：HTTP 403 を `stopBatch`（全体即時停止）から外し、明確な認証切れ・レート制限・リスク制御（`401` / `412` / `429`・API コード `-101` / `-352` / `-412` / `-509`）のみ従来どおり即時停止を維持。
+  - `src/core/offline-library.cjs`：`ShouldRetryDownload` と曲単位の再試行ループ（既定 `retryDelayMs = 5000`, `maxRetries = 4`・初回＋4 回＝計 5 回）を追加。HTTP 403・5xx・一時通信障害時は「再試行待機中（N/4回目）」を表示して 5 秒待機後に配信 URL の解決（`resolve`）から通常手順で再実行し、待機中キャンセルにも即応答。上限回数失敗時はその曲のみ正式にエラー（`FP-DOWNLOAD-HTTP` 等）として記録し、後続曲の保存を継続する。
+- **iPhone 版**：
+  - `ios/FavecusPlayer/Bilibili/BilibiliService.swift`：`BilibiliError.failed` に `httpStatus` を保持。
+  - `ios/FavecusPlayer/Downloads/BackgroundTransfers.swift`・`MediaDownloader.swift`：配信 CDN の `refused` を `401` / `412` / `429` に限定し、HTTP 403 は PC 版と同じく次の候補 URL（`backupUrl`）へフォールバック。`StreamStatus.failed(..., refused:, retryable:)` と `DownloadJob`（`retryCount` / `requestedHeight`・旧 JSON 後方互換デコード）を追加。
+  - `ios/FavecusPlayer/Downloads/DownloadService.swift`・`OtherTabs.swift`・`PlaylistSaveSheet.swift`：`begin`（API 解決）と `evaluate`→`scheduleRetry`（配信転送）の両方で 5 秒待機・最大 4 回（計 5 回）まで配信 URL の再解決から自動再試行し、待機中は「再試行待機中（N/4回目）」を表示・キャンセル即応答。上限超過時はその曲だけ `.failed` に確定し、`saveAll` の後続曲は中断せず継続。
+- **検証**：`node scripts/build-shared-bundle.cjs`・`node scripts/check.cjs`（223 JS ファイル OK）・全 Node テスト（`test/*.test.cjs`：732 件中 719 pass / 0 fail / 13 環境スキップ、追加テスト含む）で確認。Push 後に GitHub Actions（`Windows build` / `iOS build`）で iOS ビルド・XCTest を確認予定。未検証：Windows 実 GUI・iPhone 実機・Bilibili 実通信での HTTP 403 再試行挙動。
 
 ## v0.7.7 版数更新とアプリ全体の動作最適化・`simplify-code` 再実行（Step A〜D・2026-12-07）
 - **版数更新（`0.7.6` → `0.7.7`）**：`package.json`・`package-lock.json`・`ios/project.yml`・`ios/FavecusPlayer/AppInfo.swift`・`src/ui/index.html` を `0.7.7` へ更新。
