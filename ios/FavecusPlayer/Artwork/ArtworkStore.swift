@@ -25,7 +25,7 @@ final class ArtworkStore: ObservableObject {
     private let frames: URL      // 旧版（videoshot 等）の保存先（フォールバック読取のみ維持）
     private let focuses: URL     // ダウンロード済み動画・ローカル動画のスマートクロップ焦点（JSON）
     private let configuration: URLSessionConfiguration
-    private var inFlight: Set<String> = []
+    private var inFlight: [String: Task<Void, Never>] = [:]
     private let cache = NSCache<NSString, UIImage>()
     private var missingImageKeys: Set<String> = []
     private var focusCache: [String: ArtworkFocus?] = [:]
@@ -707,26 +707,34 @@ final class ArtworkStore: ObservableObject {
 
     // MARK: 表紙（基本のサムネイル）
 
-    /// 高画質の表紙を取得して保存する（すでにあれば何もしない）。失敗しても、曲の保存・再生には影響しない。
+    /// 高画質の表紙を取得して保存する（すでにあれば何もしない）。同一キーが取得中なら完了を待つ。失敗しても、曲の保存・再生には影響しない。
     func fetch(key: String, urlString: String?) async {
-        guard let urlString, let url = URL(string: urlString), Self.isAllowed(url), !hasCover(for: key), !inFlight.contains(key) else { return }
-        inFlight.insert(key)
-        defer { inFlight.remove(key) }
+        if let existing = inFlight[key] {
+            await existing.value
+            return
+        }
+        guard let urlString, let url = URL(string: urlString), Self.isAllowed(url), !hasCover(for: key) else { return }
         var request = URLRequest(url: url)
         request.httpShouldHandleCookies = false
         let config = configuration
         let target = coverFile(key)
         let folder = covers
-        let saved = await Task.detached(priority: .utility) { () -> Bool in
-            guard let data = await Self.download(request, configuration: config, limit: Self.limit),
-                  let image = UIImage(data: data) else { return false }
-            return Self.writeJPEG(image, side: Self.maxSavedSide, to: target, directory: folder)
-        }.value
-        if saved {
-            missingImageKeys.remove(key)
-            cache.removeObject(forKey: key as NSString)
-            revision += 1
+        let task = Task { @MainActor [weak self] in
+            let saved = await Task.detached(priority: .utility) { () -> Bool in
+                guard let data = await Self.download(request, configuration: config, limit: Self.limit),
+                      let image = UIImage(data: data) else { return false }
+                return Self.writeJPEG(image, side: Self.maxSavedSide, to: target, directory: folder)
+            }.value
+            guard let self else { return }
+            if saved {
+                self.missingImageKeys.remove(key)
+                self.cache.removeObject(forKey: key as NSString)
+                self.revision += 1
+            }
+            self.inFlight.removeValue(forKey: key)
         }
+        inFlight[key] = task
+        await task.value
     }
 
     /// メインスレッドの外で読み込む。大きすぎるものはファイルサイズで弾いてメモリを圧迫しない。

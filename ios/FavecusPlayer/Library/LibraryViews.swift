@@ -80,7 +80,7 @@ struct LibraryRootView: View {
             initialLoadDone = true
             let initialEntries = store.document?.playlists.flatMap(\.entries) ?? []
             player?.restoreLast() // 前回の曲を、一時停止の状態で表示する（鳴らさない）
-            await downloads?.start() // 保存の記録を先に読み込み、アラーム再生やオフライン再生を待たせない
+            if let downloads, !downloads.isStarted { await downloads.start() } // 保存の記録を先に読み込み、アラーム再生やオフライン再生を待たせない
             await downloads?.refreshKeys(entries: initialEntries)
             downloads?.ensureLocalFrames(entries: initialEntries, mediaDirectory: store.mediaDirectory)
             await onLibraryLoaded()

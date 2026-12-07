@@ -408,6 +408,10 @@ class Thumbnails {
     while (this.improved.size > 256) this.improved.delete(this.improved.keys().next().value);
     return value;
   }
+  HasCached(entry) {
+    const key = ImageKey(entry);
+    return !!key && this.cache.has(key);
+  }
   async Get(entry, isActive = () => true) {
     const key = ImageKey(entry);
     for (;;) {

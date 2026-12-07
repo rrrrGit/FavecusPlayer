@@ -333,7 +333,10 @@ class OfflineLibrary {
           const beforeThumb = record.thumbnail?.file || null;
           record = await this.SaveCover(record, plan.thumbnailURL, signal);
           coverFile = record.thumbnail ? this.ResolvePath(record.thumbnail.file) : null;
-          const shared = [...this.records.values()].some(r => r.thumbnail?.file === record.thumbnail?.file);
+          let shared = false;
+          if (record.thumbnail?.file) {
+            for (const r of this.records.values()) { if (r.thumbnail?.file === record.thumbnail.file) { shared = true; break; } }
+          }
           if (coverFile && record.thumbnail?.file !== beforeThumb && !shared) createdCoverFile = coverFile;
         } catch (error) {
           if (signal.aborted) throw error;

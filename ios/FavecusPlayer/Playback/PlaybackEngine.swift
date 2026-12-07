@@ -355,12 +355,22 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         return RowAction(icon: on ? "heart.slash" : "heart", title: on ? "お気に入りから外す" : "お気に入りにする") { [weak self] in self?.setFavorite(key: key, !on) }
     }
 
-    /// 曲の再生回数のキー：Bilibiliは同期用メディアキー、ローカルは「local:ファイル名」。
+    /// 曲の再生回数のキー：Bilibiliは同期用メディアキー、ローカルは「local:ファイル名」。計算済みキャッシュがある曲は JSC 呼び出しを省く。
     func countKeys(for entries: [EntryItem]) async -> [String?] {
-        let online = entries.filter { $0.type == "bilibili" }
-        let keys = await provider?.syncKeys(for: online) ?? online.map { _ in nil }
         var byId: [String: String] = [:]
-        for (entry, key) in zip(online, keys) { if let key { byId[entry.id] = key } }
+        var missing: [EntryItem] = []
+        var missingSeen = Set<String>()
+        for entry in entries where entry.type == "bilibili" {
+            if let cached = provider?.cachedSyncKey(for: entry) {
+                byId[entry.id] = cached
+            } else if missingSeen.insert(entry.id).inserted {
+                missing.append(entry)
+            }
+        }
+        if !missing.isEmpty {
+            let keys = await provider?.syncKeys(for: missing) ?? missing.map { _ in nil }
+            for (entry, key) in zip(missing, keys) { if let key { byId[entry.id] = key } }
+        }
         return entries.map { entry in
             guard entry.type == "local" else { return byId[entry.id] }
             guard let name = entry.fileName, name.range(of: "^[A-Za-z0-9._-]{1,200}$", options: .regularExpression) != nil else { return nil } // 共通の台帳のキーの形に合わない名前は、数えない

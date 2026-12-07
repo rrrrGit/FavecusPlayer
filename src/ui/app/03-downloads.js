@@ -12,7 +12,7 @@ function UpdateDownloads(value = {}) {
     if ($('download-entry-saved') && downloadSingle) PaintSavedBadge($('download-entry-saved'), { type: 'bilibili', url: downloadSingle.entryURL });
     if (state && typeof ListView === 'function' && !allListsView) {
       const view = ListView(ViewScope());
-      if (view && (view.saved !== 'any' || view.sort === 'saved-first')) RenderEntries();
+      if (view && view.saved !== 'any') RenderEntries();
     }
     if (state) UpdateTransport();
   }

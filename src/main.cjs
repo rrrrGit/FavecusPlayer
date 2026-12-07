@@ -375,8 +375,7 @@ async function LoadThumbnail() {
     }
     const gen = generation;
     const active = () => !!current && generation === gen && store.data.settings.thumbnailMode;
-    const cacheKey = current.entry.type === 'local' ? `local:${current.entry.fileName}` : `bilibili:${current.entry.videoId}`;
-    if (!thumbnails.cache?.has?.(cacheKey)) {
+    if (!thumbnails.HasCached?.(current.entry)) {
       thumbnail = { entryId: current.entryId, image: null, pending: true }; Emit('thumbnail', thumbnail);
     }
     const image = await thumbnails.Get(current.entry, active);
