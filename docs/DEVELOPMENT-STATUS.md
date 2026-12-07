@@ -1,8 +1,8 @@
 # FavecusPlayer 開発状況
 
 更新日：2026-12-07（日本時間）
-対象：v0.7.7（開発中） / `release/v0.7.7`
-現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にてアプリ版数を `0.7.7` へ更新し、主要機能実装およびアプリ全体（Core JS / Windows Main・UI / iOS Media・Downloads・SwiftUI・Sync）の動作最適化と `simplify-code` を完了。
+対象：v0.7.7（リリース工程） / `release/v0.7.7`
+現在地：v0.7.6 は `main` 統合済み（`6f15ba5`）。`release/v0.7.7` にてアプリ版数を `0.7.7` へ更新し、主要機能実装およびアプリ全体（Core JS / Windows Main・UI / iOS Media・Downloads・SwiftUI・Sync）の動作最適化と `simplify-code` を完了。説明書を v0.7.7 へ更新し、CIで Windows版を生成して Release を作成する。
 
 ## v0.7.7 版数更新とアプリ全体の動作最適化・`simplify-code` 再実行（Step A〜D・2026-12-07）
 - **版数更新（`0.7.6` → `0.7.7`）**：`package.json`・`package-lock.json`・`ios/project.yml`・`ios/FavecusPlayer/AppInfo.swift`・`src/ui/index.html` を `0.7.7` へ更新。

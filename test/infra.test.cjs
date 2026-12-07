@@ -269,8 +269,9 @@ test('CI workflows, build script, and documentation invariants stay consistent',
   assert.doesNotMatch(buildWin, /config\.h['"]\)\.write_text/);
   assert.match(buildWin, /-DELECTRON_FOLDER=L"/);
 
-  assert.match(read('docs/GUIDE.md'), /^# Favecus Player v0.7.6 の使い方/);
-  assert.match(read('docs/GUIDE.html'), /<h1>Favecus Player v0.7.6 の使い方<\/h1>/);
+  const { version } = JSON.parse(read('package.json'));
+  assert.ok(read('docs/GUIDE.md').startsWith(`# Favecus Player v${version} の使い方`));
+  assert.ok(read('docs/GUIDE.html').includes(`<h1>Favecus Player v${version} の使い方</h1>`));
   assert.match(read('README.md'), /^# Favecus Player\r?\n/);
   assert.match(read('README.md'), /Favecus-Player-<版数>-Patch\.exe/);
   assert.doesNotMatch(read('docs/BUILD.md'), /今回のリリースは0\.6\.6/);
