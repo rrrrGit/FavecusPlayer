@@ -199,49 +199,50 @@ struct AlarmRangeEditor: View {
     }
 
     var body: some View {
-        ZStack {
-            AlarmRangeBackdrop(artwork: displayArtwork).equatable()
-            VStack(spacing: 0) {
-                trackHeader
-                    .padding(.top, 10)
-                    .padding(.horizontal, 24)
+        VStack(spacing: 0) {
+            trackHeader
+                .padding(.top, 10)
+                .padding(.horizontal, 24)
 
-                if failed {
-                    Spacer()
-                    Text("この曲を読み込めません")
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.warning)
-                    Spacer()
-                } else if range.totalDuration > 0 {
-                    Spacer(minLength: 10)
-                    minimapSection
-                        .padding(.horizontal, 20)
-                    waveformSection
-                        .padding(.top, 10)
-                    timeRow
-                        .padding(.horizontal, 20)
-                        .padding(.top, 6)
-                    playbackControls
-                        .padding(.top, 16)
-                    Text("波形を左右にドラッグで位置移動 ・ 丸つまみで長さ調整（\(Int(AlarmSound.minDuration))〜\(Int(AlarmSound.maxDuration))秒）")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.faint)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 10)
-                    Spacer(minLength: 14)
-                } else {
-                    Spacer()
-                    ProgressView("曲を読み込んでいます…")
-                        .tint(Theme.mint)
-                        .foregroundStyle(Theme.muted)
-                    Spacer()
-                }
-
-                saveButton
+            if failed {
+                Spacer()
+                Text("この曲を読み込めません")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.warning)
+                Spacer()
+            } else if range.totalDuration > 0 {
+                Spacer(minLength: 10)
+                minimapSection
                     .padding(.horizontal, 20)
-                    .padding(.bottom, 18)
+                waveformSection
+                    .padding(.top, 10)
+                timeRow
+                    .padding(.horizontal, 20)
+                    .padding(.top, 6)
+                playbackControls
+                    .padding(.top, 16)
+                Text("波形を左右にドラッグで位置移動 ・ 丸つまみで長さ調整（\(Int(AlarmSound.minDuration))〜\(Int(AlarmSound.maxDuration))秒）")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.faint)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 10)
+                Spacer(minLength: 14)
+            } else {
+                Spacer()
+                ProgressView("曲を読み込んでいます…")
+                    .tint(Theme.mint)
+                    .foregroundStyle(Theme.muted)
+                Spacer()
             }
+
+            saveButton
+                .padding(.horizontal, 20)
+                .padding(.bottom, 18)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            AlarmRangeBackdrop(artwork: displayArtwork).equatable()
         }
         .navigationTitle("範囲を選ぶ")
         .navigationBarTitleDisplayMode(.inline)
@@ -710,12 +711,17 @@ private struct AlarmRangeBackdrop: View, Equatable {
         ZStack {
             Theme.background
             if let artwork {
-                Image(uiImage: artwork)
-                    .resizable()
-                    .scaledToFill()
-                    .blur(radius: 34)
-                    .scaleEffect(1.18)
-                    .opacity(0.45)
+                // scaledToFill() の画像が親レイアウト幅を横に押し広げないよう、Color.clear の overlay 内に収めて切り抜く
+                Color.clear
+                    .overlay {
+                        Image(uiImage: artwork)
+                            .resizable()
+                            .scaledToFill()
+                            .blur(radius: 34)
+                            .scaleEffect(1.18)
+                            .opacity(0.45)
+                    }
+                    .clipped()
             } else {
                 RadialGradient(
                     colors: [Theme.accent.opacity(0.24), Theme.mint.opacity(0.10), Color.clear],

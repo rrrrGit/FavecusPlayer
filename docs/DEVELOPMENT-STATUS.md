@@ -4,6 +4,15 @@
 対象：v0.7.8（開発中） / `release/v0.7.8`
 現在地：v0.7.7 は `main` 統合済み（`5f59aec`）。`release/v0.7.8` にて、動画・音声ダウンロード時の HTTP 403・一時エラーに対する 5 秒待機・最大 4 回（計 5 回）の自動再試行およびバッチ継続を PC 版・iPhone 版の両方へ実装。
 
+## v0.7.8 iPhone アラーム範囲選択で左右ハンドル（丸つまみ）が画面外へ消える不具合の修正（2026-12-07）
+- **症状**：アラーム範囲選択画面（`AlarmRangeEditor`）で、拡大波形の左右の丸つまみ・縦線・ミニマップ両端の文言／時間・開始／終了時刻・保存ボタンの左右端が画面外へ押し出されて見えなくなっていた。
+- **原因**：`AlarmRangeEditor` のルート `ZStack` に背景ビュー（`AlarmRangeBackdrop`）を直接配置しており、16:9 高画質サムネイルに対するフレーム未制約の `.scaledToFill()` が `ZStack` と本体 `VStack` の横幅を画面幅の数倍に押し広げていた。また、曲の先頭（0秒）・末尾では長尺曲スクロール端が `x = 0` / `viewportWidth` に張り付いて丸つまみが半分欠ける状態だった。
+- **変更内容**：
+  - `ios/FavecusPlayer/Alarm/AlarmSoundViews.swift`：`AlarmRangeBackdrop` を `VStack` の `.background` へ移し、背景画像も `Color.clear.overlay { ... }.clipped()` へ収めて親の横幅に影響しないように修正。
+  - `ios/FavecusPlayer/Alarm/AudioWaveform.swift`：`AlarmRangeState` に端余白 `edgeMarginSeconds = 3.0` と `ensuringHandlesVisible()` を追加し、曲の先頭・末尾や最大 30 秒伸縮時でも左右の丸つまみが画面内に収まるように調整。
+  - `ios/FavecusPlayerTests/AlarmSoundTests.swift`：1920×1080（16:9）背景画像時の `UIHostingController.sizeThatFits` 横幅非膨張テストと、先頭・末尾・伸縮時のハンドル座標テストを追加。
+- **検証**：一時領域に確認用 HTML プレビューを作成。Push 後に GitHub Actions `iOS build`（XcodeGen・Swift ビルド・シミュレーター XCTest）で確認予定。未検証：iPhone 実機でのドラッグ操作感と表示。
+
 ## v0.7.8 ダウンロード失敗時の自動再試行（5秒待機・最大4回）と HTTP 403 候補切替・バッチ継続（PC・iPhone・2026-12-07）
 - **背景・課題**：iPhone 版の配信取得（`BackgroundTransfers` / `MediaDownloader`）では HTTP 403 が `refused` 扱いになっていたため、別候補 URL（`backupUrl`）すら試さず即失敗し `batchStopped = true` で後続曲の保存もすべて中断していた。PC 版でも API 側の HTTP 403 でバッチ全体が中断し、配信側の全候補 403 時も配信 URL の再取得や待機再試行を行わず即失敗していた。
 - **共通・PC 版**：
