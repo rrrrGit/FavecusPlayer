@@ -4,6 +4,15 @@
 対象：v0.7.8（開発中） / `release/v0.7.8`
 現在地：v0.7.7 は `main` 統合済み（`5f59aec`）。`release/v0.7.8` にて、動画・音声ダウンロード時の HTTP 403・一時エラーに対する 5 秒待機・最大 4 回（計 5 回）の自動再試行およびバッチ継続を PC 版・iPhone 版の両方へ実装。
 
+## v0.7.8 iPhone サムネイルの一括削除＆全曲再更新機能（設定画面・2026-12-07）
+- **背景・目的**：旧版で保存された 640px 上限の表紙や旧 `frames/`（videoshot）・旧 `video-frames/` が残っていると既取得扱いになり、最新の高画質（最大 1920px）＋スマートクロップ焦点へ更新されなかった。曲本体・プレイリスト・保存済み動画／音声には一切触れずに、古いサムネイルキャッシュをすべて削除して全曲を再取得・再生成できる機能を追加。
+- **変更内容**：
+  - `ios/FavecusPlayer/Artwork/ArtworkStore.swift`：アプリ管理下の 4 ディレクトリ（`thumbnails/`・`video-frames/`・旧 `frames/`・`focus/`）内の `.jpg` / `.json` / `.none` の通常ファイルだけを対象とする `cacheSummary()` と `clearAll()`（進行中 `inFlight` のキャンセル＋メモリキャッシュ／焦点キャッシュ／不在キーのリセット＋`revision` 更新）を追加。
+  - `ios/FavecusPlayer/Downloads/DownloadService.swift`：`ArtworkRefreshState`、`rebuildAllArtwork(entries:mediaDirectory:clearExisting:)`、`cancelArtworkRefresh()` を追加。`clearExisting: true` では `artworkPostChain` キャンセル完了後に `clearAll()` で古い画像を全削除し、重複動画キーを 1 回にまとめてローカル動画抽出・Bilibili 最新表紙取得（負荷配慮間隔・制限時は安全停止して途中再開可能）を順次実行。`ensureFrame` / `ensureFrames` も旧 `frames/` のみではスキップしないよう補正。
+  - `ios/FavecusPlayer/Library/OtherTabs.swift`：設定タブの「データ」に「サムネイルの更新・管理」（`ArtworkRefreshView`）を追加。キャッシュ件数／容量表示、「古いサムネイルを削除してすべて更新」（確認ダイアログ付き）、「未取得のサムネイルのみ取得」（中断・制限停止後の再開用）、実行中の進捗バー・曲名・中止ボタンを実装。
+  - `ios/FavecusPlayerTests/ArtworkTests.swift`：`clearAll()` の全キャッシュ削除と非管理ファイル／保存済みメディア保護テスト、および `rebuildAllArtwork` による旧画像削除→1280px 表紙置換・重複排除テストを追加。
+- **検証**：一時領域に確認用 HTML プレビューを作成。Push 後に GitHub Actions `iOS build`（XcodeGen・Swift ビルド・シミュレーター XCTest・unsigned IPA）で確認予定。未検証：iPhone 実機での実ライブラリ全曲更新および Bilibili 実通信。
+
 ## v0.7.8 iPhone アラーム範囲選択で左右ハンドル（丸つまみ）が画面外へ消える不具合の修正（2026-12-07）
 - **症状**：アラーム範囲選択画面（`AlarmRangeEditor`）で、拡大波形の左右の丸つまみ・縦線・ミニマップ両端の文言／時間・開始／終了時刻・保存ボタンの左右端が画面外へ押し出されて見えなくなっていた。
 - **原因**：`AlarmRangeEditor` のルート `ZStack` に背景ビュー（`AlarmRangeBackdrop`）を直接配置しており、16:9 高画質サムネイルに対するフレーム未制約の `.scaledToFill()` が `ZStack` と本体 `VStack` の横幅を画面幅の数倍に押し広げていた。また、曲の先頭（0秒）・末尾では長尺曲スクロール端が `x = 0` / `viewportWidth` に張り付いて丸つまみが半分欠ける状態だった。

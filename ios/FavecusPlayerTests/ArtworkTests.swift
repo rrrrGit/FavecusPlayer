@@ -199,4 +199,132 @@ final class ArtworkTests: XCTestCase {
         XCTAssertNil(decoded.thumbnailVideo)
         XCTAssertNil(decoded.referer)
     }
+
+    func testClearAllRemovesManagedArtworkCachesAndPreservesOtherFiles() throws {
+        let coversDir = directory.appendingPathComponent("thumbnails", isDirectory: true)
+        let videoFramesDir = directory.appendingPathComponent("video-frames", isDirectory: true)
+        let framesDir = directory.appendingPathComponent("frames", isDirectory: true)
+        let focusDir = directory.appendingPathComponent("focus", isDirectory: true)
+        let downloadsDir = directory.appendingPathComponent("downloads", isDirectory: true)
+        for dir in [coversDir, videoFramesDir, framesDir, focusDir, downloadsDir] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        let jpg = makeImage(width: 32, height: 18) { _, _ in (120, 140, 200) }.jpegData(compressionQuality: 0.8)!
+        let key = "bili:BV1xx411c7mD:p1"
+        let safe = "bili_BV1xx411c7mD_p1"
+        try jpg.write(to: coversDir.appendingPathComponent(safe + ".jpg"))
+        try jpg.write(to: videoFramesDir.appendingPathComponent(safe + ".jpg"))
+        try Data().write(to: videoFramesDir.appendingPathComponent("local_a_mp3.none"))
+        try jpg.write(to: framesDir.appendingPathComponent(safe + ".jpg"))
+        try Data(#"{"x":0.4,"y":0.5}"#.utf8).write(to: focusDir.appendingPathComponent(safe + ".json"))
+        // 非管理ファイル・保存済みメディアは削除対象外
+        let unmanaged = coversDir.appendingPathComponent("keep.txt")
+        let mediaFile = downloadsDir.appendingPathComponent("song.mp4")
+        try Data("keep".utf8).write(to: unmanaged)
+        try Data("video".utf8).write(to: mediaFile)
+
+        let store = ArtworkStore(directory: coversDir)
+        XCTAssertNotNil(store.image(for: key))
+        XCTAssertNotNil(store.focus(for: key))
+        let before = store.cacheSummary()
+        XCTAssertEqual(before.files, 5)
+        XCTAssertGreaterThan(before.bytes, 0)
+
+        let revBefore = store.revision
+        let cleared = store.clearAll()
+        XCTAssertEqual(cleared.files, 5)
+        XCTAssertEqual(store.cacheSummary().files, 0)
+        XCTAssertGreaterThan(store.revision, revBefore)
+        XCTAssertNil(store.image(for: key))
+        XCTAssertNil(store.focus(for: key))
+        XCTAssertFalse(store.hasImage(for: key))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unmanaged.path), "管理外の拡張子ファイルは消さない")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: mediaFile.path), "保存済みメディアファイルは消さない")
+    }
+
+    func testRebuildAllArtworkClearsLegacyImagesAndFetchesHighResCovers() async throws {
+        let coversDir = directory.appendingPathComponent("thumbnails", isDirectory: true)
+        let framesDir = directory.appendingPathComponent("frames", isDirectory: true)
+        let mediaDir = directory.appendingPathComponent("downloads", isDirectory: true)
+        for dir in [coversDir, framesDir, mediaDir] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        // 旧版の低画質画像をあらかじめ配置しておく
+        let key = "bili:BV1aaaaaaaaa:p1"
+        let safe = "bili_BV1aaaaaaaaa_p1"
+        let legacyFrame = framesDir.appendingPathComponent(safe + ".jpg")
+        let legacyCover = coversDir.appendingPathComponent(safe + ".jpg")
+        try makeImage(width: 16, height: 9) { _, _ in (20, 20, 200) }.jpegData(compressionQuality: 0.8)!.write(to: legacyFrame)
+        try makeImage(width: 64, height: 36) { _, _ in (200, 20, 20) }.jpegData(compressionQuality: 0.8)!.write(to: legacyCover)
+
+        let hiResData = makeImage(width: 1280, height: 720) { x, y in
+            (UInt8((x * 255) / 1280), UInt8((y * 255) / 720), 180)
+        }.jpegData(compressionQuality: 0.85)!
+        let view: [String: Any] = [
+            "code": 0,
+            "data": [
+                "bvid": "BV1aaaaaaaaa",
+                "aid": 1,
+                "title": "高画質テスト",
+                "duration": 120,
+                "pic": "https://i0.hdslb.com/hires.jpg",
+                "pages": [["page": 1, "cid": 7, "duration": 120]]
+            ]
+        ]
+        StubProtocol.install { request in
+            switch (request.url?.host, request.url?.path ?? "") {
+            case ("api.bilibili.com", "/x/web-interface/view"):
+                return (200, try! JSONSerialization.data(withJSONObject: view))
+            case ("i0.hdslb.com", "/hires.jpg"):
+                return (200, hiResData)
+            default:
+                return (404, Data())
+            }
+        }
+
+        let cookies = BilibiliCookieVault(vault: MemoryVault())
+        let biliHost = BilibiliHost(cookies: cookies, session: StubProtocol.session())
+        let biliCore = try BiliCore(bundle: Bundle(for: SharedCore.self), host: biliHost)
+        let catalog = DownloadCatalog(url: directory.appendingPathComponent("downloads.json"), mediaDirectory: mediaDir)
+        let core = try SharedCore(bundle: Bundle(for: SharedCore.self))
+        let artwork = ArtworkStore(directory: coversDir, configuration: StubProtocol.session().configuration)
+        let service = DownloadService(
+            catalog: catalog,
+            bilibili: BilibiliService(core: biliCore),
+            downloader: MediaDownloader(configuration: StubProtocol.session().configuration),
+            transfers: BackgroundTransfers(configuration: StubProtocol.session().configuration, identifier: "test-art-\(UUID().uuidString)", jobsDirectory: directory.appendingPathComponent("jobs"), stagingRoot: mediaDir),
+            core: core,
+            directory: mediaDir,
+            cacheDirectory: directory.appendingPathComponent("cache")
+        )
+        service.artwork = artwork
+        service.artworkRefreshIntervalNanoseconds = 0
+        await service.start()
+
+        // 複数プレイリストに同じ動画が重複登録されている想定
+        let entries = [
+            EntryItem(id: "e1", title: "曲A", type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/BV1aaaaaaaaa/"),
+            EntryItem(id: "e2", title: "曲A（別リスト）", type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/BV1aaaaaaaaa/")
+        ]
+        service.rebuildAllArtwork(entries: entries, mediaDirectory: directory.appendingPathComponent("media"), clearExisting: true)
+
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            if let state = service.artworkRefresh, !state.isRunning { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        let finalState = try XCTUnwrap(service.artworkRefresh)
+        XCTAssertFalse(finalState.isRunning)
+        XCTAssertEqual(finalState.total, 1, "同一動画は重複排除して1回だけ更新する")
+        XCTAssertEqual(finalState.updated, 1)
+        XCTAssertEqual(finalState.failed, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyFrame.path), "旧 frames/ の画像は削除されている")
+        let updatedImage = try XCTUnwrap(artwork.image(for: key))
+        XCTAssertEqual(Int(updatedImage.size.width * updatedImage.scale), 1280, "1280px の最新表紙へ置き換わっている")
+        let viewCalls = StubProtocol.requests.filter { $0.url?.path == "/x/web-interface/view" }.count
+        XCTAssertEqual(viewCalls, 1)
+    }
 }
