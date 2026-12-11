@@ -33,7 +33,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "24.20.0"
+          node-version: "24.24.0"
 
       - name: Install tools (GCC, GNU ld, libarchive, FFmpeg)
         run: |
@@ -45,7 +45,7 @@ jobs:
       - name: Extract Node.js (from the official MSI; verified by SHA-256 inside the script)
         run: |
           mkdir -p "$RUNNER_TEMP/work" "$RUNNER_TEMP/verify" "$RUNNER_TEMP/out"
-          curl -fsSL -o "$RUNNER_TEMP/work/node.msi" https://nodejs.org/dist/v24.20.0/node-v24.20.0-x64.msi
+          curl -fsSL -o "$RUNNER_TEMP/work/node.msi" https://nodejs.org/dist/v24.24.0/node-v24.24.0-x64.msi
           python3 scripts/extract-node-msi.py "$RUNNER_TEMP/work/node.msi" "$RUNNER_TEMP/work/node.exe"
 
       - name: Syntax check and Node tests

@@ -12,7 +12,7 @@
 
 ## アプリの開発
 
-Node.js 24以上とnpmを用意した開発環境で実行します。この開発手順は利用者向けSetupの方式とは異なります。
+CI と同じ Node.js v24.24.0 と npm を用意した開発環境で実行します。この開発手順は利用者向けSetupの方式とは異なります。
 
 ```sh
 npm ci
@@ -36,12 +36,12 @@ WMA変換とサムネイル抽出のテストは実行環境のffmpegを使用�
 
 確認に用いた環境はLinux x86_64、Python 3、GCC、GNU ld（i386pep対応）、libarchiveです。Windowsの通常のコマンドプロンプトだけで完結するビルドではありません。WSL等の開発環境を使用する場合も、これらの依存関係が必要です。Build-Windows.cmdはこの手順書を開きます。
 
-1. 提供されたnode-v24.20.0-x64.msi、またはこれを含む修正点ZIPからNode本体を抽出します。MSIはインストールしません。
+1. [公式の node-v24.24.0-x64.msi](https://nodejs.org/dist/v24.24.0/node-v24.24.0-x64.msi)、またはこれを含むZIPからNode本体を抽出します。MSIはインストールしません。
 2. ソースに含めたNodeのライセンスと抽出したNodeを指定してビルドします。
 3. EXEの整合性を確認します。
 
 ```sh
-python3 scripts/extract-node-msi.py /path/to/node-v24.20.0-x64.msi build-input/node.exe
+python3 scripts/extract-node-msi.py /path/to/node-v24.24.0-x64.msi build-input/node.exe
 python3 scripts/build-windows.py --node build-input/node.exe --node-license docs/NODE-LICENSE.txt --output dist/windows
 python3 scripts/verify-windows.py dist/windows
 python3 scripts/test-windows-startup.py dist/windows
@@ -51,7 +51,7 @@ python3 scripts/test-windows-startup.py dist/windows
 
 Windows x64にPython 3（embeddable可）、MinGW-w64のGCC・GNU ld（i386pep対応）を用意し、上と同じコマンドを実行します。インストール済みの node.exe が固定ハッシュと一致すれば、MSIの展開は不要です（コピーして --node に渡します）。Windows上のMinGW GCCではビルドスクリプトが自動で、スタック確認関数の無効化と最小の memset／memcpy の追加を行います（Linuxの手順は変わりません）。この方法で作ったEXEの実機での起動・更新の確認は未実施です。配布物はLinuxの手順（CI）で作ったものを正とします。
 
-Node本体は、添付MSIから検証した93,381,448バイト・SHA256 `5c976096e04e5c2c1f091938926234cc9fbebfe9787ddd149351b3b0ecc707b5` に固定しています。違うバージョンへ更新する場合は抽出・検証・ピン情報も見直します。
+[公式のチェックサム](https://nodejs.org/en/blog/release/v24.24.0)に基づき、抽出前に MSI の SHA-256 `50f26ad6f4edf20c2e85800d344addc9c8173b174c2920cb926d4514282622c6` を照合します。抽出後の node.exe は 91,081,032 バイト、SHA-256 `48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e` に固定しています。更新時は MSI と node.exe の両方のハッシュ、ファイルサイズ、ライセンスを見直します。
 
 生成物はFavecusPlayer.exe、FavecusPlayerTaskbar.exe、Setup.exe、Patch.exe、SHA256SUMS.txtです。埋め込み用ヘルパーはSetup／Patchのapp/buildへ同梱します。SetupとPatchは同じアプリ・Nodeを内包し、保存先選択と既存フォルダーの扱いが異なります。通常利用者にはSetupまたはPatchの一方を渡せば足ります。FavecusPlayer.exeだけでは初回の環境を構築できません。
 
@@ -72,7 +72,7 @@ verify-windows.pyはEXEの構造・内包データを調べるもので、Window
 
 アプリのコードはLICENSEに従います。Nodeの完全なライセンスはdocs/NODE-LICENSE.txtとruntime/node/NODE-LICENSE.txtに保持します。Electronの配布ライセンスは展開先に保持し、FFmpegのLICENSEとREADMEも本体と併せてダウンロードします。取得元は以下です。
 
-- [Node.js v24.20.0 LICENSE](https://github.com/nodejs/node/blob/v24.20.0/LICENSE)
+- [Node.js v24.24.0 LICENSE](https://github.com/nodejs/node/blob/v24.24.0/LICENSE)
 - [Electron v44.2.0](https://github.com/electron/electron/releases/tag/v44.2.0)
 - [ffmpeg-static b6.1.1](https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1)
 - [lbpcascade_animeface (MIT)](https://github.com/nagadomi/lbpcascade_animeface)（ライセンス・変換元ハッシュは `docs/ANIMEFACE-LICENSE.txt`、PC/iPhone 共通JSONは `src/core/media/lbpcascade_animeface.json`）

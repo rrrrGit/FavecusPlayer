@@ -261,7 +261,8 @@ test('CI workflows, build script, and documentation invariants stay consistent',
   const winYml = read('.github/workflows/windows-build.yml');
   assert.match(iosYml, /release\/v(?:\*|0\.7\.6)/);
   assert.match(iosYml, /permissions:\s*\r?\n\s*contents:\s*read/);
-  assert.match(iosYml, /node-version:\s*"24\.20\.0"/);
+  for (const workflow of [iosYml, winYml]) assert.match(workflow, /node-version:\s*"24\.24\.0"/);
+  assert.ok(winYml.includes('https://nodejs.org/dist/v24.24.0/node-v24.24.0-x64.msi'));
   assert.match(winYml, /release\/v(?:\*|0\.7\.6)/);
 
   assert.match(read('native/config.h'), /#ifndef ELECTRON_FOLDER[\s\S]*#define ELECTRON_FOLDER[\s\S]*#endif/);
