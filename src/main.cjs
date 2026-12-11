@@ -4,66 +4,66 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const fs = require('node:fs');
 const { randomUUID, randomInt } = require('node:crypto');
-const { Store, MEDIA_NAME, ValidateLibrary } = require('./core/store.cjs');
-const { LibraryMediaKey } = require('./core/library-identity.cjs');
-const { SyncService, StoreAdapter } = require('./core/sync-service.cjs');
-const { SessionVault } = require('./core/sync-storage.cjs');
-const { LocalDuration } = require('./core/media-duration.cjs');
-const { LibraryArchive } = require('./core/library-archive.cjs');
-const { ShareMode } = require('./core/library-share.cjs');
-const { Queue } = require('./core/queue.cjs');
-const { PlayCounts } = require('./core/play-counts.cjs');
-const PlayLedger = require('./core/play-ledger.cjs');
+const { Store, MEDIA_NAME, ValidateLibrary } = require('./core/library/store.cjs');
+const { LibraryMediaKey } = require('./core/library/library-identity.cjs');
+const { SyncService, StoreAdapter } = require('./core/sync/sync-service.cjs');
+const { SessionVault } = require('./core/sync/sync-storage.cjs');
+const { LocalDuration } = require('./core/media/media-duration.cjs');
+const { LibraryArchive } = require('./core/transfer/library-archive.cjs');
+const { ShareMode } = require('./core/transfer/library-share.cjs');
+const { Queue } = require('./core/playback/queue.cjs');
+const { PlayCounts } = require('./core/playback/play-counts.cjs');
+const PlayLedger = require('./core/playback/play-ledger.cjs');
 const Keys = require('./ui/keybindings.js');
-const { DriveURL } = require('./core/releases.cjs');
-const { OfflineLibrary } = require('./core/offline-library.cjs');
-const { DownloadFetch } = require('./core/download-fetch.cjs');
-const { BackgroundMode } = require('./core/background-mode.cjs');
-const { AdditionReview } = require('./core/addition-review.cjs');
-const { ExpandShortBilibiliURLs } = require('./core/short-url.cjs');
-const { ThumbarController } = require('./core/thumbar.cjs');
-const { TrackNotice } = require('./core/track-notice.cjs');
-const { AutoDownloadStore } = require('./core/auto-downloads.cjs');
-const { BilibiliBrowser } = require('./core/bilibili-browser.cjs');
-const { PlayerRecovery } = require('./core/player-recovery.cjs');
-const { StartCrashDiagnostics } = require('./core/crash-diagnostics.cjs');
-const { MediaChannel } = require('./core/media-channel.cjs');
-const { PlayerURL, ParseBilibili, IsAllowedRemote, MEDIA_EXTENSIONS } = require('./core/urls.cjs');
-const { SameVideo } = require('./core/media-identity.cjs');
-const { DiscordPresence, BuildActivity } = require('./core/discord.cjs');
-const { NormalizeMedia } = require('./core/playback.cjs');
-const { MiniPlayer } = require('./core/mini-player.cjs');
-const { MediaResponse } = require('./core/files.cjs');
-const { ConvertWma } = require('./core/audio-import.cjs');
-const { BilibiliAccount } = require('./core/bilibili.cjs');
-const { Thumbnails, SmallImage, CoverImage, AnalyzeImage, FlatImage, ScoreImage, ImageData } = require('./core/thumbnail.cjs');
-const { ImproveDownloadedThumbnail } = require('./core/dash-frame.cjs');
-const { SleepTimer } = require('./core/sleep-timer.cjs');
-const { ResumeStore } = require('./core/resume-point.cjs');
-const AutoListsCore = require('./core/auto-lists.cjs');
-const PlaybackSpeed = require('./core/playback-speed.cjs');
-const MediaKeys = require('./core/media-keys.cjs');
+const { DriveURL } = require('./core/desktop/releases.cjs');
+const { OfflineLibrary } = require('./core/downloads/offline-library.cjs');
+const { DownloadFetch } = require('./core/downloads/download-fetch.cjs');
+const { BackgroundMode } = require('./core/desktop/background-mode.cjs');
+const { AdditionReview } = require('./core/library/addition-review.cjs');
+const { ExpandShortBilibiliURLs } = require('./core/bilibili/short-url.cjs');
+const { ThumbarController } = require('./core/desktop/thumbar.cjs');
+const { TrackNotice } = require('./core/desktop/track-notice.cjs');
+const { AutoDownloadStore } = require('./core/downloads/auto-downloads.cjs');
+const { BilibiliBrowser } = require('./core/bilibili/bilibili-browser.cjs');
+const { PlayerRecovery } = require('./core/playback/player-recovery.cjs');
+const { StartCrashDiagnostics } = require('./core/desktop/crash-diagnostics.cjs');
+const { MediaChannel } = require('./core/media/media-channel.cjs');
+const { PlayerURL, ParseBilibili, IsAllowedRemote, MEDIA_EXTENSIONS } = require('./core/bilibili/urls.cjs');
+const { SameVideo } = require('./core/media/media-identity.cjs');
+const { DiscordPresence, BuildActivity } = require('./core/desktop/discord.cjs');
+const { NormalizeMedia } = require('./core/playback/playback.cjs');
+const { MiniPlayer } = require('./core/desktop/mini-player.cjs');
+const { MediaResponse } = require('./core/storage/files.cjs');
+const { ConvertWma } = require('./core/transfer/audio-import.cjs');
+const { BilibiliAccount } = require('./core/bilibili/bilibili.cjs');
+const { Thumbnails, SmallImage, CoverImage, AnalyzeImage, FlatImage, ScoreImage, ImageData } = require('./core/media/thumbnail.cjs');
+const { ImproveDownloadedThumbnail } = require('./core/media/dash-frame.cjs');
+const { SleepTimer } = require('./core/playback/sleep-timer.cjs');
+const { ResumeStore } = require('./core/playback/resume-point.cjs');
+const AutoListsCore = require('./core/library/auto-lists.cjs');
+const PlaybackSpeed = require('./core/playback/playback-speed.cjs');
+const MediaKeys = require('./core/desktop/media-keys.cjs');
 const EntryView = require('./ui/entry-view.js');
 const Tree = require('./ui/library-tree.js');
-const LibraryAudit = require('./core/library-audit.cjs');
-const { ScanFolder } = require('./core/folder-scan.cjs');
-const { ReadTags } = require('./core/media-tags.cjs');
-const SongNotes = require('./core/song-notes.cjs');
-const { OutputDeviceStore } = require('./core/output-device.cjs');
-const { SongNotesStore } = require('./core/song-notes-store.cjs');
-const { HistoryStore } = require('./core/play-history-store.cjs');
-const { PlayTimeStore } = require('./core/play-time-store.cjs');
-const { AutoListSettingsStore } = require('./core/auto-list-settings-store.cjs');
-const { ListViewStore } = require('./core/list-views.cjs');
-const { TrashStore } = require('./core/trash-store.cjs');
-const { LoudnessStore } = require('./core/loudness.cjs');
-const { FavoriteStore } = require('./core/favorites.cjs');
-const { APP_ID, ConfigureTaskbar, PreviousInstallRoots } = require('./core/windows-identity.cjs');
+const LibraryAudit = require('./core/library/library-audit.cjs');
+const { ScanFolder } = require('./core/transfer/folder-scan.cjs');
+const { ReadTags } = require('./core/media/media-tags.cjs');
+const SongNotes = require('./core/library/song-notes.cjs');
+const { OutputDeviceStore } = require('./core/playback/output-device.cjs');
+const { SongNotesStore } = require('./core/library/song-notes-store.cjs');
+const { HistoryStore } = require('./core/playback/play-history-store.cjs');
+const { PlayTimeStore } = require('./core/playback/play-time-store.cjs');
+const { AutoListSettingsStore } = require('./core/library/auto-list-settings-store.cjs');
+const { ListViewStore } = require('./core/library/list-views.cjs');
+const { TrashStore } = require('./core/library/trash-store.cjs');
+const { LoudnessStore } = require('./core/playback/loudness.cjs');
+const { FavoriteStore } = require('./core/library/favorites.cjs');
+const { APP_ID, ConfigureTaskbar, PreviousInstallRoots } = require('./core/desktop/windows-identity.cjs');
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'favecus', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 app.setName('Favecus Player');
 const isSmoke = process.argv.includes('--smoke-test');
-const dataDirectory = isSmoke && process.env.FAVECUS_TEST_DIRECTORY ? process.env.FAVECUS_TEST_DIRECTORY : require('./core/data-migration.cjs').PrepareDataDirectory(app.getPath('appData'));
+const dataDirectory = isSmoke && process.env.FAVECUS_TEST_DIRECTORY ? process.env.FAVECUS_TEST_DIRECTORY : require('./core/storage/data-migration.cjs').PrepareDataDirectory(app.getPath('appData'));
 app.setPath('userData', dataDirectory);
 app.setPath('sessionData', dataDirectory);
 let win, store, presence, remoteView, mini, volumeSaveTimer, backgroundMode, sync, thumbar, trackNotice, autoDownloads, autoDownloadTimer = null, autoDownloadPaused = false;
@@ -97,7 +97,7 @@ const Emit = (type, value) => {
   }
   mini?.Update();
 };
-// 自動リスト（よく聴く曲・最近追加した曲・未再生）。保存せず、その都度、共通の規則（core/auto-lists.cjs）で選ぶ。
+// 自動リスト（よく聴く曲・最近追加した曲・未再生）。保存せず、その都度、共通の規則（core/library/auto-lists.cjs）で選ぶ。
 // 再生するときは、そのときの曲の並び（スナップショット）を再生範囲（auto:…）にする。再生回数が増えても、再生中の並びは変わらない。
 const AUTO_NAMES = { 'auto:frequent': 'よく聴く曲', 'auto:recent': '最近追加した曲', 'auto:unplayed': '未再生', 'auto:favorites': 'お気に入り', 'auto:history': '最近聴いた曲' };
 const autoSnapshots = new Map();
@@ -1027,7 +1027,7 @@ async function Start() {
   Handle('player:command', Command);
   Handle('player:shortcut', Shortcut);
   Handle('player:volume', ChangeVolume);
-  // おやすみタイマー（規則は core/sleep-timer.cjs。iPhone版と同じ）。終わりに、音量を下げて一時停止し、音量を戻す。
+  // おやすみタイマー（規則は core/playback/sleep-timer.cjs。iPhone版と同じ）。終わりに、音量を下げて一時停止し、音量を戻す。
   resumeStore = new ResumeStore(path.join(app.getPath('userData'), 'playback-resume.json'));
   sleepTimer = new SleepTimer({
     onFade: factor => SetVolume(factor),
@@ -1055,7 +1055,7 @@ async function Start() {
     return { total: stats.total, totalSeconds: time.totalSeconds, months: stats.months.map(m => ({ ...m, seconds: secondsByMonth.get(m.month) || 0 })), top: stats.top.map(name), thisMonthTop: stats.thisMonthTop.map(name) };
   });
   listViews = new ListViewStore(path.join(app.getPath('userData'), 'list-views.json'));
-  // ライブラリの点検（重複・リンク切れ。報告だけで、何も消さない。規則は core/library-audit.cjs）
+  // ライブラリの点検（重複・リンク切れ。報告だけで、何も消さない。規則は core/library/library-audit.cjs）
   Handle('library:audit', () => { let files = []; try { files = fs.readdirSync(store.media); } catch { /* メディアの置き場がまだない */ } return LibraryAudit.Audit(store.data, files); });
   // 曲の情報（アーティスト・タグ・メモ・チャプター。この端末内だけ。曲のメディア単位）。chapterText は、編集用の文（1行に「時刻 題名」）。
   notesStore = new SongNotesStore(path.join(app.getPath('userData'), 'song-notes.json'));
@@ -1173,7 +1173,7 @@ else {
   nativeDiagnostics = StartCrashDiagnostics({ app, crashReporter, installRoot: process.env.FAVECUS_INSTALL_ROOT, runId: process.env.FAVECUS_RUN_ID });
   PlayerDiagnostic('diagnostics-start', { started: nativeDiagnostics.started, error: nativeDiagnostics.error, electron: process.versions.electron, chromium: process.versions.chrome, platform: process.platform, arch: process.arch });
   app.on('second-instance', () => mini?.Restore());
-  app.commandLine.appendSwitch('disable-features', 'HardwareMediaKeyHandling'); // メディアキーは、アプリ（core/media-keys.cjs）で1回だけ受ける
+  app.commandLine.appendSwitch('disable-features', 'HardwareMediaKeyHandling'); // メディアキーは、アプリ（core/desktop/media-keys.cjs）で1回だけ受ける
   app.whenReady().then(Start).catch(error => { PlayerDiagnostic('app-start', { message: String(error.message).slice(0, 240) }); dialog.showErrorBox('Favecus Playerを起動できません', `[FP-PLAYER-APP-START] ${error.message}`); app.quit(); });
 }
 app.on('child-process-gone', (_event, details = {}) => PlayerDiagnostic('child-process-exited', { processType: details.type, exitReason: details.reason, exitCode: details.exitCode }));

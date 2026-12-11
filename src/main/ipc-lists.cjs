@@ -9,7 +9,7 @@ module.exports = function RegisterLists(ctx) {
     return AutoEntries(kind).map(e => ({ id: e.id, playlistId: e.playlistId, title: e.title || e.videoId || 'ローカルファイル', type: e.type, count: S.playCounts?.Count(e) || 0 }));
   });
   Handle('player:auto-play', (kind, entryId, shuffled) => AutoPlay(kind, typeof entryId === 'string' ? entryId : null, shuffled === true));
-  // 最近削除（一覧・元に戻す・完全に削除）。元に戻すのは共通の規則（core/trash.cjs）。失敗したときは、保管を残して、理由を返す。
+  // 最近削除（一覧・元に戻す・完全に削除）。元に戻すのは共通の規則（core/library/trash.cjs）。失敗したときは、保管を残して、理由を返す。
   // お気に入り：曲のメディア単位（同じ動画・パートは、どのリストにあっても共通）。ローカルの曲はこの端末内のみ、Bilibiliの曲は同期する。
   // 選んだ曲をまとめて、お気に入りにする・外す（曲のメディア単位。全曲の検証後に一括で保存する）
   Handle('library:favorite-many', (refs, value) => {

@@ -6,8 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
-const { Store } = require('../src/core/store.cjs');
-const { LibraryArchive } = require('../src/core/library-archive.cjs');
+const { Store } = require('../src/core/library/store.cjs');
+const { LibraryArchive } = require('../src/core/transfer/library-archive.cjs');
 
 const dir = path.resolve(process.argv[2] || '');
 const read = name => { const file = path.join(dir, name); assert.ok(fs.existsSync(file), `${name} がありません（iOSテストが出力していません）`); return file; };

@@ -99,7 +99,7 @@ extension PlaybackEngine {
         await load(id: target, playlistId: playlistId)
     }
 
-    /// 自動リスト（よく聴く曲・最近追加した曲・未再生）。選び方は共通JS（src/core/auto-lists.cjs。PC版と同じ）。ここは、曲のキーと再生回数を集めて渡すだけ。
+    /// 自動リスト（よく聴く曲・最近追加した曲・未再生）。選び方は共通JS（src/core/library/auto-lists.cjs。PC版と同じ）。ここは、曲のキーと再生回数を集めて渡すだけ。
     func autoLists() async -> AutoListsResult? {
         var seen = Set<String>(), unique: [EntryItem] = []
         for entry in (store.document?.playlists ?? []).flatMap(\.entries) where seen.insert(entry.id).inserted { unique.append(entry) }

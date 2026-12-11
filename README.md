@@ -21,7 +21,7 @@ Windows x64向け更新用Patchの作成対象ブランチです。更新ファ�
 - [設計](docs/DESIGN.md)
 - [変更履歴](docs/CHANGELOG.md)
 - [現在の検証・進捗](docs/DEVELOPMENT-STATUS.md)
-- [前版の検証記録](docs/VALIDATION-066.md)
+- [版ごとの開発資料・検証記録](https://github.com/rrrrGit/FavecusPlayer/releases)（各版の `Materials.zip`）と [過去資料](docs/archive/README.md)
 - [エラーコード](docs/ERROR-CODES.md)
 
 Windows実機でのGUI・長時間再生、Bilibiliの実通信・保存、Discordの実表示は未確認です。ネイティブクラッシュの完全解消は断定しません。

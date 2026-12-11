@@ -1,6 +1,6 @@
 'use strict';
 // 画面（app.js）を、読み込み順に分けたもの：曲の情報（アーティスト・タグ・メモ・チャプター）。全体は、classic script として順に読み込む（index.html）。
-// 規則と保存は main 側（core/song-notes.cjs・song-notes-store.cjs。この端末内だけ。同期しない）。
+// 規則と保存は main 側（core/library/song-notes.cjs・song-notes-store.cjs。この端末内だけ。同期しない）。
 
 let currentChapters = [], chapterRequest = 0; // 再生中の曲のチャプター（時刻順）
 

@@ -169,6 +169,8 @@ def main():
         records={}
         for folder in ['src','docs','build']:
             for p in sorted((ROOT/folder).rglob('*')):
+                if p.is_relative_to(ROOT / 'docs/archive'):
+                    continue
                 if p.is_file():records['app/'+p.relative_to(ROOT).as_posix()]=p
         for file in ['package.json','LICENSE']:records['app/'+file]=ROOT/file
         for file in ['install.cjs','install-core.cjs','brand-runtime.cjs','brand-runtime.ps1','runtime-downloads.json']:records['scripts/'+file]=ROOT/'scripts'/file

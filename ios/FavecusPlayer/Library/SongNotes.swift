@@ -1,6 +1,6 @@
 import SwiftUI
 
-// 曲の情報（アーティスト・タグ・メモ・チャプター。v0.7.4）。規則は共通JS（core/song-notes.cjs ＝ PC版と同じ）。
+// 曲の情報（アーティスト・タグ・メモ・チャプター。v0.7.4）。規則は共通JS（core/library/song-notes.cjs ＝ PC版と同じ）。
 // 曲のメディアのキー単位。この端末内だけに保存し、同期しない（ライブラリの形式は変えない）。
 
 struct SongChapter: Codable, Equatable, Identifiable {

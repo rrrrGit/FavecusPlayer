@@ -1,7 +1,7 @@
 import XCTest
 @testable import FavecusPlayer
 
-/// お気に入り（v0.7.4 G）。規則は、PC版の test/favorites.test.cjs と同じ。
+/// お気に入り（v0.7.4 G）。規則は、PC版の test/library/favorites.test.cjs と同じ。
 @MainActor
 final class FavoritesTests: XCTestCase {
     private func defaults() -> UserDefaults { UserDefaults(suiteName: "favecus-favorites-\(UUID().uuidString)")! }

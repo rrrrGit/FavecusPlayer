@@ -1,7 +1,7 @@
 import XCTest
 @testable import FavecusPlayer
 
-/// おやすみタイマー（v0.7.3 F1）。規則は、PC版の test/sleep-timer.test.cjs と同じ。時計は、偽の時刻で進める。
+/// おやすみタイマー（v0.7.3 F1）。規則は、PC版の test/playback/sleep-timer.test.cjs と同じ。時計は、偽の時刻で進める。
 @MainActor
 final class SleepTimerTests: XCTestCase {
     private var clock = Date(timeIntervalSince1970: 1_000_000)

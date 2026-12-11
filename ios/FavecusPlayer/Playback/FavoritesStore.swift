@@ -1,7 +1,7 @@
 import Foundation
 
-/// お気に入り（v0.7.4〜）。お気に入りの曲は、シャッフル再生で、少しだけ選ばれやすくする（重みの倍率は、共通JS：src/core/play-ledger.cjs の FAVORITE_BOOST）。
-/// 規則は、共通JS（src/core/favorites-core.cjs）・PC版（src/core/favorites.cjs）と同じ。
+/// お気に入り（v0.7.4〜）。お気に入りの曲は、シャッフル再生で、少しだけ選ばれやすくする（重みの倍率は、共通JS：src/core/playback/play-ledger.cjs の FAVORITE_BOOST）。
+/// 規則は、共通JS（src/core/library/favorites-core.cjs）・PC版（src/core/library/favorites.cjs）と同じ。
 /// ローカル曲（local:...）はこの端末内のみ、Bilibili曲（bili:... / bili-av:...）は同期する（v0.7.5）。
 /// 保存は Application Support/FavecusPlayer/favorites.json（原子的に書く）。以前の版の UserDefaults の保存は、初回だけ、ここへ移す。
 /// 正しくないキー・壊れた保存は、使わない（壊れたファイルは、別名で残してから、空で始める）。

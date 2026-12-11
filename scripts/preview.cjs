@@ -3,7 +3,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { Store } = require('../src/core/store.cjs');
+const { Store } = require('../src/core/library/store.cjs');
 const store = new Store(fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-preview-')));
 const root = path.join(__dirname, '../src/ui');
 // --demo：見た目の確認用に、階層・全体再生から外したリスト・空のリスト・長い名前のリストを作る（外部通信なし。保存先は一時フォルダー）。

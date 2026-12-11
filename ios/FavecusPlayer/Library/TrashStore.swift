@@ -1,7 +1,7 @@
 import Foundation
 
 /// 最近削除（v0.7.3 F4）の保管（Application Support/FavecusPlayer/trash.json。端末内だけ・同期しない）。
-/// 保管の中身・復元の規則は、共通JS（src/core/trash.cjs。PC版と同じ）。ここは、保管ファイルの読み書きと、期限（30日）・件数（200件）の整理だけ。
+/// 保管の中身・復元の規則は、共通JS（src/core/library/trash.cjs。PC版と同じ）。ここは、保管ファイルの読み書きと、期限（30日）・件数（200件）の整理だけ。
 /// 保管ファイルは外部入力として扱う：表示に必要な形が正しくない項目は、捨てる（復元の前に、共通JSが、全体の形を検証する）。
 struct TrashEntry: Identifiable, Equatable {
     let id: String

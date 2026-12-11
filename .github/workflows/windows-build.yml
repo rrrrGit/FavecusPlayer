@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # 旧版のタグ（更新の確認 test/update-path.test.cjs が使う）を取得する
+          fetch-depth: 0 # 旧版のタグ（更新の確認 test/updates/update-path.test.cjs が使う）を取得する
 
       - uses: actions/setup-node@v4
         with:
@@ -55,7 +55,8 @@ jobs:
           set -o pipefail
           V="$RUNNER_TEMP/verify"
           node scripts/check.cjs | tee "$V/syntax.txt"
-          node --test --test-isolation=none --test-reporter=spec test/*.test.cjs 2>&1 | tee "$V/node-tests.txt" | tail -25
+          node --test --test-isolation=none --test-reporter=spec "test/**/*.test.cjs" 2>&1 | tee "$V/node-tests.txt" | tail -25
+          python3 test/integration/release_materials.py
           python3 scripts/audit-release.py --output "$V/ui-resource-audit.json"
 
       - name: Build the Windows executables

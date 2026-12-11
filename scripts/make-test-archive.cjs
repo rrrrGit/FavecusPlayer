@@ -6,8 +6,8 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { Store } = require('../src/core/store.cjs');
-const { LibraryArchive } = require('../src/core/library-archive.cjs');
+const { Store } = require('../src/core/library/store.cjs');
+const { LibraryArchive } = require('../src/core/transfer/library-archive.cjs');
 
 const out = path.resolve(process.argv[2] || 'transfer-out');
 fs.mkdirSync(out, { recursive: true });

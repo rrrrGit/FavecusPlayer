@@ -8,7 +8,7 @@ Original XML SHA-256:
   9376D30AC38DB6BDA2A68B88B3B76BBD7E6AA33AF47F7F5C76BC88CA75F1CE30
 
 Bundled compact JSON file (shared by Windows and iOS builds):
-  src/core/lbpcascade_animeface.json
+  src/core/media/lbpcascade_animeface.json
 Bundled JSON SHA-256:
   8EB7B239F67CA111283D538FDAFEFBAA62A8727E9A95E79B0242601AE3FB7C72
 

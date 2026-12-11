@@ -1,7 +1,7 @@
 import Foundation
 
 /// 前回の続きから再生（v0.7.3 F2）。最後に再生していた曲・再生範囲・位置を、この端末にだけ保存する（同期しない）。
-/// 規則は、PC版（src/core/resume-point.cjs）と同じ：約10秒ごと（一時停止にした瞬間は、すぐ）に保存し、
+/// 規則は、PC版（src/core/playback/resume-point.cjs）と同じ：約10秒ごと（一時停止にした瞬間は、すぐ）に保存し、
 /// 再開の位置は、5秒未満・終わりの5秒以内なら、曲の頭から。読めない・形式が違う保存は、使わない。
 struct ResumeRecord: Codable, Equatable {
     var entryId: String

@@ -61,7 +61,7 @@ final class LevelingTests: XCTestCase {
         XCTAssertEqual(try levels(tinyOut).peak, 0.02 * AlarmSoundMaker.maxBoost, accuracy: 0.02, "上げるのは、最大4倍（+12 dB）まで")
     }
 
-    /// 平均音量（dB）→ 倍率。PC版の test/loudness.test.cjs と同じ表。
+    /// 平均音量（dB）→ 倍率。PC版の test/playback/loudness.test.cjs と同じ表。
     func testGainTableMatchesThePCRule() {
         let table: [(Double, Double)] = [(-30, 1), (-20, 1), (-16, 1), (-14, 0.7943), (-10, 0.5012), (-6, 0.3162), (-3, 0.25), (0, 0.25)]
         for (db, expected) in table { XCTAssertEqual(VolumeLeveling.gain(meanDb: db), expected, accuracy: 0.001, "\(db) dB") }

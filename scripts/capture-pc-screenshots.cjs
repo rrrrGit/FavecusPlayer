@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { spawn, spawnSync } = require('node:child_process');
-const { Store } = require('../src/core/store.cjs');
+const { Store } = require('../src/core/library/store.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const UI_ROOT = path.join(ROOT, 'src', 'ui');

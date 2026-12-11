@@ -1,6 +1,6 @@
 'use strict';
 // 画面（app.js）を、読み込み順に分けたもの：自動リストの設定・再生統計・再生履歴。全体は、classic script として順に読み込む（index.html）。
-// 設定の画面（04-settings.js）から開く。規則と保存は main 側（core/auto-list-settings.cjs・play-history.cjs・play-ledger.cjs の Stats）。
+// 設定の画面（04-settings.js）から開く。規則と保存は main 側（core/library/auto-list-settings.cjs・play-history.cjs・play-ledger.cjs の Stats）。
 
 const AUTO_LIMIT_CHOICES = [10, 20, 50, 100, 200, 500], AUTO_MIN_CHOICES = [1, 2, 3, 5, 10], AUTO_DAYS_CHOICES = [0, 7, 30, 90, 365];
 

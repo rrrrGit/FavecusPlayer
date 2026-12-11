@@ -1,6 +1,6 @@
 import Foundation
 
-// 再生履歴・自動リストの設定・再生統計（v0.7.4〜v0.7.5）。規則は共通JS（core/play-history.cjs・auto-list-settings.cjs・play-ledger.cjs の Stats。PC版と同じ）。
+// 再生履歴・自動リストの設定・再生統計（v0.7.4〜v0.7.5）。規則は共通JS（core/playback/play-history.cjs・auto-list-settings.cjs・play-ledger.cjs の Stats。PC版と同じ）。
 // 自動リストの設定と再生時間は端末内のみ、再生履歴の Bilibili 曲と削除時刻は同期する。Application Support/FavecusPlayer に、原子的に書く。
 
 /// 自動リストの設定（件数・条件）。選択肢は、PC版・共通JS（auto-list-settings.cjs）と同じ。知らない値は、いちばん近い選択肢にする。
@@ -52,7 +52,7 @@ final class AutoListSettingsStore: ObservableObject {
 }
 
 /// 再生履歴（最近聴いた曲）。数え方は、再生回数と同じ（実再生の3秒など）。新しいものが先頭・最大500件・同じ曲が1分以内に続いたら1回。
-/// ローカル曲は端末内のみ、Bilibili曲・削除時刻は同期する（v0.7.5。規則は共通JS：src/core/play-history.cjs）。
+/// ローカル曲は端末内のみ、Bilibili曲・削除時刻は同期する（v0.7.5。規則は共通JS：src/core/playback/play-history.cjs）。
 @MainActor
 final class PlayHistoryStore: ObservableObject {
     @Published private(set) var revision = 0
