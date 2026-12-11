@@ -48,9 +48,7 @@ const Tree = require('./ui/library-tree.js');
 const LibraryAudit = require('./core/library/library-audit.cjs');
 const { ScanFolder } = require('./core/transfer/folder-scan.cjs');
 const { ReadTags } = require('./core/media/media-tags.cjs');
-const SongNotes = require('./core/library/song-notes.cjs');
 const { OutputDeviceStore } = require('./core/playback/output-device.cjs');
-const { SongNotesStore } = require('./core/library/song-notes-store.cjs');
 const { HistoryStore } = require('./core/playback/play-history-store.cjs');
 const { PlayTimeStore } = require('./core/playback/play-time-store.cjs');
 const { AutoListSettingsStore } = require('./core/library/auto-list-settings-store.cjs');
@@ -70,7 +68,7 @@ let win, store, presence, remoteView, mini, volumeSaveTimer, backgroundMode, syn
 const autoDownloadAttempted = new Set();
 let viewVisible = false;
 let current = null, playback = null;
-let thumbnails, thumbnail = null, sleepTimer = null, resumeStore = null, trashStore = null, loudness = null, songGain = 1, favorites = null, speedStore = null, mediaKeys = null, listViews = null, historyStore = null, playTimeStore = null, autoListSettings = null, notesStore = null, outputStore = null;
+let thumbnails, thumbnail = null, sleepTimer = null, resumeStore = null, trashStore = null, loudness = null, songGain = 1, favorites = null, speedStore = null, mediaKeys = null, listViews = null, historyStore = null, playTimeStore = null, autoListSettings = null, outputStore = null;
 let visibleBounds = { x: 0, y: 0, width: 0, height: 0, visible: false };
 let statuses = { discord: { code: 'off', text: 'Discord連携はオフです' }, taskbar: { code: 'off', text: '下向き矢印を押すと埋め込みを試します' } };
 let playCounts;
@@ -621,7 +619,6 @@ function MigrateAliases() {
   playCounts?.InvalidateCache();
   const favChanged = !!favorites?.MigrateAliases(aliases);
   const histChanged = !!historyStore?.MigrateAliases(aliases);
-  notesStore?.MigrateAliases(aliases);
   return { favChanged, histChanged };
 }
 function RememberVideo(entry, details) {
@@ -811,7 +808,6 @@ function MakeContext() {
     get loadRequest() { return loadRequest; },
     get favorites() { return favorites; },
     get mini() { return mini; },
-    get notesStore() { return notesStore; },
     get offline() { return offline; },
     get playCounts() { return playCounts; },
     get playback() { return playback; },
@@ -883,7 +879,7 @@ async function Start() {
     }
   });
 
-  const appAssetNames = new Set(['keybindings.js', 'library-tree.js', 'home-view.js', 'library-search.js', 'tree-view.js', 'parent-picker.js', 'index.html', 'entry-view.js', 'app/01-core.js', 'app/02-add.js', 'app/03-downloads.js', 'app/04-settings.js', 'app/05-transfer.js', 'app/05-bulk.js', 'app/05-insights.js', 'app/05-notes.js', 'app/06-list-view.js', 'app.js', 'style.css', 'local.html', 'local.js', 'preview.js', 'transport-model.js', 'playlist-reader.js', 'queue-follow.js', 'queue-drag.js', 'list-artwork.js', 'browse.html', 'browse.js', 'browse.css', 'mini.html', 'mini.js', 'mini.css', 'icons.svg', 'icon.png', 'music.png']);
+  const appAssetNames = new Set(['keybindings.js', 'library-tree.js', 'home-view.js', 'library-search.js', 'tree-view.js', 'parent-picker.js', 'index.html', 'entry-view.js', 'app/01-core.js', 'app/02-add.js', 'app/03-downloads.js', 'app/04-settings.js', 'app/05-transfer.js', 'app/05-bulk.js', 'app/05-insights.js', 'app/06-list-view.js', 'app.js', 'style.css', 'local.html', 'local.js', 'preview.js', 'transport-model.js', 'playlist-reader.js', 'queue-follow.js', 'queue-drag.js', 'list-artwork.js', 'browse.html', 'browse.js', 'browse.css', 'mini.html', 'mini.js', 'mini.css', 'icons.svg', 'icon.png', 'music.png']);
   protocol.handle('favecus', async request => {
     const url = new URL(request.url);
     if (url.host === 'offline') {
@@ -1057,22 +1053,7 @@ async function Start() {
   listViews = new ListViewStore(path.join(app.getPath('userData'), 'list-views.json'));
   // ライブラリの点検（重複・リンク切れ。報告だけで、何も消さない。規則は core/library/library-audit.cjs）
   Handle('library:audit', () => { let files = []; try { files = fs.readdirSync(store.media); } catch { /* メディアの置き場がまだない */ } return LibraryAudit.Audit(store.data, files); });
-  // 曲の情報（アーティスト・タグ・メモ・チャプター。この端末内だけ。曲のメディア単位）。chapterText は、編集用の文（1行に「時刻 題名」）。
-  notesStore = new SongNotesStore(path.join(app.getPath('userData'), 'song-notes.json'));
   MigrateAliases();
-  Handle('notes:get', (playlistId, entryId) => {
-    const key = playCounts?.KeyOf(store.Entry(String(playlistId), String(entryId))), record = key ? notesStore.Get(key) : null;
-    return { identified: !!key, record: record ? { ...record, chapterText: SongNotes.FormatChapters(record.chapters) } : null };
-  });
-  Handle('notes:set', (playlistId, entryId, input) => {
-    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('曲の情報が正しくありません。');
-    const key = playCounts?.KeyOf(store.Entry(String(playlistId), String(entryId)));
-    if (!key) throw new Error('この曲は、まだ識別できないため、情報を保存できません。');
-    const record = { ...input, chapters: typeof input.chapterText === 'string' ? SongNotes.ParseChapters(input.chapterText) : input.chapters };
-    const saved = notesStore.Set(key, record);
-    Emit('notes', { entryId: String(entryId) });
-    return saved;
-  });
   // 音声の出力デバイス（保存済み・ローカルの曲の再生だけ。デバイスの名前で覚える。空は既定）
   outputStore = new OutputDeviceStore(path.join(app.getPath('userData'), 'output-device.json'));
   Handle('output:get', () => outputStore.Get());

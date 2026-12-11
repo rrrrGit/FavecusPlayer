@@ -25,7 +25,7 @@ class AdditionReview {
     }
     return this.PrepareItems(action.destinationIds ?? action.playlistId, items.map(entry => ({ entry })), warnings);
   }
-  // describe(file) → { title?, artist? }：ファイルに埋め込まれたタグ（フォルダから追加。曲名はファイル名より優先、アーティストは曲の情報へ）。最大4ファイルずつ並行して読む。
+  // describe(file) の曲名をファイル名より優先する。
   async PrepareFiles(destinationIds, files, { describe } = {}) {
     this.store.Targets(destinationIds);
     if (!Array.isArray(files) || !files.length || files.length > LIMIT) throw new Error('追加するファイルを選んでください（最大10000件）。');
@@ -41,7 +41,7 @@ class AdditionReview {
       const ext = path.extname(file).toLowerCase();
       if (!MEDIA_EXTENSIONS.has(ext) || !(await fs.promises.stat(file)).isFile()) throw new Error('対応していないファイルです。');
       const info = described.get(file) || {};
-      candidates.push({ sourceFile: file, ...(info.artist ? { artist: info.artist } : {}), entry: { type: 'local', fileName: `${randomUUID()}${ext === '.wma' ? '.flac' : ext}`, title: info.title || path.basename(file, path.extname(file)) } });
+      candidates.push({ sourceFile: file, entry: { type: 'local', fileName: `${randomUUID()}${ext === '.wma' ? '.flac' : ext}`, title: info.title || path.basename(file, path.extname(file)) } });
     }
     return this.PrepareItems(destinationIds, candidates);
   }

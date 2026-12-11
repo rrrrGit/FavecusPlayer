@@ -157,6 +157,7 @@ struct RowAction: Identifiable {
     let icon: String
     let title: String
     var destructive = false
+    var shares: [ShareChoice] = []
     let run: () -> Void
 }
 
@@ -166,7 +167,27 @@ struct SongActionSheet: View {
     let subtitle: String
     let image: UIImage?
     let actions: [RowAction]
+    let choose: (RowAction) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var options: [ShareChoice] = []
+    @State private var picking = false
+    @State private var item: MediaShareFile.Prepared?
+    @State private var cleanup: URL?
+    @State private var preparing = false
+    @State private var errorText = ""
+
+    private func prepare(_ choice: ShareChoice) {
+        guard !preparing else { return }
+        preparing = true
+        Task {
+            defer { preparing = false }
+            do {
+                let prepared = try await choice.prepare(title: title)
+                cleanup = prepared.cleanupDirectory
+                item = prepared
+            } catch { errorText = "共有の準備ができませんでした。\(error.localizedDescription)" }
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -184,9 +205,9 @@ struct SongActionSheet: View {
                 VStack(spacing: 0) {
                     ForEach(actions) { action in
                         Button {
-                            dismiss()
-                            // シートを閉じてから実行する（閉じる途中で、一覧が変わらないように）
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { action.run() }
+                            if action.shares.isEmpty { choose(action); dismiss() }
+                            else if action.shares.count == 1 { prepare(action.shares[0]) }
+                            else { options = action.shares; picking = true }
                         } label: {
                             HStack(spacing: 14) {
                                 Image(systemName: action.icon).frame(width: 26)
@@ -206,6 +227,21 @@ struct SongActionSheet: View {
         }
         .background(Theme.panel.ignoresSafeArea())
         .presentationDetents([.medium, .large])
+        .disabled(preparing)
+        .interactiveDismissDisabled(preparing)
+        .overlay { if preparing { ProgressView("共有の準備中").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)) } }
+        .confirmationDialog("共有する形式", isPresented: $picking, titleVisibility: .visible) {
+            ForEach(options) { option in Button(option.label) { prepare(option) } }
+        }
+        .sheet(item: $item, onDismiss: {
+            if let directory = cleanup {
+                cleanup = nil
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) { MediaShareFile.cleanup(directory) }
+            }
+        }) { MediaShareSheet(item: $0) }
+        .alert("共有できません", isPresented: Binding(get: { !errorText.isEmpty }, set: { if !$0 { errorText = "" } })) {
+            Button("閉じる", role: .cancel) {}
+        } message: { Text(errorText) }
     }
 }
 
@@ -270,6 +306,7 @@ private struct RowLayout: View {
     var context: String? = nil
     var placeCount: Int? = nil
     var showPlaces: () -> Void = {}
+    @State private var pendingAction: RowAction?
     @State private var showActions = false
 
     var body: some View {
@@ -329,8 +366,12 @@ private struct RowLayout: View {
         .padding(.vertical, 2)
         .listRowBackground(current ? Theme.currentRow : Theme.background)
         .listRowSeparatorTint(Theme.rowLine)
-        .sheet(isPresented: $showActions) {
-            SongActionSheet(title: title, subtitle: meta, image: image, actions: actions())
+        .sheet(isPresented: $showActions, onDismiss: {
+            let selected = pendingAction
+            pendingAction = nil
+            selected?.run()
+        }) {
+            SongActionSheet(title: title, subtitle: meta, image: image, actions: actions()) { pendingAction = $0 }
         }
         .onAppear { if DemoMenu.take() { showActions = true } }
     }
@@ -366,12 +407,10 @@ private struct LocalSongRow: View {
         if playable { actions.append(RowAction(icon: "play.fill", title: "再生") { OpenPlayer.request(after: 0.45); Task { await player.play(entryId: entry.id, scope: scope) } }) }
         if playable { actions.append(contentsOf: queueActions(entry: entry, scope: scope, player: player)) }
         if let favorite = player.favoriteAction(key: key) { actions.append(favorite) }
-        if let fileURL = player.localFile(for: entry) {
-            actions.append(RowAction(icon: "square.and.arrow.up", title: "ファイルを共有・ファイルに保存") {
-                MediaSharePresenter.present(source: fileURL, title: entry.title)
-            })
-        }
         actions.append(contentsOf: extra())
+        if let fileURL = player.localFile(for: entry) {
+            actions.append(RowAction(icon: "square.and.arrow.up", title: "共有・ファイルに保存", shares: [.init(label: "ファイル", source: fileURL)]) {})
+        }
         if let onRemove { actions.append(RowAction(icon: "minus.circle", title: "このリストから外す", destructive: true, run: onRemove)) }
         return actions
     }
@@ -424,18 +463,14 @@ private struct BiliSongRow: View {
                     result.append(RowAction(icon: kind == "video" ? "film" : "arrow.down.circle", title: kind == "video" ? "動画を保存（\(DownloadService.preferredHeight)p）" : "\(label)を保存") { downloads.save(entry: entry, kind: kind) })
                 }
             }
-            if record("video")?.state == .completed, let videoURL = downloads.savedFile(key: key, kind: "video") {
-                result.append(RowAction(icon: "square.and.arrow.up", title: "動画を共有・ファイルに保存") {
-                    MediaSharePresenter.present(source: videoURL, title: entry.title)
-                })
-            }
-            if record("audio")?.state == .completed, let audioURL = downloads.savedFile(key: key, kind: "audio") {
-                result.append(RowAction(icon: "square.and.arrow.up", title: "音声を共有・ファイルに保存") {
-                    MediaSharePresenter.present(source: audioURL, title: entry.title)
-                })
-            }
         }
         result.append(contentsOf: extra())
+        if let key {
+            let choices = ShareChoice.choices(video: downloads.savedFile(key: key, kind: "video"), audio: downloads.savedFile(key: key, kind: "audio"))
+            if !choices.isEmpty {
+                result.append(RowAction(icon: "square.and.arrow.up", title: "共有・ファイルに保存", shares: choices) {})
+            }
+        }
         if let onRemove { result.append(RowAction(icon: "minus.circle", title: "このリストから外す", destructive: true, run: onRemove)) }
         return result
     }

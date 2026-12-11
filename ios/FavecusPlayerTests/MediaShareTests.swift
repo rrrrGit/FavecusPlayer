@@ -3,6 +3,14 @@ import XCTest
 @testable import FavecusPlayer
 
 final class MediaShareTests: XCTestCase {
+    func testShareChoicesUseExistingAudioOrExtractOnlyForVideo() {
+        let video = URL(fileURLWithPath: "/v.mp4"), audio = URL(fileURLWithPath: "/a.m4a")
+        XCTAssertTrue(ShareChoice.choices(video: nil, audio: nil).isEmpty)
+        XCTAssertEqual(ShareChoice.choices(video: nil, audio: audio).map(\.source), [audio])
+        XCTAssertEqual(ShareChoice.choices(video: video, audio: nil).map(\.extractAudio), [false, true])
+        XCTAssertEqual(ShareChoice.choices(video: video, audio: audio).map(\.source), [video, audio])
+    }
+
     private var directory: URL!
 
     override func setUpWithError() throws {

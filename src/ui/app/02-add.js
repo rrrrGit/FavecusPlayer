@@ -157,7 +157,7 @@ function AddURL(prefill = {}) {
 // フォルダから追加：フォルダの中の動画・音楽（サブフォルダも。最大2000件）を、埋め込みのタグ（曲名・アーティスト）つきで、まとめて追加する。
 function AddLocalFolder() {
   let destinations;
-  OpenModal('フォルダから追加', '<p class="form-note">追加先を選んでから、フォルダを選びます。フォルダの中の動画・音楽ファイル（サブフォルダも。最大2000件）を、PC内に1回だけ取り込みます（元のファイルは変えません）。ファイルに曲名・アーティストのタグがあれば、曲名に使い、アーティストは「曲の情報」に入れます。</p>', async () => {
+  OpenModal('フォルダから追加', '<p class="form-note">追加先を選んでから、フォルダを選びます。フォルダの中の動画・音楽ファイル（サブフォルダも。最大2000件）を、PC内に1回だけ取り込みます（元のファイルは変えません）。ファイルに曲名・アーティストの曲名のタグがあれば、曲名に使います。</p>', async () => {
     const epoch = modalEpoch, ids = destinations();
     Toast('フォルダの中のファイルを調べています…');
     const plan = await api.prepareFolder(ids);

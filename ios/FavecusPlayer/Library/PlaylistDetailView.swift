@@ -55,7 +55,6 @@ struct PlaylistDetail: View {
     @State private var renameSong = ""
     @State private var transfer: TransferRequest?
     @State private var showBulkAdd = false
-    @State private var infoTarget: EntryItem?
     @State private var extrasRevision = 0
 
     private var extrasChanges: AnyPublisher<Int, Never> {
@@ -191,9 +190,6 @@ struct PlaylistDetail: View {
                 if request.mode == "move" { selecting = false }
             }
         }
-        .sheet(item: $infoTarget) { entry in
-            if let player = services.player { SongInfoSheet(player: player, entry: entry) }
-        }
         .sheet(isPresented: $showBulkAdd) {
             BulkAddSheet(store: store, downloads: services.downloads, playlistId: parentId, playlistName: parent?.name ?? "", isPresented: $showBulkAdd)
         }
@@ -316,7 +312,6 @@ struct PlaylistDetail: View {
             if defaults.bool(forKey: "FavecusDemoSave") { showSave = true }
             if defaults.bool(forKey: "FavecusDemoSelect") { selecting = true; selection = Set(entries.prefix(2).map(\.id)) }
             if defaults.bool(forKey: "FavecusDemoView") { showView = true }
-            if defaults.bool(forKey: "FavecusDemoInfo") { infoTarget = entries.first }
             if defaults.bool(forKey: "FavecusDemoBulkAdd") { showBulkAdd = true }
             #endif
         }
@@ -370,7 +365,7 @@ struct PlaylistDetail: View {
 
     private var menuButton: some View {
                         Menu {
-                            Button { withAnimation { editMode = .active } } label: { Label("編集（曲の並べ替え・削除）", systemImage: "pencil") }
+                            Button { withAnimation { editMode = .active } } label: { Label("編集（名前・並べ替え・削除）", systemImage: "pencil") }
                             Button { withAnimation { selecting.toggle(); selection = [] } } label: { Label(selecting ? "選択を終わる" : "曲を選ぶ", systemImage: selecting ? "checkmark.circle" : "checkmark.circle.badge.questionmark") }
                             Button { showBulkAdd = true } label: { Label("URLをまとめて追加", systemImage: "link.badge.plus") }
                             Button { showView = true } label: { Label(viewSetting != nil ? "曲の並べ替え・絞り込み（選択中）" : "曲の並べ替え・絞り込み", systemImage: "line.3.horizontal.decrease.circle") }
@@ -382,7 +377,6 @@ struct PlaylistDetail: View {
                             }
                             if services.downloads != nil { Button { Task { await services.downloads?.ensureFrames(entries: entries) } } label: { Label("サムネイルを取得", systemImage: "photo") } }
                             if services.downloads != nil { Button { let target = offlineTarget; let saved: (count: Int, bytes: Int64) = services.downloads?.savedSummary(keys: target.keys) ?? (0, 0); offlineRemovalDialogTitle = offlineRemovalTitle(for: target, saved: saved); offlineRemovalKeys = saved.count > 0 ? target.keys : []; confirmRemoveOffline = true } label: { Label("このプレイリストのオフライン用データを削除", systemImage: "trash.slash") } }
-                            Button { renameText = parent?.name ?? ""; renaming = true } label: { Label("名前を変更", systemImage: "textformat") }
                             Button(role: .destructive) { confirmDelete = true } label: { Label("プレイリストを削除", systemImage: "trash") }
                         } label: {
                             Image(systemName: "ellipsis").font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
@@ -403,7 +397,14 @@ struct PlaylistDetail: View {
                 Text(parentPath).font(.system(size: 12)).foregroundStyle(Theme.mint).lineLimit(1).truncationMode(.head)
                     .accessibilityLabel("現在地：\(parentPath)")
             }
-            Text(parent?.name ?? "").font(.system(size: 26, weight: .bold)).foregroundStyle(Theme.text).multilineTextAlignment(.center).lineLimit(2)
+            HStack {
+                if editing {
+                    Button { renameText = parent?.name ?? ""; renaming = true } label: {
+                        Image(systemName: "pencil").foregroundStyle(Theme.accent).frame(width: 44, height: 44)
+                    }.buttonStyle(.plain).accessibilityLabel("プレイリスト名を変更")
+                }
+                Text(parent?.name ?? "").font(.system(size: 26, weight: .bold)).foregroundStyle(Theme.text).multilineTextAlignment(.center).lineLimit(2)
+            }
             Text("\(entries.count)曲" + (childCount == 0 ? "" : " ・ 子のプレイリスト \(childCount)")).font(.system(size: 12)).foregroundStyle(Theme.muted)
             HStack(spacing: 12) {
                 Button { childName = ""; creatingChild = true } label: {
@@ -420,8 +421,8 @@ struct PlaylistDetail: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("シャッフル再生")
                 Button { play(shuffled: false) } label: {
-                    Image(systemName: "play.fill").font(.system(size: 24)).foregroundStyle(.black)
-                        .frame(width: 64, height: 64).background(Circle().fill(Color.white))
+                    Image(systemName: "play.fill").font(.system(size: 24)).foregroundStyle(.white)
+                        .frame(width: 64, height: 64).background(Circle().fill(Color(hex: 0x7951D8)))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("再生")
@@ -465,7 +466,6 @@ struct PlaylistDetail: View {
     /// 曲の操作に足す項目：曲名の変更・別のリストへ移動/追加。
     private func songActions(_ entry: EntryItem) -> [RowAction] {
         [RowAction(icon: "pencil", title: "曲名を変更") { renameSong = entry.title; renameTarget = entry },
-         RowAction(icon: "person.text.rectangle", title: "曲の情報（アーティスト・タグ・メモ・チャプター）") { infoTarget = entry },
          RowAction(icon: "arrow.right.circle", title: "別のリストへ移動") { transfer = TransferRequest(entryIds: [entry.id], mode: "move") },
          RowAction(icon: "plus.circle", title: "別のリストへ追加") { transfer = TransferRequest(entryIds: [entry.id], mode: "copy") }]
     }

@@ -90,8 +90,6 @@ struct FullscreenVideoOverlay: View {
                             HStack(spacing: 5) {
                                 Image(systemName: fillMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                                     .font(.system(size: 12, weight: .bold))
-                                Text(fillMode ? "全体に戻す" : "画面いっぱい")
-                                    .font(.system(size: 12, weight: .semibold))
                             }
                             .foregroundStyle(.white)
                             .padding(.horizontal, 12)
@@ -100,6 +98,9 @@ struct FullscreenVideoOverlay: View {
                         }
                         .accessibilityLabel(fillMode ? "動画全体を表示" : "画面いっぱいに拡大")
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(Color.black.opacity(0.55).ignoresSafeArea(edges: [.horizontal, .top]))
 
                     Spacer()
 
@@ -161,19 +162,11 @@ struct FullscreenVideoOverlay: View {
                                 .foregroundStyle(.white.opacity(0.9))
                                 .frame(minWidth: 36, alignment: .trailing)
                         }
-                        Text("下へスワイプで戻る ・ ダブルタップやピンチで拡大切替")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.white.opacity(0.7))
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(Color.black.opacity(0.5))
-                    )
+                    .background(Color.black.opacity(0.55).ignoresSafeArea(edges: [.horizontal, .bottom]))
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
                 .transition(.opacity)
             }
         }
@@ -225,6 +218,7 @@ struct FullscreenVideoOverlay: View {
 final class PictureInPictureBridge: ObservableObject {
     @Published var isPossible = false
     @Published var isActive = false
+    @Published fileprivate(set) var restoreRequest = 0
     fileprivate weak var layerView: VideoSurface.LayerView?
 
     func toggle() {
@@ -311,7 +305,7 @@ struct VideoSurface: UIViewRepresentable {
 
         private func syncBridgeState() {
             guard let pipBridge else { return }
-            let possible = pipController?.isPictureInPicturePossible == true
+            let possible = pipController?.isPictureInPicturePossible == true || pipController?.isPictureInPictureActive == true
             let active = pipController?.isPictureInPictureActive == true
             if pipBridge.isPossible != possible { pipBridge.isPossible = possible }
             if pipBridge.isActive != active { pipBridge.isActive = active }
@@ -382,8 +376,19 @@ struct VideoSurface: UIViewRepresentable {
 
         nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
             Task { @MainActor in
+                guard let bridge = self.pipBridge, bridge.layerView === self, self.currentPlayer != nil else {
+                    completionHandler(false)
+                    return
+                }
+                self.detachTask?.cancel()
+                self.isInBackground = false
+                self.playerLayer.player = self.currentPlayer
+                bridge.restoreRequest &+= 1
                 OpenPlayer.request()
-                completionHandler(true)
+                await Task.yield()
+                self.setNeedsLayout()
+                self.layoutIfNeeded()
+                completionHandler(self.window != nil && self.playerLayer.player != nil)
             }
         }
     }

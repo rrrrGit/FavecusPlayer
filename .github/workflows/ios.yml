@@ -53,7 +53,6 @@ on:
       - "src/core/library/favorites-core.cjs"
       - "src/core/playback/play-history.cjs"
       - "src/core/library/library-audit.cjs"
-      - "src/core/library/song-notes.cjs"
       - "src/core/library/auto-list-settings.cjs"
       - "src/core/library/trash.cjs"
       - "src/core/media/title-cleanup.cjs"
@@ -224,7 +223,6 @@ jobs:
           shot 11-sync -FavecusDemoSync YES
           shot 20-select -FavecusDemoPath $P1 -FavecusDemoSelect YES
           shot 21-sort-sheet -FavecusDemoPath $P1 -FavecusDemoView YES
-          shot 22-song-info -FavecusDemoPath $P1 -FavecusDemoInfo YES
           shot 23-bulk-add -FavecusDemoPath $P1 -FavecusDemoBulkAdd YES
           shot 24-stats -FavecusDemoInsights stats
           shot 25-auto-settings -FavecusDemoInsights auto

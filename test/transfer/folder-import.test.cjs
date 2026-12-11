@@ -61,7 +61,7 @@ test('ffmetadata parsing, TitleFrom, and ReadTags read tags safely and handle fa
   assert.deepEqual(await ReadTags('ffmpeg', 'a.mp3', { spawnFn: fake('', 0, true), timeoutMs: 20 }), {});
 });
 
-test('the addition review reads tags (four at a time), uses title, keeps artist beside entry, and survives failures', async t => {
+test('the addition review reads tags (four at a time), uses title, leaves artist out of the plan, and survives failures', async t => {
   const { AdditionReview } = require('../../src/core/library/addition-review.cjs');
   const { Store } = require('../../src/core/library/store.cjs');
   const dir = temp(t), root = temp(t), store = new Store(dir), review = new AdditionReview(store, {});
@@ -76,14 +76,14 @@ test('the addition review reads tags (four at a time), uses title, keeps artist 
   assert.equal(plan.totalCount, 6);
   const items = review.plans.get(plan.id).items;
   assert.equal(items[0].entry.title, 'タグの曲名');
-  assert.equal(items[0].artist, '歌い手');
+  assert.equal(items[0].artist, undefined);
   assert.equal(items[1].entry.title, 'b');
   assert.equal(items[2].entry.title, 'c');
   assert.equal(Object.hasOwn(items[0].entry, 'artist'), false);
   assert.ok(peak <= 4 && peak >= 2, `並行は4まで（実際 ${peak}）`);
 });
 
-test('IPC commit saves tag artists only for added songs once, and cancel forgets pending artists', async t => {
+test('folder import and cancellation never write legacy song metadata', async t => {
   const makeHarness = () => {
     const media = temp(t), source = temp(t);
     fs.writeFileSync(path.join(source, 'a.mp3'), 'x'); fs.writeFileSync(path.join(source, 'b.mp3'), 'x');
@@ -112,7 +112,7 @@ test('IPC commit saves tag artists only for added songs once, and cancel forgets
   const h1 = makeHarness();
   const plan = await h1.handlers.get('library:prepare-folder')(['p']);
   await h1.handlers.get('library:commit-add')(plan.id, []);
-  assert.deepEqual(h1.saved, [['local:a-id.mp3', { artist: '歌い手' }]]);
+  assert.deepEqual(h1.saved, []);
 
   const h2 = makeHarness();
   const cancelled = await h2.handlers.get('library:prepare-folder')(['p']);
@@ -122,16 +122,15 @@ test('IPC commit saves tag artists only for added songs once, and cancel forgets
   const again = await h2.handlers.get('library:prepare-folder')(['p']);
   await h2.handlers.get('library:commit-add')(again.id, []);
   await h2.handlers.get('library:commit-add')(again.id, []);
-  assert.equal(h2.saved.length, 1);
+  assert.deepEqual(h2.saved, []);
 });
 
-test('PC wiring: the folder dialog, the scan, the artist hand-off after commit, and the button', () => {
+test('PC wiring: the folder dialog, scan and button preserve existing notes', () => {
   const main = readMain();
   assert.match(main, /Handle\('library:prepare-folder'/);
   assert.match(main, /properties: \['openDirectory'\]/);
   assert.match(main, /ScanFolder\(selected\.filePaths\[0\]\)/);
-  assert.match(main, /notesStore\?\.Set\('local:' \+ item\.fileName/);
-  assert.match(main, /pendingArtists\.delete\(id\)/);
+  assert.doesNotMatch(main, /notesStore|pendingArtists|song-notes\.json/);
   assert.match(read('src/preloads/ui.cjs'), /prepareFolder: invoke\('library:prepare-folder'\)/);
   assert.doesNotMatch(read('src/ui/index.html'), /id="add-folder"/);
   assert.match(read('src/ui/app/02-add.js'), /CloseModal\(\); AddLocalFolder\(\)/);
