@@ -1,34 +1,23 @@
 # FavecusPlayer 開発ルール
 
-## 基本方針・進捗管理
+**説明とコミットメッセージ（件名・本文）は日本語で書く。** Push 前に新規コミットの表記を確認する。
 
-- 日本語で説明する。既存データ、設定、プレイリスト階層、並び順、保存メディアを保持し、アプリ全体の作り直しは行わない。
-- 作業開始時は対象ブランチ（`release/vX.Y.Z`）の最新HEAD、`main` との差分、未反映変更、完了範囲と `docs/DEVELOPMENT-STATUS.md`・関連仕様（設計正本: `docs/DESIGN.md`、ビルド: `docs/BUILD.md`）を確認する。他者の変更を上書きせず、完了済み工程を再実装しない。
-- 開発中の計画・進捗・検証結果・次工程は `docs/DEVELOPMENT-STATUS.md` の1件へ集約し、Step別報告や重複仕様を増やさない。旧検証資料とライセンスは保持する。
-- 版ごとの更新内容は専用の記録mdにまとめ、README等へ版数を書かない。リリース作成時にその記録から変更内容を転記し、完了後はアーカイブまたは削除する。
-- 大きな工程は調査・実装・検証・保存が可能な小工程に分割し、実行中の重要な保存・更新処理を時間だけで強制中断しない。
+## 着手前
+- `release/vX.Y.Z` の最新 HEAD、`main` との差分、未反映の変更、[進捗](docs/DEVELOPMENT-STATUS.md)と[設計](docs/DESIGN.md)を確認。他者の変更を上書きせず、完了済みの作業を繰り返さない。
+- [iPhone・同期・shared](.agents/rules/ios-and-sync.md)、[保存・移行・並行処理・外部サービス・配布](.agents/rules/data-and-release-safety.md) の該当ルールを読む。
 
-## 資料とテストの運用
+## 実装と検証
+- 全面刷新はせず、データ・設定・プレイリストの階層と順序・メディアを保持。管理外ファイルの一括削除や、時間だけを理由とする保存・更新の強制中断は禁止。
+- `src/core/` と `test/` は機能別に整理し、ファイル名に版数を付けない。テスト補助は `test/support/`、C は `test/native/` に置く。
+- 作業を小さな Step に分け、関連テストと差分を確認。UI 変更時は操作可能なプレビューを提示し、確認用 HTML・ログ・診断 JSON は一時領域に置く。
+- 計画・結果・次工程は進捗文書に集約。全体ビルドと最終 Patch は工程表に従い、文書変更だけで不要なビルドはしない。
 
-- 開発記録は `docs/DEVELOPMENT-STATUS.md` の当該版の公開区間に集約する。予定・非公開の情報を区間に含めない。リリース時は [梱包手順](docs/BUILD.md) に従い、同じ版・コミットの `Materials.zip` を個別の Release 添付にも含め、再取得してハッシュを照合する。次版へ進む前に公開済み記録の保管を確認する。
-- `src/core/` と `test/` の機能別フォルダーに、版数に依存しない名前で追加する。テスト用の共通処理は `test/support/`、C のテストは `test/native/` に置く。
+## Git と報告
+- Step ごとに作業ブランチへコミット・Push し、GitHub の SHA を照合。競合時は再取得して統合する。
+- `main` への直接開発、強制 Push、タグの付け替え、公開範囲の変更、Cookie・認証情報・個人データのコミットは禁止。
+- 変更・影響・結果・未確認事項・残課題・SHA・次工程を簡潔に報告。自動テスト、実 GUI、Bilibili 実通信、Discord 実表示、iOS シミュレーターと実機を区別する。
 
-## Git・機密・リリース運用
-
-- コミットメッセージの件名と本文は日本語で書く。Push前に、新しく作成した各コミットのメッセージが日本語になっていることを確認する。
-- `release/vX.Y.Z` へStep単位でCommit＋Pushし、GitHub反映（コミットSHA）を確認する。競合時は再取得して統合する。
-- 禁止事項: `main` への直接開発、強制Push、既存タグ付け替え、公開範囲変更、Cookie・認証情報・個人データのコミット、アプリ非管理メディアの一律削除。
-- Release公開後の `main` 統合と作業ブランチ削除は、**ユーザー指示時に限り** `.agents/rules/release-merge.md` の手順で行う。
-
-## 検証・UI・報告
-
-- 各Stepでは変更範囲に合う軽量な検証と差分確認を行う。全体ビルド・最終Patch工程は `docs/DEVELOPMENT-STATUS.md` の工程表に従う。
-- 自動テストと実GUI・Bilibili実通信・Discord実表示・iOSシミュレーター/実機を区別し、未検証を成功と報告しない。
-- UI変更時は触れるプレビューを提示する。確認用HTML・ログ・診断JSONは一時領域で扱い、毎StepのGit資産として蓄積しない。
-- 報告は変更点・影響範囲・検証結果・未検証事項・残課題・SHA・次工程を簡潔にまとめる。コード全文や調査ログの重複掲載、文書のみ変更時の不要な全体ビルドは避ける。
-
-## 領域別ルール（該当作業時のみ参照）
-
-- iPhone版（`ios/`）・同期・`shared/`: [ios-and-sync.md](.agents/rules/ios-and-sync.md)
-- 保存・移行・並行処理・外部サービス・配布資産・Setup/Patch: [data-and-release-safety.md](.agents/rules/data-and-release-safety.md)
-- Release後の `main` 統合・ブランチ削除手順: [release-merge.md](.agents/rules/release-merge.md)
+## リリース
+- 版別の変更点は[変更履歴](docs/CHANGELOG.md)から Release に転記。README に版数を書かず、進捗文書の公開区間に予定や非公開情報を含めない。旧検証資料とライセンスは保持する。
+- [ビルド・梱包手順](docs/BUILD.md)に従い、同じ版・コミットの `Materials.zip` を個別添付し、再取得してハッシュを照合する。
+- 公開後の [main 統合・ブランチ削除](.agents/rules/release-merge.md) は**ユーザーの明示指示がある場合のみ**行う。
