@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { spawn, spawnSync } = require('node:child_process');
-const { Store } = require('../src/core/store.cjs');
+const { Store } = require('../src/core/library/store.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const UI_ROOT = path.join(ROOT, 'src', 'ui');
@@ -338,22 +338,6 @@ function MakeMockPreviewJs(demoIds) {
     trashRestore: async () => [],
     trashDelete: async () => [],
     trashClear: async () => [],
-    notesGet: async () => ({
-      identified: true,
-      record: {
-        artist: 'Favecus Composer',
-        tags: ['ピアノ', '作業用BGM', '高音質'],
-        memo: '集中作業に向いている静かなピアノ曲です。',
-        chapterText: '0:00 イントロ\\n1:15 Aメロ\\n2:40 サビ\\n3:45 アウトロ',
-        chapters: [
-          { at: 0, title: 'イントロ' },
-          { at: 75, title: 'Aメロ' },
-          { at: 160, title: 'サビ' },
-          { at: 225, title: 'アウトロ' }
-        ]
-      }
-    }),
-    notesSet: async () => true,
     downloads: async () => post('downloads'),
     estimateDownload: async () => ({
       id: 'est-demo-1',
@@ -800,15 +784,6 @@ async function RunCapture(outDir, chromePath) {
     await Eval(cdp, `DownloadsDialog();`);
     await WaitFor(cdp, `$('modal').open && ($('download-estimate')?.textContent || '').includes('追加の保存容量')`);
     await Snap(cdp, outDir, '08-downloads', 250);
-    await Eval(cdp, closeModal);
-
-    // 9. 曲の情報モーダル
-    await Eval(cdp, `(() => {
-      const list = state.playlists.find(p => p.id === ${JSON.stringify(workId)});
-      return SongInfoDialog(${JSON.stringify(workId)}, list.entries[0]);
-    })()`);
-    await WaitFor(cdp, `$('modal').open && $('modal-title').textContent.includes('曲の情報')`);
-    await Snap(cdp, outDir, '09-song-info', 250);
     await Eval(cdp, closeModal);
 
     // 10. 設定・連携トップ

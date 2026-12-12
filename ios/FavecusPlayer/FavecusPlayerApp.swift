@@ -1,9 +1,15 @@
 import Foundation
 import SwiftUI
+import UserNotifications
 import UIKit
 
 /// 背面で終わった保存の通信を、再起動されたときに受け取る（BackgroundTransfers が同じ識別子のセッションを作り直して続きを受け取る）。
-final class AppDelegate: NSObject, UIApplicationDelegate {
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        notification.request.identifier.hasPrefix("favecus.alarm.") ? [.banner, .sound, .list] : []
+    }
+
     /// 画面の向きの制限：通常は縦のみ。動画の最大化の間だけ、OrientationLock が横を許す。
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         OrientationLock.mask
@@ -15,6 +21,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 
     /// 背面で起こされたときも、画面（Scene）を待たずに、保存の通信のセッションを作り直して、続きを受け取る。
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
         _ = AppEnvironment.shared
         // PC版と同じ配色（タブバー・ナビゲーションバー）
         let tab = UITabBarAppearance()

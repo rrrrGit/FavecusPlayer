@@ -284,12 +284,12 @@ struct SettingsTab: View {
                 }
                 if let counts = services.player?.counts {
                     Section {
-                        Toggle("再生回数が少ない曲を優先する", isOn: Binding(get: { weighted }, set: { value in weighted = value; counts.setWeighted(value) }))
+                        Toggle("最近聴いていない曲を優先する", isOn: Binding(get: { weighted }, set: { value in weighted = value; counts.setWeighted(value) }))
                         Button("再生回数をリセット", role: .destructive) { confirmResetCounts = true }
                     } header: {
                         Text("シャッフル")
                     } footer: {
-                        Text("曲ごとの再生回数（実際に3秒以上再生した回数）を数え、回数が多い曲ほど後に出やすくなります。順番は毎回変わります。同じ動画・パートは、別のリストでも共通の回数です。プレイリストの同期を有効にすると、Windows版とも共通になります（ローカルの曲は、この端末だけ）。リセットは、次にシャッフルを始めたときから反映されます。")
+                        Text("直近に再生した曲や手動で飛ばした曲は後ろに回りやすくなります。お気に入りと再生回数も考慮します。同じ動画・パートは、別のリストでも共通の回数です。プレイリストの同期を有効にすると、Windows版とも共通になります（ローカルの曲は、この端末だけ）。リセットは、次にシャッフルを始めたときから反映されます。")
                     }
                 }
                 Section {

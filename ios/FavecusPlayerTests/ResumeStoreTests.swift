@@ -1,7 +1,7 @@
 import XCTest
 @testable import FavecusPlayer
 
-/// 前回の続きから再生の保存（v0.7.3 F2）。規則は、PC版の test/resume-point.test.cjs と同じ。
+/// 前回の続きから再生の保存（v0.7.3 F2）。規則は、PC版の test/playback/resume-point.test.cjs と同じ。
 @MainActor
 final class ResumeStoreTests: XCTestCase {
     private var clock = Date(timeIntervalSince1970: 1_000_000)

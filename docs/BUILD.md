@@ -2,9 +2,17 @@
 
 通常利用には配布済みSetup.exe／Patch.exeを使用します。ソースZIPは開発用です。ソースZIPだけをStart.cmdで実行しても、完成済みアプリのインストールにはなりません。
 
+## 版別の開発資料と検証記録
+
+1. `docs/DEVELOPMENT-STATUS.md` の `<!-- release:vX.Y.Z -->` から `<!-- /release -->` までに、対象版の `## vX.Y.Z 機能名` ごとの変更理由、採用した仕様、検証結果と未確認事項を記録します。実機・iOS の実行結果と確認したコミットもここに記録し、予定は区間の外に置きます。個人情報、機密、端末ログはリポジトリに保存しません。
+2. `package.json`、公開区間の版、`docs/CHANGELOG.md` 先頭の版をそろえます。Windows build の梱包で patch・full ともに `Favecus-Player-<版>-Materials.zip` を自動生成します。各プロファイルの検証JSONと対応するため、配布する方のZIPを使います。
+3. ZIP の README、当該版の開発記録・変更点、設計書、ビルド手順、セキュリティ、エラー一覧、操作ガイド、検証JSONと6件の検証出力、内部の SHA256SUMS.txt を確認します。公開に適さない内容や検証漏れがあれば修正して再生成します。旧資料や検証フォルダー内の任意のファイルは自動収録しません。
+4. GitHub Release に資料ZIPを単独でも添付し、タグと生成元コミット、再取得したZIPのハッシュを照合します。資料ZIPは配布用の一括ZIPとその SHA256SUMS.txt にも含まれます。梱包のみでは公開されません。
+5. 次版の開始時に公開区間を新しい版に切り替えます。旧版の添付とタグから復元できることを先に確認し、未着手の予定を引き継ぎます。過去の資料は `docs/archive/` に保管しています。
+
 ## アプリの開発
 
-Node.js 24以上とnpmを用意した開発環境で実行します。この開発手順は利用者向けSetupの方式とは異なります。
+CI と同じ Node.js v24.24.0 と npm を用意した開発環境で実行します。この開発手順は利用者向けSetupの方式とは異なります。
 
 ```sh
 npm ci
@@ -17,8 +25,10 @@ npm start
 
 ```sh
 node scripts/check.cjs
-node --test --test-isolation=none --test-reporter=spec test/*.test.cjs
+node --test --test-isolation=none --test-reporter=spec "test/**/*.test.cjs"
 ```
+
+全件は `npm test`、同期だけなら `node --test --test-isolation=none "test/sync/*.test.cjs"` を使います。資料梱包は Python 3.9 以上で `python3 test/integration/release_materials.py` を使い、模擬出力で確認します。テストは機能別に分け、複数分野の連携は `test/integration/`、旧版からの移行は `test/updates/` で確認します。
 
 WMA変換とサムネイル抽出のテストは実行環境のffmpegを使用します。0.6.0のダウンロード検証では /usr/bin/ffmpeg が必須です。実際に生成したH.264/AACのストリームをMP4/M4Aへまとめ、圧縮パケットのSHA256が変わらないことを確認します。
 
@@ -26,12 +36,12 @@ WMA変換とサムネイル抽出のテストは実行環境のffmpegを使用�
 
 確認に用いた環境はLinux x86_64、Python 3、GCC、GNU ld（i386pep対応）、libarchiveです。Windowsの通常のコマンドプロンプトだけで完結するビルドではありません。WSL等の開発環境を使用する場合も、これらの依存関係が必要です。Build-Windows.cmdはこの手順書を開きます。
 
-1. 提供されたnode-v24.20.0-x64.msi、またはこれを含む修正点ZIPからNode本体を抽出します。MSIはインストールしません。
+1. [公式の node-v24.24.0-x64.msi](https://nodejs.org/dist/v24.24.0/node-v24.24.0-x64.msi)、またはこれを含むZIPからNode本体を抽出します。MSIはインストールしません。
 2. ソースに含めたNodeのライセンスと抽出したNodeを指定してビルドします。
 3. EXEの整合性を確認します。
 
 ```sh
-python3 scripts/extract-node-msi.py /path/to/node-v24.20.0-x64.msi build-input/node.exe
+python3 scripts/extract-node-msi.py /path/to/node-v24.24.0-x64.msi build-input/node.exe
 python3 scripts/build-windows.py --node build-input/node.exe --node-license docs/NODE-LICENSE.txt --output dist/windows
 python3 scripts/verify-windows.py dist/windows
 python3 scripts/test-windows-startup.py dist/windows
@@ -41,7 +51,7 @@ python3 scripts/test-windows-startup.py dist/windows
 
 Windows x64にPython 3（embeddable可）、MinGW-w64のGCC・GNU ld（i386pep対応）を用意し、上と同じコマンドを実行します。インストール済みの node.exe が固定ハッシュと一致すれば、MSIの展開は不要です（コピーして --node に渡します）。Windows上のMinGW GCCではビルドスクリプトが自動で、スタック確認関数の無効化と最小の memset／memcpy の追加を行います（Linuxの手順は変わりません）。この方法で作ったEXEの実機での起動・更新の確認は未実施です。配布物はLinuxの手順（CI）で作ったものを正とします。
 
-Node本体は、添付MSIから検証した93,381,448バイト・SHA256 `5c976096e04e5c2c1f091938926234cc9fbebfe9787ddd149351b3b0ecc707b5` に固定しています。違うバージョンへ更新する場合は抽出・検証・ピン情報も見直します。
+[公式のチェックサム](https://nodejs.org/en/blog/release/v24.24.0)に基づき、抽出前に MSI の SHA-256 `50f26ad6f4edf20c2e85800d344addc9c8173b174c2920cb926d4514282622c6` を照合します。抽出後の node.exe は 91,081,032 バイト、SHA-256 `48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e` に固定しています。更新時は MSI と node.exe の両方のハッシュ、ファイルサイズ、ライセンスを見直します。
 
 生成物はFavecusPlayer.exe、FavecusPlayerTaskbar.exe、Setup.exe、Patch.exe、SHA256SUMS.txtです。埋め込み用ヘルパーはSetup／Patchのapp/buildへ同梱します。SetupとPatchは同じアプリ・Nodeを内包し、保存先選択と既存フォルダーの扱いが異なります。通常利用者にはSetupまたはPatchの一方を渡せば足ります。FavecusPlayer.exeだけでは初回の環境を構築できません。
 
@@ -62,10 +72,10 @@ verify-windows.pyはEXEの構造・内包データを調べるもので、Window
 
 アプリのコードはLICENSEに従います。Nodeの完全なライセンスはdocs/NODE-LICENSE.txtとruntime/node/NODE-LICENSE.txtに保持します。Electronの配布ライセンスは展開先に保持し、FFmpegのLICENSEとREADMEも本体と併せてダウンロードします。取得元は以下です。
 
-- [Node.js v24.20.0 LICENSE](https://github.com/nodejs/node/blob/v24.20.0/LICENSE)
+- [Node.js v24.24.0 LICENSE](https://github.com/nodejs/node/blob/v24.24.0/LICENSE)
 - [Electron v44.2.0](https://github.com/electron/electron/releases/tag/v44.2.0)
 - [ffmpeg-static b6.1.1](https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1)
-- [lbpcascade_animeface (MIT)](https://github.com/nagadomi/lbpcascade_animeface)（ライセンス・変換元ハッシュは `docs/ANIMEFACE-LICENSE.txt`、PC/iPhone 共通JSONは `src/core/lbpcascade_animeface.json`）
+- [lbpcascade_animeface (MIT)](https://github.com/nagadomi/lbpcascade_animeface)（ライセンス・変換元ハッシュは `docs/ANIMEFACE-LICENSE.txt`、PC/iPhone 共通JSONは `src/core/media/lbpcascade_animeface.json`）
 
 ## EXE起動入口の追加検証
 
@@ -85,7 +95,7 @@ GUIDE.md、BUILD.md、DISCORD.md、TASKBAR.mdを編集した場合は、Node.js�
 
 ## タスクバー用ヘルパー
 
-native/taskbar.cを同じWindows x64向けビルドでコンパイルします。新たな外部ライブラリやランタイムを追加ダウンロードする必要はありません。src/core/taskbar-player.cjsが子プロセスとして起動し、標準入出力のパイプで状態と許可済み操作を交換します。
+native/taskbar.cを同じWindows x64向けビルドでコンパイルします。新たな外部ライブラリやランタイムを追加ダウンロードする必要はありません。src/core/desktop/taskbar-player.cjsが子プロセスとして起動し、標準入出力のパイプで状態と許可済み操作を交換します。
 
 ソースからnpm startで試す場合は、Windows向けビルドで生成したFavecusPlayerTaskbar.exeをbuild/FavecusPlayerTaskbar.exeへコピーします。ヘルパーがない場合は独立した小型画面へフォールバックします。従来のelectron-builder設定ではヘルパーの配置・ASAR外への展開を別途設計する必要があり、今回の配布対象ではありません。
 
@@ -111,7 +121,7 @@ ui-046は実rendererを模擬DOMで動かし、通常再生でも曲を先頭へ
 
 ## 0.5.0の追加事項
 
-依存パッケージを増やさず、Node.js標準のcrypto・zlib・fsでZIPと暗号化を実装しています。JSONはリスト単位です。src/ui/library-tree.jsはメインと画面で共有します。テストには階層・アーカイブ・全リスト再生のケースを追加しました。現在の検証結果はDEVELOPMENT-STATUS.md、v0.6.7の検証はVALIDATION-067.md、旧版の検証はVALIDATION-064.mdを参照してください。
+依存パッケージを増やさず、Node.js標準のcrypto・zlib・fsでZIPと暗号化を実装しています。JSONはリスト単位です。src/ui/library-tree.jsはメインと画面で共有します。テストには階層・アーカイブ・全リスト再生のケースを追加しました。現在の検証結果はDEVELOPMENT-STATUS.md、v0.6.7の検証はarchive/VALIDATION-067.md、旧版の検証はarchive/VALIDATION-064.mdを参照してください。
 
 ## 0.5.1の変更
 
@@ -139,13 +149,13 @@ fixes-061は保存専用通信・Cookieの送信先・サムネイル補完・�
 
 0.6.2の修復EXEの配置はruntime/config/Maintenance.exeです。通常の配布フォルダー直下はapp、downloads、runtime、FavecusPlayer.exeとします。
 
-release-066とui-046で階層取り込み、位置指定ドロップ、保存開始と容量推計を検証する。前版の検証範囲はVALIDATION-066.md、v0.6.7の検証はVALIDATION-067.mdを参照する。
+release-066とui-046で階層取り込み、位置指定ドロップ、保存開始と容量推計を検証する。前版の検証範囲はarchive/VALIDATION-066.md、v0.6.7の検証はarchive/VALIDATION-067.mdを参照する。
 
 ## v0.6.7の工程と確認範囲
 
 Step11では、旧版/新機能を含む全Nodeテスト、構文・UI参照・版の整合性、模擬Win32のネイティブ処理、検証用Windows EXEの構造・内包ハッシュ・起動入口を確認します。ビルドスクリプトはSetup/Patchも一緒に生成しますが、この段階では検証用です。配布用Patchの最終再生成・梱包・出力はStep12で行います。
 
-共通データ検証/共有/検索/ID計画/再生順/PNG検証は、NodeやDOMを与えないVMでも確認します。保存と実際の画像縮小、暗号学的乱数の生成などは端末側から接続します。Windows GUI・実通信・Discord実表示は模擬検証と分け、v0.6.7時点の結果はVALIDATION-067.mdに記録しています。旧版のrelease-validationは上書きしません。
+共通データ検証/共有/検索/ID計画/再生順/PNG検証は、NodeやDOMを与えないVMでも確認します。保存と実際の画像縮小、暗号学的乱数の生成などは端末側から接続します。Windows GUI・実通信・Discord実表示は模擬検証と分け、v0.6.7時点の結果はarchive/VALIDATION-067.mdに記録しています。旧版の記録は archive/validation-0.6.6/ に保管しています。
 
 ## 更新用Patchの梱包
 

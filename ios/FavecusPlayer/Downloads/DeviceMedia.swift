@@ -89,8 +89,32 @@ actor DownloadCatalog {
         guard ready else { throw TransferError.message("保存記録を読み込めていないため、保存できません。") }
         var next = record
         next.updatedAt = Date().timeIntervalSince1970
+        let previous = records[next.id]
         records[next.id] = next
-        try save()
+        do { try save() } catch { records[next.id] = previous; throw error }
+    }
+
+    /// 動画の台帳を確定してから、同じキーに属する専用の旧音声だけを整理する。
+    func retireAudio(after video: DeviceMediaRecord) throws {
+        guard video.kind == "video", video.state == .completed, video.duration > 0,
+              records[video.id]?.fileName == video.fileName, records[video.id]?.state == .completed,
+              let videoName = video.fileName, video.bytes > 0,
+              let audio = record(key: video.key, kind: "audio"), audio.state == .completed,
+              let name = audio.fileName, name.hasSuffix(".m4a"), UUID(uuidString: String(name.dropLast(4))) != nil,
+              audio.bytes > 0, !isReferenced(fileName: name, except: audio.id) else { return }
+        for (file, bytes) in [(videoName, video.bytes), (name, audio.bytes)] {
+            let info = try mediaDirectory.appendingPathComponent(file).resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard info.isRegularFile == true, info.isSymbolicLink != true, info.fileSize == Int(bytes) else { return }
+        }
+        records[audio.id] = nil
+        do {
+            try save()
+            try FileManager.default.removeItem(at: mediaDirectory.appendingPathComponent(name))
+        } catch {
+            records[audio.id] = audio
+            try save()
+            throw error
+        }
     }
 
     func remove(key: String, kind: String) throws {

@@ -1,7 +1,7 @@
 import Combine
 import SwiftUI
 
-/// 自動リスト（v0.7.3 F3）：よく聴く曲・最近追加した曲・未再生。PC版と同じ選び方（共通JS：src/core/auto-lists.cjs）。
+/// 自動リスト（v0.7.3 F3）：よく聴く曲・最近追加した曲・未再生。PC版と同じ選び方（共通JS：src/core/library/auto-lists.cjs）。
 /// 保存せず、ライブラリと再生回数から、その都度作る（同期しない・編集しない）。
 enum AutoListKind: String, CaseIterable, Hashable, Identifiable {
     case frequent, recent, unplayed, favorites, history

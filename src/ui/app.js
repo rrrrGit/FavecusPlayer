@@ -153,6 +153,7 @@ $('add-existing').onclick = ExistingMenu;
 $('empty-add').onclick = () => PlaybackEntries().length ? PlaybackAction(() => api.play(ViewScope())) : AddURL();
 $('browse-bilibili').onclick = () => Run(() => api.browseBilibili());
 $('new-list').onclick = () => NewList(); $('list-menu').onclick = ListMenu;
+$('list-lock').onclick = () => PlaylistLockDialog(List());
 $('new-child-list').onclick = () => { const currentList = List(); if (currentList) NewList(currentList.id); };
 $('discord-status').onclick = Settings;
 $('up-next-toggle').onclick = () => { timelineOpen = !timelineOpen; timelineManual = false; RenderNext(); if (timelineOpen) RenderTimeline(true); };
@@ -202,7 +203,6 @@ $('shuffle').onclick = () => Run(() => Action({ type: 'settings', settings: { sh
 $('resume-last').onclick = () => Run(() => api.resumeLast());
 $('favorite').onclick = () => Run(() => current?.playlistId ? SetFavorite(current.playlistId, current.entryId, !IsFavorite(current.entryId)) : undefined);
 $('view-open').onclick = () => ViewSettings();
-$('chapters').onclick = () => ChapterList();
 $('select-mode').onclick = () => SetSelectionMode(!selectionMode);
 if ($('transport-more')) $('transport-more').onclick = () => SetTransportMenu(!transportMenuOpen);
 $('speed').onclick = () => Run(async () => { playbackSpeed = await api.speed(NextSpeed(playbackSpeed)); RenderSpeed(); });
@@ -231,7 +231,7 @@ if (api) {
   api.onEvent(event => {
     if (!state && event.type !== 'state' && event.type !== 'notice') return;
     if (event.type === 'state') { state = event.value; ClearListViewStats(); Render(); if (downloadSingle && (!DownloadEntry(downloadSingle) || !downloadTargetCount)) void refreshDownloadEstimate?.(); }
-    else if (event.type === 'current') { current = event.value; void RefreshChapters(); loaded = false; playback = null; thumbnail = null; seeking = false; UpdateCurrentRows(); queueFollower?.Request(); RenderPlayer(); RenderNext(); }
+    else if (event.type === 'current') { current = event.value; loaded = false; playback = null; thumbnail = null; seeking = false; UpdateCurrentRows(); queueFollower?.Request(); RenderPlayer(); RenderNext(); }
     else if (event.type === 'current-update') { current = event.value; Render(); }
     else if (event.type === 'downloads') UpdateDownloads(event.value);
     else if (event.type === 'thumbnail') { thumbnail = event.value; RenderPlayer(); }
@@ -239,7 +239,6 @@ if (api) {
     else if (event.type === 'shortcut-follow') queueFollower?.Resume();
     else if (event.type === 'duration') { UpdateDuration(event.value.entryId, event.value.duration); }
     else if (event.type === 'volume') SyncVolume(event.value);
-    else if (event.type === 'notes') { void RefreshChapters(); }
     else if (event.type === 'favorites') {
       favoriteIds = new Set(event.value || []); ClearListViewStats(); RenderFavorite(); RefreshAutoLists?.();
       const view = !allListsView && ListView(ViewScope());
@@ -275,5 +274,5 @@ if (api) {
   });
   new ResizeObserver(SendBounds).observe($('player-slot'));
   new ResizeObserver(UpdateQueueTail).observe($('entries'));
-  Run(async () => { const initial = await api.state(); state = initial.state; current = initial.current; playback = initial.playback; thumbnail = initial.thumbnail; statuses = initial.statuses; queueInfo = initial.queue; foreground = initial.foreground === true; accounts = initial.accounts || {}; loaded = !!playback; sleepState = initial.sleep || { mode: 'off' }; RenderSleep(); playbackSpeed = Number(initial.speed) || 1; RenderSpeed(); listViews = initial.listViews || {}; void RefreshChapters(); resumeOffer = initial.resume || null; favoriteIds = new Set(initial.favorites || []); UpdateDownloads(initial.downloads); $('version').textContent = initial.version; document.body.classList.toggle('mac', initial.platform === 'darwin'); Render(); queueFollower?.Request(); accounts = await api.accounts(); UpdateAccounts(); });
+  Run(async () => { const initial = await api.state(); state = initial.state; current = initial.current; playback = initial.playback; thumbnail = initial.thumbnail; statuses = initial.statuses; queueInfo = initial.queue; foreground = initial.foreground === true; accounts = initial.accounts || {}; loaded = !!playback; sleepState = initial.sleep || { mode: 'off' }; RenderSleep(); playbackSpeed = Number(initial.speed) || 1; RenderSpeed(); listViews = initial.listViews || {}; resumeOffer = initial.resume || null; favoriteIds = new Set(initial.favorites || []); UpdateDownloads(initial.downloads); $('version').textContent = initial.version; document.body.classList.toggle('mac', initial.platform === 'darwin'); Render(); queueFollower?.Request(); accounts = await api.accounts(); UpdateAccounts(); });
 } else Toast('この画面はFavecus Playerのアプリから開いてください。');

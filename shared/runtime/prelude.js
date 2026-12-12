@@ -8,7 +8,7 @@
 // 非ASCIIのホスト名（IDNA変換。全角のwww．bilibili．comのようにNodeが許可ホストへ正規化する入力も含む）、
 // IPv4として解釈される数値ホスト。Windows版が受理して登録する全角等のURLを、iOS版は拒否する（逆はない）。
 // 拒否側に倒れるだけで、受理したURLの正規化結果（MediaKeyの根拠）はNodeと必ず一致する。
-// 「NodeとここでURL解析の結果が異なる」状態は許容しない。差分は test/shared-runtime.test.cjs で検証する。
+// 「NodeとここでURL解析の結果が異なる」状態は許容しない。差分は test/integration/shared-runtime.test.cjs で検証する。
 (function () {
   const DEFAULT_PORT = { 'http:': '80', 'https:': '443' };
   const FAIL = () => new TypeError('Invalid URL');

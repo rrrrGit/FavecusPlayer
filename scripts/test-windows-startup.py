@@ -10,7 +10,7 @@ require(files,'No EXEs to verify')
 results=[]
 with tempfile.TemporaryDirectory(prefix='favecus-native-test-') as t:
  test=Path(t)/'native-startup'
- subprocess.run(['gcc','-std=c11','-O2',str(ROOT/'test/native-startup.c'),'-o',str(test)],check=True)
+ subprocess.run(['gcc','-std=c11','-O2',str(ROOT/'test/native/native-startup.c'),'-o',str(test)],check=True)
  for file in files:
   r=subprocess.run([str(test),str(file.resolve())],capture_output=True,text=True,timeout=10)
   results.append({'file':file.name,'exit':r.returncode,'output':(r.stdout+r.stderr).strip()})

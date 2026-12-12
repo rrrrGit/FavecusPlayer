@@ -37,6 +37,31 @@ final class AlarmTests: XCTestCase {
         AlarmService(store: AlarmStore(directory: directory), scheduler: scheduler)
     }
 
+    func testNotificationModeSurvivesRestartAndSwitchingCancelsOtherMode() async throws {
+        let system = FakeScheduler(), local = FakeScheduler()
+        let sut = AlarmService(store: AlarmStore(directory: directory), scheduler: system, notifications: local)
+        var item = AlarmItem(hour: 7, minute: 15)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(item)) as? [String: Any])
+        legacy["useNotification"] = nil
+        XCTAssertFalse(try JSONDecoder().decode(AlarmItem.self, from: JSONSerialization.data(withJSONObject: legacy)).useNotification)
+        XCTAssertEqual(NotificationAlarmScheduler.days(item), [0])
+        await sut.save(item)
+        item.useNotification = true
+        item.weekdays = [6, 2]
+        XCTAssertEqual(NotificationAlarmScheduler.days(item), [2, 6])
+        await sut.save(item)
+        XCTAssertNil(system.scheduled[item.id])
+        XCTAssertEqual(local.scheduled[item.id], item)
+        XCTAssertEqual(service(system).alarms, [item])
+        local.scheduled.removeAll()
+        await sut.resync()
+        XCTAssertEqual(local.scheduled[item.id], item)
+        item.useNotification = false
+        await sut.save(item)
+        XCTAssertNil(local.scheduled[item.id])
+        XCTAssertEqual(system.scheduled[item.id], item)
+    }
+
     func testSavedAlarmIsScheduledAndSurvivesARestart() async {
         let scheduler = FakeScheduler()
         let first = service(scheduler)

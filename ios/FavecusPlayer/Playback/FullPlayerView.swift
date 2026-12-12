@@ -71,7 +71,7 @@ struct FullPlayerView: View {
                     .padding(.horizontal, 24)
                     .padding(.top, queueOpen ? 12 : 0)
                     if queueOpen {
-                        QueuePanel(player: player, close: { withAnimation(.easeInOut(duration: 0.3)) { queueOpen = false } })
+                        QueuePanel(player: player, services: services, close: { withAnimation(.easeInOut(duration: 0.3)) { queueOpen = false } })
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     } else {
                         queueHandle
@@ -95,8 +95,8 @@ struct FullPlayerView: View {
             }
 
             // 3. 通常画面と全画面で共有する単一の映像レイヤー（画面全体100%座標系で配置）
-            if player.videoMode && !queueOpen {
-                sharedVideoLayer
+            if player.videoMode {
+                sharedVideoLayer.opacity(queueOpen ? 0 : 1).allowsHitTesting(!queueOpen)
             }
 
             // 4. 全画面オーバーレイ（操作UI・シークバー・下スワイプ・ダブルタップ/ピンチ拡大）
@@ -119,6 +119,11 @@ struct FullPlayerView: View {
             if !maximized && !transitionBackdrop && frame.width > 0 && frame.height > 0 {
                 mediaSlotFrame = frame
             }
+        }
+        .onChange(of: pip.restoreRequest) { _ in
+            queueOpen = false
+            fullscreenDragOffset = 0
+            exitFullscreen()
         }
         .statusBarHidden(maximized)
         .persistentSystemOverlays(maximized ? .hidden : .automatic)
@@ -397,7 +402,6 @@ struct FullPlayerView: View {
             HStack(spacing: 24) {
                 SleepTimerMenu(timer: player.sleepTimer)
                 SpeedMenu(player: player)
-                ChapterMenu(player: player)
             }
         }
     }
@@ -453,7 +457,7 @@ struct CurrentSongMenu: View {
                         Button(role: .destructive) { downloads.cancel(key: key, kind: kind) } label: { Label(label + "の保存を取り消す", systemImage: "xmark.circle") }
                     } else if state == .completed {
                         Button(role: .destructive) { Task { await downloads.remove(key: key, kind: kind) } } label: { Label(label + "の保存を削除", systemImage: "trash") }
-                    } else {
+                    } else if !downloads.covered(key: key, kind: kind) {
                         Button { downloads.save(entry: entry, kind: kind) } label: {
                             Label(kind == "video" ? "動画を保存（" + String(DownloadService.preferredHeight) + "p）" : label + "を保存", systemImage: kind == "video" ? "film" : "arrow.down.circle")
                         }
@@ -461,7 +465,13 @@ struct CurrentSongMenu: View {
                 }
             }
         } label: {
-            Image(systemName: "ellipsis").font(.title3.weight(.semibold)).foregroundStyle(Theme.text).frame(width: 44, height: 44).contentShape(Rectangle())
+            HStack(spacing: 4) {
+                if let key, ["video","audio"].contains(where: { downloads.record(key: key, kind: $0)?.state.inProgress == true }) {
+                    ProgressView().controlSize(.small)
+                    Text("保存中").font(.caption2)
+                }
+                Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 44, height: 44)
+            }.foregroundStyle(Theme.text).contentShape(Rectangle())
         }
         .accessibilityLabel("曲のメニュー")
     }
@@ -470,7 +480,13 @@ struct CurrentSongMenu: View {
 /// 再生キュー：再生中の曲と、これから再生する曲。右端の「≡」をドラッグして並べ替え、曲を押すとその曲へ移る。下へ引く（または見出しを押す）と閉じる。
 struct QueuePanel: View {
     @ObservedObject var player: PlaybackEngine
+    let services: Services
     let close: () -> Void
+    @State private var sorting = false
+
+    private func thumbnail(_ id: String) -> some View {
+        ArtworkTile(image: services.artwork.image(for: services.downloads?.entryKeys[id]), side: 50)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -489,7 +505,9 @@ struct QueuePanel: View {
                     }
                     .buttonStyle(.plain)
                     Spacer()
-                    if !player.upcoming.isEmpty {
+                if !player.upcoming.isEmpty {
+                    Button(sorting ? "完了" : "並べ替え") { sorting.toggle() }
+                        .font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.accent)
                         Button {
                             player.upcoming = []
                             Task { await player.clearQueue() }
@@ -521,6 +539,7 @@ struct QueuePanel: View {
                     ForEach(Array(player.queueHistory.enumerated()), id: \.offset) { _, entry in
                         Button { Task { await player.playQueuedHistory(entry.id) } } label: {
                             HStack(spacing: 8) {
+                                thumbnail(entry.id)
                                 Text(entry.title.isEmpty ? "（無題）" : entry.title)
                                     .font(.system(size: 14))
                                     .foregroundStyle(Theme.muted)
@@ -537,7 +556,8 @@ struct QueuePanel: View {
                         .deleteDisabled(true)
                     }
                     if let current = player.current {
-                        HStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        thumbnail(current.entryId)
                             Image(systemName: player.isPlaying ? "speaker.wave.2.fill" : "speaker.fill").foregroundStyle(Theme.accent)
                             Text(current.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.accent).lineLimit(1)
                             Spacer()
@@ -550,16 +570,19 @@ struct QueuePanel: View {
                     }
                     ForEach(player.upcoming) { entry in
                         Button { Task { await player.playQueued(entry.id) } } label: {
-                            Text(entry.title.isEmpty ? "（無題）" : entry.title).font(.system(size: 14)).foregroundStyle(Theme.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                            HStack(spacing: 8) {
+                                thumbnail(entry.id)
+                                Text(entry.title.isEmpty ? "（無題）" : entry.title).font(.system(size: 14)).foregroundStyle(Theme.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                            }
                         }
                         .buttonStyle(.plain)
                         .listRowBackground(Color.clear)
-                    }
-                    .onDelete { offsets in
-                        let indices = offsets.sorted(by: >)
-                        player.upcoming.remove(atOffsets: offsets)
-                        Task {
-                            for idx in indices { await player.removeQueued(at: idx) }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button("キューから外す", role: .destructive) {
+                                guard let index = player.upcoming.firstIndex(where: { $0.id == entry.id }) else { return }
+                                player.upcoming.remove(at: index)
+                                Task { await player.removeQueued(at: index) }
+                            }
                         }
                     }
                     .onMove { source, destination in
@@ -578,7 +601,8 @@ struct QueuePanel: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-                .environment(\.editMode, .constant(.active)) // 右端に「≡」（並べ替え）を出す
+                .environment(\.editMode, .constant(sorting ? .active : .inactive))
+                .onChange(of: player.upcoming.isEmpty) { if $0 { sorting = false } }
                 .task {
                     await player.refreshQueue()
                     if player.current != nil {

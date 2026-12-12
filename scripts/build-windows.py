@@ -159,7 +159,7 @@ ExitProcess: .quad 0
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--node',type=Path,required=True);parser.add_argument('--node-license',type=Path,required=True);parser.add_argument('--output',type=Path,default=ROOT/'dist/windows');args=parser.parse_args()
     node=args.node.read_bytes()
-    if not node.startswith(b'MZ') or len(node)!=93381448 or hashlib.sha256(node).hexdigest()!='5c976096e04e5c2c1f091938926234cc9fbebfe9787ddd149351b3b0ecc707b5':raise ValueError('添付MSIから展開したNode.js v24.20.0 x64を指定してください')
+    if not node.startswith(b'MZ') or len(node)!=91081032 or hashlib.sha256(node).hexdigest()!='48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e':raise ValueError('公式MSIから展開したNode.js v24.24.0 x64を指定してください')
     pkg=json.loads((ROOT/'package.json').read_text());version=pkg['version'];electron=json.loads((ROOT/'scripts/runtime-downloads.json').read_text())['electron']['version']
     electron_folder=f'runtime\\\\electron-{electron}'
     args.output.mkdir(parents=True,exist_ok=True)
@@ -169,6 +169,8 @@ def main():
         records={}
         for folder in ['src','docs','build']:
             for p in sorted((ROOT/folder).rglob('*')):
+                if p.is_relative_to(ROOT / 'docs/archive'):
+                    continue
                 if p.is_file():records['app/'+p.relative_to(ROOT).as_posix()]=p
         for file in ['package.json','LICENSE']:records['app/'+file]=ROOT/file
         for file in ['install.cjs','install-core.cjs','brand-runtime.cjs','brand-runtime.ps1','runtime-downloads.json']:records['scripts/'+file]=ROOT/'scripts'/file

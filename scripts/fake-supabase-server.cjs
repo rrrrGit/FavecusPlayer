@@ -1,10 +1,10 @@
 'use strict';
-// 偽のSupabase（test/fake-supabase.cjs）をHTTPサーバーにする。iOSのテストとWindows版（Node）の同期を、同じサーバーへつなぐCI用。
+// 偽のSupabase（test/support/fake-supabase.cjs）をHTTPサーバーにする。iOSのテストとWindows版（Node）の同期を、同じサーバーへつなぐCI用。
 // 使い方: node scripts/fake-supabase-server.cjs <ポート> [待ち受けたことを書くファイル]
 // 実際のSupabaseではない（RLS・並行処理はなし）。コードは固定（123456）。
 const http = require('node:http');
 const fs = require('node:fs');
-const { FakeServer } = require('../test/fake-supabase.cjs');
+const { FakeServer } = require('../test/support/fake-supabase.cjs');
 
 const port = Number(process.argv[2] || 0), readyFile = process.argv[3];
 let actualPort = port;

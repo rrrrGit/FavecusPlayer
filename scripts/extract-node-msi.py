@@ -1,7 +1,8 @@
-"""添付MSIのCABからNode本体だけを展開する。MSIの実行・インストールは行わない。"""
+"""公式MSIのCABからNode本体だけを展開する。MSIの実行・インストールは行わない。"""
 from pathlib import Path
 import argparse, ctypes, ctypes.util, hashlib, struct, zipfile
-NODE_SHA='5c976096e04e5c2c1f091938926234cc9fbebfe9787ddd149351b3b0ecc707b5'
+MSI_SHA='50f26ad6f4edf20c2e85800d344addc9c8173b174c2920cb926d4514282622c6'
+NODE_SHA='48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e'
 def u32(data,at=0):return struct.unpack_from('<I',data,at)[0]
 def cabinet_from_msi(data):
     if data[:8]!=bytes.fromhex('D0CF11E0A1B11AE1'):raise ValueError('MSIではありません')
@@ -76,10 +77,11 @@ def main():
     parser=argparse.ArgumentParser();parser.add_argument('input',type=Path);parser.add_argument('output',type=Path);args=parser.parse_args()
     if args.input.suffix.lower()=='.zip':
         with zipfile.ZipFile(args.input) as archive:
-            matches=[n for n in archive.namelist() if n.endswith('node-v24.20.0-x64.msi')]
+            matches=[n for n in archive.namelist() if n.endswith('node-v24.24.0-x64.msi')]
             if len(matches)!=1:raise ValueError('対応するMSIを1つ指定してください')
             data=archive.read(matches[0])
     else:data=args.input.read_bytes()
+    if hashlib.sha256(data).hexdigest()!=MSI_SHA:raise ValueError('Node.js v24.24.0 x64 の公式MSIと一致しません')
     result=extract(node_cabinet(cabinet_from_msi(data)));args.output.parent.mkdir(parents=True,exist_ok=True)
     with args.output.open('wb',buffering=0) as target:
         view=memoryview(result)

@@ -28,29 +28,29 @@ final class PlayCountTests: XCTestCase {
         return try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(try XCTUnwrap(text).utf8)) as? [String: Any])
     }
 
-    func testCountsRaiseTheWeightAndSurviveARestart() async throws {
+    func testCountsAndMedianWeightsSurviveARestart() async throws {
         let store = try makeStore()
         var weights = await store.weights(for: [song, other])
-        XCTAssertEqual(weights[song], 1)
+        let base = try XCTUnwrap(weights[song])
         await store.increment(key: song)
         await store.increment(key: song)
         await store.increment(key: other)
         weights = await store.weights(for: [song, other])
-        XCTAssertEqual(weights[song] ?? 0, 1.0 / 3.0, accuracy: 0.0001)
-        XCTAssertEqual(weights[other], 0.5)
+        XCTAssertEqual(weights[song] ?? 0, base * exp(-0.15), accuracy: 0.0001)
+        XCTAssertEqual(weights[other] ?? 0, base * exp(0.15), accuracy: 0.0001)
         let count = await store.count(for: song)
         XCTAssertEqual(count, 2)
         let reopened = try makeStore()
-        let again = await reopened.weights(for: [song])
-        XCTAssertEqual(again[song] ?? 0, 1.0 / 3.0, accuracy: 0.0001, "再起動しても、回数が残る")
+        let again = await reopened.weights(for: [song, other])
+        XCTAssertEqual(again[song], weights[song])
     }
 
-    func testResetStartsANewEpochAndZeroesTheWeights() async throws {
+    func testResetStartsANewEpochAndClearsTheCount() async throws {
         let store = try makeStore()
         await store.increment(key: song)
         await store.reset()
-        let weights = await store.weights(for: [song])
-        XCTAssertEqual(weights[song], 1)
+        let resetCount = await store.count(for: song)
+        XCTAssertEqual(resetCount, 0)
         await store.increment(key: song)
         let count = await store.count(for: song)
         XCTAssertEqual(count, 1, "リセット後の再生は、また数える")

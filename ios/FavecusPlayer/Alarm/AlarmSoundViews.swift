@@ -90,7 +90,7 @@ struct AlarmSongCatalog {
         return nil
     }
 
-    private func song(for entry: EntryItem) -> AlarmSong? {
+    fileprivate func song(for entry: EntryItem) -> AlarmSong? {
         if entry.type == "bilibili" {
             guard let downloads, let key = downloads.entryKeys[entry.id], let file = downloads.savedFile(key: key) ?? downloads.savedFile(key: key, kind: "video") else { return nil }
             return AlarmSong(key: key, title: entry.title, file: file)
@@ -109,10 +109,51 @@ struct AlarmSoundPicker: View {
     let onPick: (AlarmSound?) -> Void
     let onRandom: () -> Void
     @State private var query = ""
-    @State private var cachedSongs: [AlarmSong] = []
+    @State private var cachedSongs: [String: AlarmSong] = [:]
+    @State private var path: [String] = []
+
+    private var searching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private var visibleSongs: [AlarmSong] {
+        guard let document = catalog.store.document else { return [] }
+        let lists = !searching && !path.isEmpty ? path.suffix(1).compactMap { document.playlist($0) } : document.playlists
+        var seen = Set<String>()
+        return lists.flatMap { list -> [AlarmSong] in
+            let entries = searching ? PlaylistEntryFilter.filter(list.entries, query: query) : list.entries
+            return entries.compactMap { entry -> AlarmSong? in
+                guard let song = cachedSongs[entry.id], seen.insert(song.key).inserted else { return nil }
+                return song
+            }
+        }
+    }
+
+    @ViewBuilder private var folders: some View {
+        if let doc = catalog.store.document, !searching {
+            let children = doc.children(of: path.last)
+            if !children.isEmpty || !path.isEmpty {
+                Section("プレイリスト") {
+                    if !path.isEmpty {
+                        Button { path.removeLast() } label: {
+                            Label("ホーム ＞ " + path.compactMap { doc.playlist($0)?.name }.joined(separator: " ＞ "), systemImage: "arrow.up")
+                                .lineLimit(1).truncationMode(.head)
+                        }.accessibilityHint("1つ上へ戻る")
+                    }
+                    ForEach(children) { list in
+                        Button { path.append(list.id) } label: {
+                            HStack {
+                                Label(list.name, systemImage: "folder")
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     var body: some View {
-        let songs = cachedSongs.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
+        let songs = visibleSongs
         List {
             Button { onPick(nil) } label: {
                 HStack { Text("既定の音"); Spacer(); if current == nil && !randomSelected { Image(systemName: "checkmark") } }
@@ -124,8 +165,9 @@ struct AlarmSoundPicker: View {
                     Text("曲の最初の30秒。お気に入りは、少しだけ選ばれやすくなります。鳴ったあとにアプリを開くと、次の曲を選び直します。").font(.footnote).foregroundStyle(Theme.muted)
                 }
             }
-            Section("保存済みの曲") {
-                if songs.isEmpty { Text("保存済みの曲がありません").foregroundStyle(Theme.muted) }
+            folders
+            Section(searching ? "すべてのリストの検索結果" : path.isEmpty ? "すべての保存済みの曲" : "このリストの保存済みの曲") {
+                if songs.isEmpty { Text(searching ? "一致する保存済みの曲はありません" : "保存済みの曲がありません").foregroundStyle(Theme.muted) }
                 ForEach(songs) { song in
                     NavigationLink {
                         AlarmRangeEditor(
@@ -139,13 +181,19 @@ struct AlarmSoundPicker: View {
                 }
             }
         }
-        .searchable(text: $query, prompt: "曲名")
+        .searchable(text: $query, prompt: "すべてのリストから曲名・動画IDを検索")
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .navigationTitle("アラームの音")
         .navigationBarTitleDisplayMode(.inline)
         .tint(Theme.accent)
-        .task { cachedSongs = catalog.songs() }
+        .task {
+            var songs: [String: AlarmSong] = [:]
+            for list in catalog.store.document?.playlists ?? [] {
+                for entry in list.entries { songs[entry.id] = catalog.song(for: entry) }
+            }
+            cachedSongs = songs
+        }
     }
 }
 

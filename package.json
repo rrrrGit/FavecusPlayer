@@ -1,6 +1,6 @@
 {
   "name": "favecus-player",
-  "version": "0.7.8",
+  "version": "0.7.9",
   "description": "Personal Bilibili and local media playlists with Discord Rich Presence",
   "productName": "Favecus Player",
   "author": "Favecus Player",
@@ -9,7 +9,7 @@
   "main": "src/main.cjs",
   "scripts": {
     "start": "electron .",
-    "test": "node --test --test-isolation=none test/*.test.cjs",
+    "test": "node --test --test-isolation=none \"test/**/*.test.cjs\"",
     "check": "node scripts/check.cjs",
     "build:mac": "electron-builder --mac dmg --publish never",
     "build:linux": "electron-builder --linux AppImage --publish never",
@@ -40,7 +40,8 @@
     "extraResources": [
       {
         "from": "docs",
-        "to": "docs"
+        "to": "docs",
+        "filter": ["**/*", "!archive/**"]
       }
     ],
     "win": {

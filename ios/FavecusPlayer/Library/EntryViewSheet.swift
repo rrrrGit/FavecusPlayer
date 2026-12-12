@@ -22,6 +22,15 @@ struct EntryViewSheet: View {
                         ForEach(EntryViewSetting.sorts, id: \.self) { Text(EntryViewSetting.label(sort: $0)).tag($0) }
                     }
                 }
+                Section("子プレイリスト") {
+                    Picker("表示順", selection: $setting.childSort) {
+                        Text("保存した順").tag(nil as String?)
+                        Text("名前順").tag(Optional("name"))
+                        Text("総曲数が多い順").tag(Optional("count-desc"))
+                        Text("総曲数が少ない順").tag(Optional("count-asc"))
+                    }
+                    Text("絞り込み中は、子孫に該当曲があるリストだけを表示します。").font(.footnote)
+                }
                 Section("絞り込み") {
                     Picker("お気に入り", selection: $setting.favorite) { ForEach(EntryViewSetting.favorites, id: \.self) { Text(EntryViewSetting.label(favorite: $0)).tag($0) } }
                     Picker("保存", selection: $setting.saved) { ForEach(EntryViewSetting.saveds, id: \.self) { Text(EntryViewSetting.label(saved: $0)).tag($0) } }

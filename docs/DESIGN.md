@@ -1,5 +1,23 @@
 # Favecus Player の構造
 
+## 実装を探すとき
+
+Windows の起動処理は `src/main.cjs`、IPC 登録は `src/main/`、画面は `src/ui/`、Electron の橋渡しは `src/preloads/` にあります。
+
+| `src/core/` 配下 | 主な処理 |
+| --- | --- |
+| library | ライブラリ、リスト編集、検索のためのデータ |
+| playback | 再生、キュー、再生履歴、音量 |
+| downloads | ダウンロード、保存配置、移行、削除待ち |
+| transfer | インポート、エクスポート、ZIP |
+| sync | 端末間同期、競合処理、Supabase |
+| media | メディア識別、画像、動画解析 |
+| bilibili | リンク解析、アカウント、配信元へのアクセス |
+| desktop | ウィンドウ、タスクバー、Discord、更新 |
+| storage | ファイル操作、JSONの保存、旧データの移行 |
+
+端末共通のコードは `scripts/build-shared-bundle.cjs` の許可リストで判別できます。移動時はバンドル内の相対参照、`shared/runtime/fixture-runner.js`、iOS ワークフローの監視対象も照合します。
+
 ## v0.7.0：iOS版・同期の方針と共通データ仕様（Step1）
 
 本節は設計の確定であり、Step1ではコードを変更していません。実装はStep2以降です。判断1〜3は2026-11-13にユーザーが確定しました（末尾の「確定した判断」）。
@@ -20,7 +38,7 @@
   - atob：WHATWG forgiving-base64と一致（約2万件の乱択と固定ケースでNodeと照合）。
   - structuredClone：検証済みJSON値の複製に限定（JSON往復。undefined値・NaN・Date・Mapの保持は対象外）。
 - **共通テストデータ：** `shared/fixtures/cases.json`（116件）。入力は手書き、期待値はNode本来のWeb APIで `scripts/update-shared-fixtures.cjs` が生成します（正本はWindows版の挙動）。同じファイルをNode（ECMAScriptのみのvm）とiOS（XCTest＋JSContext）が実行し、iOSでは全件一致を確認しました。`divergence: "ios-rejects"` は上の既知の相違だけに付け、iOS側の結果が 'Invalid URL' による拒否であることを検査します。
-- **差分検査：** `test/shared-runtime.test.cjs` が、約4万件のURL（固定の乱択）についてpreludeとNodeのURLを比較します。Nodeが拒否する入力をpreludeが受理すること、受理した結果が異なることを許容しません。
+- **差分検査：** `test/integration/shared-runtime.test.cjs` が、約4万件のURL（固定の乱択）についてpreludeとNodeのURLを比較します。Nodeが拒否する入力をpreludeが受理すること、受理した結果が異なることを許容しません。
 - **iOSの呼び出し：** `ios/FavecusPlayer/Core/SharedCore.swift` がバンドルを読み、JSON文字列だけを入出力します（JSValueの木を渡さない）。JS例外は `exceptionHandler` で収集して失敗にします。1つのJSContextを複数スレッドで共有しません。
 - **未確認・後続で確認：** 実機（JITなし）での速度、`Intl.Collator('ja')`（library-tree.js）による名前順がNodeのICUとiOSのICUで異なる可能性（表示順のみ。Step8で確認）、ローカルMacでの `xcodegen`（先にバンドル生成が必要）。
 
@@ -82,7 +100,7 @@
 - **初回同期**：同じplaylistId/登録曲idは同一レコードとして統合します（Windows版のZIPをiPhoneへ取り込み、IDが保たれている場合）。互いに独立して作られたライブラリは、IDが異なれば別物として併存し、同一syncKeyの登録曲はmediaIdだけを共有して登録行は別々に残します（名前の重複は既存の取り込み用接尾辞で区別）。自動で統合・削除しません。
 - **ID形式の確認（Step4の前提）**：現行の `library-data.cjs` はリスト/登録曲idがUUIDかを検証していません。pre-0.5.0からの移行データに短い独自IDが残っている場合、独立した二つのライブラリで衝突して無関係なリストが統合される恐れがあります。Step4で既存データのID形式を確認し、UUID以外があれば同期の有効化時に原本を保護して新しいUUIDへ付け替える手順（既存の取り込みの再割当と同じ対応表方式）を定義します。
 
-### Step6の実装（共通JS：src/core/sync-*.cjs）
+### Step6の実装（共通JS：src/core/sync/sync-*.cjs）
 
 上記の方針を次のとおり実装しました。方針との差は明記します。
 
@@ -98,23 +116,23 @@
 ### iPhone版のローカルDBと編集操作（Step8）
 
 - **ローカルDB = Windows版と同じv3の `library.json`**（Application Support内、原子的に保存し `.bak` を保持）。SQLite・SwiftData・Core Dataは使いません（データ規則をSwiftへ持ち込まないため）。同期の状態は別ファイル（Windowsの `sync/state.json` に相当）です。
-- **編集操作は共通JS**：Windows版のStoreにあった階層・名前・並び順・曲の削除/並べ替えの規則を `src/core/library-actions.cjs`（端末APIなし。ID生成・時刻・曲名整形は注入）へ移し、StoreとiPhone版（JavaScriptCore）が同じ処理を使います。URLからの追加、移動/コピー（Transfer）、ZIP、設定は端末側の処理です。共通テストデータに操作ごとのケース（正常・拒否）と、名前順（Intl.Collator）の混在ケースを追加し、NodeとiOSで比較します。
+- **編集操作は共通JS**：Windows版のStoreにあった階層・名前・並び順・曲の削除/並べ替えの規則を `src/core/library/library-actions.cjs`（端末APIなし。ID生成・時刻・曲名整形は注入）へ移し、StoreとiPhone版（JavaScriptCore）が同じ処理を使います。URLからの追加、移動/コピー（Transfer）、ZIP、設定は端末側の処理です。共通テストデータに操作ごとのケース（正常・拒否）と、名前順（Intl.Collator）の混在ケースを追加し、NodeとiOSで比較します。
 - 保存の流れ：編集のたびに全体検証はせず、Storeと同じく階層の検証＋保存。全体検証は読み込み時のみ。
-- **iPhone版の入口**（`src/core/library-app.cjs`、共通JS）：`Open`（保存ファイルの読み込み判定：new/ok/unsupported/invalid。BOM許容、全体検証、`identityVersion` が未知・形式がv3以外は `unsupported`）と `Apply`（操作1つ＋階層検証。失敗は `{error}` を返し、元は変えない）。IDと時刻は呼び出し側が渡します（ID規則は小文字のみなので、Swiftは `UUID().uuidString.lowercased()` を渡す）。
+- **iPhone版の入口**（`src/core/library/library-app.cjs`、共通JS）：`Open`（保存ファイルの読み込み判定：new/ok/unsupported/invalid。BOM許容、全体検証、`identityVersion` が未知・形式がv3以外は `unsupported`）と `Apply`（操作1つ＋階層検証。失敗は `{error}` を返し、元は変えない）。IDと時刻は呼び出し側が渡します（ID規則は小文字のみなので、Swiftは `UUID().uuidString.lowercased()` を渡す）。
 - **Swift側 `LibraryStore`**：Application Support/FavecusPlayer/library.json、一時ファイル経由の原子的な置換＋`.bak`、ファイル保護は `completeUntilFirstUserAuthentication`（後の工程のロック中の音声・ダウンロードからも読めるため）。壊れた/未対応の保存データは上書きせず（壊れていて.bakが正常なら、壊れたファイルを `library.json.damaged-*` に残して復元）、書き込みを止めて理由を表示します。操作は積んだ順に直列で処理し、保存に失敗したら画面も更新しません。SwiftはJSON文字列を正本として持ち、構造体から書き戻しません（未知の項目を落とさない）。`JSContext` は専用の直列キューで使います。
 - **仮の最小画面**（Step15で置き換え）：ドリルダウンの階層表示、作成・名前変更・スワイプ削除（子は1つ上へ）、リスト・曲の並べ替え（`onMove` → 前/後ろの指定へ変換）、曲の削除。操作1回ごとに全体のJSONをJSで処理するため、規模が大きい場合の実機での所要時間は未計測です（Step8後半で `actionMs`・Edit相当を実機で確認）。
 
 ### Supabaseの構成（Step7-1・7-2）
 
-- **サーバーは追記だけの変更ログ**：`supabase/schema.sql` を、利用者がSupabaseのSQL Editorで1回実行します。表は `sync_changes`（行：利用者・連番・レコードID・項目`f`・端末・重複防止キー）と `sync_meta`（連番の末尾・整理の境界）。LWW・整理の規則はサーバーへ複製せず、共通JS（`src/core/sync-state.cjs`）に置きます。
+- **サーバーは追記だけの変更ログ**：`supabase/schema.sql` を、利用者がSupabaseのSQL Editorで1回実行します。表は `sync_changes`（行：利用者・連番・レコードID・項目`f`・端末・重複防止キー）と `sync_meta`（連番の末尾・整理の境界）。LWW・整理の規則はサーバーへ複製せず、共通JS（`src/core/sync/sync-state.cjs`）に置きます。
 - **連番はコミット順**：同じ利用者の挿入は `pg_advisory_xact_lock` で直列化して連番を振ります（identity列はコミット順にならず、読み手が小さい番号を取りこぼすおそれがあるため使いません）。cursorは連番で、読み取り済みより前に後からコミットされる行はありません。
 - **再送が行を増やさない**：変更の内容から導く `batch_id` と一意制約（`on_conflict ... ignore-duplicates`）。
 - **アクセス制御（RLS）**：自分の行だけの SELECT / INSERT / DELETE。UPDATEは許可しません。クライアントのDELETE権限もなく（既定の権限は一度すべて外して付け直し）、削除は `sync_compact(ids, 読み取り末尾の連番)` だけが行い、読み取り後に同じレコードへ届いた行があるレコードは消しません。`sync_meta` はクライアントから読み取りのみで、連番・境界は `security definer` の関数だけが更新します。匿名（anon）ロールは何も許可しません。
 - **整理（Compact）**：`sync_compact(ids)` は、クライアントが共通の規則で選んだレコードIDの行を消し、削除があったときだけ境界を末尾へ進めます（復旧リストが参照するTombstoneは消さない規則はクライアント側）。
-- **クライアント**：`src/core/sync-supabase.cjs`（共通JS。通信は注入された `request`）。メールのワンタイムコードでサインインし、アクセストークンは期限前または401で更新します。Pushは500件ずつ、Pullは1000件ずつのページ取得。エラーは `offline / auth / paused / server / bad` に分類し、トークン・キーは文言に含めません。キーは anon / publishable のみ受け付け、service_role・secret は拒否します。URLは `https://<プロジェクト>.supabase.co` のみ。
+- **クライアント**：`src/core/sync/sync-supabase.cjs`（共通JS。通信は注入された `request`）。メールのワンタイムコードでサインインし、アクセストークンは期限前または401で更新します。Pushは500件ずつ、Pullは1000件ずつのページ取得。エラーは `offline / auth / paused / server / bad` に分類し、トークン・キーは文言に含めません。キーは anon / publishable のみ受け付け、service_role・secret は拒否します。URLは `https://<プロジェクト>.supabase.co` のみ。
 - **利用者が行うこと**：Supabaseのプロジェクト作成、`schema.sql` の実行、Authのメール（OTP）設定の確認、URLとanonキーをアプリへ入力。実Supabaseとの通信は、この準備の後の確認項目です。
 
-### Windows版の同期の運用（Step7-3：src/core/sync-service.cjs・sync-storage.cjs）
+### Windows版の同期の運用（Step7-3：src/core/sync/sync-service.cjs・sync-storage.cjs）
 
 - **既定はオフ**。設定の「プレイリストの同期」で、接続先（URLとanonキー）の保存→メールのコードでサインイン→「同期を有効にする」の順に進みます。有効化の直前に `library.pre-sync-<時刻>.json` へバックアップを残します。
 - **正本はlibrary.json**。同期の状態（`userData/sync/state.json`：端末ID・時計・cursor・同期状態・未送信の変更・保留した変更）は補助で、storeとの差分からいつでも作り直せます。接続設定は `sync/config.json`（URL・anonキー・メール・有効フラグ。トークンは含まない）。
@@ -143,7 +161,7 @@
 
 ### iPhone版のローカル再生（Step9：音声のみ）
 
-- **再生順は共通JS**：Windows版と同じ `Queue`（`src/core/queue.cjs`）を `library-app.cjs` の `QueueStart/QueueMove/QueuePeek` から使う（1つの `JSContext` が状態を持つ）。端末で再生できる曲（この端末にメディアの実体があるローカル曲）だけを `playable` として渡すため、再生できない曲は順番に入らず、自動送りで空回りしない。シャッフルの重み（再生回数）はWindows版のみで、iPhone版は均等。共通テストデータに順番のケース（リピート・シャッフル・再生できない曲・子リスト・全体・ライブラリの変更の反映）を追加。
+- **再生順は共通JS**：Windows版と同じ `Queue`（`src/core/playback/queue.cjs`）を `library-app.cjs` の `QueueStart/QueueMove/QueuePeek` から使う（1つの `JSContext` が状態を持つ）。端末で再生できる曲（この端末にメディアの実体があるローカル曲）だけを `playable` として渡すため、再生できない曲は順番に入らず、自動送りで空回りしない。シャッフルの順位と補正は両版で共通。共通テストデータに順番のケース（リピート・シャッフル・再生できない曲・子リスト・全体・ライブラリの変更の反映）を追加。
 - **Swift側**：`PlaybackEngine`（再生できる曲の集約・JS呼び出し・状態）、`PlayerBackend`（AVPlayerの抽象。テストでは偽物）、`SystemAudio`（オーディオセッション `.playback`、割り込み、イヤホンを抜いたら一時停止、ロック画面・コントロールセンターの操作と曲情報）。`UIBackgroundModes=audio` は `project.yml` の `info:` で宣言し、ビルドされたInfo.plistにあることをCIで確認する。
 - **範囲**：音声のみ（動画の表示は含まない）。Bilibiliのオンライン再生はStep12、ダウンロード済みはStep13。メディアのファイル保護は `completeUntilFirstUserAuthentication`（ロック中の再生のため）で、Step13以降も同じ。
 - **挙動**：曲を選ぶと、その曲のあるリスト（子を含む）が再生範囲。再生位置が3秒を超えているときの「前へ」は曲の頭へ戻る。読み込み・再生に失敗した曲は飛ばし、続けて失敗しても無限に回らず止める。
@@ -153,7 +171,7 @@
 - **外側のZIP**：すべて無圧縮（method 0）、フラグ0x808（データ記述子・UTF-8）。サイズが4GB以上のときはZIP64。読み取りは中央ディレクトリのサイズを使い、method 0と8（deflate）を受け付ける。許可する名前は `[a-zA-Z0-9_./-]` 200文字以内で、先頭の/・`.`・`..`・空要素は不可（`SafeName`、共通JS）。構成：`playlists.fvpa`、`media/<fileName>`（ローカル曲の実体）、DL済みメディアの部分（出力方式 media のとき。iPhoneへの取り込みはStep13）。
 - **`playlists.fvpa`（自動形式 FVPA0002）**：ヘッダー52バイト＝マジック`FVPA0002`（8）＋鍵（32）＋nonce（12）、続けて認証タグ（16）、暗号文（AES-256-GCM、ヘッダー全体をAAD）。鍵を同梱するため秘密保護ではなく、破損検出用。パスワード形式（FVPA0001、scrypt）は **iPhone版では未対応**（CryptoKitにscryptがないため。ユーザーが必要としたら追加）。
 - **平文＝内側のZIP**：`identity.json`（shareVersion・exportMode・identityVersion・videoAliases）と `playlists/<ID>.json`（`{version:3, playlist, rootIndex}`）。JSONは `ExportJSON`（ASCIIのUnicode表記・CRLF）。内側の上限は32MB。
-- **共通JS**（`src/core/library-transfer.cjs`、iPhone版の入口は `library-app.cjs` の `TransferPrepare/Import/Export`）：名前の規則、内側/外側の構成検査、取り込み入力の組み立て、検証（ReadShare）、選択・祖先・上限・ローカル曲のファイル名の付け替え・`PlanImportIdentity`・同名リストへの（取り込みN）・曲名整形・出力内容の生成。Windows版の `library-archive.cjs` はこのうち名前の規則と構成検査を共有し、出力内容・取り込み結果が共通処理と同じになることを `test/library-transfer.test.cjs` で確認する（出力はバイト単位で一致）。
+- **共通JS**（`src/core/transfer/library-transfer.cjs`、iPhone版の入口は `library-app.cjs` の `TransferPrepare/Import/Export`）：名前の規則、内側/外側の構成検査、取り込み入力の組み立て、検証（ReadShare）、選択・祖先・上限・ローカル曲のファイル名の付け替え・`PlanImportIdentity`・同名リストへの（取り込みN）・曲名整形・出力内容の生成。Windows版の `library-archive.cjs` はこのうち名前の規則と構成検査を共有し、出力内容・取り込み結果が共通処理と同じになることを `test/transfer/library-transfer.test.cjs` で確認する（出力はバイト単位で一致）。
 - **Swift側（iPhone）の責務**：入れ物と実体だけ。ZIPのストリーム読み書き（ZIP64・CRC32）、AES-GCMの復号/暗号化、ステージング領域への展開とCRC・サイズ検査、公開（衝突した別ファイルは削除・上書きしない）、メディアは `Application Support` 配下に `completeUntilFirstUserAuthentication` で保存（ロック中の音声再生のため。Step9・13も同じ）。共有シート用のApp拡張は作らない（AltStoreのApp ID上限のため）。`fileImporter`・ドキュメントタイプ＋`onOpenURL`・`ShareLink`/`fileExporter` を使う。
 - **範囲の決定（2026-11-13、ユーザー）**：ユーザーのライブラリはローカル曲0件・Bilibili曲631件・DL済みメディア1265個（約6.6GB）で、ZIPのmedia部分だけでは再生できる実体がない。Step10は**構造とローカル曲のメディアの取り込み・出力**までとし、DL済みメディアの取り込みはStep13で行う。再生確認は小さなローカル音声で行う。
 
@@ -435,13 +453,23 @@ common-boundaries.test.cjsはNode組み込みモジュール・Buffer・process�
 
 公式方式で実際に再生が進んだ動画は、その起動中に方式を記憶する。合集情報が取得済みなら同じ合集も優先し、失敗する埋め込みを各曲で繰り返す負担を減らす。公式ページ全体の表示ボタンと、自動復旧のプレイヤー表示は別の状態とする。公式側DOMの変更・通信障害・アクセス制限まで解消できるとは扱わない。
 
+## プレイリストの削除ロック
+
+従来の locked=true は子孫も含む。対象がそのリストだけなら lockSelfOnly=true を併記する。同期レコード上は locked の一項目に true（子孫込み）、self（単独）、false（解除）を格納し、同時編集で有無と範囲が別々に確定するのを防ぐ。旧版が self を受信すると検証を通らないため、両端末を先に更新する。追加のデータベース変更は不要。
+
+親からの保護は保存せず、現在の全親子関係から導く。チェック済み項目の再選択で解除。単独の解除や範囲変更は自身の設定だけを変え、子孫込みの解除は現在の配下にある各リストの鍵も一括で外す。共有の子に対する別の親の保護は維持する。プレイリスト削除時は実際に削除する集合内に保護対象が一つでもあれば操作全体を拒否する。曲の編集・削除や再生の制限には使わない。
+
 ## 回数とシャッフル
 
 キーはBilibiliの正規化URL＋パート、ローカル曲は取り込み済みfileName。曲名・プレイリストIDでは数えない。同じ曲を別リストにコピーしても同じキーを用いる。BVとavを混在させた別URLの登録、および同じファイルの再取り込みは別キーとなる。
 
 連続した再生位置の増分を時計の経過と照合して、実再生3秒で1回だけ加算する。位置を飛ばした増分、停止、読み込み失敗は除く。短い曲は80%以上を実再生して終了した場合に数える。再読み込み・自動復旧は同じ回数計測を継続し、二重加算しない。
 
-抽選重みはw=1/(1+count)。各候補に独立した乱数uを与え、`-log(u)/w`が小さい順へ並べる。OS由来の乱数を使用する。同じ回数なら同じ確率となり、回数が多い曲を完全に排除しない。確定済みキューは回数が増えても並べ直さない。1周内の重複、前曲へ戻る操作、末尾を次周から除く既存仕様を維持する。
+新しい順で0から数えた順位を候補数−1で割って p とする。時刻なし・1曲だけなら1、同時刻の順位は無作為。固定した先頭も母集団に含め、抽選は未確定の曲だけに行う。通常は k=1、倍率1。お気に入りは k=1.3、倍率1.1。控えめは係数表に予約するだけで選択しない。
+
+a=min(1,k×p)、古さ係数は 0.005+4/(1+exp(−14×(a−0.75)))。これに同区分の回数中央値との差による補正 clamp(exp(−0.3×差),0.5,1.5) と区分倍率を掛ける。独立乱数 u を使い −log(u)/重み の昇順で並べる。無効時は従来の均等抽選。予定の保持、前へ戻る操作、次周開始時の末尾曲の除外は維持する。
+
+表示履歴は500件。曲別の lastPlayed と skippedAt の新しい方を抽選に使用。再生開始後の手動の次・前だけでスキップ時刻を記録し、再生回数と表示履歴には加えない。履歴クリアで両時刻を消す。同期はBilibili曲だけ。sync_history と sync_shuffle_skips で採番と削除時刻を共有し、取得位置は独立。旧スキーマではスキップ時刻を端末内に保持し、導入後に再照合する。
 
 履歴は実際に通った直近1000件。予定は残りの確定済みキューで、リピート時は最低3曲先まで先に確定する。UIはこれを読むだけで、曲を選んだり抽選したりしない。手動スクロールしていない間だけ表示を次の曲へ合わせる。
 
@@ -528,7 +556,7 @@ Rootsは子として参照されるリストを最上位表示から除き、保
 ## iPhone版のBilibili・保存・オンライン再生（v0.7.0 Step12・13）
 
 - 個人利用専用。DRM・保護・アクセス制限・Bilibiliの拒否応答（HTTP 401・412・429、コード -101・-352・-412・-509）を回避する処理は実装しない。拒否・制限は、再試行・別候補・次の曲への連続要求をせず、止めて理由を知らせる。
-- 規則は共通JS（`src/core/bilibili-resolve.cjs`）。iPhoneは `bilibili-runtime.cjs` をJavaScriptCoreで実行し、通信はSwiftのhost（`api.bilibili.com` のみ、GET、リダイレクト追従なし）が行う。Windows版のダウンロードも同じ解決規則を使う。
+- 規則は共通JS（`src/core/bilibili/bilibili-resolve.cjs`）。iPhoneは `bilibili-runtime.cjs` をJavaScriptCoreで実行し、通信はSwiftのhost（`api.bilibili.com` のみ、GET、リダイレクト追従なし）が行う。Windows版のダウンロードも同じ解決規則を使う。
 - 認証情報：公式のログインページ（WKWebView、非永続の保存領域）。許可したCookie（SESSDATA・bili_jct・DedeUserID・DedeUserID__ckMd5・sid）だけをKeychainへ。`api.bilibili.com` 宛てにだけ付け、配信先・サムネイルには付けない。ログ・同期・コミットに含めない。消すのは未ログイン（-101）のときと、ユーザーのログアウトのみ。
 - 保存の同一性は同期用メディアキー（`bili:<BV>:p<part>` ＋種別）。ファイルパスは使わない。保存物と記録（`downloads.json`）は端末内のみで、同期しない。保存先はバックアップ対象外。記録の版が未知・破損のときは、読み込めるまで書き込まず、元のファイルを上書きしない。他の記録が参照するファイルは削除しない。
 - 配信先は許可リスト（bilivideo.com・.cn・.net、hdslb.com、akamaized.net）。リダイレクト先も再検査し、ステータスは200・206のみ、サイズを確認する。保護された動画・試聴用は扱わない。

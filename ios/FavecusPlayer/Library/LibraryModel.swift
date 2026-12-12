@@ -29,6 +29,7 @@ struct LibraryDocument: Decodable, Equatable {
     var activePlaylistId: String?
     var videoAliases: [VideoAlias]? = nil
     var settings: LibrarySettings? = nil
+    private(set) var inheritedLocks = Set<String>()
     private var playlistIndex: [String: Int] = [:]
 
     private enum CodingKeys: String, CodingKey {
@@ -60,6 +61,13 @@ struct LibraryDocument: Decodable, Equatable {
             index[item.id] = i
         }
         playlistIndex = index
+        // 共有リストはどの親から開いても同じ保護を表示する。保存・削除の判定は共通JS。
+        inheritedLocks.removeAll(keepingCapacity: true)
+        var pending = playlists.filter { $0.locked == true && $0.lockSelfOnly != true }.flatMap(\.childIds)
+        while let id = pending.popLast() {
+            guard inheritedLocks.insert(id).inserted, let i = index[id] else { continue }
+            pending.append(contentsOf: playlists[i].childIds)
+        }
     }
 
     static func == (lhs: LibraryDocument, rhs: LibraryDocument) -> Bool {
@@ -72,6 +80,50 @@ struct LibraryDocument: Decodable, Equatable {
 
     func playlist(_ id: String) -> PlaylistItem? {
         playlistIndex[id].map { playlists[$0] }
+    }
+
+    /// 共有の子は最初の経路で一度だけ展開する。
+    func branch(_ id: String, order: String? = nil) -> [PlaylistItem] {
+        var pending = [id], result: [PlaylistItem] = [], seen = Set<String>()
+        while let next = pending.popLast() {
+            guard seen.insert(next).inserted, let list = playlist(next) else { continue }
+            result.append(list)
+            if let order {
+                pending.append(contentsOf: sortedChildren(of: next, by: order).reversed().map(\.id))
+            } else {
+                pending.append(contentsOf: list.childIds.reversed())
+            }
+        }
+        return result
+    }
+
+    func descendantCount(_ id: String) -> Int {
+        branch(id).dropFirst().reduce(0) { $0 + $1.entries.count }
+    }
+
+    func sortedChildren(of id: String, by mode: String?) -> [PlaylistItem] {
+        let items = children(of: id)
+        switch mode {
+        case "name": return items.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        case "count-desc", "count-asc":
+            return items.map { ($0, $0.entries.count + descendantCount($0.id)) }
+                .sorted { mode == "count-desc" ? $0.1 > $1.1 : $0.1 < $1.1 }.map { $0.0 }
+        default: return items
+        }
+    }
+
+    func path(to target: String) -> [String]? {
+        var seen = Set<String>()
+        func find(_ id: String) -> [String]? {
+            guard seen.insert(id).inserted, let list = playlist(id) else { return nil }
+            if id == target { return [id] }
+            for child in list.childIds {
+                if let rest = find(child) { return [id] + rest }
+            }
+            return nil
+        }
+        for id in rootPlaylistIds { if let path = find(id) { return path } }
+        return nil
     }
 
     /// 親（nilなら最上位）の子リスト。見つからないIDは表示しない。
@@ -100,6 +152,8 @@ struct PlaylistItem: Decodable, Identifiable, Equatable {
     var childIds: [String]
     var entries: [EntryItem]
     var includeInAll: Bool?
+    var locked: Bool?
+    var lockSelfOnly: Bool?
 }
 
 struct EntryItem: Decodable, Identifiable, Equatable {

@@ -1,7 +1,7 @@
 import XCTest
 @testable import FavecusPlayer
 
-/// お気に入り（v0.7.4 G）。規則は、PC版の test/favorites.test.cjs と同じ。
+/// お気に入り（v0.7.4 G）。規則は、PC版の test/library/favorites.test.cjs と同じ。
 @MainActor
 final class FavoritesTests: XCTestCase {
     private func defaults() -> UserDefaults { UserDefaults(suiteName: "favecus-favorites-\(UUID().uuidString)")! }
@@ -55,17 +55,17 @@ final class FavoritesTests: XCTestCase {
         XCTAssertTrue(FavoritesStore(defaults: suite, directory: other).keys.isEmpty)
     }
 
-    /// 重みの倍率は、共通JS（PC版と同じ1.5倍）。お気に入りだけに掛かる。
+    /// 未再生のお気に入りには共通の倍率を掛ける。
     func testTheSharedWeightBoostsOnlyFavorites() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("favecus-fav-weights-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let counts = PlayCountStore(core: try SharedCore(bundle: Bundle(for: SharedCore.self)), directory: directory, defaults: defaults())
         let plain = await counts.weights(for: ["local:a.mp3", "local:b.mp3"])
-        XCTAssertEqual(plain["local:a.mp3"], 1)
+        let base = try XCTUnwrap(plain["local:a.mp3"])
         let boosted = await counts.weights(for: ["local:a.mp3", "local:b.mp3"], favorites: ["local:a.mp3"])
-        XCTAssertEqual(boosted["local:a.mp3"], 1.5)
-        XCTAssertEqual(boosted["local:b.mp3"], 1)
+        XCTAssertEqual(boosted["local:a.mp3"] ?? 0, base * 1.1, accuracy: 0.0001)
+        XCTAssertEqual(boosted["local:b.mp3"], plain["local:b.mp3"])
     }
 
     func testLegacyKeysMigrateAtTimestampOneSyncLwwAndExcludeLocal() async throws {

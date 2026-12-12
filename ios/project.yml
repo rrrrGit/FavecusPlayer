@@ -7,7 +7,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.7.8"
+    MARKETING_VERSION: "0.7.9"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   FavecusPlayer:
@@ -19,7 +19,7 @@ targets:
       - path: ../shared/dist/favecus-core.js
         buildPhase: resources
       # PC・iPhone共通のアニメ顔LBPカスケードデータ（MIT、出典・SHA-256は docs/ANIMEFACE-LICENSE.txt）
-      - path: ../src/core/lbpcascade_animeface.json
+      - path: ../src/core/media/lbpcascade_animeface.json
         buildPhase: resources
     # ファイルアプリ・共有シートの「このアプリで開く」にZIPを出すための宣言（App拡張は作らない：AltStoreのApp ID上限のため）。
     # 生成するplistは、GENERATE_INFOPLIST_FILE の項目と統合される。

@@ -27,9 +27,7 @@ extension PlaybackEngine {
         let serial = queueSyncSerial
         guard syncRequest() != nil else { return }
         Task {
-            let weights: [String: Double]? = on ? await shuffleWeights() : nil
-            guard self.shuffle == on, mine == self.generation, serial == self.queueSyncSerial, var request = syncRequest() else { return }
-            if let weights { request["weights"] = weights } else { request["weights"] = NSNull() }
+            guard self.shuffle == on, mine == self.generation, serial == self.queueSyncSerial, let request = syncRequest() else { return }
             _ = await queue("QueueSync", request)
             guard self.shuffle == on, mine == self.generation, serial == self.queueSyncSerial else { return }
             await refreshQueue()
@@ -99,7 +97,7 @@ extension PlaybackEngine {
         await load(id: target, playlistId: playlistId)
     }
 
-    /// 自動リスト（よく聴く曲・最近追加した曲・未再生）。選び方は共通JS（src/core/auto-lists.cjs。PC版と同じ）。ここは、曲のキーと再生回数を集めて渡すだけ。
+    /// 自動リスト（よく聴く曲・最近追加した曲・未再生）。選び方は共通JS（src/core/library/auto-lists.cjs。PC版と同じ）。ここは、曲のキーと再生回数を集めて渡すだけ。
     func autoLists() async -> AutoListsResult? {
         var seen = Set<String>(), unique: [EntryItem] = []
         for entry in (store.document?.playlists ?? []).flatMap(\.entries) where seen.insert(entry.id).inserted { unique.append(entry) }
@@ -155,5 +153,26 @@ extension PlaybackEngine {
               let reply = try? await core.callAsync("Search", String(decoding: data, as: UTF8.self)),
               let result = try? JSONDecoder().decode(LibrarySearchResult.self, from: Data(reply.utf8)) else { return nil }
         return result
+    }
+}
+
+extension PlaybackEngine {
+    /// 1つのリストの曲のうち、2つ以上のリストにある曲の所在（登録曲ID → 所在）。規則は共通JS（Windows版と同じ）。
+    func songPlaces(playlistId: String) async -> [String: [SongPlace]] {
+        let request = ["text": store.currentText, "playlistId": playlistId]
+        guard let data = try? JSONSerialization.data(withJSONObject: request),
+              let reply = try? await core.callAsync("SongPlaces", String(decoding: data, as: UTF8.self)),
+              let result = try? JSONDecoder().decode(SongPlacesReply.self, from: Data(reply.utf8)) else { return [:] }
+        return result.entries
+    }
+
+    /// リストの親の名前（最上位から順）。最上位のリストは空。共有の子は、最初の親の経路。
+    func parentNames(playlistId: String) async -> [String] {
+        struct Reply: Decodable { struct Item: Decodable { let name: String }; var path: [Item]? }
+        let request = ["text": store.currentText, "playlistId": playlistId]
+        guard let data = try? JSONSerialization.data(withJSONObject: request),
+              let reply = try? await core.callAsync("PlaylistPath", String(decoding: data, as: UTF8.self)),
+              let result = try? JSONDecoder().decode(Reply.self, from: Data(reply.utf8)) else { return [] }
+        return (result.path ?? []).dropLast().map(\.name)
     }
 }

@@ -37,13 +37,13 @@ struct LibraryTab: View {
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     /// 検索の結果（所属ごとに1行）。規則は共通の処理（50件ごと）。再生は、その行のリストの範囲で行う。
-    private var results: [(entry: EntryItem, list: PlaylistItem, key: String)] {
+    private var results: [(entry: EntryItem, list: PlaylistItem, key: String, path: String)] {
         guard !trimmedQuery.isEmpty else { return [] }
         guard services.player != nil else { return fallbackResults }
         guard let document else { return [] }
         return hits.compactMap { hit in
             guard let list = document.playlist(hit.playlistId), let entry = list.entries.first(where: { $0.id == hit.entryId }) else { return nil }
-            return (entry, list, hit.playlistId + "/" + hit.entryId)
+            return (entry, list, hit.playlistId + "/" + hit.entryId, shortPlacePath(hit.path))
         }
     }
 
@@ -64,12 +64,12 @@ struct LibraryTab: View {
     }
 
     /// 曲の再生の準備がない画面確認用の、簡易な検索。
-    private var fallbackResults: [(entry: EntryItem, list: PlaylistItem, key: String)] {
-        var found: [(EntryItem, PlaylistItem, String)] = []
+    private var fallbackResults: [(entry: EntryItem, list: PlaylistItem, key: String, path: String)] {
+        var found: [(EntryItem, PlaylistItem, String, String)] = []
         for list in document?.playlists ?? [] {
             let listMatches = list.name.localizedStandardContains(trimmedQuery)
             for entry in list.entries where listMatches || entry.title.localizedStandardContains(trimmedQuery) || (entry.videoId ?? "").localizedCaseInsensitiveContains(trimmedQuery) || (entry.url ?? "").localizedCaseInsensitiveContains(trimmedQuery) {
-                found.append((entry, list, list.id + "/" + entry.id))
+                found.append((entry, list, list.id + "/" + entry.id, list.name))
                 if found.count >= 100 { return found }
             }
         }
@@ -123,7 +123,7 @@ struct LibraryTab: View {
             .listRowBackground(Theme.background)
             if currentResults.isEmpty { Text("見つかりませんでした").font(.system(size: 13)).foregroundStyle(Theme.muted).listRowBackground(Theme.background) }
             ForEach(currentResults, id: \.key) { item in
-                SongRow(entry: item.entry, scope: item.list.id, services: services, context: item.list.name)
+                SongRow(entry: item.entry, scope: item.list.id, services: services, context: item.path)
             }
             if services.player != nil, hitPage + 1 < hitPages {
                 Button("さらに表示") {
@@ -160,7 +160,11 @@ struct LibraryTab: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .navigationBarTrailing) { EditToggle(editing: $editing) } }
             .navigationDestination(for: String.self) { id in
-                PlaylistDetail(store: store, services: services, parentId: id, reveal: $reveal)
+                PlaylistDetail(store: store, services: services, parentId: id, reveal: $reveal) { target in
+                    if target.listId != id { path = NavigationPath(target.chain) }
+                    reveal = target
+                }
+                .id(id) // 移動で同じ深さの画面が別のリストになるとき、検索語や編集の状態を引き継がない
             }
             .navigationDestination(for: AutoListKind.self) { kind in
                 AutoListDetail(kind: kind, store: store, services: services)
@@ -176,10 +180,13 @@ struct LibraryTab: View {
                 Button("キャンセル", role: .cancel) {}
             }
             .confirmationDialog("プレイリストを削除", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible, presenting: pendingDelete) { item in
-                Button("削除", role: .destructive) { store.perform(["type": "delete", "playlistId": item.id]) }
+            Button("このリストだけ削除", role: .destructive) { store.perform(["type": "delete", "playlistId": item.id]) }
+            if !item.childIds.isEmpty {
+                Button("子孫もまとめて削除", role: .destructive) { store.perform(["type": "delete", "playlistId": item.id, "includeChildren": true]) }
+            }
                 Button("キャンセル", role: .cancel) {}
             } message: { item in
-                Text("「\(item.name)」を削除します。曲はこのリストから消え、子のプレイリストは1つ上へ移ります。")
+            Text("このリストだけ削除すると子は1つ上へ移ります。まとめて削除しても、ほかの親に属する子は残ります。")
             }
         }
         .miniPlayer(services, showPlayer: $showPlayer)
@@ -198,7 +205,10 @@ struct LibraryTab: View {
             LinearGradient(colors: [.clear, .black.opacity(0.78)], startPoint: .center, endPoint: .bottom)
                 .allowsHitTesting(false)
             HStack(alignment: .bottom, spacing: 4) {
-                Text(list.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(2).multilineTextAlignment(.leading)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(list.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(2).multilineTextAlignment(.leading)
+                        PlaylistCount(list: list, document: document)
+                    }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).foregroundStyle(.white.opacity(0.85))
             }
@@ -232,7 +242,7 @@ struct LibraryTab: View {
     private func editControls(_ list: PlaylistItem) -> some View {
         HStack(spacing: 4) {
             round("pencil", label: "名前を変更") { renaming = list; renameText = list.name }
-            round("trash", label: "削除") { pendingDelete = list }
+            if list.locked != true && store.document?.inheritedLocks.contains(list.id) != true { round("trash", label: "削除") { pendingDelete = list } }
             Spacer(minLength: 0)
         }
         .padding(6)
@@ -245,5 +255,22 @@ struct LibraryTab: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+    }
+}
+
+struct PlaylistCount: View {
+    let list: PlaylistItem
+    let document: LibraryDocument?
+    var body: some View {
+        let nested = document?.descendantCount(list.id) ?? 0
+        HStack(spacing: 5) {
+            if list.locked == true || document?.inheritedLocks.contains(list.id) == true {
+                Image(systemName: "lock.fill").foregroundStyle(Theme.accent).accessibilityLabel("削除ロック中")
+            }
+            Text("\(list.entries.count)曲").foregroundStyle(Theme.muted)
+            if nested > 0 {
+                Text("＋\(nested)").foregroundStyle(Theme.accent).accessibilityLabel("子リストに\(nested)曲")
+            }
+        }.font(.system(size: 12, weight: .semibold)).monospacedDigit()
     }
 }

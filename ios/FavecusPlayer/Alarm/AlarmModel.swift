@@ -29,6 +29,7 @@ struct AlarmItem: Codable, Equatable, Identifiable {
     var label: String
     var sound: AlarmSound?
     /// 「ランダム」：保存済みの曲から、抽選で選ぶ（v0.7.4 H）。このとき sound は、いま抽選で選ばれている曲（最初の30秒）。
+    var useNotification = false
     var randomSound: Bool
     /// ランダムの抽選が対象にした、次に鳴る時刻。この時刻を過ぎたあと、アプリを開くと、次の曲を抽選し直す。
     var rolledFor: Date?
@@ -45,7 +46,7 @@ struct AlarmItem: Codable, Equatable, Identifiable {
         self.rolledFor = rolledFor
     }
 
-    enum CodingKeys: String, CodingKey { case id, hour, minute, weekdays, enabled, label, sound, randomSound, rolledFor }
+    enum CodingKeys: String, CodingKey { case id, hour, minute, weekdays, enabled, label, sound, randomSound, rolledFor, useNotification }
 
     /// 古い保存（ランダムの項目がない）も読める（項目がなければ、ランダムなし）。
     init(from decoder: Decoder) throws {
@@ -57,6 +58,7 @@ struct AlarmItem: Codable, Equatable, Identifiable {
         enabled = try values.decode(Bool.self, forKey: .enabled)
         label = try values.decode(String.self, forKey: .label)
         sound = try values.decodeIfPresent(AlarmSound.self, forKey: .sound)
+        useNotification = try values.decodeIfPresent(Bool.self, forKey: .useNotification) ?? false
         randomSound = try values.decodeIfPresent(Bool.self, forKey: .randomSound) ?? false
         rolledFor = try values.decodeIfPresent(Date.self, forKey: .rolledFor)
     }

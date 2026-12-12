@@ -43,6 +43,73 @@ def require_cond(cond, message='packaging check failed'):
         raise RuntimeError(str(message))
 
 
+REPORTS = ('node-tests.txt', 'syntax.txt', 'native-tests.txt', 'pe-verification.json',
+           'windows-entry-test.txt', 'ui-resource-audit.json')
+REFERENCE_DOCS = ('DESIGN.md', 'BUILD.md', 'SECURITY.md', 'ERROR-CODES.md')
+PRIVATE_DATA = re.compile(
+    r'(?i)(?:[a-z]:[\\/]Users[\\/]|/(?:Users|home)/[^/\s]+/|'
+    r'gh[pousr]_[a-z0-9]{30,}|github_pat_[\w]{30,}|sb_secret_[\w-]{16,}|'
+    r'-----BEGIN [A-Z ]*PRIVATE KEY|(?:authorization|cookie):\s*\S+|'
+    r'https?://[^/\s]+:[^/\s]+@|[\w.+-]+@[\w.-]+\.[a-z]{2,})'
+)
+
+
+def write_materials(destination, verification, validation, changes, guide):
+    """Publish only the reviewed version section, reference manuals and named test reports."""
+    version = validation['version']
+    status = (ROOT / 'docs/DEVELOPMENT-STATUS.md').read_text(encoding='utf-8')
+    marker = f'<!-- release:v{version} -->'
+    end = '<!-- /release -->'
+    require_cond(status.count('<!-- release:') == status.count(marker) == status.count(end) == 1, 'missing or duplicate release section')
+    record, closing, _ = status.split(marker)[1].partition(end)
+    require_cond(closing and record.strip() and changes.startswith(f'# {version}\n'), 'missing release records')
+    headings = re.findall(r'^## v(\d+\.\d+\.\d+)\b', record, re.M)
+    require_cond(headings and set(headings) == {version}, 'mixed release versions')
+    require_cond(validation['nativeMock'], 'missing native test results')
+    tests = validation['nodeTests']
+    index = f"""# Favecus Player v{version} 開発資料・検証記録
+
+対象は {validation['platform']} の {validation['profile']} 版です。
+生成元コミットは {validation['sourceCommit'] or 'Git情報なし'} です。
+
+- [この版の変更点](docs/CHANGES.md) と [開発・確認記録](docs/DEVELOPMENT-STATUS.md)
+- [設計](docs/DESIGN.md)・[ビルド手順](docs/BUILD.md)・[セキュリティ](docs/SECURITY.md)・[エラー一覧](docs/ERROR-CODES.md)
+- [操作ガイド](docs/GUIDE.html)
+- [検証結果とソースのハッシュ](verification/Validation.json) と [Nodeテストの詳細](verification/node-tests.txt)
+
+Node テスト {tests['tests']} 件中 {tests['pass']} 件成功、{tests['fail']} 件失敗、{tests['skipped']} 件スキップ。
+verification/ には構文、画面リソース、Windows 実行ファイル、模擬起動とネイティブ処理の結果を収録しています。
+iOS、実機、外部サービスの確認範囲は開発・確認記録を参照してください。記載のない項目は未確認です。
+"""
+    entries = {
+        'README.md': index.encode(),
+        'docs/CHANGES.md': (changes + '\n').encode(),
+        'docs/DEVELOPMENT-STATUS.md': (f'# v{version} 開発・確認記録\n\n' + record.strip() + '\n').encode(),
+        'docs/GUIDE.html': guide.read_bytes(),
+        'verification/Validation.json': (json.dumps(validation, ensure_ascii=False, indent=2) + '\n').encode(),
+    }
+    for folder, parent, names in (('docs', ROOT / 'docs', REFERENCE_DOCS), ('verification', verification, REPORTS)):
+        for name in names:
+            file = parent / name
+            require_cond(not file.is_symlink() and file.is_file(), f'invalid release input: {name}')
+            entries[f'{folder}/{name}'] = file.read_bytes()
+    for name, data in entries.items():
+        require_cond(data.strip() and not PRIVATE_DATA.search(data.decode('utf-8')), f'review release input: {name}')
+    entries['SHA256SUMS.txt'] = ''.join(
+        f'{hashlib.sha256(data).hexdigest()}  {name}\n' for name, data in sorted(entries.items())
+    ).encode()
+    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+        staged = Path(tmp) / destination.name
+        with zipfile.ZipFile(staged, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+            for name, data in entries.items():
+                archive.writestr(name, data)
+        with zipfile.ZipFile(staged) as archive:
+            require_cond(archive.namelist() == list(entries) and all(
+                archive.read(name) == data for name, data in entries.items()), 'materials ZIP mismatch')
+        os.replace(staged, destination)
+
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--windows', type=Path, required=True)
@@ -116,7 +183,7 @@ def main():
         'nodeTests': tests, 'javascriptSyntax': syntax, 'uiResources': audit,
         'sourceFiles': len(files), 'windowsPE': pe, 'windowsEntryMock': startup,
         'nativeMock': (args.verification / 'native-tests.txt').read_text(encoding='utf-8').strip(),
-        'windowsRealGUI': 'not tested', 'browserVisualReview': 'See docs/DEVELOPMENT-STATUS.md; packaging does not perform GUI testing',
+        'windowsRealGUI': 'not tested', 'browserVisualReview': 'See docs/DEVELOPMENT-STATUS.md in Materials.zip for manual checks',
         'bilibiliDiscordLive': 'not tested',
         'guideStandaloneLinks': 'pass',
         'sourceHashes': {p.relative_to(ROOT).as_posix(): sha(p) for p in files},
@@ -127,7 +194,7 @@ def main():
             for file in files:
                 archive.write(file, 'favecus-player/' + file.relative_to(ROOT).as_posix())
             archive.writestr('favecus-player/release-validation/completion.json', json.dumps(validation, ensure_ascii=False, indent=2) + '\n')
-            for name in ('node-tests.txt', 'syntax.txt', 'native-tests.txt', 'pe-verification.json', 'windows-entry-test.txt', 'ui-resource-audit.json'):
+            for name in REPORTS:
                 archive.write(args.verification / name, 'favecus-player/release-validation/' + name)
         with zipfile.ZipFile(outputs['source']) as archive:
             require_cond(archive.testzip() is None, 'corrupt source.zip')
@@ -141,7 +208,11 @@ def main():
     heading = f'# {version}\n'
     require_cond(changelog.startswith(heading), 'Changelog version mismatch')
     changes = changelog.split('\n# ', 1)[0].strip()
+    outputs['materials'] = args.output / f'Favecus-Player-{version}-Materials.zip'
+    write_materials(outputs['materials'], args.verification, validation, changes, outputs['guide'])
     notes = f'''{changes}
+
+開発資料・検証記録は {outputs['materials'].name} の README.md から参照できます。
 
 対象：{args.platform}
 生成元コミット：{source_commit or 'Git情報なし（ソースアーカイブからの生成）'}

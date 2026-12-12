@@ -9,13 +9,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
-const { Store, ValidateLibrary } = require('../src/core/store.cjs');
-const { SyncService, StoreAdapter } = require('../src/core/sync-service.cjs');
-const Storage = require('../src/core/sync-storage.cjs');
-const { PlayCounts } = require('../src/core/play-counts.cjs');
-const { FavoriteStore } = require('../src/core/favorites.cjs');
-const { HistoryStore } = require('../src/core/play-history-store.cjs');
-const { KEY } = require('../test/fake-supabase.cjs');
+const { Store, ValidateLibrary } = require('../src/core/library/store.cjs');
+const { SyncService, StoreAdapter } = require('../src/core/sync/sync-service.cjs');
+const Storage = require('../src/core/sync/sync-storage.cjs');
+const { PlayCounts } = require('../src/core/playback/play-counts.cjs');
+const { FavoriteStore } = require('../src/core/library/favorites.cjs');
+const { HistoryStore } = require('../src/core/playback/play-history-store.cjs');
+const { KEY } = require('../test/support/fake-supabase.cjs');
 
 const dir = path.resolve(process.argv[2] || ''), serverURL = process.argv[3];
 if (!dir || !serverURL) { console.error('使い方: node scripts/cross-device-driver.cjs <フォルダ> <サーバーURL>'); process.exit(2); }

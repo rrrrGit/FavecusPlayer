@@ -20,6 +20,7 @@ protocol MediaProvider: AnyObject {
     /// 計算済みの同期用メディアキー（同期的に取得できる場合のみ）。
     func cachedSyncKey(for entry: EntryItem) -> String?
     /// この端末に保存済みか（Bilibiliの曲の音声・動画）。並べ替え・絞り込みの「保存」に使う。
+    func savedKind(_ entry: EntryItem) -> String?
     func isSaved(_ entry: EntryItem) -> Bool
 }
 
@@ -27,6 +28,7 @@ extension MediaProvider {
     func savedVideoFile(for entry: EntryItem) async -> URL? { nil }
     func syncKeys(for entries: [EntryItem]) async -> [String?] { entries.map { _ in nil } }
     func cachedSyncKey(for entry: EntryItem) -> String? { nil }
+    func savedKind(_ entry: EntryItem) -> String? { nil }
     func isSaved(_ entry: EntryItem) -> Bool { false }
 }
 
@@ -106,9 +108,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     /// 月ごとの再生時間（バックグラウンド再生を含む）。この端末内だけ。
     let playTime = PlayTimeStore()
     let autoSettings = AutoListSettingsStore()
-    /// 曲の情報（アーティスト・タグ・メモ・チャプター）。この端末内だけ。変わったら notesRevision が増える。
-    let notes = SongNotesStore()
-    @Published var notesRevision = 0
     /// アプリを開いている（前面にある）か。背面では、映像の層が外れるため、動画へ切り替えない（前面へ戻ったとき、切り替える）。テストでは差し替える。
     var isActive: () -> Bool = { UIApplication.shared.applicationState == .active }
     /// 再生の範囲（"*" はすべて、または、リストのID）。曲の所在の表示に使う。
@@ -125,6 +124,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     var generation = 0
     private var playSession = 0
     private var loadedSession = 0
+    private var playedBeforeMove = false
     private var libraryObserver: AnyCancellable?
     private var entryIndex: [String: EntryItem] = [:]
     private var extrasObservers = Set<AnyCancellable>()
@@ -210,7 +210,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         guard !aliases.isEmpty else { return }
         await favorites.migrateAliases(aliases)
         await history?.migrateAliases(aliases)
-        if notes.migrateAliases(aliases) { notesRevision += 1 }
         extrasRevision += 1
     }
 
@@ -267,9 +266,9 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     // MARK: 操作
 
     /// scope：再生範囲のリストID（そのリストと子のリスト）、または "*"（すべて）。
-    /// entryId が nil のときは、シャッフル再生で、最初の曲もランダムに選ぶ（再生範囲の中から。重みの設定に従う）。
-    func play(entryId: String?, scope: String, entryIds: [String]? = nil) async {
-        if let entryId {
+    /// fromStart は表示条件に合う先頭から通常再生する。それ以外で entryId が nil の場合はシャッフルで選ぶ。
+    func play(entryId: String?, scope: String, entryIds: [String]? = nil, fromStart: Bool = false) async {
+        if !fromStart, let entryId {
             guard let target = entry(entryId), canPlay(target) else {
                 message = "この曲はこの端末で再生できません（メディアがありません）。"
                 return
@@ -282,7 +281,20 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         var entryIds = entryIds
         if entryIds == nil, let ids = await scopeArrangedIds(scope) { entryIds = ids }
         guard mine == generation else { return }
-        guard let result = await startQueue(entryId: entryId, scope: scope, entryIds: entryIds),
+        // 通常再生の先頭は、親・子の表示順と絞り込みを適用してから決める。
+        var startId = entryId
+        if fromStart {
+            let ids = entryIds ?? entriesInScope(scope).map(\.id)
+            guard let first = ids.first(where: { id in
+                guard let item = entry(id) else { return false }
+                return canPlay(item)
+            }) else {
+                message = "この条件で再生できる曲がありません。"
+                return
+            }
+            startId = first
+        }
+        guard let result = await startQueue(entryId: startId, scope: scope, entryIds: entryIds),
               let id = result.id, let playlistId = result.playlistId else {
             if mine == generation { message = "この曲を再生キューに入れられません。" } // 失敗しても、再生中の曲・再生範囲は変えない
             return
@@ -298,21 +310,22 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         var request: [String: Any] = ["text": store.currentText, "scope": scope, "entryId": entryId ?? "", "shuffle": shuffle || entryId == nil, "playable": playableIds()]
         if let entryIds { request["entryIds"] = entryIds }
         if entryId == nil { request["randomStart"] = true; shuffle = true }
-        if shuffle, let weights = await shuffleWeights() { request["weights"] = weights } // 再生回数が少ない曲を優先する（設定がオンのとき）
+        attachShuffleData(to: &request)
         return await queue("QueueStart", request)
     }
 
-    /// 再生回数が少ない曲を優先する：曲のID → 重み（1/(1+回数)）。設定がオフ・台帳がないときは nil（均等）。
-    func shuffleWeights() async -> [String: Double]? {
-        guard let counts, counts.weighted else { return nil }
-        let entries = (store.document?.playlists ?? []).flatMap(\.entries).filter(canPlay)
-        var seen = Set<String>(), unique: [EntryItem] = []
-        for entry in entries where seen.insert(entry.id).inserted { unique.append(entry) }
-        let keys = await countKeys(for: unique)
-        let weights = await counts.weights(for: keys.compactMap { $0 }, favorites: favorites.keys)
-        var result: [String: Double] = [:]
-        for (entry, key) in zip(unique, keys) { if let key, let weight = weights[key] { result[entry.id] = weight } }
-        return result
+    // 抽選の母集団は共通JSで決まる。確定済みキューは変えず、次の抽選に最新の記録を使う。
+    func attachShuffleData(to request: inout [String: Any]) {
+        guard shuffle, let counts, counts.weighted, !counts.shuffleLedger.isEmpty else {
+            request["shuffleData"] = NSNull()
+            return
+        }
+        request["shuffleData"] = [
+            "ledger": counts.shuffleLedger,
+            "history": history?.shuffleHistory ?? "{}",
+            "favorites": Array(favorites.keys),
+            "aliases": counts.shuffleAliases
+        ] as [String: Any]
     }
 
     func isFavorite(key: String?) -> Bool { favorites.contains(key) }
@@ -349,7 +362,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         }
     }
 
-    /// 曲の行・メニューの「お気に入り」の操作。
     func favoriteAction(key: String?) -> RowAction? {
         guard let key else { return nil }
         let on = isFavorite(key: key)
@@ -388,14 +400,14 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
             await prepareRestoredQueue()
             restoredPending = false
         } // 起動直後の表示だけの状態：先に、前回の曲を基準に再生キューを作る
-        await advance(direction: 1, automatic: false)
+        await advance(direction: 1, automatic: false, manual: true)
     }
 
     func goPrevious() async {
         if restoredPending { await playRestored(fromStart: true); return } // 読み込み前：この曲の頭から再生する
         // 再生位置が数秒進んでいれば、前の曲ではなく、この曲の頭へ戻る（一般的なプレイヤーの動作）。
         if position > 3 { seek(to: 0); return }
-        await advance(direction: -1, automatic: false)
+        await advance(direction: -1, automatic: false, manual: true)
     }
 
     func resume() {
@@ -518,10 +530,11 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         guard let scope, let current else { return nil }
         var request: [String: Any] = ["text": store.currentText, "scope": scope, "entryId": current.entryId, "ownScope": current.playlistId, "shuffle": shuffle, "playable": playableIds()]
         if let scopeEntryIds { request["entryIds"] = scopeEntryIds }
+        attachShuffleData(to: &request)
         return request
     }
 
-    func advance(direction: Int, automatic: Bool) async {
+    func advance(direction: Int, automatic: Bool, manual: Bool = false) async {
         guard let sync = syncRequest() else { return }
         generation += 1
         let mine = generation
@@ -537,6 +550,14 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
             playTime.observe(position: position, paused: true, rate: speed)
             playTime.flush()
             return
+        }
+        if manual, !automatic, loadedSession == playSession, loadedSession != 0,
+           playedBeforeMove || (backend.isPlaying && backend.position > 0),
+           let history, let previous = currentEntry, previous.id != id {
+            let key = await countKeys(for: [previous]).first ?? nil
+            guard generation == mine else { return }
+            if let key { await history.add(key: key, skipped: true) }
+            guard generation == mine else { return }
         }
         await load(id: id, playlistId: playlistId)
     }
@@ -622,6 +643,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
             guard mine == generation else { return } // 取得している間に、別の曲を選ばれた・止められた
             isPreparing = false
         }
+        playedBeforeMove = false
         loadedSession = playSession
         backend.load(url: file)
         applyLeveling(file: file, generation: mine)
@@ -953,6 +975,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     func refresh() {
         isPlaying = backend.isPlaying
         position = backend.position
+        if isPlaying && position > 0 { playedBeforeMove = true }
         duration = backend.duration
         pushSystem(position: position, playing: isPlaying)
     }

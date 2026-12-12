@@ -29,11 +29,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # 旧版のタグ（更新の確認 test/update-path.test.cjs が使う）を取得する
+          fetch-depth: 0 # 旧版のタグ（更新の確認 test/updates/update-path.test.cjs が使う）を取得する
 
       - uses: actions/setup-node@v4
         with:
-          node-version: "24.20.0"
+          node-version: "24.24.0"
 
       - name: Install tools (GCC, GNU ld, libarchive, FFmpeg)
         run: |
@@ -45,7 +45,7 @@ jobs:
       - name: Extract Node.js (from the official MSI; verified by SHA-256 inside the script)
         run: |
           mkdir -p "$RUNNER_TEMP/work" "$RUNNER_TEMP/verify" "$RUNNER_TEMP/out"
-          curl -fsSL -o "$RUNNER_TEMP/work/node.msi" https://nodejs.org/dist/v24.20.0/node-v24.20.0-x64.msi
+          curl -fsSL -o "$RUNNER_TEMP/work/node.msi" https://nodejs.org/dist/v24.24.0/node-v24.24.0-x64.msi
           python3 scripts/extract-node-msi.py "$RUNNER_TEMP/work/node.msi" "$RUNNER_TEMP/work/node.exe"
 
       - name: Syntax check and Node tests
@@ -55,7 +55,8 @@ jobs:
           set -o pipefail
           V="$RUNNER_TEMP/verify"
           node scripts/check.cjs | tee "$V/syntax.txt"
-          node --test --test-isolation=none --test-reporter=spec test/*.test.cjs 2>&1 | tee "$V/node-tests.txt" | tail -25
+          node --test --test-isolation=none --test-reporter=spec "test/**/*.test.cjs" 2>&1 | tee "$V/node-tests.txt" | tail -25
+          python3 test/integration/release_materials.py
           python3 scripts/audit-release.py --output "$V/ui-resource-audit.json"
 
       - name: Build the Windows executables

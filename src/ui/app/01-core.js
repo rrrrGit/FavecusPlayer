@@ -14,9 +14,9 @@ function SetTitle(node, text) {
     node.title = text;
   }
 }
-// おやすみタイマー（規則は core/sleep-timer.cjs。ここは表示と、押したときの次の指定だけ）。
+// おやすみタイマー（規則は core/playback/sleep-timer.cjs。ここは表示と、押したときの次の指定だけ）。
 let sleepState = { mode: 'off' };
-// 再生速度（0.5〜2.0倍。ボタンを押すたびに、次の段階へ。段階と保存は main 側＝core/playback-speed.cjs）
+// 再生速度（0.5〜2.0倍。ボタンを押すたびに、次の段階へ。段階と保存は main 側＝core/playback/playback-speed.cjs）
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 let playbackSpeed = 1, transportMenuOpen = false;
 function SetTransportMenu(open) {
@@ -90,7 +90,7 @@ function RenderFavorite() {
   const on = IsFavorite(entryId), label = on ? 'お気に入りから外す' : 'お気に入りにする';
   button.textContent = on ? '♥' : '♡'; SetTitle(button, label); button.setAttribute('aria-label', label); button.setAttribute('aria-pressed', String(on)); button.classList.toggle('enabled', on);
 }
-// 最近削除（設定の中）。削除したプレイリスト・曲を30日間保管し、元に戻せる。規則は共通（core/trash.cjs）、ここは表示と操作だけ。
+// 最近削除（設定の中）。削除したプレイリスト・曲を30日間保管し、元に戻せる。規則は共通（core/library/trash.cjs）、ここは表示と操作だけ。
 function TrashSettings() {
   OpenModal('最近削除', `<p class="form-note">削除したプレイリストと、「このリストから外す」で外した曲を、30日間、このPCに保管します（同期はしません）。元に戻すと、元の場所へ戻り、ほかの端末にも反映されます。保管中は、保存済みの動画・音声も残します。</p><div class="trash-list"></div><div class="settings-actions"><button type="button" class="button secondary trash-clear">すべて完全に削除</button></div>`, null, '保存', () => Settings());
   const body = $('modal-body'), listElement = body.querySelector('.trash-list'), clear = body.querySelector('.trash-clear');

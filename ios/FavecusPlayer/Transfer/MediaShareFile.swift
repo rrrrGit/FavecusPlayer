@@ -1,3 +1,5 @@
+import SwiftUI
+import AVFoundation
 import Foundation
 import UIKit
 
@@ -64,7 +66,7 @@ enum MediaShareFile {
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let name = sanitizedFileName(title: title, fallbackName: source.lastPathComponent, pathExtension: source.pathExtension)
         let dest = dir.appendingPathComponent(name)
-        try fm.copyItem(at: source, to: dest)
+        do { try fm.copyItem(at: source, to: dest) } catch { cleanup(dir); throw error }
         return Prepared(fileURL: dest, cleanupDirectory: dir)
     }
 
@@ -86,36 +88,50 @@ enum MediaShareFile {
     }
 }
 
-/// 最前面の ViewController から iOS 標準共有シート（「ファイルに保存」「ビデオを保存」「AirDrop」等）を表示する。
-@MainActor
-enum MediaSharePresenter {
-    static func present(source: URL, title: String) {
-        guard let prepared = try? MediaShareFile.prepare(source: source, title: title),
-              let host = topViewController() else { return }
-        let activity = UIActivityViewController(activityItems: [prepared.fileURL], applicationActivities: nil)
-        activity.completionWithItemsHandler = { _, _, _, _ in
-            // 一部の共有拡張が閉じた直後まで参照する場合があるため、少し待ってから一時フォルダを削除する
-            let dir = prepared.cleanupDirectory
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) {
-                MediaShareFile.cleanup(dir)
-            }
-        }
-        if let popover = activity.popoverPresentationController {
-            popover.sourceView = host.view
-            popover.sourceRect = CGRect(x: host.view.bounds.midX, y: host.view.bounds.midY, width: 1, height: 1)
-            popover.permittedArrowDirections = []
-        }
-        host.present(activity, animated: true)
+struct ShareChoice: Identifiable {
+    let id = UUID()
+    let label: String
+    let source: URL
+    var extractAudio = false
+
+    static func choices(video: URL?, audio: URL?) -> [ShareChoice] {
+        var result: [ShareChoice] = []
+        if let video { result.append(ShareChoice(label: "動画", source: video)) }
+        if let source = audio ?? video { result.append(ShareChoice(label: "音声", source: source, extractAudio: audio == nil)) }
+        return result
     }
 
-    private static func topViewController() -> UIViewController? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let active = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
-        let window = active?.windows.first { $0.isKeyWindow } ?? active?.windows.first
-        var current = window?.rootViewController
-        while let presented = current?.presentedViewController {
-            current = presented
+    func prepare(title: String) async throws -> MediaShareFile.Prepared {
+        if !extractAudio { return try MediaShareFile.prepare(source: source, title: title) }
+        let asset = AVURLAsset(url: source)
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+            throw CocoaError(.fileReadUnknown)
         }
-        return current
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(MediaShareFile.tempFolderName).appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(MediaShareFile.sanitizedFileName(title: title, fallbackName: "audio", pathExtension: "m4a"))
+        session.outputURL = url
+        session.outputFileType = .m4a
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            session.exportAsynchronously { continuation.resume() }
+        }
+        guard session.status == .completed else {
+            MediaShareFile.cleanup(dir)
+            throw session.error ?? CocoaError(.fileWriteUnknown)
+        }
+        return .init(fileURL: url, cleanupDirectory: dir)
     }
+}
+
+extension MediaShareFile.Prepared: Identifiable {
+    var id: URL { fileURL }
+}
+
+/// 表示中の曲メニューから直接開く。閉じかけの別の画面を探索しない。
+struct MediaShareSheet: UIViewControllerRepresentable {
+    let item: MediaShareFile.Prepared
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [item.fileURL], applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

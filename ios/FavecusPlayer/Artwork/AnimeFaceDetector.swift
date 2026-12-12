@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// PC版（src/core/anime-face.cjs）と同一の lbpcascade_animeface.json（MIT）および同一アルゴリズムで
+/// PC版（src/core/media/anime-face.cjs）と同一の lbpcascade_animeface.json（MIT）および同一アルゴリズムで
 /// アニメ顔検出・中央1:1ジャケット保護・顔スコア／焦点計算を行う純Swift実装。
 enum AnimeFaceDetector {
     struct Face: Equatable, Sendable {

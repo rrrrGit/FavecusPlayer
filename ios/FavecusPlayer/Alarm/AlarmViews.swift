@@ -23,7 +23,7 @@ struct AlarmListView: View {
                     Button { editing = item } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(Self.timeText(item)).font(.system(size: 32, weight: .regular)).monospacedDigit()
-                            Text(Self.summary(item))
+                            Text((item.useNotification ? "通常通知 ・ " : "") + Self.summary(item))
                                 .font(.footnote).foregroundStyle(Theme.muted)
                             HStack(spacing: 5) {
                                 Image(systemName: item.randomSound ? "dice" : (item.sound != nil ? "music.note" : "bell")).imageScale(.small)
@@ -48,7 +48,7 @@ struct AlarmListView: View {
                 Text(notice).font(.footnote).foregroundStyle(Theme.warning)
             }
             Section {} footer: {
-                Text("iOS 26以降で使えます。消音や集中モードでも鳴ります。音は、保存済みの曲と範囲を選べます（選ばないと既定の音）。")
+                Text("アラームはiOS 26以降で、消音や集中モードでも鳴ります。通常通知はiPhoneの通知設定に従います。音は保存済みの曲から選べます。")
             }
         }
         .scrollContentBackground(.hidden)
@@ -197,6 +197,15 @@ struct AlarmEditor: View {
                         }
                         .buttonStyle(.plain)
                     }
+                }
+                Section("鳴らし方") {
+                    Picker("方式", selection: $item.useNotification) {
+                        Text("アラーム").tag(false)
+                        Text("通常通知").tag(true)
+                    }.pickerStyle(.segmented)
+                    Text(item.useNotification
+                         ? "通知・消音・集中モードの設定に従います。音は最長29秒で1回だけ鳴り、停止・曲を再生ボタンはありません。"
+                         : "システムのアラームとして鳴ります。").font(.footnote).foregroundStyle(Theme.muted)
                 }
                 Section("ラベル") {
                     TextField("アラーム", text: $item.label)

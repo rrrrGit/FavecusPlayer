@@ -65,7 +65,7 @@ def verify(file):
                     require(data==source.read_bytes(), f'Bundled file differs from current source: {name}')
                     source_count+=1
             node=z.read('bootstrap/node.exe')
-            require(len(node)==93381448 and hashlib.sha256(node).hexdigest()=='5c976096e04e5c2c1f091938926234cc9fbebfe9787ddd149351b3b0ecc707b5', 'node.exe mismatch')
+            require(len(node)==91081032 and hashlib.sha256(node).hexdigest()=='48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e', 'node.exe mismatch')
             require(json.loads(z.read('app/package.json'))['version']==version, 'app/package.json version mismatch')
             helper=z.read('app/build/FavecusPlayerTaskbar.exe')
             require(helper.startswith(b'MZ'),'Missing taskbar helper PE')

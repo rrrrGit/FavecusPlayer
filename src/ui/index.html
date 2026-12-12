@@ -25,7 +25,6 @@
   <script src="app/04-settings.js" defer></script>
   <script src="app/05-bulk.js" defer></script>
   <script src="app/05-insights.js" defer></script>
-  <script src="app/05-notes.js" defer></script>
   <script src="app/05-transfer.js" defer></script>
   <script src="app/06-list-view.js" defer></script>
   <script src="app.js" defer></script>
@@ -41,16 +40,16 @@
         <p id="download-mini-label"></p><progress id="download-mini-gauge" max="100" value="0" aria-label="保存の進捗"></progress>
         <small id="download-mini-detail"></small><button id="download-mini-cancel" class="button secondary" type="button">キャンセル</button>
       </div><button id="downloads-status" class="button secondary downloads-status" type="button">動画・音声の保存</button>
-      <div class="version">Favecus Player <span id="version">0.7.8</span></div>
+      <div class="version">Favecus Player <span id="version">0.7.9</span></div>
     </div>
   </aside>
   <main>
-    <header class="topbar"><span id="breadcrumb">マイライブラリ <b>/</b> Bilibili</span><button id="discord-status" class="connection"><span>⚙ 設定</span><span class="status-divider">·</span><span class="status-dot"></span><span id="discord-label">Discord 未設定</span></button></header>
+    <header class="topbar"><nav id="breadcrumb" class="breadcrumb" aria-label="現在地">ホーム</nav><button id="discord-status" class="connection"><span>⚙ 設定</span><span class="status-divider">·</span><span class="status-dot"></span><span id="discord-label">Discord 未設定</span></button></header>
     <div id="home-search" class="home-search hidden"><label for="home-query">全登録曲を検索</label><input id="home-query" type="search" maxlength="200" placeholder="曲名・リスト名・動画ID・URLで検索" aria-label="全プレイリストの登録曲を検索" aria-controls="home"><button id="home-search-clear" class="button secondary" type="button" disabled>検索を解除</button></div>
     <section id="home" class="home hidden" aria-label="ホーム"></section>
     <div id="home-notice" class="hidden"></div>
     <section id="bili-heading" class="heading">
-      <div><div class="eyebrow">プレイリスト</div><div class="title-line"><h1 id="list-title">お気に入り</h1><button id="list-menu" class="icon-button" aria-label="プレイリストの編集">•••</button><button id="new-child-list" class="icon-button" type="button" aria-label="このプレイリストの子を作成" title="このプレイリストの子を作成">＋</button></div><p><span id="entry-count">0 本</span><span class="separator">·</span>選んだ動画を、選んだ順番で。</p></div>
+      <div><div class="eyebrow">プレイリスト</div><div class="title-line"><h1 id="list-title">お気に入り</h1><button id="list-menu" class="icon-button" aria-label="プレイリストの編集">•••</button><button id="new-child-list" class="icon-button" type="button" aria-label="このプレイリストの子を作成" title="このプレイリストの子を作成">＋</button><button id="list-lock" type="button" class="icon-button hidden" aria-label="削除ロック" aria-haspopup="dialog"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path class="unlocked" d="M7 10V7a5 5 0 0 1 9.9-1"/><path class="locked" d="M7 10V7a5 5 0 0 1 10 0v3"/><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M12 14v3"/></svg></button></div><p><span id="entry-count">0 本</span><span class="separator">·</span>選んだ動画を、選んだ順番で。</p></div>
       <div class="heading-actions"><button id="browse-bilibili" class="button secondary" disabled title="設定・連携からBilibiliにログインしてください">bilibiliから検索して追加</button><button id="add-files" class="button secondary">ファイル追加</button><button id="add-existing" class="button secondary">既存のプレイリストから追加</button><button id="add-url" class="button primary">＋ URLから追加</button></div>
     </section>
     <div id="workspace" class="workspace">
@@ -78,7 +77,6 @@
     <button id="forward-ten" class="icon-button skip-button" title="10秒進める" aria-label="10秒進める" disabled><svg aria-hidden="true"><use href="icons.svg#forward-ten"/></svg></button>
     <button id="next" class="icon-button" title="次の動画" aria-label="次の動画" disabled><svg aria-hidden="true"><use href="icons.svg#next"/></svg></button>
     <button id="repeat" class="icon-button" title="リピート オフ" aria-label="リピート オフ" aria-pressed="false">↻</button>
-    <button id="chapters" class="icon-button hidden" title="チャプター" aria-label="チャプター">☰</button>
     <div class="transport-more-wrap">
       <button id="transport-more" class="icon-button" type="button" title="その他の再生操作" aria-label="その他の再生操作" aria-haspopup="menu" aria-expanded="false" aria-controls="transport-menu">⋯</button>
       <div id="transport-menu" class="transport-menu hidden" role="menu" aria-label="その他の再生操作">

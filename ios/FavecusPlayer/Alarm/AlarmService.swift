@@ -7,6 +7,11 @@ final class AlarmService: ObservableObject {
     @Published var notice: String?
     private let store: AlarmStore
     private let scheduler: AlarmScheduling
+    private let notifications: AlarmScheduling
+
+    private func scheduler(for item: AlarmItem) -> AlarmScheduling {
+        item.useNotification ? notifications : scheduler
+    }
     /// 音の曲のファイルを探す（メディアキー→ファイル）と、作った音の置き場（Library/Sounds）。どちらかがなければ、既定の音。
     var soundSource: ((String) -> URL?)?
     /// 鳴動画面のタイトル欄に表示する曲名を探す（メディアキー→曲名）。
@@ -23,7 +28,8 @@ final class AlarmService: ObservableObject {
     private var needsResync = false
     private var opChain: Task<Void, Never>?
 
-    init(store: AlarmStore, scheduler: AlarmScheduling) {
+    init(store: AlarmStore, scheduler: AlarmScheduling, notifications: AlarmScheduling = NotificationAlarmScheduler()) {
+        self.notifications = notifications
         self.store = store
         self.scheduler = scheduler
         alarms = store.alarms
@@ -51,15 +57,19 @@ final class AlarmService: ObservableObject {
         item.sound = item.sound?.normalized()
         guard item.isValid else { notice = AlarmError.invalid.localizedDescription; return }
         if item.randomSound && rollRandom { roll(&item) }
+        if let previous = alarms.first(where: { $0.id == item.id }), previous.useNotification != item.useNotification {
+            await scheduler(for: previous).cancel(id: item.id)
+        }
         if item.enabled {
             let songTitle = item.sound.flatMap { soundTitle?($0.mediaKey) }
-            do { try await scheduler.schedule(item, soundName: await prepareSound(item), songTitle: songTitle) } catch {
+            do { try await scheduler(for: item).schedule(item, soundName: await prepareSound(item), songTitle: songTitle) } catch {
                 // 予約できなかったアラームは、無効のまま保存し、理由を知らせる
+                await scheduler(for: item).cancel(id: item.id)
                 item.enabled = false
                 notice = error.localizedDescription
             }
         } else {
-            await scheduler.cancel(id: item.id)
+            await scheduler(for: item).cancel(id: item.id)
         }
         var next = alarms
         if let index = next.firstIndex(where: { $0.id == item.id }) { next[index] = item } else { next.append(item) }
@@ -68,7 +78,7 @@ final class AlarmService: ObservableObject {
             alarms = next
             if item.sound == nil, let url = soundURL(id: item.id) { try? FileManager.default.removeItem(at: url) }
         } catch {
-            await scheduler.cancel(id: item.id)
+            await scheduler(for: item).cancel(id: item.id)
             notice = error.localizedDescription
         }
     }
@@ -86,9 +96,10 @@ final class AlarmService: ObservableObject {
     }
 
     private func performRemove(id: UUID) async {
+        guard let removed = alarms.first(where: { $0.id == id }) else { return }
         let next = alarms.filter { $0.id != id }
         do { try store.save(next); alarms = next } catch { notice = error.localizedDescription; return }
-        await scheduler.cancel(id: id)
+        await scheduler(for: removed).cancel(id: id)
         if let url = soundURL(id: id) { try? FileManager.default.removeItem(at: url) }
     }
 
@@ -133,7 +144,7 @@ final class AlarmService: ObservableObject {
             return nil
         }
         do {
-            try await AlarmSoundMaker.make(source: source, start: sound.startSeconds, duration: sound.durationSeconds, output: target)
+            try await AlarmSoundMaker.make(source: source, start: sound.startSeconds, duration: item.useNotification ? min(29, sound.durationSeconds) : sound.durationSeconds, output: target)
             return target.lastPathComponent
         } catch {
             notice = "アラームの音を作れなかったため、既定の音になります（\(error.localizedDescription)）"
@@ -168,7 +179,14 @@ final class AlarmService: ObservableObject {
         } else {
             liveIDs = await scheduler.scheduledIDs()
         }
-        guard let live = liveIDs else { return }
+        // AlarmKitの取得に失敗した場合も、通常通知は独立して確認する。
+        let regular = alarms.filter { $0.enabled && $0.useNotification }
+        guard liveIDs != nil || !regular.isEmpty else { return }
+        var live = liveIDs ?? Set(alarms.filter { !$0.useNotification }.map(\.id))
+        if !regular.isEmpty {
+            live.subtract(regular.map(\.id))
+            live.formUnion(await notifications.completeIDs(for: regular) ?? Set(regular.map(\.id)))
+        }
         let ready = isLibraryReady()
         let pending = pendingPlayAlarmId?() ?? AlarmPlayRequest.peek()
         var regenerated: Set<UUID> = []
@@ -200,7 +218,7 @@ final class AlarmService: ObservableObject {
             }
             do {
                 let songTitle = item.sound.flatMap { soundTitle?($0.mediaKey) }
-                try await scheduler.schedule(item, soundName: soundName, songTitle: songTitle)
+                try await scheduler(for: item).schedule(item, soundName: soundName, songTitle: songTitle)
             } catch { notice = error.localizedDescription }
         }
         if ready {
@@ -217,7 +235,7 @@ final class AlarmService: ObservableObject {
                     guard let sound = item.sound, soundFileIfReady(item) != nil, soundSource?(sound.mediaKey) != nil else { continue }
                     if let soundName = await prepareSound(item) {
                         let songTitle = soundTitle?(sound.mediaKey)
-                        try? await scheduler.schedule(item, soundName: soundName, songTitle: songTitle)
+                        try? await scheduler(for: item).schedule(item, soundName: soundName, songTitle: songTitle)
                     }
                 }
                 if !skippedPending { markSoundFormatMigrated() }

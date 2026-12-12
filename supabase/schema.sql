@@ -196,6 +196,16 @@ create table if not exists public.sync_history (
   primary key (user_id, media_key)
 );
 create index if not exists sync_history_seq on public.sync_history (user_id, seq);
+-- 手動スキップの時刻。旧版の表示履歴に混ぜず、履歴と同じ削除時刻・採番・時刻検証を使用。
+create table if not exists public.sync_shuffle_skips (
+  user_id    uuid   not null default auth.uid() references auth.users(id) on delete cascade,
+  media_key  text   not null check (media_key ~ '^(bili:BV[A-Za-z0-9]{10}:p[1-9][0-9]{0,5}|bili-av:[1-9][0-9]{0,17}:p[1-9][0-9]{0,5})$'),
+  played_at  bigint not null check (played_at >= 1),
+  device_id  text   not null check (device_id ~ '^[A-Za-z0-9_-]{1,64}$'),
+  seq        bigint not null default 0,
+  primary key (user_id, media_key)
+);
+create index if not exists sync_shuffle_skips_seq on public.sync_shuffle_skips (user_id, seq);
 create table if not exists public.sync_history_meta (
   user_id  uuid primary key default auth.uid() references auth.users(id) on delete cascade,
   last_seq bigint not null default 0
@@ -221,6 +231,9 @@ end $$;
 drop trigger if exists sync_history_seq_trigger on public.sync_history;
 create trigger sync_history_seq_trigger before insert or update on public.sync_history for each row execute function public.sync_history_before();
 
+drop trigger if exists sync_shuffle_skips_seq_trigger on public.sync_shuffle_skips;
+create trigger sync_shuffle_skips_seq_trigger before insert or update on public.sync_shuffle_skips for each row execute function public.sync_history_before();
+
 create or replace function public.sync_history_state_before() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
@@ -236,6 +249,7 @@ create or replace function public.sync_history_state_after() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
   perform pg_advisory_xact_lock(hashtextextended(new.user_id::text, 17));
+  delete from public.sync_shuffle_skips where user_id = new.user_id and played_at <= new.cleared_at;
   delete from public.sync_history where user_id = new.user_id and played_at <= new.cleared_at;
   return null;
 end $$;
@@ -244,6 +258,7 @@ create trigger sync_history_state_after_trigger after insert or update on public
 
 alter table public.sync_favorites enable row level security;
 alter table public.sync_favorites_meta enable row level security;
+alter table public.sync_shuffle_skips enable row level security;
 alter table public.sync_history enable row level security;
 alter table public.sync_history_meta enable row level security;
 alter table public.sync_history_state enable row level security;
@@ -263,6 +278,12 @@ drop policy if exists sync_history_update on public.sync_history;
 create policy sync_history_select on public.sync_history for select to authenticated using (user_id = auth.uid());
 create policy sync_history_insert on public.sync_history for insert to authenticated with check (user_id = auth.uid());
 create policy sync_history_update on public.sync_history for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+drop policy if exists sync_shuffle_skips_select on public.sync_shuffle_skips;
+drop policy if exists sync_shuffle_skips_insert on public.sync_shuffle_skips;
+drop policy if exists sync_shuffle_skips_update on public.sync_shuffle_skips;
+create policy sync_shuffle_skips_select on public.sync_shuffle_skips for select to authenticated using (user_id = auth.uid());
+create policy sync_shuffle_skips_insert on public.sync_shuffle_skips for insert to authenticated with check (user_id = auth.uid());
+create policy sync_shuffle_skips_update on public.sync_shuffle_skips for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
 drop policy if exists sync_history_meta_select on public.sync_history_meta;
 create policy sync_history_meta_select on public.sync_history_meta for select to authenticated using (user_id = auth.uid());
 drop policy if exists sync_history_state_select on public.sync_history_state;
@@ -274,6 +295,8 @@ create policy sync_history_state_update on public.sync_history_state for update 
 
 revoke all on public.sync_favorites, public.sync_favorites_meta, public.sync_history, public.sync_history_meta, public.sync_history_state from anon, authenticated;
 grant select, insert, update on public.sync_favorites, public.sync_history, public.sync_history_state to authenticated;
+revoke all on public.sync_shuffle_skips from anon, authenticated;
+grant select, insert, update on public.sync_shuffle_skips to authenticated;
 grant select on public.sync_favorites_meta, public.sync_history_meta to authenticated;
 revoke execute on function public.sync_favorites_before() from public, anon, authenticated;
 revoke execute on function public.sync_history_before() from public, anon, authenticated;

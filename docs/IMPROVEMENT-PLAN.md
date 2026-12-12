@@ -18,26 +18,26 @@
   - [DownloadService.swift](../ios/FavecusPlayer/Downloads/DownloadService.swift) の `save()` が `chain` で `begin()` 全体（`bilibili.resolve` の通信を含む）を直列化しているため、1 曲の解決遅延で後続の単曲保存が詰まります。また `reconcile()` は `finishing.isEmpty` を条件としているため、他件が仕上げ中のあいだ孤立レコードの失敗回収がスキップされます。
   - [AlarmService.swift](../ios/FavecusPlayer/Alarm/AlarmService.swift) の `resync()` で `alarms` 配列を走査しながら内部で `alarms` を書き換える `save()` 等を呼び出しており、状態整合に注意が必要です。
 - **PC 側の未接続機能と揮発学習**:
-  - [queue.cjs](../src/core/queue.cjs) に `Queue.Reorder` / `Queue.JumpTo` が実装済みですが、Windows 版の IPC / UI に未接続です（iOS 版のみ利用可能）。
+  - [queue.cjs](../src/core/playback/queue.cjs) に `Queue.Reorder` / `Queue.JumpTo` が実装済みですが、Windows 版の IPC / UI に未接続です（iOS 版のみ利用可能）。
   - [main.cjs](../src/main.cjs) の `officialPreferred`（埋め込み失敗時に公式プレイヤーへ切り替える学習状態）がメモリ上の `Set` のみで保持されており、アプリ再起動ごとに復旧リトライ（`PlayerRecovery`）が再発します。
 
 ### B. Windows 版と iOS 版の仕様乖離
 
 - **サムネイル選定（持ち越し E2）**:
-  - Windows 版（[thumbnail.cjs](../src/core/thumbnail.cjs)）は公式表紙を優先し、単色判定（輝度標準偏差 `< 6 && range < 48`）に該当したときのみ動画場面へ差し替えます。
+  - Windows 版（[thumbnail.cjs](../src/core/media/thumbnail.cjs)）は公式表紙を優先し、単色判定（輝度標準偏差 `< 6 && range < 48`）に該当したときのみ動画場面へ差し替えます。
   - iOS 版（[ArtworkStore.swift](../ios/FavecusPlayer/Artwork/ArtworkStore.swift)）は 60 秒付近（短尺は 30%）の場面を最優先し、単色判定もグレースケール 16×16 の標準偏差 `< 8` と基準が異なります。さらに [DownloadService.swift](../ios/FavecusPlayer/Downloads/DownloadService.swift) の `ensureFrames` が `coverURL: nil` で呼ぶため、一括取得時は `videoshot` が取れないと表紙フォールバックも働きません。また、Windows 版にある 64px PNG のカスタムプレイリストアイコン編集も iOS 側にはありません。
 - **検索仕様**:
   - Windows 版（[library-search.js](../src/ui/library-search.js)）は NFKC・カタカナ/ひらがな正規化、空白区切り AND 検索、祖先リストを含む経路検索、50 件ごとのページングに対応しています。
   - iOS 版（[LibraryViews.swift](../ios/FavecusPlayer/Library/LibraryViews.swift)）は単一文字列の部分一致のみで、100 件上限で打ち切られます。
 - **音量計測とキャッシュ**:
-  - Windows 版（[loudness.cjs](../src/core/loudness.cjs)）は FFmpeg `volumedetect`＋更新時刻 `at` に基づく古い順の LRU 削除（最大 2,000 件）を採用しています。
+  - Windows 版（[loudness.cjs](../src/core/playback/loudness.cjs)）は FFmpeg `volumedetect`＋更新時刻 `at` に基づく古い順の LRU 削除（最大 2,000 件）を採用しています。
   - iOS 版（[VolumeLeveling.swift](../ios/FavecusPlayer/Playback/VolumeLeveling.swift)）は `AVAssetReader` による 22.05kHz モノラル RMS（最大 1,200 秒で打ち切り）で、`UserDefaults` の辞書キー先頭から順序不定で間引くほか、`url.path` をキャッシュキーに含むためコンテナパス変更やオンライン一時ファイル再取得時にキャッシュが無効化されます。なお、iOS 版はオンライン再生も一時ファイルを経由するため実質的にラウドネス調整が働きます。
 
 ### C. パフォーマンス・I/O・保守性・テスト品質
 
-- **再生中の重い同期保存 I/O**: [main.cjs](../src/main.cjs) の `media:state` 受信処理内で曲長（`duration`）の差異 1 秒超を検知するたびに [store.cjs](../src/core/store.cjs) の同期 `Store.Save()`（全 ID 割当・`JSON.stringify`・`.bak` コピー・`renameSync`・`JSON.parse`・削除整理予約・同期通知）が走ります。
+- **再生中の重い同期保存 I/O**: [main.cjs](../src/main.cjs) の `media:state` 受信処理内で曲長（`duration`）の差異 1 秒超を検知するたびに [store.cjs](../src/core/library/store.cjs) の同期 `Store.Save()`（全 ID 割当・`JSON.stringify`・`.bak` コピー・`renameSync`・`JSON.parse`・削除整理予約・同期通知）が走ります。
 - **リソース・メモリ・UI 再描画負荷**:
-  - [loudness.cjs](../src/core/loudness.cjs) の `GainFor` には FFmpeg 同時実行数制限がなく（[thumbnail.cjs](../src/core/thumbnail.cjs) には `pending.size < 2` 上限あり）、連続曲送り時に複数 FFmpeg プロセスが並行起動し得ます。
+  - [loudness.cjs](../src/core/playback/loudness.cjs) の `GainFor` には FFmpeg 同時実行数制限がなく（[thumbnail.cjs](../src/core/media/thumbnail.cjs) には `pending.size < 2` 上限あり）、連続曲送り時に複数 FFmpeg プロセスが並行起動し得ます。
   - [app.js](../src/ui/app.js) の `Render()` / `RenderEntries()` は仮想スクロールなしで `replaceChildren()` による全 DOM 再構築を行っており、`UpdateDuration` も毎回全プレイリストを `flatMap` 走査しています。サムネイルも最大 3MB の Base64 Data URL として保持・IPC 転送しています。
   - iOS 版の [FavoritesStore.swift](../ios/FavecusPlayer/Playback/FavoritesStore.swift)（最大 20,000 件配列）と `LoudnessCache`（最大 2,000 件辞書）が更新のたびに `UserDefaults` へ全量シリアライズされます。
 - **ファイル肥大化・重複ロジック・Swift 6 / UI 負債**:
@@ -50,9 +50,9 @@
     - [MiniPlayerView.swift](../ios/FavecusPlayer/Playback/MiniPlayerView.swift): 578 行（ミニバー、向きロック、最大化動画、`VideoSurface`、フルプレイヤー、キューパネル、タイマー）
   - ショートカット文字化ロジックが [keybindings.js](../src/ui/keybindings.js) / [app.js](../src/ui/app.js) と [media.cjs](../src/preloads/media.cjs) で二重実装されています。
   - iOS 側には [BackgroundTransfers.swift](../ios/FavecusPlayer/Downloads/BackgroundTransfers.swift) と [MiniPlayerView.swift](../ios/FavecusPlayer/Playback/MiniPlayerView.swift) での `nonisolated(unsafe)`、非推奨の `UIScreen.main.bounds.width`、[LibraryViews.swift](../ios/FavecusPlayer/Library/LibraryViews.swift) の固定 0.4 秒遅延スクロールが残っています。
-- **サイレント失敗とデータ保護**: [loudness.cjs](../src/core/loudness.cjs)、[store.cjs](../src/core/store.cjs)、[PlayCountStore.swift](../ios/FavecusPlayer/Playback/PlayCountStore.swift)、[TrashStore.swift](../ios/FavecusPlayer/Library/TrashStore.swift)、[DownloadService.swift](../ios/FavecusPlayer/Downloads/DownloadService.swift) 等で保存失敗を `catch {}` / `try?` で握りつぶす箇所があり、ディスク障害や権限異常に気付きにくい構造です。また `Store.Read()` で本体・`.bak` とも破損時は退避後に空データで上書きするため、Sync 無効時はユーザーへの明確な警告導線が重要になります。
+- **サイレント失敗とデータ保護**: [loudness.cjs](../src/core/playback/loudness.cjs)、[store.cjs](../src/core/library/store.cjs)、[PlayCountStore.swift](../ios/FavecusPlayer/Playback/PlayCountStore.swift)、[TrashStore.swift](../ios/FavecusPlayer/Library/TrashStore.swift)、[DownloadService.swift](../ios/FavecusPlayer/Downloads/DownloadService.swift) 等で保存失敗を `catch {}` / `try?` で握りつぶす箇所があり、ディスク障害や権限異常に気付きにくい構造です。また `Store.Read()` で本体・`.bak` とも破損時は退避後に空データで上書きするため、Sync 無効時はユーザーへの明確な警告導線が重要になります。
 - **Windows ローカルテストのノイズと進捗文書の肥大化**:
-  - Node テスト実測（668 件中 654 件成功・10 件失敗・1 件キャンセル・3 件スキップ）において、Windows 非特権環境での `symlinkSync` の `EPERM`（7 件）、ローカル `ffmpeg` / `python3` 不在（2 件）、Discord モック 8 秒タイムアウト（[core.test.cjs](../test/core.test.cjs)）、並列ダウンロードのタイミング依存失敗（[release-065.test.cjs](../test/release-065.test.cjs)）が毎回失敗扱いとなり、真のリグレッションが埋もれやすくなっています。
+  - Node テスト実測（668 件中 654 件成功・10 件失敗・1 件キャンセル・3 件スキップ）において、Windows 非特権環境での `symlinkSync` の `EPERM`（7 件）、ローカル `ffmpeg` / `python3` 不在（2 件）、Discord モック 8 秒タイムアウト（[core.test.cjs](../test/integration/core.test.cjs)）、並列ダウンロードのタイミング依存失敗（[tree-and-downloads.test.cjs](../test/integration/tree-and-downloads.test.cjs)）が毎回失敗扱いとなり、真のリグレッションが埋もれやすくなっています。
   - [DEVELOPMENT-STATUS.md](DEVELOPMENT-STATUS.md) が約 190KB まで肥大化して一部ツールでバイナリ判定による読込制限にかかるほか、冒頭の「現在地」（ブランチ作成直後）と直下の「G・H 実装済み」で記載の食い違いが生じています。
 
 ---
@@ -65,9 +65,9 @@
 - **Bilibili・Electron 連携の制約**:
   - PC 版オンライン再生は [media.cjs](../src/preloads/media.cjs) による DOM 監視（音量強制同期、360p 自動選択、タイトル取得）と公式プレイヤー強制フィットに依存しており、Bilibili 側の仕様変更に脆弱です。また PC 版オンライン再生ではラウドネス調整が効きません。
   - PC 版は `b23.tv` 短縮 URL 未対応（iOS 版は対応）。iOS 版オンライン再生は音声ストリームをローカル一時ファイルへ保存・検証してから再生するため、長尺動画では再生開始待ちと `Caches` 容量消費が発生します。
-  - 配信先が返す制限・リスク制御（HTTP 401/412/429、コード `-101/-352/-412/-509`）・DRM・セグメント分割動画は回避せず停止する仕様（[bilibili-resolve.cjs](../src/core/bilibili-resolve.cjs)）のため、回線・アカウント状態の影響を直接受けます。
+  - 配信先が返す制限・リスク制御（HTTP 401/412/429、コード `-101/-352/-412/-509`）・DRM・セグメント分割動画は回避せず停止する仕様（[bilibili-resolve.cjs](../src/core/bilibili/bilibili-resolve.cjs)）のため、回線・アカウント状態の影響を直接受けます。
 - **UI・操作性・OS 統合の弱点**:
-  - Windows 版は Windows SMTC（ハードウェアメディアキー・OS 再生オーバーレイ）とグローバルショートカットに未対応です。タスクバー埋め込み（[taskbar-player.cjs](../src/core/taskbar-player.cjs)）もプライマリモニター横向きタスクバー前提で、環境によりフローティングミニプレイヤーへ退避し、シーク位置表示も行えません。
+  - Windows 版は Windows SMTC（ハードウェアメディアキー・OS 再生オーバーレイ）とグローバルショートカットに未対応です。タスクバー埋め込み（[taskbar-player.cjs](../src/core/desktop/taskbar-player.cjs)）もプライマリモニター横向きタスクバー前提で、環境によりフローティングミニプレイヤーへ退避し、シーク位置表示も行えません。
   - Windows 版は単一モーダル（`<dialog id="modal">`）設計のため、設定等を開いている間は Bilibili ブラウザからの追加やローカル画面からの画質変更要求が拒否されます。一覧での複数選択一括操作もなく、通常通知は単一の 7 秒トースト（`#toast`）で連続エラーが上書きされます。
   - iOS 版では曲名編集、プレイリストのカスタムアイコン設定、他リストへのコピー/移動、URL 一括追加、リスト自動ソートなど、PC 版にある編集機能の一部が未対応です。
 - **アラーム・AltStore・外部サービス導入ハードル**:
@@ -89,12 +89,12 @@
    - **イコライザー（EQ） / 音声出力デバイス選択**（PC の出力先切替など）
 2. **キュー操作の高度化**:
    - **「次に再生（Play Next）」 / 「キューの最後に追加（Add to Queue）」**
-   - **PC 版でのキュー並べ替え・任意位置ジャンプ**（[queue.cjs](../src/core/queue.cjs) に共通実装あり・UI 未接続）および **現在の再生キューをプレイリストとして保存**
+   - **PC 版でのキュー並べ替え・任意位置ジャンプ**（[queue.cjs](../src/core/playback/queue.cjs) に共通実装あり・UI 未接続）および **現在の再生キューをプレイリストとして保存**
 3. **ライブラリ整理・発見・パーソナライズ**:
    - **プレイリスト内の曲ソート & 絞り込みフィルタ**（曲名・再生回数・追加日・曲長・お気に入り・保存状態・ローカル/Bilibili）
    - **再生履歴の永続化（最近聴いた曲）**（現在はキュー上のインメモリ 1,000 件のみ）
    - **自動リストのカスタマイズと「お気に入り」自動リスト**（F3 計画で未実装の件数・条件変更を含む）
-   - **再生統計ダッシュボード**（[play-ledger.cjs](../src/core/play-ledger.cjs) が持つ月別台帳の可視化）
+   - **再生統計ダッシュボード**（[play-ledger.cjs](../src/core/playback/play-ledger.cjs) が持つ月別台帳の可視化）
    - **メタデータ拡張（アーティスト・タグ・曲メモ／タイムスタンプ・歌詞表示）**（歌枠や長尺動画のチャプター頭出し含む）
    - **既存ライブラリ横断の重複整理・リンク切れ／破損メディア一括点検**
 4. **OS 連携・取り込み効率**:
@@ -121,8 +121,8 @@
 - **目的**: コード監査とテスト実測で見つかった明確な欠陥とパフォーマンス地雷を解消する。
 - **主な作業内容**:
   - **iOS 修正**: [PlaybackEngine.swift](../ios/FavecusPlayer/Playback/PlaybackEngine.swift) の `switchVideo` へ `applyLeveling` 追加、`didBecomeActiveNotification` での `sleepTimer.tick()` 呼び出し、`NotificationCenter` オブザーバ解除（[SyncCoordinator.swift](../ios/FavecusPlayer/Sync/SyncCoordinator.swift) 含む）、[AutoLists.swift](../ios/FavecusPlayer/Library/AutoLists.swift) の二重リロード防止、[DownloadService.swift](../ios/FavecusPlayer/Downloads/DownloadService.swift) の `save()` 通信直列化解除・`reconcile()` 条件見直し、[AlarmService.swift](../ios/FavecusPlayer/Alarm/AlarmService.swift) `resync()` の安全な走査。
-  - **PC 修正**: [main.cjs](../src/main.cjs) の曲長更新による `Store.Save()` のデバウンス/バッチ化、`officialPreferred` の軽量永続化、[loudness.cjs](../src/core/loudness.cjs) への FFmpeg 同時実行上限導入、保存失敗のサイレント握りつぶし（`catch {}` / `try?`）を診断ログ・通知へ改善。
-  - **テスト基盤**: Windows 非特権環境の `symlinkSync` EPERM や `ffmpeg` / `python3` 不在テストをローカル時は明示スキップ（CI では必須維持）、[release-065.test.cjs](../test/release-065.test.cjs) と [core.test.cjs](../test/core.test.cjs) のタイミング依存・タイムアウトを安定化。
+  - **PC 修正**: [main.cjs](../src/main.cjs) の曲長更新による `Store.Save()` のデバウンス/バッチ化、`officialPreferred` の軽量永続化、[loudness.cjs](../src/core/playback/loudness.cjs) への FFmpeg 同時実行上限導入、保存失敗のサイレント握りつぶし（`catch {}` / `try?`）を診断ログ・通知へ改善。
+  - **テスト基盤**: Windows 非特権環境の `symlinkSync` EPERM や `ffmpeg` / `python3` 不在テストをローカル時は明示スキップ（CI では必須維持）、[tree-and-downloads.test.cjs](../test/integration/tree-and-downloads.test.cjs) と [core.test.cjs](../test/integration/core.test.cjs) のタイミング依存・タイムアウトを安定化。
 - **検証・完了条件**: [check.cjs](../scripts/check.cjs) 成功、Windows ローカル `node --test` 全件グリーン（環境依存スキップを明示）、iOS CI 全 XCTest 成功。
 
 ### Step 2: PC / iOS 間の仕様統一（E2 サムネイル・検索・キュー・キャッシュ）
@@ -130,7 +130,7 @@
 - **主な作業内容**:
   - **E2 サムネイル統一**: 既定方針（表紙優先／場面優先／点数比較）を確定し、「選定種別＋秒数」の軽量同期または共通規則化を実装。iOS `ensureFrames` の `coverURL: nil` 欠落修正と Flat 判定基準の統一。
   - **iOS 検索の共通化**: iOS 検索を [library-search.js](../src/ui/library-search.js)（NFKC・ひらがな正規化・空白 AND・祖先経路・ページング）へ統合。
-  - **PC キュー操作の接続**: [queue.cjs](../src/core/queue.cjs) の `Queue.Reorder` / `Queue.JumpTo` を Windows 版 IPC・UI に接続。
+  - **PC キュー操作の接続**: [queue.cjs](../src/core/playback/queue.cjs) の `Queue.Reorder` / `Queue.JumpTo` を Windows 版 IPC・UI に接続。
   - **iOS キャッシュ移行**: [FavoritesStore.swift](../ios/FavecusPlayer/Playback/FavoritesStore.swift) と `LoudnessCache`（[VolumeLeveling.swift](../ios/FavecusPlayer/Playback/VolumeLeveling.swift)）を `UserDefaults` から独立ファイル＋更新時刻順 LRU（メディアキー/相対識別基準）へ移行。
 - **検証・完了条件**: [cases.json](../shared/fixtures/cases.json) へのテスト追加、Node・iOS CI の結果一致確認、UI プレビュー確認。
 
@@ -145,7 +145,7 @@
 - **目的**: 日常の聴取体験で要望が出やすい再生操作と OS 連携を両端末へ揃える。
 - **主な作業内容**:
   - **再生速度変更**（0.5x〜2.0x、PC ローカル/保存済み再生・iOS `AVPlayer`・ロック画面表示連携）。
-  - **「次に再生（Play Next）」「キューの最後に追加」**（[queue.cjs](../src/core/queue.cjs) 拡張→PC/iOS 同時対応）および **現在のキューをプレイリスト保存**。
+  - **「次に再生（Play Next）」「キューの最後に追加」**（[queue.cjs](../src/core/playback/queue.cjs) 拡張→PC/iOS 同時対応）および **現在のキューをプレイリスト保存**。
   - **AB リピート（区間リピート）**（開始・終了点のワンタップ設定/解除、アラーム範囲選択の知見を活用）。
   - **Windows SMTC（メディアキー / OS オーバーレイ）＆グローバルショートカット** の実装。
 - **検証・完了条件**: キュー・再生速度・AB リピートの共通テスト、PC / iOS UI プレビュー、実機メディアキー・ロック画面動作確認。
@@ -156,7 +156,7 @@
   - **プレイリスト内の曲ソート & フィルタ**（曲名・再生回数・追加日・長さ・お気に入り・保存状態・ローカル/Bilibili）。
   - **一覧での複数選択一括操作**（一括移動・コピー・削除・お気に入り・保存）と **iOS 編集機能の拡充**（曲名編集・他リストへのコピー/移動・URL 一括追加・カスタムアイコン表示）。
   - **自動リスト拡充**: 「お気に入り」自動リスト追加、各自動リストの上限件数・条件カスタマイズ。
-  - **再生履歴の永続化（最近聴いた曲）** と **再生統計ビュー**（[play-ledger.cjs](../src/core/play-ledger.cjs) の月別台帳を可視化）。
+  - **再生履歴の永続化（最近聴いた曲）** と **再生統計ビュー**（[play-ledger.cjs](../src/core/playback/play-ledger.cjs) の月別台帳を可視化）。
 - **検証・完了条件**: 共通データ整合テスト、既存 v3 `library.json` 後方互換テスト、UI プレビュー確認。
 
 ### Step 6: メタデータ・音質・ライブラリ保守機能の強化
@@ -179,5 +179,5 @@
 
 ## 5. 未確認事項・前提
 
-- 個別ソースのうち [sync-engine.cjs](../src/core/sync-engine.cjs)・[sync-state.cjs](../src/core/sync-state.cjs)・[sync-library.cjs](../src/core/sync-library.cjs)・[offline-cleanup.cjs](../src/core/offline-cleanup.cjs)・[offline-migration.cjs](../src/core/offline-migration.cjs)、`native/` 実装詳細、および一部の補助 Swift ファイル（[PlaylistSaveSheet.swift](../ios/FavecusPlayer/Library/PlaylistSaveSheet.swift), [MediaDownloader.swift](../ios/FavecusPlayer/Downloads/MediaDownloader.swift), [SyncCore.swift](../ios/FavecusPlayer/Sync/SyncCore.swift), [AlarmModel.swift](../ios/FavecusPlayer/Alarm/AlarmModel.swift) 等）の全文は精査していません。
+- 個別ソースのうち [sync-engine.cjs](../src/core/sync/sync-engine.cjs)・[sync-state.cjs](../src/core/sync/sync-state.cjs)・[sync-library.cjs](../src/core/sync/sync-library.cjs)・[offline-cleanup.cjs](../src/core/downloads/offline-cleanup.cjs)・[offline-migration.cjs](../src/core/downloads/offline-migration.cjs)、`native/` 実装詳細、および一部の補助 Swift ファイル（[PlaylistSaveSheet.swift](../ios/FavecusPlayer/Library/PlaylistSaveSheet.swift), [MediaDownloader.swift](../ios/FavecusPlayer/Downloads/MediaDownloader.swift), [SyncCore.swift](../ios/FavecusPlayer/Sync/SyncCore.swift), [AlarmModel.swift](../ios/FavecusPlayer/Alarm/AlarmModel.swift) 等）の全文は精査していません。
 - iOS ビルド・XCTest・Linux 上での Windows リリースビルドおよび実機・実通信の確認は本環境では実行していません。

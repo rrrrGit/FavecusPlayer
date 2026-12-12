@@ -1,27 +1,28 @@
 'use strict';
 // 共通テストデータ（shared/fixtures/cases.json）の実行器。NodeでもiOSのJavaScriptCoreでも同じものを実行する。
 // 入出力はJSON文字列のみ。端末APIには依存しない。
-const urls = require('../core/urls.cjs');
-const bilibili = require('../core/bilibili-resolve.cjs');
-const mediaIdentity = require('../core/media-identity.cjs');
-const data = require('../core/library-data.cjs');
-const libraryIdentity = require('../core/library-identity.cjs');
-const deviceMedia = require('../core/device-media.cjs');
-const syncClock = require('../core/sync-clock.cjs');
-const syncOrder = require('../core/sync-order.cjs');
-const syncState = require('../core/sync-state.cjs');
-const syncLibrary = require('../core/sync-library.cjs');
-const syncEngine = require('../core/sync-engine.cjs');
-const syncStateFile = require('../core/sync-statefile.cjs');
-const syncSession = require('../core/sync-session.cjs');
-const syncRuntime = require('../core/sync-runtime.cjs');
-const biliRuntime = require('../core/bilibili-runtime.cjs');
-const share = require('../core/library-share.cjs');
-const importIdentity = require('../core/import-identity.cjs');
-const actions = require('../core/library-actions.cjs');
-const libraryApp = require('../core/library-app.cjs');
-const favCore = require('../core/favorites-core.cjs');
-const playHistory = require('../core/play-history.cjs');
+const urls = require('../core/bilibili/urls.cjs');
+const bilibili = require('../core/bilibili/bilibili-resolve.cjs');
+const mediaIdentity = require('../core/media/media-identity.cjs');
+const data = require('../core/library/library-data.cjs');
+const libraryIdentity = require('../core/library/library-identity.cjs');
+const deviceMedia = require('../core/media/device-media.cjs');
+const syncClock = require('../core/sync/sync-clock.cjs');
+const syncOrder = require('../core/sync/sync-order.cjs');
+const syncState = require('../core/sync/sync-state.cjs');
+const syncLibrary = require('../core/sync/sync-library.cjs');
+const syncEngine = require('../core/sync/sync-engine.cjs');
+const syncStateFile = require('../core/sync/sync-statefile.cjs');
+const syncSession = require('../core/sync/sync-session.cjs');
+const syncRuntime = require('../core/sync/sync-runtime.cjs');
+const biliRuntime = require('../core/bilibili/bilibili-runtime.cjs');
+const share = require('../core/transfer/library-share.cjs');
+const importIdentity = require('../core/transfer/import-identity.cjs');
+const actions = require('../core/library/library-actions.cjs');
+const libraryApp = require('../core/library/library-app.cjs');
+const favCore = require('../core/library/favorites-core.cjs');
+const { ShuffleWeights } = require('../core/playback/shuffle-weight.cjs');
+const playHistory = require('../core/playback/play-history.cjs');
 const tree = require('../ui/library-tree.js');
 const search = require('../ui/library-search.js');
 
@@ -108,6 +109,8 @@ const CALLS = {
     }
     return { doc, migrated, syncRows: favCore.SyncRows(doc) };
   },
+  // テスト時だけ同順位の乱数を固定し、JSエンジン間での exp の丸め差を吸収する。
+  ShuffleWeights: items => ShuffleWeights(items, () => 0).map(weight => Number(weight.toFixed(10))),
   HistoryMerge: spec => {
     let state = playHistory.CleanState(spec.state || null);
     for (const op of spec.ops || []) {
@@ -235,6 +238,7 @@ const QueuePeek = json => JSON.stringify(libraryApp.QueuePeek(JSON.parse(json)))
 const QueueInsert = json => JSON.stringify(libraryApp.QueueInsert(JSON.parse(json)));
 const ArrangeEntries = json => JSON.stringify(libraryApp.ArrangeEntries(JSON.parse(json)));
 const Search = json => JSON.stringify(libraryApp.Search(JSON.parse(json || '{}')));
+const SongPlaces = json => JSON.stringify(libraryApp.SongPlaces(JSON.parse(json || '{}')));
 const AutoLists = json => JSON.stringify(libraryApp.AutoLists(JSON.parse(json || '{}')));
 const QueueList = json => JSON.stringify(libraryApp.QueueList(JSON.parse(json || '{}')));
 const QueueReorder = json => JSON.stringify(libraryApp.QueueReorder(JSON.parse(json)));
@@ -244,8 +248,6 @@ const QueueRemove = json => JSON.stringify(libraryApp.QueueRemove(JSON.parse(jso
 const QueueClear = json => JSON.stringify(libraryApp.QueueClear(JSON.parse(json || '{}')));
 const PlaylistPath = json => JSON.stringify(libraryApp.PlaylistPath(JSON.parse(json)));
 const LedgerOpen = json => JSON.stringify(libraryApp.LedgerOpen(JSON.parse(json)));
-const NotesNormalize = json => JSON.stringify(libraryApp.NotesNormalize(JSON.parse(json)));
-const NotesChapters = json => JSON.stringify(libraryApp.NotesChapters(JSON.parse(json)));
 const Audit = json => JSON.stringify(libraryApp.Audit(JSON.parse(json)));
 const HistoryAdd = json => JSON.stringify(libraryApp.HistoryAdd(JSON.parse(json)));
 const HistoryKeys = json => JSON.stringify(libraryApp.HistoryKeys(JSON.parse(json)));
@@ -273,4 +275,4 @@ const PlayStop = json => JSON.stringify(libraryApp.PlayStop(JSON.parse(json)));
 const TransferPrepare = json => JSON.stringify(libraryApp.TransferPrepare(JSON.parse(json)));
 const TransferImport = json => JSON.stringify(libraryApp.TransferImport(JSON.parse(json)));
 const TransferExport = json => JSON.stringify(libraryApp.TransferExport(JSON.parse(json)));
-module.exports = { RunCases, Observe, Bench, MediaKeys, LibraryOpen, LibraryApply, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, ArrangeEntries, Search, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, NotesNormalize, NotesChapters, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop, SyncOpen, SyncEnable, SyncCycle, SyncUnblock, SyncChanged, SyncReset, SyncState, SyncValidate, SyncSendCode, SyncVerifyCode, BiliResolveAsync, BiliInfoAsync, BiliShotsAsync, BiliProfile, TransferPrepare, TransferImport, TransferExport };
+module.exports = { RunCases, Observe, Bench, MediaKeys, LibraryOpen, LibraryApply, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, ArrangeEntries, Search, SongPlaces, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop, SyncOpen, SyncEnable, SyncCycle, SyncUnblock, SyncChanged, SyncReset, SyncState, SyncValidate, SyncSendCode, SyncVerifyCode, BiliResolveAsync, BiliInfoAsync, BiliShotsAsync, BiliProfile, TransferPrepare, TransferImport, TransferExport };

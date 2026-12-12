@@ -1,6 +1,6 @@
 import Foundation
 
-// 再生履歴・自動リストの設定・再生統計（v0.7.4〜v0.7.5）。規則は共通JS（core/play-history.cjs・auto-list-settings.cjs・play-ledger.cjs の Stats。PC版と同じ）。
+// 再生履歴・自動リストの設定・再生統計（v0.7.4〜v0.7.5）。規則は共通JS（core/playback/play-history.cjs・auto-list-settings.cjs・play-ledger.cjs の Stats。PC版と同じ）。
 // 自動リストの設定と再生時間は端末内のみ、再生履歴の Bilibili 曲と削除時刻は同期する。Application Support/FavecusPlayer に、原子的に書く。
 
 /// 自動リストの設定（件数・条件）。選択肢は、PC版・共通JS（auto-list-settings.cjs）と同じ。知らない値は、いちばん近い選択肢にする。
@@ -52,7 +52,7 @@ final class AutoListSettingsStore: ObservableObject {
 }
 
 /// 再生履歴（最近聴いた曲）。数え方は、再生回数と同じ（実再生の3秒など）。新しいものが先頭・最大500件・同じ曲が1分以内に続いたら1回。
-/// ローカル曲は端末内のみ、Bilibili曲・削除時刻は同期する（v0.7.5。規則は共通JS：src/core/play-history.cjs）。
+/// ローカル曲は端末内のみ、Bilibili曲・削除時刻は同期する（v0.7.5。規則は共通JS：src/core/playback/play-history.cjs）。
 @MainActor
 final class PlayHistoryStore: ObservableObject {
     @Published private(set) var revision = 0
@@ -60,6 +60,7 @@ final class PlayHistoryStore: ObservableObject {
     private let fileURL: URL
     private let aliasesProvider: (() -> [[String: String]])?
     private var text = ""
+    var shuffleHistory: String { text }
     private var dirty: Set<String> = []
     private var dirtyCleared = false
     private var inFlight: Set<String> = []
@@ -123,9 +124,9 @@ final class PlayHistoryStore: ObservableObject {
     }
 
     /// 1回の再生を足す。順に1つずつ行う（await の間に、古い内容で上書きしないため）。
-    func add(key: String) async {
+    func add(key: String, skipped: Bool = false) async {
         await serialized { [self] in
-            guard let reply = try? await core.callAsync("HistoryAddState", Self.json(["text": text, "key": key, "at": Self.nowMs()])),
+            guard let reply = try? await core.callAsync("HistoryAddState", Self.json(["text": text, "key": key, "at": Self.nowMs(), "skipped": skipped])),
                   let object = try? Self.object(reply), let next = object["text"] as? String else { return }
             guard persist(next) else { return }
             text = next
@@ -172,13 +173,16 @@ final class PlayHistoryStore: ObservableObject {
 
     // MARK: 同期（sync-counts.cjs の history アダプター）
 
+    private var retrySkips = false
+
     func syncRead(deviceId: String) async -> String? {
         await serialized { [self] () async -> String? in
             let filterKeys: Any = pushedOnce ? Array(dirty) : NSNull()
-            guard let reply = try? await core.callAsync("HistorySyncState", Self.json(["text": text, "keys": filterKeys])),
+            guard let reply = try? await core.callAsync("HistorySyncState", Self.json(["text": text, "keys": filterKeys, "retrySkips": retrySkips])),
                   var state = try? Self.object(reply) else { return nil }
             let rows = state["rows"] as? [[String: Any]] ?? []
-            inFlight = Set(rows.compactMap { $0["key"] as? String })
+            let skips = state["skipRows"] as? [[String: Any]] ?? []
+            inFlight = Set((rows + skips).compactMap { $0["key"] as? String })
             touched = []
             inFlightCleared = dirtyCleared
             touchedCleared = false
@@ -190,7 +194,10 @@ final class PlayHistoryStore: ObservableObject {
     func syncApply(_ json: String) async {
         guard let value = try? Self.object(json) else { return }
         await serialized { [self] in
-            let request: [String: Any] = ["text": text, "rows": value["rows"] ?? [], "clearedAt": value["clearedAt"] ?? 0, "cursor": value["cursor"] ?? 0, "now": Self.nowMs()]
+            retrySkips = value["retrySkips"] as? Bool == true
+            var request = value
+            request["text"] = text
+            request["now"] = Self.nowMs()
             var didItemsChange = false
             if let reply = try? await core.callAsync("HistoryMerge", Self.json(request)),
                let merged = try? Self.object(reply), let next = merged["text"] as? String {
@@ -246,6 +253,7 @@ final class PlayHistoryStore: ObservableObject {
         enqueue { [self] in
             if var obj = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] {
                 obj["syncCursor"] = 0
+                obj["skipCursor"] = 0
                 let next = Self.json(obj)
                 if persist(next) { text = next }
             }

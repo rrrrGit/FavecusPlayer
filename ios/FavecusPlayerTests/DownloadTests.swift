@@ -529,6 +529,24 @@ final class DownloadTests: XCTestCase {
 
     // MARK: 動画の結合
 
+    func testUpgradeAudioToVideoRetiresOnlyManagedAudio() async throws {
+        var fixture = Fixture(audio: try makeAudio(seconds: 2))
+        fixture.video = try await makeVideo(seconds: 2)
+        fixture.duration = 2
+        let (service, _) = try environment(fixture)
+        await service.start()
+        let key = try await requireKey(service)
+        service.save(entry: entry, kind: "audio")
+        _ = try await wait(service, key: key, kind: "audio", [.completed, .failed])
+        let old = try XCTUnwrap(service.savedFile(key: key))
+        service.save(entry: entry, kind: "video")
+        _ = try await wait(service, key: key, kind: "video", [.completed, .failed])
+        XCTAssertNotNil(service.savedFile(key: key, kind: "video"))
+        XCTAssertTrue(service.covered(key: key, kind: "audio"))
+        XCTAssertNil(service.savedFile(key: key))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+    }
+
     func testAVideoSaveMergesWithoutReencodingAndAFailedMergeKeepsTheAudio() async throws {
         let audio = try makeAudio(seconds: 2), video = try await makeVideo(seconds: 2)
         var fixture = Fixture(audio: audio)

@@ -93,7 +93,7 @@ function ArrangeRows(playlist, rows) {
   if (!view || allListsView) return rows;
   const stats = ViewStatsFor(playlist.id);
   if (!stats) return rows; // 材料が届くまでは、保存した順（届いたら、描き直す）
-  const ctx = { count: entry => stats[entry.id]?.count || 0, favorite: entry => stats[entry.id]?.favorite === true || IsFavorite(entry.id), saved: entry => stats[entry.id]?.saved === true };
+  const ctx = { count: entry => stats[entry.id]?.count || 0, favorite: entry => stats[entry.id]?.favorite === true || IsFavorite(entry.id), savedKind: entry => stats[entry.id]?.savedKind, saved: entry => stats[entry.id]?.saved === true };
   return window.FavecusEntryView.Apply(rows, view, ctx, row => row.entry);
 }
 function DisplayRows(filter) {
@@ -119,14 +119,71 @@ function ViewSettings() {
   }, '決定');
   const reset = Button('元に戻す', 'button secondary', () => { for (const select of $('modal-body').querySelectorAll('select[data-view]')) select.value = EV.DEFAULT[select.dataset.view]; }); $('modal-body').append(reset);
 }
+// 2つ以上のリストにある曲の所在（状態ごとに1回だけ作る。規則は ui/library-search.js）。
+let placesState = null, places = new Map();
+function PlacesOf(entry) {
+  const search = window.FavecusSearch; if (!search?.Places) return null;
+  if (placesState !== state) { places = search.Places(state); placesState = state; }
+  return places.get(search.MediaOf(entry)) || null;
+}
+// 一覧から選んだ曲へ移る。並べ替え・絞り込みの材料を待つ間は保留し、描き直しのあとで動かす。
+let placeTarget = null;
+function RevealPlace() {
+  if (!placeTarget) return;
+  const { playlistId, entryId } = placeTarget;
+  if (allListsView || state.activePlaylistId !== playlistId) { placeTarget = null; return; }
+  if (ListView(playlistId) && !listViewStats.get(playlistId)) return;
+  placeTarget = null;
+  const row = entryRows.get(entryId);
+  if (!row) { Toast('この曲は、いまの絞り込みでは表示されていません。「曲の表示」で確認してください。'); return; }
+  queueFollower?.Interact(); EnsureRowBuilt(row).scrollIntoView?.({ block: 'center' });
+}
+function ShowPlaces(entry, found) {
+  OpenModal('この曲があるリスト', '', null);
+  const box = Element('div', 'place-list');
+  box.append(Element('p', 'form-note', `「${EntryTitle(entry)}」が入っているリストです。選ぶと、そのリストを開きます。`));
+  for (const item of found) {
+    box.append(Button(item.playlistId === entry.playlistId ? `${item.pathText}（この行のリスト）` : item.pathText, 'button secondary place-row', async () => {
+      CloseModal(); queueFollower?.Interact(); await OpenPlaylist(item.playlistId);
+      // 同じリストに同じ曲が複数あるときは、押した行へ戻る
+      placeTarget = { playlistId: item.playlistId, entryId: item.playlistId === entry.playlistId ? entry.id : item.entryId }; RevealPlace();
+    }));
+  }
+  $('modal-body').append(box);
+}
+// 上部の現在地。親は「↑」ボタンと同じ経路（共有の子は最初の親）。長い経路は末尾の3段を出す。
+function RenderBreadcrumb(playlist) {
+  const nav = $('breadcrumb'), path = allListsView || !playlist ? [] : tree.Path(state, playlist.id);
+  nav.replaceChildren();
+  SetTitle(nav, ['ホーム', ...path.map(p => p.name)].join(' ＞ '));
+  const current = name => { const node = Element('span', 'crumb-current', name); node.setAttribute('aria-current', 'page'); return node; };
+  if (!path.length) { nav.append(current('ホーム')); return; }
+  const separator = () => Element('span', 'crumb-separator', '›');
+  nav.append(Button('ホーム', 'crumb', () => $('all-lists').onclick(), 'ホームを開く'));
+  const start = Math.max(0, path.length - 3);
+  if (start) nav.append(separator(), Element('span', 'crumb-separator', '…'));
+  for (const item of path.slice(start, -1)) nav.append(separator(), Button(item.name, 'crumb', () => OpenPlaylist(item.id), `${item.name}を開く`));
+  nav.append(separator(), current(path[path.length - 1].name));
+  const ids = path.length > 1 ? path.at(-2).childIds : tree.Roots(state);
+  if (ids?.length > 1) {
+    const picker = Element('select', 'crumb-jump');
+    picker.setAttribute('aria-label', '同じ階層のプレイリストへ移動');
+    const names = new Map(state.playlists.map(p => [p.id, p.name]));
+    const addOption = (text, value) => { const option = Element('option', '', text); option.value = value; picker.append(option); };
+    addOption('同じ階層へ', '');
+    for (const id of ids) if (id !== playlist.id && names.has(id)) addOption(names.get(id), id);
+    picker.onchange = () => { if (picker.value) OpenPlaylist(picker.value); };
+    nav.append(picker);
+  }
+}
 function PlayEntry(entry) {
   const selected = allListsView ? PlaybackEntries().find(e => e.id === entry.id || (entry.type === 'local' ? e.fileName === entry.fileName : e.url === entry.url)) : entry;
   return PlaybackAction(() => api.play(allListsView && !selected ? entry.playlistId : ViewScope(), selected?.id || entry.id));
 }
-function MakePlaylistRow(item) {
+function MakePlaylistRow(item, inherited) {
   const child = item.playlist, row = Element('div', 'playlist-entry'); row.dataset.playlistId = child.id; row.style.marginLeft = `${Math.min(item.depth * 18, 90)}px`;
   const open = Button('', 'playlist-entry-open', () => { allListsView = false; tree.ExpandTo(state, child.id, expandedLists); return Action({ type: 'select', playlistId: child.id }); }, `${child.name}を開く`);
-  open.append(Element('span', 'playlist-entry-icon', '≡'), Element('strong', '', child.name), Element('small', '', `${tree.Entries(state, child.id).length}曲`));
+  open.append(Element('span', 'playlist-entry-icon', '≡'), Element('strong', '', (child.locked || inherited.has(child.id) ? '🔒 ' : '') + child.name), Element('small', '', `${tree.Entries(state, child.id).length}曲`));
   const expand = Button('', 'icon-button playlist-entry-expand', () => {
     queueFollower?.Interact(); item.expanded ? expandedEntryLists.delete(item.path) : expandedEntryLists.add(item.path);
     RenderEntries(); playlistExpandButtons.get(item.path)?.focus({ preventScroll: true });
@@ -165,12 +222,13 @@ function RenderEntries() {
   if (!items.length) {
     const empty = Element('div', 'empty-list'); empty.append(Element('strong', '', '＋'), Element('span', '', filter ? '一致する動画がありません。' : '動画を追加すると、ここに再生リストが表示されます。')); list.append(empty);
   }
+  const inherited = tree.InheritedLocks(state);
   const liveEntries = new Map();
   for (const p of state.playlists) for (const e of p.entries) liveEntries.set(e.id, e);
   const nodes = [];
   let lazyCount = 0;
   for (const item of items) {
-    if (item.playlist) { nodes.push(MakePlaylistRow(item)); continue; }
+    if (item.playlist) { nodes.push(MakePlaylistRow(item, inherited)); continue; }
     const { entry, index } = item, ownerId = entry.playlistId;
     const row = Element('div', `entry ${entry.type}${entry.missing ? ' missing' : ''}`);
     if (selectionMode) row.classList.add('selecting');
@@ -201,7 +259,10 @@ function RenderEntries() {
       const latest = liveEntries.get(entry.id) || entry;
       info.append(Element('strong', '', EntryTitle(entry)), Element('small', '', entry.type !== 'local' ? `${EntryDuration(latest)} · ${entry.videoId} · P${entry.part || 1}` : `${EntryDuration(latest)} · このPCに保存したファイル`));
       info.dataset.durationEntry = entry.id;
-      const badge = Element('span', 'entry-type'); PaintSavedBadge(badge, entry); row.append(info, badge);
+      const badge = Element('span', 'entry-type'); PaintSavedBadge(badge, entry);
+      const tags = Element('span', 'entry-tags'), found = PlacesOf(entry);
+      if (found) tags.append(Button(`${found.length}リスト`, 'entry-places', () => ShowPlaces(entry, found), `${EntryTitle(entry)}があるリスト（${found.length}件）を表示`));
+      tags.append(badge); row.append(info, tags);
       row.append(Button('•••', 'icon-button', () => EntryMenu(entry), `${EntryTitle(entry)}を編集`));
       if (selectionMode) BindSelection(row, entry); // 選んでいる間は、チェックと、行を押して選ぶ動きを付ける
     };
@@ -215,6 +276,7 @@ function RenderEntries() {
   list.scrollTop = scrollTop;
   UpdateCurrentRows(); RenderViewButton();
   $('play-all').disabled = PlaybackEntries().length === 0;
+  RevealPlace();
 }
 async function OpenPlaylist(id) {
   const result = await api.action({ type: 'select', playlistId: id });
@@ -290,6 +352,14 @@ function Render() {
   $('playlist-up').title = parentId ? `親「${state.playlists.find(list => list.id === parentId)?.name || ''}」へ戻る` : '親プレイリストへ戻る';
   $('shuffle-play').disabled = !count; $('play-all').disabled = !count; $('list-title').textContent = allListsView ? 'ホーム' : (p?.name || ''); $('list-menu').classList.toggle('hidden', allListsView || !p); $('entry-count').textContent = allListsView ? `${state.playlists.length} リスト · ${totalEntries} 曲（再生対象 ${count} 曲）` : `${count} 曲`; $('queue-count').textContent = count;
   $('new-child-list').classList.toggle('hidden', allListsView);
+  const lock = $('list-lock');
+  lock.classList.toggle('hidden', allListsView || !p);
+  if (!allListsView && p) {
+    const inherited = tree.InheritedLocks(state).has(p.id);
+    lock.classList.toggle('enabled', !!p.locked || inherited);
+    lock.title = '削除ロックを設定 ・ ' + PlaylistLockStatus(p, inherited);
+    lock.setAttribute('aria-label', lock.title);
+  }
   const hasAnyPlayable = allListsView && p ? count > 0 : tree.Walk(state, tree.Roots(state), true).some(list => list.entries.length > 0);
   $('all-normal').disabled = $('all-shuffle').disabled = !hasAnyPlayable;
   $('shuffle').setAttribute('aria-pressed', String(state.settings.shuffle));
@@ -300,7 +370,7 @@ function Render() {
   $('empty-title').textContent = count ? '再生リストの準備ができました。' : '好きな動画から、はじめよう。';
   $('empty-description').textContent = count ? `${count}本の動画を、選んだ順番で再生できます。` : 'Bilibiliの動画URLや音楽ファイルを追加して、あなただけの再生リストをつくれます。';
   $('repeat').classList.toggle('enabled', state.settings.repeat !== 'off');
-  $('breadcrumb').textContent = 'マイライブラリ / プレイリスト';
+  RenderBreadcrumb(p);
   SyncVolume(state.settings.volume);
   if (typeof SyncSelectionScope === 'function') SyncSelectionScope();
   RenderEntries(); RenderHome(); RenderPlayer(); RenderNext(); UpdateStatus(); UpdateAccounts(); BackgroundInteractive(foreground);

@@ -1,7 +1,7 @@
 import AVFoundation
 import Foundation
 
-/// 音量の自動調整（v0.7.3 F5）。規則は、PC版（src/core/loudness.cjs）と同じ：
+/// 音量の自動調整（v0.7.3 F5）。規則は、PC版（src/core/playback/loudness.cjs）と同じ：
 /// 曲全体の平均音量（RMS、dBFS）が目標（−16 dB）より大きい曲だけ、差の分だけ再生音量を下げる（上げない。下限 0.25）。
 /// 測った結果は、曲のファイルごとに端末内へ覚える（ファイルが変わったら測り直す）。同期しない。
 enum VolumeLeveling {

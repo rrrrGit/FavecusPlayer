@@ -4,6 +4,19 @@ import XCTest
 /// iPhone版のローカル保存（LibraryStore）と、onMoveの変換（MoveMapper）。編集の規則そのものは共通JS側（共通テストデータ）で確認する。
 @MainActor
 final class LibraryStoreTests: XCTestCase {
+    func testBranchCountsSharedChildrenOnceAndPreservesOrder() {
+        let entry = EntryItem(id: "e", title: "track", type: "local")
+        let root = PlaylistItem(id: "r", name: "root", childIds: ["b", "a"], entries: [])
+        let a = PlaylistItem(id: "a", name: "A", childIds: ["c"], entries: [])
+        let b = PlaylistItem(id: "b", name: "B", childIds: ["c"], entries: [entry])
+        let c = PlaylistItem(id: "c", name: "C", childIds: [], entries: [entry])
+        let doc = LibraryDocument(rootPlaylistIds: ["r"], playlists: [root, a, b, c])
+        XCTAssertEqual(doc.descendantCount("r"), 2)
+        XCTAssertEqual(doc.path(to: "c"), ["r", "b", "c"])
+        XCTAssertEqual(doc.branch("r", order: "count-asc").map(\.id), ["r", "a", "c", "b"])
+        XCTAssertEqual(doc.branch("r").map(\.id), ["r", "b", "c", "a"])
+    }
+
     private var directory: URL!
 
     override func setUpWithError() throws {
@@ -21,6 +34,28 @@ final class LibraryStoreTests: XCTestCase {
 
     private func read(_ name: String) throws -> String {
         try String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8)
+    }
+
+    func testDeletionLockScopeSurvivesReloadAndClearsChildrenTogether() async throws {
+        let store = try makeStore()
+        await store.load()
+        let root = try XCTUnwrap(store.document?.playlists.first?.id)
+        store.perform(["type": "create", "parentId": root, "name": "子"])
+        store.perform(["type": "playlist-lock", "playlistId": root, "locked": true, "includeChildren": false])
+        await store.waitUntilIdle()
+        let saved = try makeStore()
+        await saved.load()
+        let child = try XCTUnwrap(saved.document?.playlist(root)?.childIds.first)
+        XCTAssertEqual(saved.document?.playlist(root)?.lockSelfOnly, true)
+        XCTAssertEqual(saved.document?.inheritedLocks.contains(child), false)
+        saved.perform(["type": "playlist-lock", "playlistId": root, "locked": true, "includeChildren": true])
+        await saved.waitUntilIdle()
+        XCTAssertEqual(saved.document?.inheritedLocks.contains(child), true)
+        saved.perform(["type": "playlist-lock", "playlistId": child, "locked": true, "includeChildren": false])
+        saved.perform(["type": "playlist-lock", "playlistId": root, "locked": false, "includeChildren": true])
+        await saved.waitUntilIdle()
+        XCTAssertEqual(saved.document?.inheritedLocks.contains(child), false)
+        XCTAssertNil(saved.document?.playlist(child)?.locked)
     }
 
     func testNewLibraryIsCreatedWithALowercaseIdAndSaved() async throws {
@@ -202,5 +237,16 @@ final class LibraryStoreTests: XCTestCase {
         try await store.replaceLibrary(expecting: base, with: base, bySync: true)
         try await store.replaceLibrary(expecting: base, with: base)
         XCTAssertEqual(flags, [true, false])
+    }
+
+    func testSongPlacesListsEveryPlaylistThatHasTheSameSong() async throws {
+        let core = try SharedCore(bundle: Bundle(for: SharedCore.self))
+        let library = #"{"version":3,"rootPlaylistIds":["p1"],"playlists":[{"id":"p1","name":"親","childIds":["p2"],"entries":[{"id":"a","type":"bilibili","title":"a","url":"https://www.bilibili.com/video/av5/"}]},{"id":"p2","name":"子","childIds":[],"entries":[{"id":"b","type":"bilibili","title":"b","url":"https://www.bilibili.com/video/av5/"}]}],"settings":{}}"#
+        let request = String(decoding: try JSONSerialization.data(withJSONObject: ["text": library, "playlistId": "p1"]), as: UTF8.self)
+        let reply = try await core.callAsync("SongPlaces", request)
+        let places = try JSONDecoder().decode(SongPlacesReply.self, from: Data(reply.utf8)).entries["a"]
+        XCTAssertEqual(places?.map(\.playlistId), ["p1", "p2"])
+        XCTAssertEqual(places?.last?.chain, ["p1", "p2"])
+        XCTAssertEqual(shortPlacePath(places?.last?.path ?? ""), "親 ＞ 子")
     }
 }
