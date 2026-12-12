@@ -1,7 +1,9 @@
 'use strict';
 
+const { ShuffleWeights } = require('./shuffle-weight.cjs');
+
 class Queue {
-  constructor(random = null, weight = null, randomIndex = null) { this.random = random; this.randomIndex = randomIndex; this.weight = weight; this.Clear(); }
+  constructor(random = null, weight = null, randomIndex = null, shuffleStats = null) { this.shuffleStats = shuffleStats; this.random = random; this.randomIndex = randomIndex; this.weight = weight; this.Clear(); }
   get ids() { return this.cycles[this.cycleIndex]?.ids || []; }
   Clone() {
     const copy = new Queue(this.random);
@@ -9,8 +11,20 @@ class Queue {
     return copy;
   }
   Index(max) { return this.random ? Math.floor(this.random() * max) : this.randomIndex ? this.randomIndex(max) : Math.floor(Math.random() * max); }
-  Shuffled(ids) {
-    if (this.weight) return ids.map(id => ({ id, rank: -Math.log((this.Index(2147483646) + 1) / 2147483647) / Math.max(1e-12, Number(this.weight(this.catalog.get(id))) || 1) })).sort((a, b) => a.rank - b.rank).map(x => x.id);
+  Shuffled(ids, pool = this.available) {
+    if (!ids.length) return [];
+    // 固定した先頭や追加前の曲も含む再生範囲で順位・中央値を決め、未確定の曲だけを抽選する。
+    const stats = this.shuffleStats?.(pool.map(id => this.catalog.get(id)));
+    let weight = this.weight;
+    if (stats) {
+      const values = ShuffleWeights(stats, max => this.Index(max));
+      const byId = new Map(pool.map((id, i) => [id, values[i]]));
+      weight = entry => byId.get(entry.id);
+    }
+    if (weight) return ids.map(id => {
+      const u = (this.Index(2147483646) + 1) / 2147483647;
+      return { id, rank: -Math.log(u) / Math.max(1e-12, Number(weight(this.catalog.get(id))) || 1) };
+    }).sort((a, b) => a.rank - b.rank).map(x => x.id);
     const result = [...ids];
     for (let i = result.length - 1; i > 0; i--) {
       const j = this.Index(i + 1);
@@ -48,7 +62,7 @@ class Queue {
     if (!!shuffle !== this.shuffle) {
       const seen = new Set([...cycle.seen].filter(x => valid.has(x))); seen.add(id);
       const prefix = cycle.ids.filter(x => seen.has(x) && x !== id);
-      const ids = shuffle ? [...prefix, id, ...this.Shuffled(available.filter(x => !seen.has(x)))] : [...available];
+      const ids = shuffle ? [...prefix, id, ...this.Shuffled(available.filter(x => !seen.has(x)), available)] : [...available];
       this.cycles = [{ ids, seen }]; this.cycleIndex = 0;
     } else if (!shuffle) {
       // 利用者が並べ替えた順（custom）は保つ。ライブラリで増えた曲は、最後へ足す。
@@ -59,7 +73,7 @@ class Queue {
       for (const [i, c] of this.cycles.entries()) {
         c.ids = c.ids.filter(x => valid.has(x));
         if (i < this.cycleIndex) continue;
-        const known = new Set(c.ids), added = this.Shuffled(available.filter(x => !known.has(x) && !c.seen.has(x)));
+        const known = new Set(c.ids), added = this.Shuffled(available.filter(x => !known.has(x) && !c.seen.has(x)), available);
         // 再生済みの区間を動かさず、新曲だけを未再生区間へ混ぜる。
         const boundary = c.ids.reduce((last, x, at) => c.seen.has(x) ? at + 1 : last, 0);
         for (const next of added) c.ids.splice(boundary + this.Index(c.ids.length - boundary + 1), 0, next);
@@ -82,7 +96,7 @@ class Queue {
     if (at < this.cycles.length - 1) return;
     const last = this.cycles[at].ids.at(-1);
     const pool = this.available.length ? this.available : [...this.extra].filter(x => this.catalog.has(x));
-    const ids = this.Shuffled(pool.length > 1 ? pool.filter(id => id !== last) : pool);
+    const ids = this.Shuffled(pool.length > 1 ? pool.filter(id => id !== last) : pool, pool);
     this.cycles.push({ ids, seen: new Set([last]), anchor: last });
   }
   Peek(repeat, automatic = true) {

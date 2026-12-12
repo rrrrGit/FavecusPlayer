@@ -60,6 +60,7 @@ final class PlayHistoryStore: ObservableObject {
     private let fileURL: URL
     private let aliasesProvider: (() -> [[String: String]])?
     private var text = ""
+    var shuffleHistory: String { text }
     private var dirty: Set<String> = []
     private var dirtyCleared = false
     private var inFlight: Set<String> = []

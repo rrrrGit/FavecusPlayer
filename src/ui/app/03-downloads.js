@@ -142,21 +142,6 @@ function EntryMenu(entry, draft = undefined) {
     const b = Button(label, 'button secondary', async () => { await Action({ type: 'move', playlistId: p.id, entryId: entry.id, direction }); CloseModal(); });
     b.disabled = direction === -1 ? index === 0 : index === p.entries.length - 1; $('entry-actions').append(b);
   }
-  if (api.shuffleReduced) {
-    const control = Button('シャッフルの頻度を確認中', 'button secondary', () => {});
-    control.disabled = true;
-    $('entry-actions').append(control);
-    Run(async () => {
-      const on = await api.shuffleReduced(p.id, entry.id);
-      control.disabled = false;
-      control.textContent = on ? 'シャッフルの頻度を元に戻す' : 'シャッフルで控えめにする';
-      control.onclick = () => Run(async () => {
-        await api.shuffleReduced(p.id, entry.id, !on);
-        CloseModal();
-        Toast(on ? '通常の頻度に戻しました。' : '次の重み付きシャッフルで、このPCでの抽選の重みを通常の1/4にします。');
-      });
-    });
-  }
   const favorite = IsFavorite(entry.id);
   $('entry-actions').append(Button(favorite ? '♥ お気に入りから外す' : '♡ お気に入りにする', 'button secondary', async () => { await SetFavorite(p.id, entry.id, !favorite); CloseModal(); Toast(favorite ? 'お気に入りから外しました。' : 'お気に入りにしました。シャッフル再生で、少しだけ選ばれやすくなります。'); }));
   for (const [label, where, done] of [['次に再生', 'next', '次に再生します。'], ['キューの最後に追加', 'end', 'キューの最後に追加しました。']]) {

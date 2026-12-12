@@ -14,14 +14,13 @@ const Temp = t => { const p = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-led
 const songEntry = ParseBilibili('https://www.bilibili.com/video/BV1aaaaaaaaa/'), part2Entry = ParseBilibili('https://www.bilibili.com/video/BV1aaaaaaaaa/?p=2');
 const localEntry = { type: 'local', fileName: '0a0b0c0d-0000-4000-8000-000000000001.mp3' };
 
-test('Increment sums current epoch across JST month boundaries and computes 1/(1+count) weight', () => {
+test('Increment sums current epoch across JST month boundaries', () => {
   assert.equal(L.MonthOf(JAN_END), '2027-01'); assert.equal(L.MonthOf(FEB_START), '2027-02');
   const ledger = L.NewLedger('pc');
   const row = L.Increment(ledger, SONG, JAN_END);
   L.Increment(ledger, SONG, FEB_START); L.Increment(ledger, OTHER, JAN);
   assert.equal(row.id, `pc|0|2027-01|${SONG}`);
   assert.equal(L.Count(ledger, SONG), 2); assert.equal(L.Count(ledger, OTHER), 1); assert.equal(L.Count(ledger, 'bili:BV1ccccccccc:p1'), 0);
-  assert.deepEqual([L.Weight(0), L.Weight(1), L.Weight(3)], [1, 0.5, 0.25]);
 });
 
 test('two devices sum their own rows; merging rows is idempotent, commutative and never double counts', () => {

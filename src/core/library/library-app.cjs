@@ -7,6 +7,7 @@ const { ValidateLibrary, CleanText } = require('./library-data.cjs');
 const { TitleCleaner } = require('../media/title-cleanup.cjs');
 const { ValidateIdentityVersion, LibrarySyncKey, CanonicalMediaKey } = require('./library-identity.cjs');
 const Transfer = require('../transfer/library-transfer.cjs');
+const { ShuffleWeights } = require('../playback/shuffle-weight.cjs');
 const { Queue } = require('../playback/queue.cjs');
 const Ledger = require('../playback/play-ledger.cjs');
 const AutoListsCore = require('./auto-lists.cjs');
@@ -153,7 +154,33 @@ function AutoLists(options) {
   catch (error) { return { error: String(error && error.message || error) }; }
 }
 const Found = (entries, id) => { const entry = entries.find(e => e.id === id); return { id: id || null, playlistId: entry ? entry.playlistId : null }; };
+// iPhone からは記録を渡す。対象となる曲やその順位はキューで新たに抽選する時点で決まる。
+function QueueWeights(target, options) {
+  if (options.shuffleData !== undefined) {
+    const data = options.shuffleData;
+    target.weight = null;
+    target.shuffleStats = data ? entries => {
+      const keyOf = LibrarySyncKey(data.aliases || []);
+      const totals = Ledger.Totals(JSON.parse(data.ledger), CanonicalMediaKey(data.aliases || []));
+      const history = JSON.parse(data.history || '{}'), favorites = new Set(data.favorites || []);
+      return entries.map(entry => {
+        let key = null;
+        if (entry.type === 'local') {
+          if (/^[A-Za-z0-9._-]{1,200}$/.test(entry.fileName || '')) key = 'local:' + entry.fileName;
+        } else if (entry.type === 'bilibili') {
+          try { key = keyOf(entry); } catch { /* 識別できない曲も候補には残す */ }
+        }
+        return { count: totals.get(key) || 0, favorite: favorites.has(key), playedAt: History.ShuffleTime(history, key) };
+      });
+    } : null;
+  } else if (options.weights !== undefined) {
+    const weights = options.weights;
+    target.shuffleStats = null;
+    target.weight = weights ? entry => weights[entry && entry.id] ?? 1 : null;
+  }
+}
 function QueueApply(target, options) {
+  QueueWeights(target, options);
   const entries = PlayableEntries(options);
   // randomStart：シャッフル再生で、最初の曲もランダムに選ぶ（entryIdを指定しない。重みがあれば、重みに従う）
   const id = options.randomStart ? target.ShuffleStart(options.scope, entries) : target.Start(options.scope, entries, options.entryId, options.shuffle);
@@ -163,12 +190,7 @@ function QueueApply(target, options) {
 //   現在の曲が再生範囲に残っている → 通常の同期。範囲からは外れたが自分のリスト（ownScope）にはある → 自分のリストで組み直す（全体再生を除く）。
 //   曲そのもの（またはメディア）がなくなった → 再生を止める（stopped）。
 function QueueSyncState(target, sync) {
-  if (sync.weights && typeof sync.weights === 'object') {
-    const weights = sync.weights;
-    target.weight = entry => weights[entry && entry.id] ?? 1;
-  } else if (sync.weights === null) {
-    target.weight = null;
-  }
+  QueueWeights(target, sync);
   let entries = PlayableEntries(sync);
   if (entries.some(e => e.id === sync.entryId)) { target.Sync(sync.scope, entries, sync.entryId, sync.shuffle); return { entries, stopped: false }; }
   if (sync.scope !== '*' && sync.ownScope) {
@@ -181,9 +203,7 @@ function QueueSyncState(target, sync) {
 // 再生を始める。entryIdが再生できる曲の中にないとき（メディアがない等）は { id: null }。
 function QueueStart(options) {
   try {
-    // weights：{ 曲のID: 重み }（再生回数が少ない曲を優先するとき。なければ均等）。重みの計算（1/(1+回数)）は、共通の Ledger.Weight
-    const weights = options.weights && typeof options.weights === 'object' ? options.weights : null;
-    const next = new Queue(options.seed === undefined ? null : Rng(options.seed), weights ? entry => weights[entry && entry.id] ?? 1 : null), result = QueueApply(next, options);
+    const next = new Queue(options.seed === undefined ? null : Rng(options.seed)), result = QueueApply(next, options);
     if (result.id !== null) queue = next; // 失敗したときは、再生中の順番を変えない
     return result;
   } catch (error) { return { error: String(error && error.message || error) }; }
@@ -279,16 +299,16 @@ function LedgerOpen(options) {
 function LedgerCounts(options) {
   try {
     const canonical = options.aliases ? CanonicalMediaKey(options.aliases) : null;
-    const reduced = new Set(Array.isArray(options.reduced) ? options.reduced : []);
-    const totals = Ledger.Totals(JSON.parse(options.text), canonical), counts = {}, weights = {}, favorites = new Set(Array.isArray(options.favorites) ? options.favorites : []);
-    // favorites：お気に入りの曲のキー（任意）。お気に入りは、重みに倍率が掛かる（共通：play-ledger.cjs）
-    for (const key of options.keys || []) {
-      const k = canonical ? canonical(key) : key;
-      const n = totals.get(k) || 0;
-      counts[key] = n;
-      weights[key] = Ledger.WeightOf(n, favorites.has(key) || favorites.has(k), reduced.has(key) || reduced.has(k));
-    }
-    return { counts, weights };
+    const totals = Ledger.Totals(JSON.parse(options.text), canonical), counts = {};
+    const keys = options.keys || [];
+    for (const key of keys) counts[key] = totals.get(canonical ? canonical(key) : key) || 0;
+    if (!Array.isArray(options.favorites)) return { counts };
+    const favorites = new Set(options.favorites);
+    const values = ShuffleWeights(keys.map(key => ({
+      count: counts[key], favorite: favorites.has(key) || !!canonical && favorites.has(canonical(key)),
+      playedAt: History.ShuffleTime(options.history, canonical ? canonical(key) : key)
+    })));
+    return { counts, weights: Object.fromEntries(keys.map((key, i) => [key, values[i]])) };
   } catch (error) { return { error: String(error && error.message || error) }; }
 }
 // 再生の統計（月ごとの回数・回数の多い曲。規則は play-ledger.cjs の Stats）。options：{ text（台帳）, topLimit?, months?, nowMs?, aliases? }

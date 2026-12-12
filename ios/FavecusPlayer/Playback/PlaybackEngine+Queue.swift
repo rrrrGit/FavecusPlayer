@@ -27,9 +27,7 @@ extension PlaybackEngine {
         let serial = queueSyncSerial
         guard syncRequest() != nil else { return }
         Task {
-            let weights: [String: Double]? = on ? await shuffleWeights() : nil
-            guard self.shuffle == on, mine == self.generation, serial == self.queueSyncSerial, var request = syncRequest() else { return }
-            if let weights { request["weights"] = weights } else { request["weights"] = NSNull() }
+            guard self.shuffle == on, mine == self.generation, serial == self.queueSyncSerial, let request = syncRequest() else { return }
             _ = await queue("QueueSync", request)
             guard self.shuffle == on, mine == self.generation, serial == self.queueSyncSerial else { return }
             await refreshQueue()

@@ -16,9 +16,9 @@ test('play counts require real progression, survive restart, share canonical son
  stats.Begin(e);report(0,{duration:0,ended:true});assert.equal(stats.Count(e),0);
 });
 test('weighted shuffle favors rarely played songs without losing any track or redrawing an existing preview', () => {
- let seed=3;const rng=()=>((seed=seed*16807%2147483647)/2147483647), counts={a:0,b:20,c:5}, q=new Queue(rng,e=>1/(1+counts[e.id])), entries=['a','b','c'].map(id=>({id}));let first={a:0,b:0,c:0};
+ let seed=3;const rng=()=>((seed=seed*16807%2147483647)/2147483647), counts={a:0,b:20,c:5}, q=new Queue(rng,null,null,items=>items.map(e=>({ count:counts[e.id], playedAt: e.id === "b" ? 50 : 0 }))), entries=['a','b','c'].map(id=>({id}));let first={a:0,b:0,c:0};
  for(let i=0;i<1000;i++){q.ShuffleStart('p',entries);first[q.ids[0]]++;assert.equal(new Set(q.ids).size,3);}
- assert.ok(first.a>first.b*8);assert.ok(first.c>first.b*1.5);const future=q.Timeline('all').upcoming;counts.a=1000;assert.deepEqual(q.Timeline('all').upcoming,future);const clone=q.Clone();assert.equal(clone.Move(1,'all'),future[0]);
+ assert.ok(first.a>first.c);assert.ok(first.a>first.b*8);assert.ok(first.c>first.b*1.5);const future=q.Timeline('all').upcoming;counts.a=1000;assert.deepEqual(q.Timeline('all').upcoming,future);const clone=q.Clone();assert.equal(clone.Move(1,'all'),future[0]);
 });
 test('watchdog watches progress after ready, respects a deliberate pause, and cancels stale deadlines', async () => {
  let serial=0;const timers=new Map(), calls=[];const r=new PlayerRecovery((...a)=>calls.push(a),{schedule:fn=>{timers.set(++serial,fn);return serial},cancel:id=>timers.delete(id)});

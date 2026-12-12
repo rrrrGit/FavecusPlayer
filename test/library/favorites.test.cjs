@@ -8,24 +8,22 @@ const Ledger = require('../../src/core/playback/play-ledger.cjs');
 const App = require('../../src/core/library/library-app.cjs');
 const { FavoriteStore, ValidKey } = require('../../src/core/library/favorites.cjs');
 
-test('a favorite is a little more likely, and a heavily played favorite is still behind a fresh song', () => {
-  assert.equal(Ledger.WeightOf(0, false), 1);
-  assert.equal(Ledger.WeightOf(0, true), Ledger.FAVORITE_BOOST);
-  assert.equal(Ledger.WeightOf(3, true), Ledger.Weight(3) * Ledger.FAVORITE_BOOST);
-  assert.ok(Ledger.WeightOf(3, true) > Ledger.WeightOf(3, false), 'お気に入りの方が、少し選ばれやすい');
-  assert.ok(Ledger.WeightOf(10, true) < Ledger.WeightOf(0, false), '再生回数が多いお気に入りは、まだ聴いていない曲より、後回し（少しだけ、早めになるだけ）');
-  assert.ok(Ledger.FAVORITE_BOOST > 1 && Ledger.FAVORITE_BOOST <= 2, '倍率は、少しだけ');
+const { ShuffleWeights } = require('../../src/core/playback/shuffle-weight.cjs');
+test('お気に入りは同じ未再生条件で通常曲の1.1倍、直近に聴いた曲は後回し', () => {
+  const [plain, favorite, recent] = ShuffleWeights([{}, { favorite: true }, { favorite: true, playedAt: 100 }]);
+  assert.equal(favorite, plain * 1.1);
+  assert.ok(recent < plain);
 });
 
 test('the shared ledger call applies the favorite boost only to the listed keys (and is unchanged without favorites)', () => {
   const text = JSON.stringify(Ledger.NewLedger('devA'));
-  const plain = App.LedgerCounts({ text, keys: ['bili:BV1aaaaaaaaa:p1', 'local:a.mp3'] });
-  assert.deepEqual(plain.weights, { 'bili:BV1aaaaaaaaa:p1': 1, 'local:a.mp3': 1 });
+  const plain = App.LedgerCounts({ text, keys: ['bili:BV1aaaaaaaaa:p1', 'local:a.mp3'], favorites: [] });
+  assert.equal(plain.weights['bili:BV1aaaaaaaaa:p1'], plain.weights['local:a.mp3']);
   const reduced = App.LedgerCounts({ text, keys: ['local:a.mp3'], favorites: ['local:a.mp3'], reduced: ['local:a.mp3'] });
-  assert.equal(reduced.weights['local:a.mp3'], plain.weights['local:a.mp3'] * 0.25);
+  assert.equal(reduced.weights['local:a.mp3'], plain.weights['local:a.mp3'] * 1.1);
   const boosted = App.LedgerCounts({ text, keys: ['bili:BV1aaaaaaaaa:p1', 'local:a.mp3'], favorites: ['local:a.mp3', 'not-in-keys'] });
-  assert.equal(boosted.weights['local:a.mp3'], Ledger.FAVORITE_BOOST);
-  assert.equal(boosted.weights['bili:BV1aaaaaaaaa:p1'], 1);
+  assert.equal(boosted.weights['local:a.mp3'], plain.weights['local:a.mp3'] * 1.1);
+  assert.equal(boosted.weights['bili:BV1aaaaaaaaa:p1'], plain.weights['bili:BV1aaaaaaaaa:p1']);
   assert.deepEqual(boosted.counts, plain.counts, '再生回数は、変わらない');
 });
 
@@ -33,11 +31,11 @@ test('over many shuffles a favorite comes first a little more often than an ordi
   const { Queue } = require('../../src/core/playback/queue.cjs');
   let seed = 12345; const rng = () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
   const entries = ['a', 'b', 'c', 'd'].map((id, n) => ({ id, playlistId: 'p', url: `u${n}` }));
-  const weight = entry => Ledger.WeightOf(0, entry.id === 'a');
-  let firsts = 0; const rounds = 4000;
-  for (let i = 0; i < rounds; i++) { const queue = new Queue(rng, weight, max => Math.floor(rng() * max)); if (queue.ShuffleStart('p', entries) === 'a') firsts++; }
-  const share = firsts / rounds; // 期待値：1.5 / (1.5 + 3) ≒ 0.33（お気に入りがなければ 0.25）
-  assert.ok(share > 0.28 && share < 0.40, `お気に入りが最初に選ばれた割合 ${share}`);
+  const stats = items => items.map(entry => ({ favorite: entry.id === 'a' }));
+  let firsts = 0; const rounds = 20000;
+  for (let i = 0; i < rounds; i++) { const queue = new Queue(rng, null, null, stats); if (queue.ShuffleStart('p', entries) === 'a') firsts++; }
+  const share = firsts / rounds; // 期待値 1.1 / 4.1 ≒ 0.268
+  assert.ok(share > 0.25 && share < 0.29, 'お気に入りの先頭率 ' + share);
 });
 
 test('the favorite store keeps keys across a restart, rejects bad keys, and ignores a damaged file', t => {
@@ -58,7 +56,9 @@ test('the favorite store keeps keys across a restart, rejects bad keys, and igno
 test('PC: the shuffle weight uses the favorite rule, the toggle is on the current song and the song menu', () => {
   const read = file => fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
   const main = readMain();
-  assert.match(main, /PlayLedger\.WeightOf\(playCounts\?\.Count\(entry\) \|\| 0, IsFavorite\(entry\), reducedShuffle\?\.Has\(/);
+  assert.match(main, /favorite: !!key && !!favorites\?\.Has\(key\)/);
+  assert.match(main, /weightedShuffle === false\) return null/);
+  assert.doesNotMatch(readApp(), /shuffleReduced/);
   assert.match(main, /Handle\('library:favorite'/);
   assert.match(main, /favorites\.Set\(key, value === true\)/);
   assert.match(read('src/preloads/ui.cjs'), /favorite: invoke\('library:favorite'\)/);

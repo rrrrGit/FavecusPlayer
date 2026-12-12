@@ -346,7 +346,7 @@ test('weighted shuffle favors rarely played songs, falls back to 1 for unknown w
   const uniform = firstCounts(undefined);
   for (const e of sixEntries.slice(0, 5)) assert.ok((uniform.get(e.id) || 0) > 40);
   const weights = {};
-  for (const e of sixEntries) weights[e.id] = Ledger.Weight(e.id === sixEntries[0].id ? 50 : 0);
+  for (const e of sixEntries) weights[e.id] = e.id === sixEntries[0].id ? 0.02 : 1;
   const weighted = firstCounts(weights);
   assert.ok((weighted.get(sixEntries[0].id) || 0) < (uniform.get(sixEntries[0].id) || 0) / 3);
 
@@ -371,7 +371,7 @@ test('randomStart picks every song across seeds, respects weights, and leaves ex
   assert.equal(seen.size, 6);
 
   const weights = {};
-  for (const e of sixEntries) weights[e.id] = Ledger.Weight(e.id === sixEntries[0].id ? 50 : 0);
+  for (const e of sixEntries) weights[e.id] = e.id === sixEntries[0].id ? 0.02 : 1;
   let heavy = 0;
   for (let seed = 1; seed <= 300; seed++) {
     if (App.QueueStart({ text: sixLibraryText, scope: sixScope, shuffle: true, randomStart: true, playable: sixPlayable, weights, seed }).id === sixEntries[0].id) heavy++;
@@ -449,4 +449,41 @@ test('QueueList exposes played history and QueueJumpHistory jumps back while res
   assert.deepEqual(App.QueueList().history, [ids(1), ids(2), ids(3)]);
   // 未再生の曲IDにはさかのぼれない
   assert.equal(App.QueueJumpHistory({ id: ids(5) }).id, null);
+});
+
+test('同じ乱数で対象曲だけの一括計算とiPhoneの再生キューが一致し、OFFは従来の順番を維持', () => {
+  const { ShuffleWeights } = require('../../src/core/playback/shuffle-weight.cjs');
+  const keys = App.MediaKeys({ entries: sixEntries }).keys;
+  const playable = sixPlayable.slice(0, 4);
+  const ledger = Ledger.NewLedger('devA');
+  Ledger.Increment(ledger, keys[1], 1700000000000);
+  const history = { lastPlayed: { [keys[1]]: 5, [keys[2]]: 4, [keys[4]]: 8 }, skippedAt: { [keys[0]]: 9 } };
+  const shuffleData = { ledger: JSON.stringify(ledger), history: JSON.stringify(history), favorites: [keys[2], keys[5]] };
+  const values = ShuffleWeights([{ playedAt: 9 }, { count: 1, playedAt: 5 }, { favorite: true, playedAt: 4 }, {}]);
+  const weights = Object.fromEntries(playable.map((id, i) => [id, values[i]]));
+  for (let seed = 1; seed <= 90; seed++) {
+    const spec = { text: sixLibraryText, scope: sixScope, playable, shuffle: true, seed, randomStart: seed % 2 === 0, entryId: playable[0] };
+    const run = extra => {
+      const first = App.QueueStart({ ...spec, ...extra });
+      assert.ok(first.id);
+      return [first.id, ...App.QueueList().upcoming];
+    };
+    assert.deepEqual(run({ shuffleData }), run({ weights }));
+    assert.deepEqual(run({ shuffleData: null }), run({}));
+  }
+});
+
+test('確定済みの予定を維持し、新しい候補を加えた時だけ範囲全体で再計算する', () => {
+  const pools = [];
+  const q = new Queue(() => 0.6, null, null, entries => {
+    pools.push(entries.map(e => e.id));
+    return entries.map(() => ({}));
+  });
+  q.Start(sixScope, sixEntries.slice(0, 4), sixPlayable[0], true);
+  const before = q.Upcoming();
+  q.Sync(sixScope, sixEntries.slice(0, 4), sixPlayable[0], true);
+  assert.deepEqual(q.Upcoming(), before);
+  q.Sync(sixScope, sixEntries, sixPlayable[0], true);
+  assert.deepEqual(pools, [sixPlayable.slice(0, 4), sixPlayable]);
+  assert.deepEqual(q.Upcoming().filter(id => before.includes(id)), before);
 });

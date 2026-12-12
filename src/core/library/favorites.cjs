@@ -1,5 +1,5 @@
 'use strict';
-// お気に入り（v0.7.4〜）：お気に入りの曲は、シャッフル再生で、少しだけ選ばれやすくする（重みの倍率は play-ledger.cjs の FAVORITE_BOOST）。
+// お気に入り（v0.7.4〜）：お気に入りの曲は、シャッフル再生で、少しだけ選ばれやすくする（共通の shuffle-weight.cjs）。
 // ・単位＝曲のメディアのキー（再生回数と同じ。同じ動画・パートは、どのリストにあっても共通）。
 // ・ローカルの曲（local:...）はこの端末内のみ、Bilibiliの曲（bili:... / bili-av:...）は同期する（v0.7.5）。規則は favorites-core.cjs（共通JS）。
 const { ReadJson, WriteJsonAtomic } = require('../storage/json-file.cjs');

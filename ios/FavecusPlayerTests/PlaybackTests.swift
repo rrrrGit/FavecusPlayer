@@ -141,6 +141,31 @@ final class PlaybackTests: XCTestCase {
         XCTAssertNil(engine.current)
     }
 
+    func testManualSkipOnlyUpdatesShuffleTimeAfterPlaybackStarts() async throws {
+        let (store, engine, backend) = try await prepare()
+        let core = try SharedCore(bundle: Bundle(for: SharedCore.self))
+        let history = PlayHistoryStore(core: core, directory: directory)
+        let counts = PlayCountStore(core: core, directory: directory)
+        engine.history = history
+        engine.counts = counts
+        let a = try entry(store, "ローカルA")
+        let key = "local:" + (try XCTUnwrap(a.fileName))
+        await engine.play(entryId: a.id, scope: try parentId(store))
+        backend.position = 1
+        await engine.goNext()
+        XCTAssertEqual(engine.current?.title, "ローカルB")
+        let state = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(history.shuffleHistory.utf8)) as? [String: Any])
+        let skips = try XCTUnwrap(state["skippedAt"] as? [String: Double])
+        XCTAssertGreaterThan(skips[key] ?? 0, 0)
+        let visible = await history.keys(limit: 10)
+        let count = await counts.count(for: key)
+        XCTAssertTrue(visible.isEmpty)
+        XCTAssertEqual(count, 0)
+        let saved = history.shuffleHistory
+        await engine.goPrevious() // 位置0、まだ再生が進んでいない
+        XCTAssertEqual(history.shuffleHistory, saved)
+    }
+
     func testNextSkipsEntriesThatCannotBePlayedAndTheEndStops() async throws {
         let (store, engine, backend) = try await prepare()
         let scope = try parentId(store)
@@ -536,7 +561,7 @@ final class PlaybackTests: XCTestCase {
         let countDir = directory.appendingPathComponent("counts-test", isDirectory: true)
         let counts = PlayCountStore(core: try SharedCore(bundle: Bundle(for: SharedCore.self)), directory: countDir, defaults: UserDefaults(suiteName: "favecus-counts-\(UUID().uuidString)")!)
         engine.counts = counts
-        // 再生可能曲を4曲にし、a と q4 に大量の再生回数・b にお気に入りを付与することで、順番再生→シャッフルON時に b が優先されることを検証する
+        // 高回数でも候補から外れない。抽選結果の固定はせず、渡した記録と候補を検証する。
         let aKey = "local:" + (a.fileName ?? "")
         let q4SyncKey = "bili:BV1q4test000:p1"
         provider.syncKeyByEntryId[q4.id] = q4SyncKey
@@ -557,7 +582,14 @@ final class PlaybackTests: XCTestCase {
         try await waitFor { engine.upcoming.count == 3 }
         XCTAssertEqual(engine.upcoming.first?.id, a.id, "シャッフル前は再生順どおり ローカルA が次")
         engine.setShuffle(true)
-        try await waitFor { engine.shuffle && engine.upcoming.first?.id == b.id }
+        let request = try XCTUnwrap(engine.syncRequest())
+        let data = try XCTUnwrap(request["shuffleData"] as? [String: Any])
+        XCTAssertEqual(data["ledger"] as? String, counts.shuffleLedger)
+        XCTAssertTrue((data["favorites"] as? [String])?.contains("local:" + (b.fileName ?? "")) == true)
+        await engine.resync()
+        XCTAssertEqual(Set(engine.upcoming.map(\.id)), Set([a.id, b.id, q4.id]))
+        counts.setWeighted(false)
+        XCTAssertTrue(engine.syncRequest()?["shuffleData"] is NSNull)
     }
 
     func testLockScreenPublishesPlaylistSubtitleAndTogglesFavorite() async throws {

@@ -13,7 +13,7 @@ const { LibraryArchive } = require('./core/transfer/library-archive.cjs');
 const { ShareMode } = require('./core/transfer/library-share.cjs');
 const { Queue } = require('./core/playback/queue.cjs');
 const { PlayCounts } = require('./core/playback/play-counts.cjs');
-const PlayLedger = require('./core/playback/play-ledger.cjs');
+const { ShuffleTime } = require('./core/playback/play-history.cjs');
 const Keys = require('./ui/keybindings.js');
 const { DriveURL } = require('./core/desktop/releases.cjs');
 const { OfflineLibrary } = require('./core/downloads/offline-library.cjs');
@@ -73,8 +73,13 @@ let visibleBounds = { x: 0, y: 0, width: 0, height: 0, visible: false };
 let statuses = { discord: { code: 'off', text: 'Discord連携はオフです' }, taskbar: { code: 'off', text: '下向き矢印を押すと埋め込みを試します' } };
 let playCounts;
 // シャッフルの重み：1/(1+再生回数)。お気に入りの曲は、倍率を掛けて、少しだけ選ばれやすくする（共通の規則：play-ledger.cjs）
-let reducedShuffle;
-const ShuffleWeight = entry => store?.data.settings.weightedShuffle === false ? 1 : PlayLedger.WeightOf(playCounts?.Count(entry) || 0, IsFavorite(entry), reducedShuffle?.Has(playCounts?.KeyOf(entry)));
+function ShuffleStats(entries) {
+  if (store?.data.settings.weightedShuffle === false) return null;
+  return entries.map(entry => {
+    const key = playCounts?.KeyOf(entry);
+    return { count: playCounts?.Count(entry) || 0, favorite: !!key && !!favorites?.Has(key), playedAt: ShuffleTime(historyStore?.state, key) };
+  });
+}
 function IsFavorite(entry) { const key = playCounts?.KeyOf(entry); return !!key && !!favorites?.Has(key); }
 // お気に入りの曲の、登録曲ID（画面の表示用。同じメディアの曲は、すべて）。
 function FavoriteIds() {
@@ -82,7 +87,7 @@ function FavoriteIds() {
   for (const list of store?.data.playlists || []) for (const entry of list.entries) if (IsFavorite(entry)) ids.push(entry.id);
   return ids;
 }
-let queue = new Queue(null, ShuffleWeight, randomInt);
+let queue = new Queue(null, () => 1, randomInt, ShuffleStats);
 const playbackMetadata = new Map(), metadataPending = new Map(), officialPreferred = new Set();
 let generation = 0, loadRequest = 0, lastPlayerCommand = null, nativeDiagnostics;
 let biliAccount, additionReview, biliBrowser, recovery, archive, helpWindow, offline;
@@ -149,7 +154,7 @@ const ScopeEntries = scope => AUTO_NAMES[scope]
   : KeepCurrent(scope, ArrangedEntries(scope));
 async function StartShuffled(scope, entries) {
   if (!entries.length) throw new Error('再生する曲がありません。');
-  const nextQueue = new Queue(null, ShuffleWeight, randomInt), first = nextQueue.ShuffleStart(scope, entries), selected = entries.find(e => e.id === first);
+  const nextQueue = new Queue(null, () => 1, randomInt, ShuffleStats), first = nextQueue.ShuffleStart(scope, entries), selected = entries.find(e => e.id === first);
   PlayableEntry(selected.playlistId, first);
   const previousQueue = queue.Clone(), previousSettings = { shuffle: store.data.settings.shuffle, repeat: store.data.settings.repeat };
   const settings = { shuffle: true };
@@ -620,7 +625,6 @@ function PlayableEntry(playlistId, entryId) {
 function MigrateAliases() {
   const aliases = store?.data.videoAliases || [];
   playCounts?.InvalidateCache();
-  reducedShuffle?.MigrateAliases(aliases);
   const favChanged = !!favorites?.MigrateAliases(aliases);
   const histChanged = !!historyStore?.MigrateAliases(aliases);
   return { favChanged, histChanged };
@@ -649,7 +653,7 @@ function WarmMetadata(entry) {
   }).catch(() => null).finally(() => metadataPending.delete(entry.videoId)));
   return metadataPending.get(entry.videoId);
 }
-async function LoadEntry(playlistId, entryId, pageMode = false, { allowRecovery = true, forceNew = false, useSaved = true, officialPlayer = null, recoveryAttempt = 0, resume = null, preserveCount = false } = {}) {
+async function LoadEntry(playlistId, entryId, pageMode = false, { allowRecovery = true, forceNew = false, useSaved = true, officialPlayer = null, recoveryAttempt = 0, resume = null, preserveCount = false, skippedKey = null } = {}) {
   PlayableEntry(playlistId, entryId);
   const request = ++loadRequest; generation++; recovery?.Cancel();
   SuspendPlayer();
@@ -675,6 +679,10 @@ async function LoadEntry(playlistId, entryId, pageMode = false, { allowRecovery 
   playTimeStore?.Begin();
   songGain = 1; void LevelCurrent(request, saved ? offline.ResolvePath(saved.file) : entry.type === 'local' ? path.join(store.media, entry.fileName) : null);
   current = { source, queuePlaylistId: queue.playlistId, playlistId, entryId, entry: structuredClone(entry), pageMode, officialPlayer, recoveryAttempt, offline: saved ? { token: saved.token, kind: saved.kind, height: saved.height } : null };
+  if (skippedKey) {
+    try { historyStore?.Add(skippedKey, Date.now(), true); }
+    catch (error) { Notify(error.message); }
+  }
   PlayerDiagnostic('track-change', { source, saved: !!saved });
   playback = null; thumbnail = null; UpdatePresence(); UpdateForeground(); Emit('current', current); void LoadThumbnail(); backgroundMode?.Refresh();
   recovery?.Begin(gen, source === 'bilibili' && !pageMode && allowRecovery);
@@ -696,9 +704,7 @@ async function Step(direction, automatic = false) {
   PlayableEntry(next.playlistId, id);
   const previousQueue = queue.Clone(); queue = nextQueue;
   const skippedKey = !automatic && playedBeforeMove && current.entryId !== id ? playCounts?.KeyOf(current.entry) : null;
-  const at = Date.now();
-  const loaded = await RunWithQueueRollback(previousQueue, () => LoadEntry(next.playlistId, id));
-  if (skippedKey && loaded?.entryId === id) historyStore?.Add(skippedKey, at, true);
+  await RunWithQueueRollback(previousQueue, () => LoadEntry(next.playlistId, id, false, { skippedKey }));
 }
 function SyncPlayingQueue(notify = true) {
   if (!current?.playlistId) return;
@@ -831,7 +837,6 @@ function MakeContext() {
 async function Start() {
   const ffmpeg = process.env.FAVECUS_INSTALL_ROOT ? path.join(process.env.FAVECUS_INSTALL_ROOT, 'runtime', 'ffmpeg', 'ffmpeg.exe') : app.isPackaged ? path.join(process.resourcesPath, 'ffmpeg', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg') : path.join(app.getAppPath(), 'runtime', 'ffmpeg', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
   trashStore = new TrashStore(path.join(app.getPath('userData'), 'trash.json'));
-  reducedShuffle = new FavoriteStore(path.join(app.getPath('userData'), 'shuffle-reduced.json'));
   favorites = new FavoriteStore(path.join(app.getPath('userData'), 'favorites.json'));
   loudness = new LoudnessStore(path.join(app.getPath('userData'), 'loudness.json'), ffmpeg);
   store = new Store(app.getPath('userData'), { trash: item => trashStore.Add(item), committed: () => { offline?.ScheduleCleanup(); sync?.Changed(); }, convertWma: (source, destination) => ConvertWma(ffmpeg, source, destination) });
@@ -854,7 +859,6 @@ async function Start() {
         Read: async () => favorites.SyncRead(playCounts.ledger.deviceId),
         Apply: async ({ rows, cursor }) => {
           const favChanged = favorites.SyncApply({ rows, cursor }) > 0;
-          if (store?.data.videoAliases?.length) reducedShuffle?.MigrateAliases(store.data.videoAliases);
           const aliasChanged = store?.data.videoAliases?.length ? favorites.MigrateAliases(store.data.videoAliases) : false;
           if (favChanged || aliasChanged) { SyncPlayingQueue(); Emit('favorites', FavoriteIds()); }
         },
@@ -1014,15 +1018,6 @@ async function Start() {
     return sync.Status();
   });
   Handle('app:state', () => ({ listViews: listViews ? listViews.All() : {}, speed: speedStore ? speedStore.Get() : 1, favorites: FavoriteIds(), sleep: sleepTimer?.State() || { mode: 'off' }, resume: ResumeOffer(), state: store.Snapshot(), statuses, current, playback, thumbnail, queue: QueueState(), downloads: offline.Snapshot(), foreground: Foreground(), accounts: accountStatus, version: app.getVersion(), platform: process.platform }));
-  Handle('library:shuffle-reduced', (playlistId, entryId, value) => {
-    const key = playCounts?.KeyOf(store.Entry(String(playlistId), String(entryId)));
-    if (!key) throw new Error('曲の識別情報を確認できません。');
-    if (typeof value === 'boolean') {
-      reducedShuffle.Set(key, value);
-      SyncPlayingQueue();
-    }
-    return reducedShuffle.Has(key);
-  });
   Handle('player:reset-counts', () => { playCounts.Reset(); return true; });
   const ctx = MakeContext(); ctx.ffmpeg = ffmpeg; // Start() の中の局所変数（ローカル曲の長さの取得に使う）
   require('./main/ipc-downloads.cjs')(ctx);
