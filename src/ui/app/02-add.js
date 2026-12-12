@@ -253,6 +253,31 @@ function SortLists() {
   for (const [value, title] of [['manual','手動の順序'],['name','名前：数字 → アルファベット → かな50音'],['count-desc','曲数が多い順（子を含む）'],['count-asc','曲数が少ない順（子を含む）'],['added','新しい要素が追加された順'],['created-desc','作成が新しい順'],['created-asc','作成が古い順']]) { const option = Element('option', '', title); option.value = value; $('playlist-sort').append(option); }
   $('playlist-sort').value = state.settings.playlistSort || 'manual';
 }
+function PlaylistLockStatus(p, inherited) {
+  const value = tree.LockValue(p);
+  const own = value === true ? '子リストを含めてロック中' : value === 'self' ? 'このリストだけロック中' : '';
+  return [own, inherited ? '親リストからのロック中' : ''].filter(Boolean).join(' ・ ') || 'ロックなし';
+}
+function PlaylistLockDialog(p, back = null) {
+  if (!p) return;
+  const inherited = tree.InheritedLocks(state).has(p.id), own = tree.LockValue(p);
+  OpenModal('プレイリストの削除ロック', '<p class="form-note" id="lock-status"></p><div id="lock-choices" class="lock-choices"></div><p class="form-note" id="lock-info"></p>', null, '', back);
+  $('lock-status').textContent = '「' + p.name + '」　' + PlaylistLockStatus(p, inherited);
+  $('lock-info').textContent = inherited
+    ? '親からの保護は親リストで解除できます。ここで設定した鍵は、親の鍵を外した後も残ります。'
+    : '子リストを含めると、孫以下や後から追加した子も保護します。子に個別にかけた鍵は変わりません。';
+  for (const [value, title] of [['self', 'このプレイリストだけ'], [true, '子リストもすべて含める'], [false, 'このリストの鍵を解除']]) {
+    if (!value && !own) continue;
+    const choice = Button(title, 'button secondary lock-choice', () => PerformModal(async () => {
+      const result = await Action({ type: 'playlist-lock', playlistId: p.id, locked: !!value, includeChildren: value === true });
+      const list = result.playlists.find(item => item.id === p.id);
+      if (list) Toast(PlaylistLockStatus(list, tree.InheritedLocks(result).has(p.id)));
+    }, true));
+    choice.disabled = value === own;
+    choice.setAttribute('aria-pressed', String(choice.disabled));
+    $('lock-choices').append(choice);
+  }
+}
 function ListMenu() {
   const p = List();
   OpenModal('プレイリストを編集', '<label class="field">名前<input id="name-input" maxlength="60" required></label><label class="check-row"><input id="include-in-all" type="checkbox">全体再生・全体シャッフルに含める</label><p class="form-note">オフにするとこのリストと配下を全体再生から外します。個別に選んだリストは再生できます。</p><section class="settings-block"><h3>自動オフライン保存（このPCのみ）</h3><label class="field">自動保存の形式<select id="auto-dl-mode"><option value="off">オフ</option><option value="audio">音声を自動保存（m4a）</option><option value="video:360">動画を自動保存（360p）</option><option value="video:720">動画を自動保存（720p）</option><option value="video:1080">動画を自動保存（1080p）</option></select></label><label class="check-row"><input id="auto-dl-children" type="checkbox">子のプレイリストも自動保存に含める</label><p class="form-note">起動時・曲追加時・同期時に未保存のBilibili曲だけを自動で保存します。オフにしても保存済みファイルは消えません。</p></section><div id="list-delete-area"></div>', async () => {
@@ -279,11 +304,9 @@ function ListMenu() {
   }
   $('list-delete-area').append(Button('プレイリストを移動', 'button secondary', () => MovePlaylist(p.id)));
   $('list-delete-area').append(Button('このプレイリストの動画・音声を保存', 'button secondary', DownloadsDialog));
-  $('list-delete-area').append(Button(p.locked ? '削除ロックを解除' : '子リストも含め削除をロック', 'button secondary', () => Run(async () => {
-    await Action({ type: 'playlist-lock', playlistId: p.id, locked: !p.locked });
-    CloseModal();
-  })));
-  if (state.playlists.length > 1 && !p.locked) $('list-delete-area').append(Button('このプレイリストを削除', 'button secondary danger', () => {
+  const inherited = tree.InheritedLocks(state).has(p.id);
+  $('list-delete-area').append(Button('削除ロックの設定', 'button secondary', () => PlaylistLockDialog(p, ListMenu)));
+  if (state.playlists.length > 1 && !p.locked && !inherited) $('list-delete-area').append(Button('このプレイリストを削除', 'button secondary danger', () => {
     CloseModal();
     OpenModal('プレイリストを削除', '<p class="form-note" id="delete-note"></p><label class="check-row"><input type="checkbox" id="delete-children">子孫もまとめて削除（他の親にも属する子は残す）</label>', async () => { await Action({ type: 'delete', playlistId: p.id, includeChildren: $('delete-children').checked }); Toast('プレイリストを削除しました。取り込んだ動画ファイルはPCに残ります。'); }, '削除する');
     $('delete-children').parentElement.hidden = !p.childIds?.length;

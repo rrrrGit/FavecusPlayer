@@ -952,3 +952,31 @@ test('079 moving to a song waits for the target list sort and returns to the pre
   release({}); await new Promise(setImmediate);
   assert.deepEqual(Array.from(h.run('revealed')), ['duplicate-row', s.Playlist(other).entries[0].id]);
 });
+
+test('見出しの鍵から対象を切り替え、親からの保護を表示し、子の個別設定を維持する', async t => {
+  const h = await Harness(t), ids = ParentTree(h);
+  const select = id => h.run("Action({type:'select',playlistId:'" + id + "'})");
+  const lock = h.node('list-lock');
+  const choices = () => { lock.onclick(); return h.node('lock-choices').children; };
+  await select(ids.parent);
+  assert.equal(lock.classList.contains('enabled'), false);
+  assert.deepEqual(choices().map(b => b.textContent), ['このプレイリストだけ', '子リストもすべて含める']);
+  await h.node('lock-choices').children[0].events.click();
+  assert.equal(lock.classList.contains('enabled'), true);
+  await select(ids.a);
+  assert.equal(lock.classList.contains('enabled'), false);
+  await select(ids.parent);
+  await choices()[1].events.click();
+  await select(ids.a);
+  assert.match(lock.title, /親リスト/);
+  await choices()[0].events.click();
+  await select(ids.parent);
+  await choices()[2].events.click();
+  assert.equal(lock.classList.contains('enabled'), false);
+  await select(ids.a);
+  assert.match(lock.title, /このリストだけ/);
+  await select(ids.b);
+  assert.equal(lock.classList.contains('enabled'), false);
+  h.run('allListsView = true; Render()');
+  assert.ok(lock.classList.contains('hidden'));
+});

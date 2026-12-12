@@ -180,10 +180,10 @@ function PlayEntry(entry) {
   const selected = allListsView ? PlaybackEntries().find(e => e.id === entry.id || (entry.type === 'local' ? e.fileName === entry.fileName : e.url === entry.url)) : entry;
   return PlaybackAction(() => api.play(allListsView && !selected ? entry.playlistId : ViewScope(), selected?.id || entry.id));
 }
-function MakePlaylistRow(item) {
+function MakePlaylistRow(item, inherited) {
   const child = item.playlist, row = Element('div', 'playlist-entry'); row.dataset.playlistId = child.id; row.style.marginLeft = `${Math.min(item.depth * 18, 90)}px`;
   const open = Button('', 'playlist-entry-open', () => { allListsView = false; tree.ExpandTo(state, child.id, expandedLists); return Action({ type: 'select', playlistId: child.id }); }, `${child.name}を開く`);
-  open.append(Element('span', 'playlist-entry-icon', '≡'), Element('strong', '', child.name), Element('small', '', `${tree.Entries(state, child.id).length}曲`));
+  open.append(Element('span', 'playlist-entry-icon', '≡'), Element('strong', '', (child.locked || inherited.has(child.id) ? '🔒 ' : '') + child.name), Element('small', '', `${tree.Entries(state, child.id).length}曲`));
   const expand = Button('', 'icon-button playlist-entry-expand', () => {
     queueFollower?.Interact(); item.expanded ? expandedEntryLists.delete(item.path) : expandedEntryLists.add(item.path);
     RenderEntries(); playlistExpandButtons.get(item.path)?.focus({ preventScroll: true });
@@ -222,12 +222,13 @@ function RenderEntries() {
   if (!items.length) {
     const empty = Element('div', 'empty-list'); empty.append(Element('strong', '', '＋'), Element('span', '', filter ? '一致する動画がありません。' : '動画を追加すると、ここに再生リストが表示されます。')); list.append(empty);
   }
+  const inherited = tree.InheritedLocks(state);
   const liveEntries = new Map();
   for (const p of state.playlists) for (const e of p.entries) liveEntries.set(e.id, e);
   const nodes = [];
   let lazyCount = 0;
   for (const item of items) {
-    if (item.playlist) { nodes.push(MakePlaylistRow(item)); continue; }
+    if (item.playlist) { nodes.push(MakePlaylistRow(item, inherited)); continue; }
     const { entry, index } = item, ownerId = entry.playlistId;
     const row = Element('div', `entry ${entry.type}${entry.missing ? ' missing' : ''}`);
     if (selectionMode) row.classList.add('selecting');
@@ -351,6 +352,14 @@ function Render() {
   $('playlist-up').title = parentId ? `親「${state.playlists.find(list => list.id === parentId)?.name || ''}」へ戻る` : '親プレイリストへ戻る';
   $('shuffle-play').disabled = !count; $('play-all').disabled = !count; $('list-title').textContent = allListsView ? 'ホーム' : (p?.name || ''); $('list-menu').classList.toggle('hidden', allListsView || !p); $('entry-count').textContent = allListsView ? `${state.playlists.length} リスト · ${totalEntries} 曲（再生対象 ${count} 曲）` : `${count} 曲`; $('queue-count').textContent = count;
   $('new-child-list').classList.toggle('hidden', allListsView);
+  const lock = $('list-lock');
+  lock.classList.toggle('hidden', allListsView || !p);
+  if (!allListsView && p) {
+    const inherited = tree.InheritedLocks(state).has(p.id);
+    lock.classList.toggle('enabled', !!p.locked || inherited);
+    lock.title = '削除ロックを設定 ・ ' + PlaylistLockStatus(p, inherited);
+    lock.setAttribute('aria-label', lock.title);
+  }
   const hasAnyPlayable = allListsView && p ? count > 0 : tree.Walk(state, tree.Roots(state), true).some(list => list.entries.length > 0);
   $('all-normal').disabled = $('all-shuffle').disabled = !hasAnyPlayable;
   $('shuffle').setAttribute('aria-pressed', String(state.settings.shuffle));

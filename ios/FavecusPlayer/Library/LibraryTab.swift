@@ -242,7 +242,7 @@ struct LibraryTab: View {
     private func editControls(_ list: PlaylistItem) -> some View {
         HStack(spacing: 4) {
             round("pencil", label: "名前を変更") { renaming = list; renameText = list.name }
-            if list.locked != true { round("trash", label: "削除") { pendingDelete = list } }
+            if list.locked != true && store.document?.inheritedLocks.contains(list.id) != true { round("trash", label: "削除") { pendingDelete = list } }
             Spacer(minLength: 0)
         }
         .padding(6)
@@ -264,7 +264,9 @@ struct PlaylistCount: View {
     var body: some View {
         let nested = document?.descendantCount(list.id) ?? 0
         HStack(spacing: 5) {
-            if list.locked == true { Image(systemName: "lock.fill").accessibilityLabel("削除ロック中") }
+            if list.locked == true || document?.inheritedLocks.contains(list.id) == true {
+                Image(systemName: "lock.fill").foregroundStyle(Theme.accent).accessibilityLabel("削除ロック中")
+            }
             Text("\(list.entries.count)曲").foregroundStyle(Theme.muted)
             if nested > 0 {
                 Text("＋\(nested)").foregroundStyle(Theme.accent).accessibilityLabel("子リストに\(nested)曲")

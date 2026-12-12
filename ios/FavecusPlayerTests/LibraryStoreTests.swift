@@ -36,6 +36,28 @@ final class LibraryStoreTests: XCTestCase {
         try String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8)
     }
 
+    func testDeletionLockScopeSurvivesReloadAndKeepsIndependentChildLocks() async throws {
+        let store = try makeStore()
+        await store.load()
+        let root = try XCTUnwrap(store.document?.playlists.first?.id)
+        store.perform(["type": "create", "parentId": root, "name": "子"])
+        store.perform(["type": "playlist-lock", "playlistId": root, "locked": true, "includeChildren": false])
+        await store.waitUntilIdle()
+        let saved = try makeStore()
+        await saved.load()
+        let child = try XCTUnwrap(saved.document?.playlist(root)?.childIds.first)
+        XCTAssertEqual(saved.document?.playlist(root)?.lockSelfOnly, true)
+        XCTAssertEqual(saved.document?.inheritedLocks.contains(child), false)
+        saved.perform(["type": "playlist-lock", "playlistId": root, "locked": true, "includeChildren": true])
+        await saved.waitUntilIdle()
+        XCTAssertEqual(saved.document?.inheritedLocks.contains(child), true)
+        saved.perform(["type": "playlist-lock", "playlistId": child, "locked": true, "includeChildren": false])
+        saved.perform(["type": "playlist-lock", "playlistId": root, "locked": false])
+        await saved.waitUntilIdle()
+        XCTAssertEqual(saved.document?.inheritedLocks.contains(child), false)
+        XCTAssertEqual(saved.document?.playlist(child)?.locked, true)
+    }
+
     func testNewLibraryIsCreatedWithALowercaseIdAndSaved() async throws {
         let store = try makeStore()
         await store.load()

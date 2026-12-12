@@ -409,6 +409,38 @@ struct PlaylistDetail: View {
         }
     }
 
+    private var inheritedLock: Bool { store.document?.inheritedLocks.contains(parentId) == true }
+    private var isLocked: Bool { parent?.locked == true || inheritedLock }
+    private var lockIcon: String { isLocked ? "lock.fill" : "lock.open" }
+    private var lockStatus: String {
+        let own = parent?.locked == true
+            ? (parent?.lockSelfOnly == true ? "このリストだけロック中" : "子リストを含めてロック中")
+            : "個別のロックなし"
+        return inheritedLock ? "親からの保護は親で解除できます。\(own)" : own
+    }
+
+    private func setLock(_ locked: Bool, children: Bool = false) {
+        store.perform(["type": "playlist-lock", "playlistId": parentId, "locked": locked, "includeChildren": children])
+    }
+
+    private var lockOptions: some View {
+        Section {
+            Button { setLock(true) } label: {
+                Label("このプレイリストだけ", systemImage: parent?.lockSelfOnly == true ? "checkmark" : "lock")
+            }
+            .disabled(parent?.lockSelfOnly == true)
+            Button { setLock(true, children: true) } label: {
+                Label("子リストもすべて含める", systemImage: parent?.locked == true && parent?.lockSelfOnly != true ? "checkmark" : "folder")
+            }
+            .disabled(parent?.locked == true && parent?.lockSelfOnly != true)
+            if parent?.locked == true {
+                Button { setLock(false) } label: { Label("このリストの鍵を解除", systemImage: "lock.open") }
+            }
+        } header: {
+            Text("プレイリストの削除ロック ・ \(lockStatus)")
+        }
+    }
+
     private var menuButton: some View {
                         Menu {
                             Button { withAnimation { editMode = .active } } label: { Label("編集（名前・並べ替え・削除）", systemImage: "pencil") }
@@ -423,13 +455,8 @@ struct PlaylistDetail: View {
                             }
                             if services.downloads != nil { Button { includeChildArtwork = false; showArtworkOptions = true } label: { Label("サムネイルを取得", systemImage: "photo") } }
                             if services.downloads != nil { Button { let target = offlineTarget; let saved: (count: Int, bytes: Int64) = services.downloads?.savedSummary(keys: target.keys) ?? (0, 0); offlineRemovalDialogTitle = offlineRemovalTitle(for: target, saved: saved); offlineRemovalKeys = saved.count > 0 ? target.keys : []; confirmRemoveOffline = true } label: { Label("このプレイリストのオフライン用データを削除", systemImage: "trash.slash") } }
-                            Button {
-                                store.perform(["type": "playlist-lock", "playlistId": parentId, "locked": parent?.locked != true])
-                            } label: {
-                                Label(parent?.locked == true ? "削除ロックを解除" : "子リストも含め削除をロック",
-                                      systemImage: parent?.locked == true ? "lock.open" : "lock")
-                            }
-                            if parent?.locked != true {
+                            Menu { lockOptions } label: { Label("削除ロックの設定", systemImage: lockIcon) }
+                            if !isLocked {
                                 Button(role: .destructive) { confirmDelete = true } label: { Label("プレイリストを削除", systemImage: "trash") }
                             }
                         } label: {
@@ -482,21 +509,31 @@ struct PlaylistDetail: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("子のプレイリストを作る")
-                Spacer()
+                Menu { lockOptions } label: {
+                    Image(systemName: lockIcon).font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(isLocked ? Theme.accent : Theme.text)
+                        .frame(width: 48, height: 48)
+                        .background(Circle().fill(isLocked ? Color(hex: 0x2A2440) : Theme.control))
+                        .overlay(Circle().stroke(isLocked ? Theme.accent.opacity(0.5) : Theme.controlLine, lineWidth: 1))
+                }
+                .accessibilityLabel("削除ロックを設定")
+                .accessibilityValue(lockStatus)
+                Spacer(minLength: 0)
                 Button { play(shuffled: true) } label: {
                     Image(systemName: "shuffle").font(.system(size: 18)).foregroundStyle(Theme.accent)
                         .frame(width: 48, height: 48).background(Circle().fill(Color(hex: 0x2A2440))).overlay(Circle().stroke(Theme.accent.opacity(0.45), lineWidth: 1))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("シャッフル再生")
+                .disabled(services.player == nil)
                 Button { play(shuffled: false) } label: {
                     Image(systemName: "play.fill").font(.system(size: 24)).foregroundStyle(.white)
                         .frame(width: 64, height: 64).background(Circle().fill(Color(hex: 0x7951D8)))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("再生")
+                .disabled(services.player == nil)
             }
-            .disabled(services.player == nil)
         }
         .frame(maxWidth: .infinity)
     }

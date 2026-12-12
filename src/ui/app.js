@@ -153,6 +153,7 @@ $('add-existing').onclick = ExistingMenu;
 $('empty-add').onclick = () => PlaybackEntries().length ? PlaybackAction(() => api.play(ViewScope())) : AddURL();
 $('browse-bilibili').onclick = () => Run(() => api.browseBilibili());
 $('new-list').onclick = () => NewList(); $('list-menu').onclick = ListMenu;
+$('list-lock').onclick = () => PlaylistLockDialog(List());
 $('new-child-list').onclick = () => { const currentList = List(); if (currentList) NewList(currentList.id); };
 $('discord-status').onclick = Settings;
 $('up-next-toggle').onclick = () => { timelineOpen = !timelineOpen; timelineManual = false; RenderNext(); if (timelineOpen) RenderTimeline(true); };

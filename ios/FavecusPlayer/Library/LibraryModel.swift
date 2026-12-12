@@ -29,6 +29,7 @@ struct LibraryDocument: Decodable, Equatable {
     var activePlaylistId: String?
     var videoAliases: [VideoAlias]? = nil
     var settings: LibrarySettings? = nil
+    private(set) var inheritedLocks = Set<String>()
     private var playlistIndex: [String: Int] = [:]
 
     private enum CodingKeys: String, CodingKey {
@@ -60,6 +61,13 @@ struct LibraryDocument: Decodable, Equatable {
             index[item.id] = i
         }
         playlistIndex = index
+        // 共有リストはどの親から開いても同じ保護を表示する。保存・削除の判定は共通JS。
+        inheritedLocks.removeAll(keepingCapacity: true)
+        var pending = playlists.filter { $0.locked == true && $0.lockSelfOnly != true }.flatMap(\.childIds)
+        while let id = pending.popLast() {
+            guard inheritedLocks.insert(id).inserted, let i = index[id] else { continue }
+            pending.append(contentsOf: playlists[i].childIds)
+        }
     }
 
     static func == (lhs: LibraryDocument, rhs: LibraryDocument) -> Bool {
@@ -145,6 +153,7 @@ struct PlaylistItem: Decodable, Identifiable, Equatable {
     var entries: [EntryItem]
     var includeInAll: Bool?
     var locked: Bool?
+    var lockSelfOnly: Bool?
 }
 
 struct EntryItem: Decodable, Identifiable, Equatable {
