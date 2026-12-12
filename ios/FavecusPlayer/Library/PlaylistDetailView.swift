@@ -592,38 +592,12 @@ struct PlaylistDetail: View {
         store.perform(["type": "reorder", "playlistId": parentId, "entryId": move.id, "targetId": move.targetId, "after": move.after])
     }
 
-    private func firstPlayableEntry(player: PlaybackEngine) -> EntryItem? {
-        if let direct = shown.first(where: { player.canPlay($0) }) { return direct }
-        guard let document = store.document else { return shown.first }
-        var visited: Set<String> = [parentId]
-        var fallback: EntryItem?
-        func search(_ listId: String) -> EntryItem? {
-            guard visited.insert(listId).inserted, let list = document.playlist(listId) else { return nil }
-            if let playable = list.entries.first(where: { player.canPlay($0) }) { return playable }
-            if fallback == nil, let any = list.entries.first { fallback = any }
-            for childId in list.childIds {
-                if let found = search(childId) { return found }
-            }
-            return nil
-        }
-        for childId in parent?.childIds ?? [] {
-            if let found = search(childId) { return found }
-        }
-        return shown.first ?? fallback
-    }
-
     private func play(shuffled: Bool) {
         guard let player = services.player else { return }
-        if shuffled {
-            // 最初の曲も、再生範囲の中からランダムに選ぶ（先頭の曲に固定しない）
-            OpenPlayer.request()
-            Task { await player.play(entryId: nil, scope: parentId) }
-            return
-        }
-        guard let first = firstPlayableEntry(player: player) else { return }
-        player.setShuffle(false)
+        let match = isSearching && !shuffled ? shown.first(where: { player.canPlay($0) }) : nil
+        if !shuffled { player.setShuffle(false) }
         OpenPlayer.request()
-        Task { await player.play(entryId: first.id, scope: parentId) }
+        Task { await player.play(entryId: match?.id, scope: parentId, fromStart: !shuffled && match == nil) }
     }
 
     /// プレイリスト内の曲名・動画ID・パート絞り込みバー。

@@ -99,6 +99,27 @@ final class PlaybackTests: XCTestCase {
         try XCTUnwrap(store.document?.playlists.first { $0.name == "親" }?.id)
     }
 
+    func testStartingFilteredParentUsesFirstMatchingChild() async throws {
+        let (store, engine, _) = try await prepare()
+        let parent = try parentId(store)
+        let child = try entry(store, "ローカルB")
+        let key = try XCTUnwrap(child.fileName)
+        let old = engine.isFavorite(key: "local:" + key)
+        let oldView = engine.listViews.view(for: parent)
+        _ = engine.favorites.set("local:" + key, true)
+        var view = EntryViewSetting()
+        view.favorite = "on"
+        engine.listViews.set(view, for: parent)
+        defer {
+            engine.listViews.set(oldView ?? EntryViewSetting(), for: parent)
+            _ = engine.favorites.set("local:" + key, old)
+        }
+        await engine.play(entryId: nil, scope: parent, fromStart: true)
+        XCTAssertEqual(engine.current?.entryId, child.id)
+        let filtered = await engine.scopeArrangedIds(parent)
+        XCTAssertEqual(filtered, [child.id])
+    }
+
     func testPlayingALocalEntryLoadsItsFile() async throws {
         let (store, engine, backend) = try await prepare()
         let a = try entry(store, "ローカルA")

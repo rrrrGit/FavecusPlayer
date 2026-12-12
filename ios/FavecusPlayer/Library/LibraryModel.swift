@@ -74,7 +74,7 @@ struct LibraryDocument: Decodable, Equatable {
         playlistIndex[id].map { playlists[$0] }
     }
 
-    /// 親（nilなら最上位）の子リスト。見つからないIDは表示しない。
+    /// 共有の子は最初の経路で一度だけ展開する。
     func branch(_ id: String, order: String? = nil) -> [PlaylistItem] {
         var pending = [id], result: [PlaylistItem] = [], seen = Set<String>()
         while let next = pending.popLast() {
@@ -118,6 +118,7 @@ struct LibraryDocument: Decodable, Equatable {
         return nil
     }
 
+    /// 親（nilなら最上位）の子リスト。見つからないIDは表示しない。
     func children(of parentId: String?) -> [PlaylistItem] {
         guard let parentId else { return rootPlaylistIds.compactMap { playlist($0) } }
         return (playlist(parentId)?.childIds ?? []).compactMap { playlist($0) }

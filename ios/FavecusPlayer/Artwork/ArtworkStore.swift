@@ -123,9 +123,7 @@ final class ArtworkStore: ObservableObject {
         return (files, bytes)
     }
 
-    /// 古い低画質画像（旧 frames/ を含む）とキャッシュ済みサムネイル・焦点をすべて安全に削除する。
-    /// アプリ管理下の拡張子（.jpg / .json / .none）の通常ファイルのみを削除し、曲本体やメディアファイルには触れない。
-    @discardableResult
+    /// リスト単位で更新するときは、対象曲のキーから求めた画像だけを削除する。
     func clearArtwork(for key: String) async {
         inFlight[key]?.cancel()
         await inFlight[key]?.value
@@ -142,6 +140,9 @@ final class ArtworkStore: ObservableObject {
         revision += 1
     }
 
+    /// 古い低画質画像（旧 frames/ を含む）とキャッシュ済みサムネイル・焦点をすべて安全に削除する。
+    /// アプリ管理下の拡張子（.jpg / .json / .none）の通常ファイルのみを削除し、曲本体やメディアファイルには触れない。
+    @discardableResult
     func clearAll() -> (files: Int, bytes: Int64) {
         for task in inFlight.values { task.cancel() }
         inFlight.removeAll()

@@ -268,9 +268,9 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     // MARK: 操作
 
     /// scope：再生範囲のリストID（そのリストと子のリスト）、または "*"（すべて）。
-    /// entryId が nil のときは、シャッフル再生で、最初の曲もランダムに選ぶ（再生範囲の中から。重みの設定に従う）。
-    func play(entryId: String?, scope: String, entryIds: [String]? = nil) async {
-        if let entryId {
+    /// fromStart は表示条件に合う先頭から通常再生する。それ以外で entryId が nil の場合はシャッフルで選ぶ。
+    func play(entryId: String?, scope: String, entryIds: [String]? = nil, fromStart: Bool = false) async {
+        if !fromStart, let entryId {
             guard let target = entry(entryId), canPlay(target) else {
                 message = "この曲はこの端末で再生できません（メディアがありません）。"
                 return
@@ -283,7 +283,20 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         var entryIds = entryIds
         if entryIds == nil, let ids = await scopeArrangedIds(scope) { entryIds = ids }
         guard mine == generation else { return }
-        guard let result = await startQueue(entryId: entryId, scope: scope, entryIds: entryIds),
+        // 通常再生の先頭は、親・子の表示順と絞り込みを適用してから決める。
+        var startId = entryId
+        if fromStart {
+            let ids = entryIds ?? entriesInScope(scope).map(\.id)
+            guard let first = ids.first(where: { id in
+                guard let item = entry(id) else { return false }
+                return canPlay(item)
+            }) else {
+                message = "この条件で再生できる曲がありません。"
+                return
+            }
+            startId = first
+        }
+        guard let result = await startQueue(entryId: startId, scope: scope, entryIds: entryIds),
               let id = result.id, let playlistId = result.playlistId else {
             if mine == generation { message = "この曲を再生キューに入れられません。" } // 失敗しても、再生中の曲・再生範囲は変えない
             return
@@ -350,7 +363,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         }
     }
 
-    /// 曲の行・メニューの「お気に入り」の操作。
+    /// 控えめの設定はこの端末内だけに保存する。
     func reducedShuffleAction(key: String?) -> RowAction? {
         guard let key else { return nil }
         let on = reducedShuffle.contains(key)
