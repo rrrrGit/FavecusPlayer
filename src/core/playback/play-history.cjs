@@ -45,31 +45,57 @@ function RecentKeys(items, limit = 100) {
   return keys;
 }
 
+// items は表示用の直近500件。抽選・差分同期に使う最終時刻は同じファイルに曲別に保存する。
+// 保存とクリアを1回の書き込みで確定し、履歴の件数上限で時刻を失わないようにする。
+const TimeKey = key => IsSyncKey(key) || (typeof key === 'string' && /^local:[A-Za-z0-9._-]{1,200}$/.test(key));
+function UpdateTime(times, key, at) {
+  if (!TimeKey(key) || !Number.isSafeInteger(at) || at <= (times[key] || 0)) return false;
+  times[key] = at;
+  return true;
+}
+function CleanTimes(raw, clearedAt) {
+  const times = {};
+  for (const [key, at] of Object.entries(raw || {})) {
+    if (!IsSyncKey(key) || at > clearedAt) UpdateTime(times, key, at);
+  }
+  return times;
+}
+// 旧形式で同期済みの端末も、初回は先頭から取得し直し、表示範囲外の時刻を補完する。
+function OpenState(raw) {
+  const state = CleanState(raw);
+  if (!raw?.lastPlayed) state.syncCursor = 0;
+  return state;
+}
+
 // ---- 同期向けの状態管理（v0.7.5）：{ version: 1, items, clearedAt, syncCursor }。旧形式もそのまま読める。
 function CleanState(raw) {
   const clearedAt = Number.isFinite(raw?.clearedAt) && raw.clearedAt > 0 ? Math.floor(raw.clearedAt) : 0;
   const syncCursor = Number.isSafeInteger(raw?.syncCursor) && raw.syncCursor >= 0 ? raw.syncCursor : 0;
   const items = Clean(raw).filter(item => !(IsSyncKey(item.key) && item.at <= clearedAt));
-  return { version: 1, items, clearedAt, syncCursor };
+  const lastPlayed = CleanTimes(raw?.lastPlayed, clearedAt);
+  for (const { key, at } of items) UpdateTime(lastPlayed, key, at);
+  return { version: 1, items, clearedAt, syncCursor, lastPlayed };
 }
 function AddState(state, key, atMs) {
   const s = CleanState(state);
   if (typeof key !== 'string' || !KEY.test(key) || !Number.isFinite(atMs) || atMs <= 0) return { state: s, added: null, syncable: false };
   const syncable = IsSyncKey(key);
   const at = syncable && s.clearedAt > 0 ? Math.max(Math.floor(atMs), s.clearedAt + 1) : Math.floor(atMs);
+  UpdateTime(s.lastPlayed, key, at);
   const items = InsertSorted(s.items, key, at);
   return { state: { ...s, items }, added: { key, at }, syncable };
 }
 function ClearState(state, nowMs = 1) {
   const s = CleanState(state);
   const baseAt = Number.isFinite(nowMs) && nowMs >= 1 ? Math.floor(nowMs) : 1;
-  return { version: 1, items: [], clearedAt: Math.max(baseAt, (s.clearedAt || 0) + 1), syncCursor: s.syncCursor };
+  return { version: 1, items: [], lastPlayed: {}, clearedAt: Math.max(baseAt, (s.clearedAt || 0) + 1), syncCursor: s.syncCursor };
 }
 function MergeState(state, { rows = [], clearedAt = 0, cursor = 0 } = {}, nowMs = 0) {
   const s = CleanState(state);
   const maxAt = Number.isFinite(nowMs) && nowMs > 0 ? Math.floor(nowMs) + MAX_FUTURE_SKEW_MS : Infinity;
   const clampedClear = Number.isFinite(clearedAt) && clearedAt > 0 ? Math.min(Math.floor(clearedAt), maxAt) : 0;
   const nextCleared = Math.max(s.clearedAt || 0, clampedClear);
+  const lastPlayed = CleanTimes(s.lastPlayed, nextCleared);
   let itemsChanged = false;
   // リモートの履歴クリアは Bilibili の曲だけに適用し、ローカルの曲（この端末だけ）の履歴は残す
   const kept = [];
@@ -77,20 +103,13 @@ function MergeState(state, { rows = [], clearedAt = 0, cursor = 0 } = {}, nowMs 
     if (IsSyncKey(item.key) && item.at <= nextCleared) { itemsChanged = true; continue; }
     kept.push(item);
   }
-  const existingMax = new Map();
-  for (const item of kept) {
-    if (!IsSyncKey(item.key)) continue;
-    const prev = existingMax.get(item.key) || 0;
-    if (item.at > prev) existingMax.set(item.key, item.at);
-  }
   const incomingWins = new Map();
   for (const row of rows || []) {
     if (!row || !IsSyncKey(row.key) || !Number.isFinite(row.at) || row.at <= 0) continue;
     const at = Math.min(Math.floor(row.at), maxAt);
     if (at <= nextCleared) continue;
-    const currentBest = incomingWins.get(row.key) || 0;
-    const localBest = existingMax.get(row.key) || 0;
-    if (at > localBest && at > currentBest) incomingWins.set(row.key, at);
+    if (!UpdateTime(lastPlayed, row.key, at)) continue;
+    incomingWins.set(row.key, at);
   }
   let mergedItems;
   if (incomingWins.size > 0) {
@@ -106,7 +125,7 @@ function MergeState(state, { rows = [], clearedAt = 0, cursor = 0 } = {}, nowMs 
   const nextCursor = moved ? cursor : s.syncCursor;
   const changed = itemsChanged || clearChanged;
   return {
-    state: changed || moved ? { version: 1, items: mergedItems, clearedAt: nextCleared, syncCursor: nextCursor } : s,
+    state: changed || moved ? { version: 1, lastPlayed, items: mergedItems, clearedAt: nextCleared, syncCursor: nextCursor } : s,
     changed,
     moved
   };
@@ -114,14 +133,8 @@ function MergeState(state, { rows = [], clearedAt = 0, cursor = 0 } = {}, nowMs 
 function SyncRows(state, filterKeys = null) {
   const s = CleanState(state), cleared = s.clearedAt || 0;
   const filterSet = filterKeys instanceof Set ? filterKeys : Array.isArray(filterKeys) ? new Set(filterKeys) : null;
-  const best = new Map();
-  for (const item of s.items) {
-    if (!IsSyncKey(item.key) || item.at <= cleared) continue;
-    if (filterSet && !filterSet.has(item.key)) continue;
-    const prev = best.get(item.key) || 0;
-    if (item.at > prev) best.set(item.key, item.at);
-  }
-  return [...best.entries()]
+  return Object.entries(s.lastPlayed)
+    .filter(([key, at]) => IsSyncKey(key) && at > cleared && (!filterSet || filterSet.has(key)))
     .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
     .map(([key, at]) => ({ key, at }));
 }
@@ -138,12 +151,19 @@ function MigrateAliases(state, canonical) {
     if (IsSyncKey(nextKey)) migrated.add(nextKey);
     return { key: nextKey, at: item.at };
   });
+  const lastPlayed = {};
+  for (const [key, at] of Object.entries(s.lastPlayed)) {
+    const target = canonical(key);
+    const next = TimeKey(target) ? target : key;
+    if (next !== key) { changed = true; if (IsSyncKey(next)) migrated.add(next); }
+    UpdateTime(lastPlayed, next, at);
+  }
   if (!changed) return { state: s, changed: false, migratedKeys: [] };
   return {
-    state: { version: 1, items: Clean({ items: mapped }), clearedAt: s.clearedAt, syncCursor: s.syncCursor },
+    state: { version: 1, lastPlayed, items: Clean({ items: mapped }), clearedAt: s.clearedAt, syncCursor: s.syncCursor },
     changed: true,
     migratedKeys: [...migrated].sort()
   };
 }
 
-module.exports = { MAX_ITEMS, SAME_SONG_MS, MAX_FUTURE_SKEW_MS, SYNC_KEY, IsSyncKey, Clean, Add, RecentKeys, CleanState, AddState, ClearState, MergeState, MigrateAliases, SyncRows };
+module.exports = { MAX_ITEMS, SAME_SONG_MS, MAX_FUTURE_SKEW_MS, SYNC_KEY, IsSyncKey, Clean, Add, RecentKeys, OpenState, CleanState, AddState, ClearState, MergeState, MigrateAliases, SyncRows };

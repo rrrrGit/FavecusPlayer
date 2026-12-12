@@ -18146,7 +18146,12 @@
      }
     ],
     "clearedAt": 2500,
-    "syncCursor": 5
+    "syncCursor": 5,
+    "lastPlayed": {
+     "local:a.mp3": 1500,
+     "bili:BV1bbbbbbbbb:p1": 5000,
+     "bili:BV1ccccccccc:p1": 2501
+    }
    },
    "keys": [
     "bili:BV1bbbbbbbbb:p1",

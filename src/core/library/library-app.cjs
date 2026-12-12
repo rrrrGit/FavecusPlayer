@@ -315,7 +315,7 @@ function HistoryOpen(options) {
     if (options && options.text !== undefined && options.text !== null) {
       const raw = JSON.parse(options.text);
       if (!raw || typeof raw !== 'object' || raw.version !== 1) throw new Error('再生履歴の形式が正しくありません。');
-      return { text: JSON.stringify(History.CleanState(raw)) };
+      return { text: JSON.stringify(History.OpenState(raw)) };
     }
     return { text: JSON.stringify(History.CleanState(null)) };
   } catch (error) { return { error: String(error && error.message || error) }; }

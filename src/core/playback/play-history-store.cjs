@@ -13,7 +13,7 @@ class HistoryStore {
     this.inFlight = new Set(); this.inFlightCleared = false;
     this.touched = new Set(); this.touchedCleared = false;
     this.pushedOnce = false;
-    this.state = History.CleanState(ReadJson(file));
+    this.state = History.OpenState(ReadJson(file));
   }
   get items() { return this.state.items; }
   Add(key, atMs) {
