@@ -113,9 +113,10 @@ function Apply(data, action, ctx) {
     p.name = CleanText(action.name, 60) || p.name; p.includeInAll = action.includeInAll;
   } else if (action.type === 'playlist-lock') {
     if (typeof action.locked !== 'boolean' || (action.includeChildren !== undefined && typeof action.includeChildren !== 'boolean')) throw new Error('ロックの指定が正しくありません。');
-    delete p.locked;
-    delete p.lockSelfOnly;
-    if (action.locked) Object.assign(p, Tree.LockFields(action.includeChildren === false ? 'self' : true));
+    // 旧操作は範囲を省略する。設定時は子孫込み、解除時はこのリストの鍵だけを外す。
+    const children = action.includeChildren ?? action.locked;
+    if (!action.locked && children && Tree.LockValue(p) !== true) throw new Error('ロックの範囲が変わりました。鍵を開き直してください。');
+    Tree.SetLock(data, p, action.locked, children);
   } else if (action.type === 'delete') {
     const inherited = Tree.InheritedLocks(data);
     const removing = new Set([p.id]);

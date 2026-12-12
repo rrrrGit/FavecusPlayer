@@ -263,18 +263,17 @@ function PlaylistLockDialog(p, back = null) {
   const inherited = tree.InheritedLocks(state).has(p.id), own = tree.LockValue(p);
   OpenModal('プレイリストの削除ロック', '<p class="form-note" id="lock-status"></p><div id="lock-choices" class="lock-choices"></div><p class="form-note" id="lock-info"></p>', null, '', back);
   $('lock-status').textContent = '「' + p.name + '」　' + PlaylistLockStatus(p, inherited);
-  $('lock-info').textContent = inherited
-    ? '親からの保護は親リストで解除できます。ここで設定した鍵は、親の鍵を外した後も残ります。'
-    : '子リストを含めると、孫以下や後から追加した子も保護します。子に個別にかけた鍵は変わりません。';
-  for (const [value, title] of [['self', 'このプレイリストだけ'], [true, '子リストもすべて含める'], [false, 'このリストの鍵を解除']]) {
-    if (!value && !own) continue;
+  $('lock-info').textContent = (inherited ? '親からの保護は親で解除できます。' : '') + (own === true
+    ? 'チェック済みの項目をもう一度押すと、子・孫の個別の鍵もまとめて解除します。'
+    : own ? 'チェック済みの項目をもう一度押すと、このリストの鍵を解除します。'
+      : '子リストを含めると、孫以下や後から追加した子も保護します。');
+  for (const [value, title] of [['self', 'このプレイリストだけ'], [true, '子リストもすべて含める']]) {
     const choice = Button(title, 'button secondary lock-choice', () => PerformModal(async () => {
-      const result = await Action({ type: 'playlist-lock', playlistId: p.id, locked: !!value, includeChildren: value === true });
+      const result = await Action({ type: 'playlist-lock', playlistId: p.id, locked: value !== own, includeChildren: value === true });
       const list = result.playlists.find(item => item.id === p.id);
       if (list) Toast(PlaylistLockStatus(list, tree.InheritedLocks(result).has(p.id)));
     }, true));
-    choice.disabled = value === own;
-    choice.setAttribute('aria-pressed', String(choice.disabled));
+    choice.setAttribute('aria-pressed', String(value === own));
     $('lock-choices').append(choice);
   }
 }

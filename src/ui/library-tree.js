@@ -25,6 +25,15 @@
     if (value === 'self') return { locked: true, lockSelfOnly: true };
     return value === true ? { locked: true } : {};
   }
+  // 一括解除は現在の子孫だけを辿り、共有の子は1回だけ処理する。別の親の鍵は触らない。
+  function SetLock(data, list, locked, includeChildren) {
+    const targets = !locked && includeChildren ? RawWalk(data, [list.id]) : [list];
+    for (const target of targets) {
+      delete target.locked;
+      delete target.lockSelfOnly;
+    }
+    if (locked) Object.assign(list, LockFields(includeChildren ? true : 'self'));
+  }
   function InheritedLocks(data) {
     const children = data.playlists.filter(p => LockValue(p) === true).flatMap(p => p.childIds || []);
     return new Set(RawWalk(data, children).map(p => p.id));
@@ -183,7 +192,7 @@
     for (const id of roots) visit(id);
     if (done.size !== playlists.length) throw new Error('表示できないプレイリストが含まれています。');
   }
-  const api = { LockValue, LockFields, InheritedLocks, Roots, Walk, RawWalk, Ordered, AllLists, SortModes, Normalize, Matches, ExpandTo, Path, CanParent, Entries, Rows, Parent, Selection, ValidateGraph };
+  const api = { LockValue, LockFields, SetLock, InheritedLocks, Roots, Walk, RawWalk, Ordered, AllLists, SortModes, Normalize, Matches, ExpandTo, Path, CanParent, Entries, Rows, Parent, Selection, ValidateGraph };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.FavecusTree = api;
 })(globalThis);

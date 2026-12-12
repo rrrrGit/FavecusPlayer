@@ -289,3 +289,21 @@ test('共有の子はどちらかの親の保護を継承し、親を解除し�
   set(2, false);
   assert.deepEqual(data, Library());
 });
+
+test('子孫込みの再タップで孫まで個別の鍵を解除し、別の親からの保護は残す', () => {
+  const data = Library(), tree = require('../../src/ui/library-tree.js');
+  data.playlists.at(-1).childIds = [P(4)];
+  const lock = (n, locked, includeChildren) => Actions.Apply(data, { type: 'playlist-lock', playlistId: P(n), locked, includeChildren }, ctx);
+  lock(5, true, true);
+  lock(4, true, false);
+  lock(2, true, true);
+  lock(1, true, false);
+  lock(1, false, false);
+  assert.equal(tree.LockValue(data.playlists[1]), true);
+  assert.equal(tree.LockValue(data.playlists[3]), 'self');
+  lock(1, true, true);
+  lock(1, false, true);
+  assert.deepEqual(data.playlists.map(tree.LockValue), [false, false, false, false, true]);
+  assert.deepEqual([...tree.InheritedLocks(data)], [P(4)]);
+  assert.throws(() => lock(1, false, true), /範囲/);
+});

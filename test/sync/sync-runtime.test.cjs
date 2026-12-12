@@ -386,8 +386,13 @@ test('Windowsで単独ロック、iPhoneで子孫込みへ変更、Windowsで解
   assert.ok((await w.service.SyncNow()).ok);
   check(true);
   assert.throws(() => w.store.Apply({ type: 'delete', playlistId: child }), /ロック/);
-  w.store.Apply(set(false, false));
+  ios.edit({ type: 'playlist-lock', playlistId: child, locked: true, includeChildren: false });
+  assert.ok((await Runtime.Cycle()).ok);
+  assert.ok((await w.service.SyncNow()).ok);
+  assert.equal(tree.LockValue(w.store.data.playlists.find(p => p.id === child)), 'self');
+  w.store.Apply(set(false, true));
   assert.ok((await w.service.SyncNow()).ok);
   assert.ok((await Runtime.Cycle()).ok);
   check(false);
+  for (const doc of [ios.library(), w.store.data]) assert.equal(tree.LockValue(doc.playlists.find(p => p.id === child)), false);
 });

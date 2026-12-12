@@ -419,25 +419,23 @@ struct PlaylistDetail: View {
         return inheritedLock ? "親からの保護は親で解除できます。\(own)" : own
     }
 
-    private func setLock(_ locked: Bool, children: Bool = false) {
-        store.perform(["type": "playlist-lock", "playlistId": parentId, "locked": locked, "includeChildren": children])
+    private var locksChildren: Bool { parent?.locked == true && parent?.lockSelfOnly != true }
+
+    private func toggleLock(children: Bool) {
+        let selected = children ? locksChildren : parent?.lockSelfOnly == true
+        store.perform(["type": "playlist-lock", "playlistId": parentId, "locked": !selected, "includeChildren": children])
     }
 
     private var lockOptions: some View {
         Section {
-            Button { setLock(true) } label: {
+            Button { toggleLock(children: false) } label: {
                 Label("このプレイリストだけ", systemImage: parent?.lockSelfOnly == true ? "checkmark" : "lock")
             }
-            .disabled(parent?.lockSelfOnly == true)
-            Button { setLock(true, children: true) } label: {
-                Label("子リストもすべて含める", systemImage: parent?.locked == true && parent?.lockSelfOnly != true ? "checkmark" : "folder")
-            }
-            .disabled(parent?.locked == true && parent?.lockSelfOnly != true)
-            if parent?.locked == true {
-                Button { setLock(false) } label: { Label("このリストの鍵を解除", systemImage: "lock.open") }
+            Button { toggleLock(children: true) } label: {
+                Label("子リストもすべて含める", systemImage: locksChildren ? "checkmark" : "folder")
             }
         } header: {
-            Text("プレイリストの削除ロック ・ \(lockStatus)")
+            Text(locksChildren ? "チェックを再度押すと子・孫の個別の鍵も解除します" : "削除ロック ・ \(lockStatus)")
         }
     }
 
