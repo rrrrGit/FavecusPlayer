@@ -3,6 +3,8 @@ import Foundation
 /// 曲の並べ替え・絞り込みの選択（v0.7.4）。規則（段階・並べ替え・絞り込み）は、共通の ui/entry-view.js（PC版と同じ）。
 /// この端末内だけに保存し、同期しない。Application Support/FavecusPlayer/list-views.json に、原子的に書く。
 struct EntryViewSetting: Codable, Equatable {
+    var childSort: String?
+    var filtering: Bool { favorite != "any" || saved != "any" || source != "any" || played != "any" }
     var sort = "manual"
     var favorite = "any"
     var saved = "any"
@@ -11,7 +13,7 @@ struct EntryViewSetting: Codable, Equatable {
 
     static let sorts = ["manual", "title", "count-desc", "count-asc", "added-desc", "added-asc", "duration-desc", "duration-asc", "favorite-first"]
     static let favorites = ["any", "on", "off"]
-    static let saveds = ["any", "saved", "unsaved"]
+    static let saveds = ["any", "saved", "unsaved", "audio", "video"]
     static let sources = ["any", "bilibili", "local"]
     static let playeds = ["any", "played", "unplayed"]
 
@@ -20,6 +22,7 @@ struct EntryViewSetting: Codable, Equatable {
     /// 知らない値は、既定に戻す。
     func normalized() -> EntryViewSetting {
         var result = EntryViewSetting()
+        if let childSort, ["name", "count-asc", "count-desc"].contains(childSort) { result.childSort = childSort }
         if Self.sorts.contains(sort) { result.sort = sort }
         if Self.favorites.contains(favorite) { result.favorite = favorite }
         if Self.saveds.contains(saved) { result.saved = saved }
@@ -33,7 +36,7 @@ struct EntryViewSetting: Codable, Equatable {
          "duration-desc": "長い順", "duration-asc": "短い順", "favorite-first": "お気に入りを先に"][value] ?? value
     }
     static func label(favorite value: String) -> String { ["any": "すべて", "on": "お気に入りだけ", "off": "お気に入り以外"][value] ?? value }
-    static func label(saved value: String) -> String { ["any": "すべて", "saved": "保存済みだけ", "unsaved": "未保存だけ"][value] ?? value }
+    static func label(saved value: String) -> String { ["any": "すべて", "saved": "保存済みだけ", "unsaved": "未保存だけ", "audio": "音声のみ保存", "video": "動画保存済み"][value] ?? value }
     static func label(source value: String) -> String { ["any": "すべて", "bilibili": "Bilibiliだけ", "local": "ローカルだけ"][value] ?? value }
     static func label(played value: String) -> String { ["any": "すべて", "played": "再生したことがある", "unplayed": "未再生だけ"][value] ?? value }
 }

@@ -202,7 +202,10 @@ struct LibraryTab: View {
             LinearGradient(colors: [.clear, .black.opacity(0.78)], startPoint: .center, endPoint: .bottom)
                 .allowsHitTesting(false)
             HStack(alignment: .bottom, spacing: 4) {
-                Text(list.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(2).multilineTextAlignment(.leading)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(list.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(2).multilineTextAlignment(.leading)
+                        PlaylistCount(list: list, document: document)
+                    }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).foregroundStyle(.white.opacity(0.85))
             }
@@ -249,5 +252,19 @@ struct LibraryTab: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+    }
+}
+
+struct PlaylistCount: View {
+    let list: PlaylistItem
+    let document: LibraryDocument?
+    var body: some View {
+        let nested = document?.descendantCount(list.id) ?? 0
+        HStack(spacing: 5) {
+            Text("\(list.entries.count)曲").foregroundStyle(Theme.muted)
+            if nested > 0 {
+                Text("＋\(nested)").foregroundStyle(Theme.accent).accessibilityLabel("子リストに\(nested)曲")
+            }
+        }.font(.system(size: 12, weight: .semibold)).monospacedDigit()
     }
 }

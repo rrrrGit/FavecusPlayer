@@ -119,3 +119,11 @@ test('tree.Rows arrange hook, App.ArrangeEntries, and PC/iPhone wiring stay cons
   assert.match(read('ios/FavecusPlayer/Playback/PlaybackEngine.swift'), /scopeArrangedIds\(scope\)/);
   assert.match(read('ios/FavecusPlayer/Playback/PlaybackEngine+Views.swift'), /listViews\.view\(for: \$0\.id\)/);
 });
+
+test('音声のみ・動画保存済みの抽出はローカルと未保存を含めない', () => {
+  const App = require('../../src/core/library/library-app.cjs');
+  const items = ['audio','video','local',null].map((savedKind, id) => ({ id: String(id), savedKind, saved: !!savedKind }));
+  for (const [saved, ids] of [['audio',['0']],['video',['1']],['saved',['0','1','2']],['unsaved',['3']]]) {
+    assert.deepEqual(App.ArrangeEntries({ items, view: { saved } }).ids, ids);
+  }
+});

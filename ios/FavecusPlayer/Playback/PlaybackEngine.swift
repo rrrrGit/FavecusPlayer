@@ -20,6 +20,7 @@ protocol MediaProvider: AnyObject {
     /// 計算済みの同期用メディアキー（同期的に取得できる場合のみ）。
     func cachedSyncKey(for entry: EntryItem) -> String?
     /// この端末に保存済みか（Bilibiliの曲の音声・動画）。並べ替え・絞り込みの「保存」に使う。
+    func savedKind(_ entry: EntryItem) -> String?
     func isSaved(_ entry: EntryItem) -> Bool
 }
 
@@ -27,6 +28,7 @@ extension MediaProvider {
     func savedVideoFile(for entry: EntryItem) async -> URL? { nil }
     func syncKeys(for entries: [EntryItem]) async -> [String?] { entries.map { _ in nil } }
     func cachedSyncKey(for entry: EntryItem) -> String? { nil }
+    func savedKind(_ entry: EntryItem) -> String? { nil }
     func isSaved(_ entry: EntryItem) -> Bool { false }
 }
 

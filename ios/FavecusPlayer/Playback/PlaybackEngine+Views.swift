@@ -29,17 +29,17 @@ extension PlaybackEngine {
     /// 画面と同じ規則：リストごとに、そのリスト自身の曲へ、そのリスト自身の選択を適用し、リストの順（親→子）に並べた、再生順の曲のID。どのリストにも選択がなければ nil（保存した順のまま）。
     func scopeArrangedIds(_ scope: String) async -> [String]? {
         guard scope != "*", let document = store.document else { return nil }
-        var order: [PlaylistItem] = [], seen = Set<String>()
-        func visit(_ id: String) {
-            guard seen.insert(id).inserted, let list = document.playlist(id) else { return }
-            order.append(list)
-            for child in list.childIds { visit(child) }
-        }
-        visit(scope)
+        let rootView = listViews.view(for: scope)
+        let order = document.branch(scope, order: rootView?.childSort)
         guard order.contains(where: { listViews.view(for: $0.id) != nil }) else { return nil }
         var ids: [String] = []
         for list in order {
             if let view = listViews.view(for: list.id) { ids += await arrangedIds(forEntries: list.entries, view: view) ?? list.entries.map(\.id) } else { ids += list.entries.map(\.id) }
+        }
+        if let view = rootView, view.filtering,
+           let matches = await arrangedIds(forEntries: order.flatMap(\.entries), view: view) {
+            let allowed = Set(matches)
+            return ids.filter { allowed.contains($0) }
         }
         return ids
     }
@@ -56,6 +56,7 @@ extension PlaybackEngine {
         let items: [[String: Any]] = zip(entries, keys).map { entry, key in
             var item: [String: Any] = ["id": entry.id, "title": entry.title, "type": entry.type, "count": key.flatMap { counts[$0] } ?? 0,
                                        "favorite": favorites.contains(key), "saved": entry.type == "local" || (provider?.isSaved(entry) ?? false)]
+            item["savedKind"] = provider?.savedKind(entry)
             if let videoId = entry.videoId { item["videoId"] = videoId }
             if let addedAt = entry.addedAt { item["addedAt"] = addedAt }
             if let duration = entry.duration { item["duration"] = duration }

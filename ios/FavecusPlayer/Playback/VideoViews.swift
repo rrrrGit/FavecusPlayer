@@ -243,6 +243,17 @@ struct VideoSurface: UIViewRepresentable {
         private var pipController: AVPictureInPictureController?
         private nonisolated(unsafe) var possibleObservation: NSKeyValueObservation?
         private var isPiPStarting = false
+        private var resumeInlineOnActivation = false
+
+        private func resumeInlineIfNeeded() {
+            guard resumeInlineOnActivation, UIApplication.shared.applicationState == .active else { return }
+            if isPiPStarting { return } // 開始完了後に再判定
+            resumeInlineOnActivation = false
+            guard pipController?.isPictureInPictureActive == true, let player = currentPlayer else { return }
+            detachTask?.cancel()
+            playerLayer.player = player
+            pipController?.stopPictureInPicture()
+        }
         private nonisolated(unsafe) var detachTask: Task<Void, Never>?
         weak var pipBridge: PictureInPictureBridge?
 
@@ -318,6 +329,7 @@ struct VideoSurface: UIViewRepresentable {
                 center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
                     guard let self else { return }
                     self.isInBackground = true
+                    self.resumeInlineOnActivation = true
                     self.detachTask?.cancel()
                     // PiP が有効なときは自動 PiP 開始を妨げないよう一瞬待ってから、PiP に入らなかった場合（画面ロック等）だけ層を外す
                     if self.pipController != nil {
@@ -336,6 +348,9 @@ struct VideoSurface: UIViewRepresentable {
                     self.detachTask?.cancel()
                     self.isInBackground = false
                     self.playerLayer.player = self.currentPlayer
+                },
+                center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                    Task { @MainActor in self?.resumeInlineIfNeeded() }
                 }
             ]
         }
@@ -354,6 +369,7 @@ struct VideoSurface: UIViewRepresentable {
         nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
             Task { @MainActor in
                 self.isPiPStarting = false
+                self.resumeInlineIfNeeded()
                 self.syncBridgeState()
             }
         }
@@ -361,6 +377,7 @@ struct VideoSurface: UIViewRepresentable {
         nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
             Task { @MainActor in
                 self.isPiPStarting = false
+                self.resumeInlineOnActivation = false
                 if self.isInBackground { self.playerLayer.player = nil }
                 self.syncBridgeState()
             }
@@ -369,7 +386,8 @@ struct VideoSurface: UIViewRepresentable {
         nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
             Task { @MainActor in
                 self.isPiPStarting = false
-                if self.isInBackground { self.playerLayer.player = nil }
+                self.resumeInlineOnActivation = false
+                self.playerLayer.player = self.isInBackground ? nil : self.currentPlayer
                 self.syncBridgeState()
             }
         }
@@ -381,6 +399,7 @@ struct VideoSurface: UIViewRepresentable {
                     return
                 }
                 self.detachTask?.cancel()
+                self.resumeInlineOnActivation = false
                 self.isInBackground = false
                 self.playerLayer.player = self.currentPlayer
                 bridge.restoreRequest &+= 1

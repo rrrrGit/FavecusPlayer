@@ -93,7 +93,7 @@ function ArrangeRows(playlist, rows) {
   if (!view || allListsView) return rows;
   const stats = ViewStatsFor(playlist.id);
   if (!stats) return rows; // 材料が届くまでは、保存した順（届いたら、描き直す）
-  const ctx = { count: entry => stats[entry.id]?.count || 0, favorite: entry => stats[entry.id]?.favorite === true || IsFavorite(entry.id), saved: entry => stats[entry.id]?.saved === true };
+  const ctx = { count: entry => stats[entry.id]?.count || 0, favorite: entry => stats[entry.id]?.favorite === true || IsFavorite(entry.id), savedKind: entry => stats[entry.id]?.savedKind, saved: entry => stats[entry.id]?.saved === true };
   return window.FavecusEntryView.Apply(rows, view, ctx, row => row.entry);
 }
 function DisplayRows(filter) {
@@ -164,6 +164,16 @@ function RenderBreadcrumb(playlist) {
   if (start) nav.append(separator(), Element('span', 'crumb-separator', '…'));
   for (const item of path.slice(start, -1)) nav.append(separator(), Button(item.name, 'crumb', () => OpenPlaylist(item.id), `${item.name}を開く`));
   nav.append(separator(), current(path[path.length - 1].name));
+  const ids = path.length > 1 ? path.at(-2).childIds : tree.Roots(state);
+  if (ids?.length > 1) {
+    const picker = Element('select', 'crumb-jump');
+    picker.setAttribute('aria-label', '同じ階層のプレイリストへ移動');
+    const names = new Map(state.playlists.map(p => [p.id, p.name]));
+    picker.add(new Option('同じ階層へ', ''));
+    for (const id of ids) if (id !== playlist.id && names.has(id)) picker.add(new Option(names.get(id), id));
+    picker.onchange = () => { if (picker.value) OpenPlaylist(picker.value); };
+    nav.append(picker);
+  }
 }
 function PlayEntry(entry) {
   const selected = allListsView ? PlaybackEntries().find(e => e.id === entry.id || (entry.type === 'local' ? e.fileName === entry.fileName : e.url === entry.url)) : entry;

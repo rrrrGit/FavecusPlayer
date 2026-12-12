@@ -126,6 +126,22 @@ final class ArtworkStore: ObservableObject {
     /// 古い低画質画像（旧 frames/ を含む）とキャッシュ済みサムネイル・焦点をすべて安全に削除する。
     /// アプリ管理下の拡張子（.jpg / .json / .none）の通常ファイルのみを削除し、曲本体やメディアファイルには触れない。
     @discardableResult
+    func clearArtwork(for key: String) async {
+        inFlight[key]?.cancel()
+        await inFlight[key]?.value
+        guard !Task.isCancelled else { return }
+        for file in [coverFile(key), videoFrameFile(key), frameFile(key), focusFile(key),
+                     noFrameMarker(key), frameFile(key).deletingPathExtension().appendingPathExtension("none")] {
+            guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
+        cache.removeObject(forKey: key as NSString)
+        missingImageKeys.remove(key)
+        focusCache.removeValue(forKey: key)
+        revision += 1
+    }
+
     func clearAll() -> (files: Int, bytes: Int64) {
         for task in inFlight.values { task.cancel() }
         inFlight.removeAll()

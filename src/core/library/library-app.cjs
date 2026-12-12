@@ -124,7 +124,7 @@ function PlayableEntries(options) {
 function ArrangeEntries(options) {
   try {
     const items = Array.isArray(options.items) ? options.items : [];
-    const ctx = { count: e => e.count, favorite: e => e.favorite === true, saved: e => e.saved === true };
+    const ctx = { count: e => e.count, favorite: e => e.favorite === true, savedKind: e => e.savedKind, saved: e => e.saved === true };
     return { ids: EntryView.Apply(items, options.view, ctx).map(item => item.id) };
   } catch (error) { return { error: String(error && error.message || error) }; }
 }

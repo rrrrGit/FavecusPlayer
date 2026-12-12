@@ -352,7 +352,7 @@ final class DownloadService: ObservableObject, MediaProvider {
     /// ライブラリ全曲のサムネイルを更新する。
     /// clearExisting == true のときは、旧低画質画像（frames/ を含む）と既存キャッシュをすべて削除してから全曲を最新画質（最大1920px）で再取得・再生成する。
     /// clearExisting == false のときは、既存の新規サムネイルを保ったまま未取得分だけを補完する。
-    func rebuildAllArtwork(entries: [EntryItem], mediaDirectory: URL, clearExisting: Bool) {
+    func rebuildAllArtwork(entries: [EntryItem], mediaDirectory: URL, clearExisting: Bool, scope: Set<String>? = nil) {
         guard let artwork, artworkRefreshTask == nil, framesTask == nil else { return }
         localFrameTask?.cancel()
         localFrameTask = nil
@@ -368,7 +368,7 @@ final class DownloadService: ObservableObject, MediaProvider {
         artworkRefreshTask = Task { [weak self] in
             guard let self else { return }
             defer { self.artworkRefreshTask = nil }
-            if clearExisting {
+            if clearExisting && scope == nil {
                 self.artworkPostChain?.cancel()
                 await self.artworkPostChain?.value
                 _ = artwork.clearAll()
@@ -392,6 +392,7 @@ final class DownloadService: ObservableObject, MediaProvider {
             var seenKeys = Set<String>()
             var targets: [(key: String, entry: EntryItem)] = []
             for entry in entries {
+                if let scope, !scope.contains(entry.id) { continue }
                 if entry.type == "bilibili", entry.url != nil, let key = computedKeys[entry.id], seenKeys.insert(key).inserted {
                     if !clearExisting {
                         let savedVideo = self.savedFile(key: key, kind: "video")
@@ -432,6 +433,8 @@ final class DownloadService: ObservableObject, MediaProvider {
             self.artworkRefresh = ArtworkRefreshState(isRunning: true, done: 0, total: total, updated: 0, failed: 0, currentTitle: "", statusMessage: nil)
 
             for item in targets {
+                if Task.isCancelled { break }
+                if clearExisting && scope != nil { await artwork.clearArtwork(for: item.key) }
                 if Task.isCancelled { break }
                 let title = item.entry.title.isEmpty ? "（無題）" : item.entry.title
                 self.artworkRefresh = ArtworkRefreshState(isRunning: true, done: done, total: total, updated: updated, failed: failed, currentTitle: title, statusMessage: nil)
@@ -634,6 +637,12 @@ final class DownloadService: ObservableObject, MediaProvider {
     }
 
     func record(key: String, kind: String = "audio") -> DeviceMediaRecord? { records["\(key)|\(kind)"] }
+
+    func savedKind(_ entry: EntryItem) -> String? {
+        guard entry.type == "bilibili", let key = entryKeys[entry.id] else { return nil }
+        if savedFile(key: key, kind: "video") != nil { return "video" }
+        return savedFile(key: key) != nil ? "audio" : nil
+    }
 
     func isSaved(_ entry: EntryItem) -> Bool {
         guard entry.type == "bilibili", let key = entryKeys[entry.id] else { return false }

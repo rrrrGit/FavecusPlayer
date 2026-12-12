@@ -75,6 +75,49 @@ struct LibraryDocument: Decodable, Equatable {
     }
 
     /// 親（nilなら最上位）の子リスト。見つからないIDは表示しない。
+    func branch(_ id: String, order: String? = nil) -> [PlaylistItem] {
+        var pending = [id], result: [PlaylistItem] = [], seen = Set<String>()
+        while let next = pending.popLast() {
+            guard seen.insert(next).inserted, let list = playlist(next) else { continue }
+            result.append(list)
+            if let order {
+                pending.append(contentsOf: sortedChildren(of: next, by: order).reversed().map(\.id))
+            } else {
+                pending.append(contentsOf: list.childIds.reversed())
+            }
+        }
+        return result
+    }
+
+    func descendantCount(_ id: String) -> Int {
+        branch(id).dropFirst().reduce(0) { $0 + $1.entries.count }
+    }
+
+    func sortedChildren(of id: String, by mode: String?) -> [PlaylistItem] {
+        let items = children(of: id)
+        switch mode {
+        case "name": return items.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        case "count-desc", "count-asc":
+            return items.map { ($0, $0.entries.count + descendantCount($0.id)) }
+                .sorted { mode == "count-desc" ? $0.1 > $1.1 : $0.1 < $1.1 }.map { $0.0 }
+        default: return items
+        }
+    }
+
+    func path(to target: String) -> [String]? {
+        var seen = Set<String>()
+        func find(_ id: String) -> [String]? {
+            guard seen.insert(id).inserted, let list = playlist(id) else { return nil }
+            if id == target { return [id] }
+            for child in list.childIds {
+                if let rest = find(child) { return [id] + rest }
+            }
+            return nil
+        }
+        for id in rootPlaylistIds { if let path = find(id) { return path } }
+        return nil
+    }
+
     func children(of parentId: String?) -> [PlaylistItem] {
         guard let parentId else { return rootPlaylistIds.compactMap { playlist($0) } }
         return (playlist(parentId)?.childIds ?? []).compactMap { playlist($0) }

@@ -5,7 +5,7 @@
   const SORTS = ['manual', 'title', 'count-desc', 'count-asc', 'added-desc', 'added-asc', 'duration-desc', 'duration-asc', 'favorite-first'];
   const FILTERS = Object.freeze({
     favorite: ['any', 'on', 'off'],
-    saved: ['any', 'saved', 'unsaved'],
+    saved: ['any', 'saved', 'unsaved', 'audio', 'video'],
     source: ['any', 'bilibili', 'local'],
     played: ['any', 'played', 'unplayed']
   });
@@ -39,7 +39,9 @@
       if (v.source !== 'any' && (entry.type === 'local' ? 'local' : 'bilibili') !== v.source) continue;
       const fav = needFav ? ctx.favorite?.(entry) === true : false;
       if (v.favorite !== 'any' && fav !== (v.favorite === 'on')) continue;
-      if (needSaved && (ctx.saved?.(entry) === true) !== (v.saved === 'saved')) continue;
+      if (v.saved === 'audio' || v.saved === 'video') {
+        if (ctx.savedKind?.(entry) !== v.saved) continue;
+      } else if (needSaved && (ctx.saved?.(entry) === true) !== (v.saved === 'saved')) continue;
       const cnt = needCount ? Math.max(0, Number(ctx.count?.(entry)) || 0) : 0;
       if (v.played !== 'any' && (cnt > 0) !== (v.played === 'played')) continue;
       rows.push({ item, index, entry, cnt, fav, title: v.sort === 'title' ? text(entry) : '' });
@@ -63,7 +65,7 @@
   const Labels = Object.freeze({
     sort: { manual: '保存した順', title: '曲名', 'count-desc': '再生回数が多い順', 'count-asc': '再生回数が少ない順', 'added-desc': '追加が新しい順', 'added-asc': '追加が古い順', 'duration-desc': '長い順', 'duration-asc': '短い順', 'favorite-first': 'お気に入りを先に' },
     favorite: { any: 'すべて', on: 'お気に入りだけ', off: 'お気に入り以外' },
-    saved: { any: 'すべて', saved: '保存済みだけ', unsaved: '未保存だけ' },
+    saved: { any: 'すべて', saved: '保存済みだけ', unsaved: '未保存だけ', audio: '音声のみ保存', video: '動画保存済み' },
     source: { any: 'すべて', bilibili: 'Bilibiliだけ', local: 'ローカルだけ' },
     played: { any: 'すべて', played: '再生したことがある', unplayed: '未再生だけ' }
   });

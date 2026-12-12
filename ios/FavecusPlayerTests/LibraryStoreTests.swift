@@ -4,6 +4,19 @@ import XCTest
 /// iPhone版のローカル保存（LibraryStore）と、onMoveの変換（MoveMapper）。編集の規則そのものは共通JS側（共通テストデータ）で確認する。
 @MainActor
 final class LibraryStoreTests: XCTestCase {
+    func testBranchCountsSharedChildrenOnceAndPreservesOrder() {
+        let entry = EntryItem(id: "e", title: "track", type: "local")
+        let root = PlaylistItem(id: "r", name: "root", childIds: ["b", "a"], entries: [])
+        let a = PlaylistItem(id: "a", name: "A", childIds: ["c"], entries: [])
+        let b = PlaylistItem(id: "b", name: "B", childIds: ["c"], entries: [entry])
+        let c = PlaylistItem(id: "c", name: "C", childIds: [], entries: [entry])
+        let doc = LibraryDocument(rootPlaylistIds: ["r"], playlists: [root, a, b, c])
+        XCTAssertEqual(doc.descendantCount("r"), 2)
+        XCTAssertEqual(doc.path(to: "c"), ["r", "b", "c"])
+        XCTAssertEqual(doc.branch("r", order: "count-asc").map(\.id), ["r", "a", "c", "b"])
+        XCTAssertEqual(doc.branch("r").map(\.id), ["r", "b", "c", "a"])
+    }
+
     private var directory: URL!
 
     override func setUpWithError() throws {
