@@ -457,7 +457,7 @@ struct CurrentSongMenu: View {
                         Button(role: .destructive) { downloads.cancel(key: key, kind: kind) } label: { Label(label + "の保存を取り消す", systemImage: "xmark.circle") }
                     } else if state == .completed {
                         Button(role: .destructive) { Task { await downloads.remove(key: key, kind: kind) } } label: { Label(label + "の保存を削除", systemImage: "trash") }
-                    } else {
+                    } else if !downloads.covered(key: key, kind: kind) {
                         Button { downloads.save(entry: entry, kind: kind) } label: {
                             Label(kind == "video" ? "動画を保存（" + String(DownloadService.preferredHeight) + "p）" : label + "を保存", systemImage: kind == "video" ? "film" : "arrow.down.circle")
                         }

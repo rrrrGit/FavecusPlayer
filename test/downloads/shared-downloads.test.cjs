@@ -26,7 +26,7 @@ async function Save(h, entries = [entry()], kind = 'video', extra = {}) {
   assert.equal(h.library.job.status, 'completed', JSON.stringify(h.library.job.failures));
 }
 test('video, audio and one shared cover use a video-and-part folder independent from list names', async t => {
-  const h = Fixture(t); await Save(h); await Save(h, [entry()], 'audio');
+  const h = Fixture(t); await Save(h, [entry()], 'audio'); await Save(h);
   const video = h.library.Find(entry(), 'video', true), audio = h.library.Find(entry(), 'audio', true);
   assert.equal(video.layout, 4); assert.equal(audio.layout, 4);
   assert.equal(path.dirname(video.file), 'media/av123-p1'); assert.equal(path.dirname(audio.file), path.dirname(video.file));
@@ -67,7 +67,7 @@ test('later AV/BV confirmation keeps the saved folder and resolves both formats 
   assert.equal(h.library.Find(bv).file, saved.file);
   assert.ok(h.library.Snapshot().available.some(r => r.url === bv.url && r.kind === 'video'));
   await Save(h, [bv]); assert.equal(h.count.transfer, 1);
-  await Save(h, [bv], 'audio'); assert.equal(path.dirname(h.library.Find(bv, 'audio', true).file), path.dirname(saved.file));
+  await Save(h, [bv], 'audio'); assert.equal(h.library.Find(bv, 'audio', true), null); assert.equal(h.library.Find(bv, 'audio').file, saved.file);
   assert.equal(h.count.thumbnail, 1);
 });
 test('overlapping alias sets serialize real transfers rather than relying on identical alias arrays', async t => {
@@ -94,17 +94,17 @@ test('a failed first alias worker releases its lock so a waiting worker can save
   assert.equal(h.library.records.size, 1); assert.equal(fs.readdirSync(path.join(h.library.directory, '.partial')).length, 0);
 });
 test('failed catalog update never deletes a cover still used by a saved format', async t => {
-  const h = Fixture(t); await Save(h); const video = h.library.Find(entry()), before = fs.readFileSync(path.join(h.library.directory, 'index.json'));
+  const h = Fixture(t); await Save(h, [entry()], 'audio'); const audio = h.library.Find(entry()), before = fs.readFileSync(path.join(h.library.directory, 'index.json'));
   const commit = h.library.CommitRecord;
-  h.library.CommitRecord = r => { if (r.kind === 'audio') throw new Error('disk full'); return commit.call(h.library, r); };
-  h.library.Start([entry()], { kind: 'audio' }); await h.library.done;
+  h.library.CommitRecord = r => { if (r.kind === 'video') throw new Error('disk full'); return commit.call(h.library, r); };
+  h.library.Start([entry()], { kind: 'video' }); await h.library.done;
   assert.equal(h.library.job.status, 'partial'); assert.equal(h.library.records.size, 1);
-  assert.equal(h.library.Cover(video.token), PNG); assert.deepEqual(fs.readFileSync(path.join(h.library.directory, 'index.json')), before);
-  assert.equal(fs.readdirSync(path.dirname(video.path)).filter(n => /\.(mp4|m4a)$/.test(n)).length, 1);
-  h.library.CommitRecord = commit; await Save(h, [entry()], 'audio'); assert.equal(h.count.thumbnail, 1);
+  assert.equal(h.library.Cover(audio.token), PNG); assert.deepEqual(fs.readFileSync(path.join(h.library.directory, 'index.json')), before);
+  assert.equal(fs.readdirSync(path.dirname(audio.path)).filter(n => /\.(mp4|m4a)$/.test(n)).length, 1);
+  h.library.CommitRecord = commit; await Save(h, [entry()], 'video'); assert.equal(h.count.thumbnail, 1);
 });
 test('quality replacement keeps the folder, the other format and their shared cover', async t => {
-  const h = Fixture(t); await Save(h); await Save(h, [entry()], 'audio');
+  const h = Fixture(t); await Save(h, [entry()], 'audio'); await Save(h);
   const before = h.library.Find(entry(), 'video', true), audio = h.library.Find(entry(), 'audio', true);
   await Save(h, [entry()], 'video', { height: 1080 });
   const after = h.library.Find(entry(), 'video', true);

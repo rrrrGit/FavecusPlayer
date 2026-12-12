@@ -121,7 +121,9 @@ class OfflineCleanup {
           replacementRecords = library.records; replacementReferences = currentReferences; replacements = new Set();
           for (const record of library.records.values()) if (library.File(record.token)) for (const url of [record.url, ...(record.aliases || [])]) replacements.add(`${currentReferences.keyOf({ type: 'bilibili', url })}\n${record.kind}`);
         }
-        if (referenced && !replacements.has(`${currentReferences.keyOf({ type: 'bilibili', url: item.record.url })}\n${item.record.kind}`)) {
+        const videoReplacesAudio = item.reason === 'replaced' && item.record.kind === 'audio' &&
+        replacements?.has(currentReferences.keyOf({ type: 'bilibili', url: item.record.url }) + '\nvideo');
+      if (referenced && !videoReplacesAudio && !replacements.has(`${currentReferences.keyOf({ type: 'bilibili', url: item.record.url })}\n${item.record.kind}`)) {
           const file = SafeFile(library, item.record.file), stat = Stamp(file);
           const saved = item.files.find(value => value.file === item.record.file);
           if (!stat.missing && !stat.blocked && saved && !saved.missing && !saved.blocked && ['bytes', 'dev', 'ino', 'modified', 'changed'].every(key => stat[key] === saved[key])) {

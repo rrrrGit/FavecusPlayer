@@ -145,9 +145,19 @@ class OfflineLibrary {
     return { title: entry?.title || entry?.videoId || '', recordId, ...details };
   }
   CoverWarning(entry, error) { this.job.thumbnailFailed++; const failure = this.Failure(entry, error, 'cover'); if (this.job.warnings.length < 200) this.job.warnings.push({ ...failure, message: `サムネイルを保存できませんでした。動画・音声は利用できます。${failure.message}` }); }
-  CommitRecord(record) {
+  CommitRecord(record, replacedAudio = null) {
     const { path: _localPath, ...saved } = record, next = new Map(this.records), previous = next.get(saved.token);
-    const cleanup = this.cleanup?.enabled && previous && (previous.file !== saved.file || previous.thumbnail?.file !== saved.thumbnail?.file) ? this.cleanup.Retire(this.cleanupRecords, previous) : this.cleanupRecords;
+    let cleanup = this.cleanup?.enabled && previous && (previous.file !== saved.file || previous.thumbnail?.file !== saved.thumbnail?.file) ? this.cleanup.Retire(this.cleanupRecords, previous) : this.cleanupRecords;
+    if (this.cleanup?.enabled && replacedAudio && saved.kind === 'video' && saved.duration > 0 &&
+        next.get(replacedAudio.token)?.file === replacedAudio.file && this.File(replacedAudio.token) &&
+        replacedAudio.kind === 'audio' && replacedAudio.layout === 4 && replacedAudio.file.endsWith('.m4a') &&
+        this.KeyOf()({ type: 'bilibili', url: replacedAudio.url }) === this.KeyOf()({ type: 'bilibili', url: saved.url })) {
+      const item = this.cleanup.BuildRetireItem(replacedAudio);
+      if (item.files.every(f => !f.blocked)) {
+        cleanup = this.cleanup.Retire(cleanup, replacedAudio);
+        next.delete(replacedAudio.token);
+      }
+    }
     next.set(saved.token, saved); this.CommitRecords(next, { cleanup });
   }
   IndexValue(records = this.records, cleanup = this.cleanupRecords) { return { version: 1, files: [...records.values()], ...(cleanup.length ? { cleanupVersion: 1, cleanup } : {}) }; }
@@ -269,7 +279,7 @@ class OfflineLibrary {
             task.bytes = 0; task.totalBytes = 0;
             this.Notify();
             try {
-              const cached = this.Find(entry, this.job.kind, true); let plan = null;
+              const cached = this.Find(entry, this.job.kind, this.job.kind !== 'audio'); let plan = null;
               if (!eligible(cached)) {
                 plan = await this.resolve(entry, this.job.kind, signal, { height: this.job.height }); signal.throwIfAborted();
                 const part = ParseBilibili(entry.url).part;
@@ -290,7 +300,7 @@ class OfflineLibrary {
               for (const key of keys) locks.set(key, lock);
               try {
                 await Promise.all(previous); signal.throwIfAborted();
-                const reused = urls.map(url => this.Find({ type: 'bilibili', url }, this.job.kind, true)).find(eligible);
+                const reused = urls.map(url => this.Find({ type: 'bilibili', url }, this.job.kind, this.job.kind !== 'audio')).find(eligible);
                 if (reused) await this.Reuse(entry, reused, signal, task);
                 else {
                   if (!plan) throw new Error('保存済みデータが変更されました。保存を再実行してください。');
@@ -344,13 +354,34 @@ class OfflineLibrary {
     let finalFile = null, coverFile = null, committed = false;
     try {
       const files = []; task.phase = 'ダウンロード中'; task.stage = 'transfer'; let offset = 0, lastNotify = 0;
-      for (const [i, stream] of plan.streams.entries()) {
+      const audio = plan.kind === 'video' ? this.Find(entry, 'audio', true) : null;
+      const reuseAudio = audio && plan.layout === 'dash' && plan.streams.length === 2 &&
+        audio.path.endsWith('.m4a') && plan.duration > 0 && audio.duration > 0 &&
+        Math.abs(audio.duration - plan.duration) <= Math.max(1, plan.duration * .005);
+      const transfer = async (i, stream) => {
         const file = path.join(directory, `stream-${i}.bin`); files.push(file); let accounted = 0;
         offset += await this.transfer(this.fetch, stream, file, plan.url, signal, (bytes, total) => { task.bytes = offset + bytes; this.job.downloadedBytes += Math.max(0, bytes - accounted); accounted = Math.max(accounted, bytes); task.totalBytes = i === plan.streams.length - 1 && total ? offset + total : 0; if (Date.now() - lastNotify > 250) { lastNotify = Date.now(); this.Notify(); } });
         this.job.downloadedBytes += Math.max(0, offset - task.bytes); task.bytes = offset;
+      };
+      for (const [i, stream] of plan.streams.entries()) {
+        if (i === 1 && reuseAudio) files.push(audio.path);
+        else await transfer(i, stream);
       }
       signal.throwIfAborted(); task.phase = '形式を整えて確認中'; task.stage = 'format'; this.Notify();
-      const extension = plan.kind === 'video' ? 'mp4' : 'm4a', output = path.join(directory, `output.${extension}`), duration = await this.assemble(this.ffmpeg, plan, files, output, signal); signal.throwIfAborted();
+      const extension = plan.kind === 'video' ? 'mp4' : 'm4a', output = path.join(directory, `output.${extension}`);
+      let duration;
+      try { duration = await this.assemble(this.ffmpeg, plan, files, output, signal); }
+      catch (error) {
+        signal.throwIfAborted();
+        if (!reuseAudio || ['ENOSPC', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+        await fs.promises.rm(output, { force: true });
+        files.pop();
+        task.stage = 'transfer'; task.phase = '音声を再取得中';
+        await transfer(1, plan.streams[1]);
+        task.stage = 'format';
+        duration = await this.assemble(this.ffmpeg, plan, files, output, signal);
+      }
+      signal.throwIfAborted();
       const ownerId = entry.playlistId || this.job.playlistId, ownerName = this.layoutData?.playlists.find(p => p.id === ownerId)?.name || this.job.playlistName;
       const previousMatch = this.Find(entry, plan.kind, true), recordURL = previousMatch?.url || ParseBilibili(entry.url).url;
       const token = previousMatch?.token || `${Key(recordURL, plan.kind)}.${extension}`, relative = this.TrackPath(entry, plan.kind, this.job.height, ownerId, ownerName); task.stage = 'write';
@@ -401,7 +432,7 @@ class OfflineLibrary {
           if (signal.aborted) throw error;
         }
       }
-      signal.throwIfAborted(); const previous = this.records.get(token); this.CommitRecord(record); committed = true; await this.CleanupRecord(previous, record);
+      signal.throwIfAborted(); const previous = this.records.get(token); this.CommitRecord(record, audio); committed = true; await this.CleanupRecord(previous, record);
       this.liveEstimate?.Completed(entry, record.bytes, !!record.thumbnail);
     } finally {
       if (!committed) {

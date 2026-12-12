@@ -39,7 +39,7 @@ test('media and cover survive restart and play from saved files for AV and BV al
   const restarted = new OfflineLibrary({ ...h.options, fetch: () => assert.fail('offline playback must not fetch') });
   assert.equal(restarted.Find(ParseBilibili('BV1Q541167Qg')).token, media.token); assert.equal(restarted.Cover(ParseBilibili('BV1Q541167Qg')), PNG);
   await save(restarted); assert.equal(restarted.job.skipped, 1); assert.equal(h.mediaTransfers(), 1); assert.equal(h.covers(), 1);
-  await save(restarted, 'audio'); assert.equal(restarted.Find(ParseBilibili('av123'), 'audio').kind, 'audio'); assert.equal(restarted.Cover(ParseBilibili('av123')), PNG);
+  await save(restarted, 'audio'); assert.equal(restarted.Find(ParseBilibili('av123'), 'audio').kind, 'video'); assert.equal(restarted.Cover(ParseBilibili('av123')), PNG);
 });
 test('old downloads can acquire only the missing cover and image failure does not discard playable media', async t => {
   let fail = true; const h = Manager(t, { thumbnail: async () => { if (fail) throw new Error('offline'); return PNG; } });

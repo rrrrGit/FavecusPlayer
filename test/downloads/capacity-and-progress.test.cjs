@@ -49,7 +49,7 @@ test('whole-download timing uses bytes across tracks and freezes elapsed time af
 async function ArchiveFixture(t) {
   const root = Temp(t), from = new Store(path.join(root, 'source')), offline = Offline(path.join(root, 'source')), first = from.data.activePlaylistId;
   from.Apply({ type: 'add', playlistId: first, urls: 'av123' }); from.Apply({ type: 'create', name: '別リスト' }); const second = from.data.activePlaylistId; from.Apply({ type: 'add', playlistId: second, urls: 'av456' });
-  await Save(offline, from.Playlist(first).entries, first); await Save(offline, from.Playlist(first).entries, first, 'audio'); await Save(offline, from.Playlist(second).entries, second);
+  await Save(offline, from.Playlist(first).entries, first, 'audio'); await Save(offline, from.Playlist(first).entries, first); await Save(offline, from.Playlist(second).entries, second);
   const file = path.join(root, 'backup.zip'); const exported = await new LibraryArchive(from, offline).Export(file); assert.equal(exported.downloaded, 3);
   const to = new Store(path.join(root, 'target')), target = Offline(path.join(root, 'target')); return { root, from, first, second, file, to, target, archive: new LibraryArchive(to, target) };
 }

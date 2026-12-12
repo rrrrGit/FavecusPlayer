@@ -584,7 +584,7 @@ final class DownloadService: ObservableObject, MediaProvider {
         nonisolated(unsafe) let sharedArchive = archive
         for (record, indices) in zip(records, candidateIndices) {
             guard let key = indices.compactMap({ resolvedKeys[$0] }).first(where: { wanted.contains($0) }) else { continue }
-            if savedFile(key: key, kind: record.kind) != nil || self.record(key: key, kind: record.kind)?.state.inProgress == true { continue }
+            if covered(key: key, kind: record.kind) { continue }
             let staging = directory.appendingPathComponent(".dl-import-" + UUID().uuidString, isDirectory: true)
             defer { try? FileManager.default.removeItem(at: staging) }
             do {
@@ -598,7 +598,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 }.value
                 let duration = try await MediaProcessor.validate(file: staged, needsVideo: record.kind == "video", expectedDuration: record.duration)
                 // 取り出している間に、同じ曲の保存が始まった・終わった場合は、重ねて記録しない
-                if savedFile(key: key, kind: record.kind) != nil || self.record(key: key, kind: record.kind)?.state.inProgress == true { continue }
+                if covered(key: key, kind: record.kind) { continue }
                 let destination = directory.appendingPathComponent(name)
                 try FileManager.default.moveItem(at: staged, to: destination)
                 var saved = DeviceMediaRecord(key: key, kind: record.kind, state: .completed)
@@ -667,7 +667,7 @@ final class DownloadService: ObservableObject, MediaProvider {
             await previous?.value
             guard let self, !self.removingAll, !Task.isCancelled, let key = await self.cachedOrResolvedKey(for: entry) else { return }
             guard !self.removingAll else { return }
-            if let existing = self.record(key: key, kind: kind), existing.state.inProgress || (existing.state == .completed && self.savedFile(key: key, kind: kind) != nil) { return }
+            if self.covered(key: key, kind: kind) { return }
             let task = Task { await self.begin(key: key, kind: kind, url: url, title: entry.title, height: height) }
             self.running["\(key)|\(kind)"] = task
             await task.value
@@ -695,7 +695,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 self.batch = (index, targets.count)
                 guard let key = await self.cachedOrResolvedKey(for: entry) else { continue }
                 if Task.isCancelled || self.batchStopped || self.batchID != mine { break }
-                if let existing = self.record(key: key, kind: kind), existing.state.inProgress || (existing.state == .completed && self.savedFile(key: key, kind: kind) != nil) { continue }
+                if self.covered(key: key, kind: kind) { continue }
                 self.save(entry: entry, kind: kind, height: height)
                 await self.chain?.value
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -740,11 +740,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 document: doc,
                 isSaved: { [weak self] entry, kind in
                     guard let self, let key = self.entryKeys[entry.id] else { return false }
-                    if let rec = self.record(key: key, kind: kind),
-                       rec.state.inProgress || (rec.state == .completed && self.savedFile(key: key, kind: kind) != nil) {
-                        return true
-                    }
-                    return false
+                return self.covered(key: key, kind: kind)
                 },
                 attempted: self.autoDownloadAttempted
             )
@@ -810,7 +806,18 @@ final class DownloadService: ObservableObject, MediaProvider {
 
     private func save(_ record: DeviceMediaRecord) async -> Bool {
         var saved = true
-        do { try await catalog.upsert(record) } catch { saved = false; message = "保存の記録を書き込めません：\(ErrorText.safe(error))" }
+        do {
+            try await catalog.upsert(record)
+            if record.state == .completed {
+                if record.kind == "video" {
+                    try? await catalog.retireAudio(after: record)
+                } else if let video = await catalog.record(key: record.key, kind: "video"), video.state == .completed,
+                          let file = savedFile(key: record.key, kind: "video"),
+                          (try? await MediaProcessor.validate(file: file, needsVideo: true, expectedDuration: video.duration)) != nil {
+                    try? await catalog.retireAudio(after: video)
+                }
+            }
+        } catch { saved = false; message = "保存の記録を書き込めません：\(ErrorText.safe(error))" }
         await publish()
         return saved
     }
@@ -828,7 +835,12 @@ final class DownloadService: ObservableObject, MediaProvider {
     }
 
     /// 準備：配信先を決め、空き容量を確認し、取得（背面でも続く）を始める。HTTP 403・5xx・一時通信障害は待機して上限回数まで再試行する。
-    private func begin(key: String, kind: String, url: String, title: String, height: Int = 720, attempt: Int = 0) async {
+    func covered(key: String, kind: String) -> Bool {
+        if kind == "audio", savedFile(key: key, kind: "video") != nil || record(key: key, kind: "video")?.state.inProgress == true { return true }
+        return record(key: key, kind: kind)?.state.inProgress == true || savedFile(key: key, kind: kind) != nil
+    }
+
+    private func begin(key: String, kind: String, url: String, title: String, height: Int = 720, attempt: Int = 0, reuseAudio: Bool = true) async {
         let id = "\(key)|\(kind)"
         var record = DeviceMediaRecord(key: key, kind: kind, state: .preparing)
         record.message = attempt > 0 ? "再試行中（\(attempt)/\(maxRetries)回目）" : nil
@@ -864,17 +876,24 @@ final class DownloadService: ObservableObject, MediaProvider {
             try Task.checkCancellation()
             Task { if await self.ensureFrame(key: key, url: url, coverURL: media.thumbnailURL) { self.batchStopped = true } }
             guard media.layout == "dash" || media.layout == "muxed" else { throw DownloadError.message("この形式（分割された配信）は、保存に対応していません。") }
-            let expected = media.streams.reduce(0) { $0 + $1.size }
+            var useLocalAudio = false
+            if reuseAudio, kind == "video", media.layout == "dash", media.streams.count == 2, media.duration > 0,
+               let audio = savedFile(key: key), audio.pathExtension == "m4a",
+               let length = try? await MediaProcessor.validate(file: audio, needsVideo: false, expectedDuration: media.duration) {
+                useLocalAudio = abs(length - media.duration) <= max(1, media.duration * 0.005)
+            }
+            let wanted = useLocalAudio ? Array(media.streams.prefix(1)) : media.streams
+            let expected = wanted.reduce(0) { $0 + $1.size }
             try Self.ensureSpace(for: Int64(expected), at: directory)
             record.state = .downloading
             record.quality = media.height ?? 0
             record.message = nil
             await update(record)
-            let streams = media.streams.enumerated().map { index, stream in
+            let streams = wanted.enumerated().map { index, stream in
                 JobStream(urls: stream.urls, size: stream.size, ext: media.layout == "dash" && media.streams.count == 2 && index == 1 ? "m4a" : "mp4")
             }
             try Task.checkCancellation() // ここから先は、ジョブを作って取得を始める
-            let made = DownloadJob(id: UUID().uuidString.lowercased(), key: key, kind: kind, title: title, quality: media.height ?? 0, duration: media.duration, layout: media.layout, streams: streams, createdAt: Date().timeIntervalSince1970, referer: url, thumbnailURL: media.thumbnailURL, thumbnailVideo: media.thumbnailVideo, retryCount: currentAttempt, requestedHeight: height)
+            let made = DownloadJob(id: UUID().uuidString.lowercased(), key: key, kind: kind, title: title, quality: media.height ?? 0, duration: media.duration, layout: useLocalAudio ? "dash-local" : media.layout, streams: streams, createdAt: Date().timeIntervalSince1970, referer: url, thumbnailURL: media.thumbnailURL, thumbnailVideo: media.thumbnailVideo, retryCount: currentAttempt, requestedHeight: height)
             job = made
             jobRecords[made.id] = made.recordId
             try transfers.start(made)
@@ -965,7 +984,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 self.running[recordId] = nil
                 return
             }
-            await self.begin(key: job.key, kind: job.kind, url: sourceURL, title: job.title, height: job.requestedHeight, attempt: nextAttempt)
+            await self.begin(key: job.key, kind: job.kind, url: sourceURL, title: job.title, height: job.requestedHeight, attempt: nextAttempt, reuseAudio: job.layout == "dash-local")
             self.running[recordId] = nil
         }
         running[recordId] = task
@@ -1009,7 +1028,19 @@ final class DownloadService: ObservableObject, MediaProvider {
             record.state = .validating
             await update(record)
             let duration: Double
-            if job.kind == "video", job.layout == "dash", files.count == 2 {
+            if job.kind == "video", job.layout == "dash-local", files.count == 1 {
+                do {
+                    guard let audio = savedFile(key: job.key) else { throw DownloadError.message("保存音声が見つかりません。") }
+                    duration = try await MediaProcessor.mergeVideo(video: files[0], audio: audio, output: output, expectedDuration: job.duration)
+                } catch {
+                    guard !cancelRequested.contains(id), !Task.isCancelled, !removingAll, let url = job.referer else { throw error }
+                    transfers.remove(job.id)
+                    jobRecords.removeValue(forKey: job.id)
+                    progress[id] = nil
+                    await begin(key: job.key, kind: "video", url: url, title: job.title, height: job.requestedHeight, attempt: job.retryCount, reuseAudio: false)
+                    return
+                }
+            } else if job.kind == "video", job.layout == "dash", files.count == 2 {
                 do { duration = try await MediaProcessor.mergeVideo(video: files[0], audio: files[1], output: output, expectedDuration: job.duration) }
                 catch {
                     // 結合に失敗：音声だけの保存は残せるよう、音声の取得済みファイルを使う（映像の保存は失敗として記録する）

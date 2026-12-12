@@ -30,7 +30,7 @@ struct PlaylistSaveSheet: View {
 
     private func isSaved(_ entry: EntryItem) -> Bool {
         guard let key = downloads.entryKeys[entry.id] else { return false }
-        return downloads.record(key: key, kind: kind)?.state == .completed
+        return downloads.covered(key: key, kind: kind)
     }
 
     var body: some View {

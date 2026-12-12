@@ -455,6 +455,7 @@ private struct BiliSongRow: View {
         if let key {
             for (kind, label) in [("audio", "音声"), ("video", "動画")] {
                 let state = record(kind)?.state
+                if state?.inProgress != true && state != .completed && downloads.covered(key: key, kind: kind) { continue }
                 if state?.inProgress == true {
                     result.append(RowAction(icon: "xmark.circle", title: "\(label)の保存を取り消す", destructive: true) { downloads.cancel(key: key, kind: kind) })
                 } else if state == .completed {

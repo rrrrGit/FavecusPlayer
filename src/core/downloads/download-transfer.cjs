@@ -90,6 +90,7 @@ async function Assemble(executable, plan, files, destination, signal) {
     if ((await FFmpeg(executable, args, signal)).code !== 0) throw new Error('保存形式へまとめられませんでした。未対応の形式か、不完全なデータです。');
     const probe = await FFmpeg(executable, ['-protocol_whitelist', 'file,pipe', '-i', destination], signal), match = probe.output.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
     const duration = match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : 0;
+    if (plan.kind === 'video' && (!/Stream #.*Audio:/i.test(probe.output) || !/Stream #.*Video:/i.test(probe.output))) throw new Error('動画と音声の両方を確認できません。');
     if (!(duration > 0) || plan.duration > 0 && Math.abs(duration - plan.duration) > Math.max(3, plan.duration * .02)) throw new Error('保存ファイルの再生時間を確認できません。途中のデータは保存済みにしません。');
     return duration;
   } finally {

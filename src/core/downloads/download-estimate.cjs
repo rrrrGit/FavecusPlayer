@@ -67,7 +67,7 @@ class LiveEstimate {
 async function EstimateDownloads(entries, options, { directory, resolve, cached, cover, signal, pause = delay, changed = () => {} }) {
   let mediaBytes = 0, images = 0, skipped = 0, unknown = 0, checked = 0; const failures = [], largest = [];
   for (const entry of entries) {
-    signal.throwIfAborted(); const saved = cached(entry, options.kind, true);
+    signal.throwIfAborted(); const saved = cached(entry, options.kind, options.kind !== 'audio');
     if (saved && (options.kind === 'audio' || saved.requestedHeight === (options.height || 720))) { skipped++; if (!cover(saved.token)) images++; }
     else {
       try { const plan = await resolve(entry, options.kind, signal, { height: options.height || 720 }); signal.throwIfAborted(); const bytes = PlanBytes(plan); if (bytes === null) unknown++; else { mediaBytes += bytes; largest.push(bytes); largest.sort((a, b) => b - a); largest.length = Math.min(3, largest.length); } if (plan.thumbnailURL) images++; }

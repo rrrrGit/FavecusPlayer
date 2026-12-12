@@ -47,11 +47,11 @@ function Manager(t,overrides={}){
  const options={directory,settingsFile,ffmpeg:process.execPath,fetch:()=>{},resolve:async(e,kind)=>{resolves++;return {kind,height:720,url:e.url,duration:1,layout:'dash',streams:[{urls:[]}]}},transfer:async(_fetch,_stream,file)=>{fs.writeFileSync(file,'raw');return 3},assemble:async(_exe,_plan,_files,dest)=>{fs.writeFileSync(dest,'saved media');return 1},...overrides};
  return{root,directory,options,library:new OfflineLibrary(options),resolves:()=>resolves};
 }
-test('batch storage deduplicates canonical URLs, preserves originals, skips completed matches after restart and switches saved format',async t=>{
+test('batch storage deduplicates canonical URLs, preserves originals, skips completed matches after restart and uses saved video for audio',async t=>{
  const h=Manager(t),e={...ParseBilibili('av123'),title:'曲A'},entries=[e,{...e,url:e.url+'?tracking=x'},{type:'local'}];
  h.library.Start(entries,{kind:'video',playlistId:'p',playlistName:'親/子'});await h.library.done;assert.equal(h.library.job.completed,1);assert.equal(h.resolves(),1);const saved=h.library.Find(e);assert.equal(fs.readFileSync(saved.path,'utf8'),'saved media');assert.equal(entries[0].url,e.url);
  const restarted=new OfflineLibrary(h.options);restarted.Start([e],{kind:'video',playlistId:'p',playlistName:'親/子'});await restarted.done;assert.equal(restarted.job.skipped,1);assert.equal(h.resolves(),1);
- restarted.Start([e],{kind:'audio',playlistId:'p',playlistName:'親/子'});await restarted.done;assert.equal(restarted.Find(e,'audio').kind,'audio');assert.equal(restarted.Find(e,'video').kind,'video');assert.equal(fs.readdirSync(path.join(h.directory,'.partial')).length,0);
+ restarted.Start([e],{kind:'audio',playlistId:'p',playlistName:'親/子'});await restarted.done;assert.equal(restarted.Find(e,'audio').kind,'video');assert.equal(restarted.Find(e,'video').kind,'video');assert.equal(fs.readdirSync(path.join(h.directory,'.partial')).length,0);
 });
 test('cancelled saves clean staging files while committed tracks remain playable',async t=>{
  let reached,finish;const gate=new Promise(r=>reached=r),h=Manager(t,{resolve:async(e,kind,abort)=>{reached();await new Promise(r=>finish=r);abort.throwIfAborted();return{kind}}});

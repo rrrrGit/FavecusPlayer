@@ -147,3 +147,27 @@ test('orphan cleanup is processed in bounded batches without dropping the remain
   const h = Fixture(t); for (let i = 1; i <= 105; i++) h.seed(`av${i}`);
   h.library.FlushCleanup(); assert.equal(h.library.records.size, 5); h.library.FlushCleanup(); assert.equal(h.library.records.size, 0); assert.equal(h.library.cleanupRecords.length, 0);
 });
+
+for (const mode of ['reuse', 'fallback', 'failure']) test('動画保存の音声再利用と保存確定前の保護 ' + mode, async t => {
+  let transfers = 0, attempts = 0;
+  const h = Fixture(t, {
+    maxRetries: 0, cover: async () => null,
+    resolve: async (entry, kind) => ({ kind, url: entry.url, layout: 'dash', streams: [{}, {}], duration: 30 }),
+    transfer: async (_f, _s, file) => { transfers++; fs.writeFileSync(file, 'raw'); return 3; },
+    assemble: async (_f, _p, inputs, file) => {
+      attempts++;
+      assert.equal(fs.readFileSync(inputs[1], 'utf8'), attempts === 1 ? 'media' : 'raw');
+      if (mode === 'failure' || (mode === 'fallback' && attempts === 1)) throw new Error('mux failed');
+      fs.writeFileSync(file, 'video'); return 30;
+    }
+  });
+  const entry = h.add(), audio = h.seed('av123', 'audio');
+  h.library.CommitRecord({ ...audio, duration: 30 });
+  h.library.Start([entry], { kind: 'video' }); await h.library.done;
+  assert.equal(transfers, mode === 'reuse' ? 1 : 2);
+  assert.equal(fs.existsSync(h.library.ResolvePath(audio.file)), mode === 'failure');
+  assert.equal(h.library.Find(entry)?.kind, mode === 'failure' ? 'audio' : 'video');
+  h.library.Start([entry], { kind: 'audio' }); await h.library.done;
+  assert.equal(h.library.job.skipped, 1);
+  assert.equal(h.library.records.size, 1);
+});

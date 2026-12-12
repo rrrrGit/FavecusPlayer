@@ -133,7 +133,7 @@ class AutoDownloadStore {
         const attemptKey = `${entry.url}|${rule.kind}`;
         if (seen.has(attemptKey) || attempted.has(attemptKey)) continue;
         // すでに保存済み（動画の場合は指定画質以上、または既存レコードが利用可能）ならスキップ
-        const cached = offline.Find(entry, rule.kind, true);
+        const cached = offline.Find(entry, rule.kind, rule.kind !== 'audio');
         if (cached && (rule.kind === 'audio' || (cached.requestedHeight || cached.height || 0) >= rule.height || cached.height >= rule.height)) {
           continue;
         }
