@@ -11,6 +11,7 @@ const MODULES = {
   'core/media/device-media.cjs': 'src/core/media/device-media.cjs',
   'core/library/library-actions.cjs': 'src/core/library/library-actions.cjs',
   'core/library/library-app.cjs': 'src/core/library/library-app.cjs',
+  'core/playback/shuffle-weight.cjs': 'src/core/playback/shuffle-weight.cjs',
   'core/playback/play-ledger.cjs': 'src/core/playback/play-ledger.cjs',
   'core/sync/sync-counts.cjs': 'src/core/sync/sync-counts.cjs',
   'core/transfer/library-transfer.cjs': 'src/core/transfer/library-transfer.cjs',

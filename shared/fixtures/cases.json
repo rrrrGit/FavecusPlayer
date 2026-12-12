@@ -18164,5 +18164,79 @@
     }
    ]
   }
+ },
+ {
+  "name": "shuffle-weight: one played favorite",
+  "call": "ShuffleWeights",
+  "args": [
+   [
+    {
+     "count": 8,
+     "playedAt": 100,
+     "favorite": true
+    }
+   ]
+  ],
+  "expect": [
+   4.2765261847
+  ]
+ },
+ {
+  "name": "shuffle-weight: all candidates in denominator, independent medians",
+  "call": "ShuffleWeights",
+  "args": [
+   [
+    {
+     "count": 0
+    },
+    {
+     "playedAt": 40,
+     "count": 7
+    },
+    {
+     "playedAt": 30,
+     "count": 11,
+     "favorite": true
+    },
+    {
+     "playedAt": 20,
+     "count": 9,
+     "favorite": true
+    },
+    {
+     "count": 6,
+     "playedAt": 10
+    }
+   ]
+  ],
+  "expect": [
+   5.8316266155,
+   0.0037856869,
+   0.0125464219,
+   1.1823290328,
+   2.005
+  ]
+ },
+ {
+  "name": "shuffle-weight: tie within a group of played songs",
+  "call": "ShuffleWeights",
+  "args": [
+   [
+    {
+     "playedAt": 20
+    },
+    {
+     "playedAt": 10
+    },
+    {
+     "playedAt": 10
+    }
+   ]
+  ],
+  "expect": [
+   0.0051101428,
+   3.887751077,
+   0.122248923
+  ]
  }
 ]

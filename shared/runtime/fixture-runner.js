@@ -21,6 +21,7 @@ const importIdentity = require('../core/transfer/import-identity.cjs');
 const actions = require('../core/library/library-actions.cjs');
 const libraryApp = require('../core/library/library-app.cjs');
 const favCore = require('../core/library/favorites-core.cjs');
+const { ShuffleWeights } = require('../core/playback/shuffle-weight.cjs');
 const playHistory = require('../core/playback/play-history.cjs');
 const tree = require('../ui/library-tree.js');
 const search = require('../ui/library-search.js');
@@ -108,6 +109,8 @@ const CALLS = {
     }
     return { doc, migrated, syncRows: favCore.SyncRows(doc) };
   },
+  // テスト時だけ同順位の乱数を固定し、JSエンジン間での exp の丸め差を吸収する。
+  ShuffleWeights: items => ShuffleWeights(items, () => 0).map(weight => Number(weight.toFixed(10))),
   HistoryMerge: spec => {
     let state = playHistory.CleanState(spec.state || null);
     for (const op of spec.ops || []) {

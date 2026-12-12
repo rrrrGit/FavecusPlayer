@@ -47,6 +47,7 @@ on:
       - "src/core/sync/sync-storage.cjs"
       - "src/core/transfer/library-share.cjs"
       - "src/core/playback/play-ledger.cjs"
+      - "src/core/playback/shuffle-weight.cjs"
       - "src/core/sync/sync-counts.cjs"
       - "src/core/transfer/import-identity.cjs"
       - "src/core/library/auto-lists.cjs"
