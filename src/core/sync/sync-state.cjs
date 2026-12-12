@@ -12,7 +12,7 @@ const PREFIX = Object.freeze({ p: 'playlist', e: 'edge', t: 'track', a: 'alias' 
 const ROOT = 'ROOT';
 const Text = max => value => typeof value === 'string' && value.length <= max;
 const SCHEMA = Object.freeze({
-  playlist: { name: Text(60), locked: value => typeof value === 'boolean', includeInAll: value => typeof value === 'boolean', createdAt: Text(40), born: Clock.IsHlc, deleted: value => typeof value === 'boolean' },
+  playlist: { name: Text(60), locked: value => typeof value === 'boolean' || value === 'self', includeInAll: value => typeof value === 'boolean', createdAt: Text(40), born: Clock.IsHlc, deleted: value => typeof value === 'boolean' },
   edge: { order: Order.IsKey, born: Clock.IsHlc, deleted: value => typeof value === 'boolean' },
   track: { playlist: value => typeof value === 'string' && ID.test(value), order: Order.IsKey, title: Text(180), type: value => value === 'bilibili' || value === 'local', url: Text(2048), addedAt: Text(40),
     duration: value => Number.isFinite(value) && value >= 0 && value <= 604800, ext: value => typeof value === 'string' && /^\.[a-z0-9]{2,5}$/.test(value), born: Clock.IsHlc, deleted: value => typeof value === 'boolean' },

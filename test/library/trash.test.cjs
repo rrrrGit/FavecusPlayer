@@ -258,3 +258,34 @@ test('一括削除は別の親から辿れる子を保持し、最近削除か�
     ValidateLibrary(after);
   }
 });
+
+test('このリストだけの鍵は保存後も子に波及せず、対象を含む一括削除を止める', () => {
+  const data = Library();
+  Actions.Apply(data, { type: 'playlist-lock', playlistId: P(2), locked: true, includeChildren: false }, ctx);
+  data.playlists = ValidateLibrary(data);
+  const before = clone(data);
+  for (const playlistId of [P(1), P(2)]) {
+    assert.throws(() => Actions.Apply(data, { type: 'delete', playlistId, includeChildren: true }, ctx), /ロック/);
+    assert.deepEqual(data, before);
+  }
+  assert.throws(() => Actions.Apply(data, { type: 'playlist-lock', playlistId: P(2), locked: true, includeChildren: 'no' }, ctx));
+  assert.deepEqual(data, before);
+  Actions.Apply(data, { type: 'delete', playlistId: P(4) }, ctx);
+  assert.equal(data.playlists.some(p => p.id === P(4)), false);
+});
+
+test('共有の子はどちらかの親の保護を継承し、親を解除しても個別の鍵は残る', () => {
+  const data = Library(), tree = require('../../src/ui/library-tree.js');
+  const set = (n, locked, includeChildren) => Actions.Apply(data, { type: 'playlist-lock', playlistId: P(n), locked, includeChildren }, ctx);
+  set(2, true, true);
+  set(3, true, true);
+  set(4, true, false);
+  set(2, true, false);
+  assert.ok(tree.InheritedLocks(data).has(P(4)));
+  set(3, false);
+  assert.ok(!tree.InheritedLocks(data).has(P(4)));
+  assert.throws(() => Actions.Apply(data, { type: 'delete', playlistId: P(4) }, ctx), /ロック/);
+  set(4, false);
+  set(2, false);
+  assert.deepEqual(data, Library());
+});

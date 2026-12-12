@@ -36,7 +36,8 @@ function MergeView(current, view) {
   const byList = new Map(current.playlists.map(p => [p.id, p])), byEntry = new Map();
   for (const p of current.playlists) for (const e of p.entries) byEntry.set(e.id, e);
   const playlists = view.playlists.map(v => {
-    const old = byList.get(v.id), { icon: _legacyIcon, ...oldRest } = old || {};
+    // 受信側で鍵の省略は解除を表す。端末に残る以前の鍵・範囲を復活させない。
+    const old = byList.get(v.id), { icon: _legacyIcon, locked: _locked, lockSelfOnly: _selfOnly, ...oldRest } = old || {};
     return { ...oldRest, ...v, lastAddedAt: old?.lastAddedAt || v.lastAddedAt, entries: v.entries.map(e => {
       const prior = byEntry.get(e.id);
       if (!prior) return e;

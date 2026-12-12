@@ -361,3 +361,33 @@ test('a missing counts table is reported in the cycle result without failing the
   assert.equal(cycle.extras.ok, false);
   assert.equal(cycle.extras.missing, true);
 });
+
+test('Windowsで単独ロック、iPhoneで子孫込みへ変更、Windowsで解除して両端末に反映', async () => {
+  const server = FakeServer({ now: Date.now() }), w = WindowsDevice(server), ios = IosDevice(server);
+  const tree = require('../../src/ui/library-tree.js');
+  await WindowsJoin(w); await Join(server, ios);
+  w.store.Apply({ type: 'create', name: '保護する親' });
+  const playlistId = w.store.data.activePlaylistId;
+  w.store.Apply({ type: 'create', parentId: playlistId, name: '子' });
+  const child = w.store.data.activePlaylistId;
+  const set = (locked, includeChildren) => ({ type: 'playlist-lock', playlistId, locked, includeChildren });
+  function check(scope) {
+    for (const doc of [ios.library(), w.store.data]) {
+      assert.equal(tree.LockValue(doc.playlists.find(p => p.id === playlistId)), scope);
+      assert.equal(tree.InheritedLocks(doc).has(child), scope === true);
+    }
+  }
+  w.store.Apply(set(true, false));
+  assert.ok((await w.service.SyncNow()).ok);
+  assert.ok((await Runtime.Cycle()).ok);
+  check('self');
+  ios.edit(set(true, true));
+  assert.ok((await Runtime.Cycle()).ok);
+  assert.ok((await w.service.SyncNow()).ok);
+  check(true);
+  assert.throws(() => w.store.Apply({ type: 'delete', playlistId: child }), /ロック/);
+  w.store.Apply(set(false, false));
+  assert.ok((await w.service.SyncNow()).ok);
+  assert.ok((await Runtime.Cycle()).ok);
+  check(false);
+});

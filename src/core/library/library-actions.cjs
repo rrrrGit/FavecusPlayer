@@ -112,11 +112,12 @@ function Apply(data, action, ctx) {
     if (typeof action.includeInAll !== 'boolean') throw new Error('全体再生の設定が正しくありません。');
     p.name = CleanText(action.name, 60) || p.name; p.includeInAll = action.includeInAll;
   } else if (action.type === 'playlist-lock') {
-    if (typeof action.locked !== 'boolean') throw new Error('ロックの指定が正しくありません。');
-    if (action.locked) p.locked = true;
-    else delete p.locked;
+    if (typeof action.locked !== 'boolean' || (action.includeChildren !== undefined && typeof action.includeChildren !== 'boolean')) throw new Error('ロックの指定が正しくありません。');
+    delete p.locked;
+    delete p.lockSelfOnly;
+    if (action.locked) Object.assign(p, Tree.LockFields(action.includeChildren === false ? 'self' : true));
   } else if (action.type === 'delete') {
-    const locked = Tree.RawWalk(data, data.playlists.filter(list => list.locked).map(list => list.id));
+    const inherited = Tree.InheritedLocks(data);
     const removing = new Set([p.id]);
     if (action.includeChildren === true) {
       // 起点を除いてもルートから辿れる子孫は、他の親にも属するので残す。
@@ -124,7 +125,7 @@ function Apply(data, action, ctx) {
       const shared = new Set(Tree.RawWalk(remaining, data.rootPlaylistIds.filter(id => id !== p.id)).map(list => list.id));
       for (const list of Tree.RawWalk(data, [p.id])) if (!shared.has(list.id)) removing.add(list.id);
     }
-    if (locked.some(list => removing.has(list.id))) throw new Error('削除対象のリストまたは親がロックされています。先にロックを解除してください。');
+    if (data.playlists.some(list => removing.has(list.id) && (list.locked || inherited.has(list.id)))) throw new Error('削除対象のリストまたは親がロックされています。先にロックを解除してください。');
     if (removing.size === data.playlists.length) throw new Error('最後の再生リストは削除できません。');
     const parent = Tree.Parent(data, p.id);
     data.playlists = data.playlists.filter(x => !removing.has(x.id));

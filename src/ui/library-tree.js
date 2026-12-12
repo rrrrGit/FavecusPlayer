@@ -17,6 +17,18 @@
   function RawWalk(data, start) {
     return WalkFromMap(new Map(data.playlists.map(p => [p.id, p])), start);
   }
+  // 従来の locked:true は子孫まで保護。個別の鍵と親からの保護は独立させる。
+  function LockValue(list) {
+    return list?.locked === true ? (list.lockSelfOnly === true ? 'self' : true) : false;
+  }
+  function LockFields(value) {
+    if (value === 'self') return { locked: true, lockSelfOnly: true };
+    return value === true ? { locked: true } : {};
+  }
+  function InheritedLocks(data) {
+    const children = data.playlists.filter(p => LockValue(p) === true).flatMap(p => p.childIds || []);
+    return new Set(RawWalk(data, children).map(p => p.id));
+  }
   function OrderedWithMap(data, ids, mode, map) {
     if (mode === 'manual' || ids.length <= 1) return [...ids];
     const collator = mode === 'name' ? JaCollator() : null;
@@ -171,7 +183,7 @@
     for (const id of roots) visit(id);
     if (done.size !== playlists.length) throw new Error('表示できないプレイリストが含まれています。');
   }
-  const api = { Roots, Walk, RawWalk, Ordered, AllLists, SortModes, Normalize, Matches, ExpandTo, Path, CanParent, Entries, Rows, Parent, Selection, ValidateGraph };
+  const api = { LockValue, LockFields, InheritedLocks, Roots, Walk, RawWalk, Ordered, AllLists, SortModes, Normalize, Matches, ExpandTo, Path, CanParent, Entries, Rows, Parent, Selection, ValidateGraph };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.FavecusTree = api;
 })(globalThis);

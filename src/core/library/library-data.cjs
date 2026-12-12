@@ -40,7 +40,7 @@ function ValidateLibrary(input, freshIds = false, createId = () => { throw new E
     if (input.version === 3 && (!ID.test(p.id || '') || !Array.isArray(p.childIds))) throw new Error('階層の識別情報が正しくありません。');
     const id = identifier(p.id); remap.set(p.id, id);
     const timestamp = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : '';
-    return { id, childIds: [], name: CleanText(p.name, 60) || '無題のリスト', createdAt: timestamp(p.createdAt), lastAddedAt: timestamp(p.lastAddedAt), includeInAll: p.includeInAll !== false, ...(p.locked === true ? { locked: true } : {}), entries: p.entries.filter(e => !(input.version === 1 && e?.type === 'youtube')).map(e => {
+    return { id, childIds: [], name: CleanText(p.name, 60) || '無題のリスト', createdAt: timestamp(p.createdAt), lastAddedAt: timestamp(p.lastAddedAt), includeInAll: p.includeInAll !== false, ...Tree.LockFields(Tree.LockValue(p)), entries: p.entries.filter(e => !(input.version === 1 && e?.type === 'youtube')).map(e => {
       if (!e || !['bilibili', 'local'].includes(e.type)) throw new Error('不明な種類の動画が含まれています。');
       const base = { id: identifier(e.id), title: CleanText(e.title), addedAt: CleanText(e.addedAt, 40), ...(Number.isFinite(e.duration) && e.duration > 0 ? { duration: Math.min(e.duration, 604800) } : {}) };
       if (!freshIds && [1, IDENTITY_SCHEMA_VERSION].includes(input.identityVersion)) {

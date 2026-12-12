@@ -129,3 +129,24 @@ test('プレイリストの削除ロックを同期後も保持する', () => {
   const state = S.Merge(S.NewState(), L.FromLibrary(lib)).state;
   assert.equal(L.Materialize(state).library.playlists[0].locked, true);
 });
+
+test('削除ロックは範囲の切替と解除を1フィールドで同期し、古い変更の再受信でも戻らない', () => {
+  const tree = require('../../src/ui/library-tree.js');
+  const make = mode => library([{ ...list(1, '親', [], [pid(2)]), ...tree.LockFields(mode) }, list(2, '子')], [pid(1)]);
+  let previous = make('self');
+  let state = S.Merge(S.NewState(), L.FromLibrary(previous)).state;
+  const mode = () => tree.LockValue(ValidateLibrary(L.Materialize(state).library).find(p => p.id === pid(1)));
+  assert.equal(mode(), 'self');
+  let n = 0;
+  const replay = [];
+  for (const next of [true, 'self', false, true, false]) {
+    const changes = L.Diff(previous, make(next), state, () => Clock.Tick('', T0 + ++n, 'devA'));
+    assert.equal(changes.length, 1);
+    assert.deepEqual(Object.keys(changes[0].f), ['locked']);
+    state = S.Merge(state, [...changes, ...replay]).state;
+    assert.equal(mode(), next);
+    replay.push(...changes);
+    previous = make(next);
+  }
+  assert.throws(() => S.Merge(state, [{ id: S.PlaylistId(pid(1)), f: { locked: ['unknown', Clock.GENESIS] } }]));
+});
