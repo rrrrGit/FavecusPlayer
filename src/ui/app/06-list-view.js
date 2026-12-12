@@ -169,8 +169,9 @@ function RenderBreadcrumb(playlist) {
     const picker = Element('select', 'crumb-jump');
     picker.setAttribute('aria-label', '同じ階層のプレイリストへ移動');
     const names = new Map(state.playlists.map(p => [p.id, p.name]));
-    picker.add(new Option('同じ階層へ', ''));
-    for (const id of ids) if (id !== playlist.id && names.has(id)) picker.add(new Option(names.get(id), id));
+    const addOption = (text, value) => { const option = Element('option', '', text); option.value = value; picker.append(option); };
+    addOption('同じ階層へ', '');
+    for (const id of ids) if (id !== playlist.id && names.has(id)) addOption(names.get(id), id);
     picker.onchange = () => { if (picker.value) OpenPlaylist(picker.value); };
     nav.append(picker);
   }

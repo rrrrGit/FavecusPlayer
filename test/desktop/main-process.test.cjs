@@ -88,9 +88,9 @@ test('067 single downloads save exactly the requested part, reuse saved formats,
   assert.equal(h.offline.Find(first), null); assert.equal(h.offline.Find(h.store.Playlist(child).entries[0]), null); assert.ok(fs.existsSync(h.offline.Find(entry).path));
   const estimate = await h.invoke('downloads:estimate', options); assert.equal(estimate.total, 1); assert.equal(estimate.skipped, 1);
   await h.invoke('downloads:start', { ...options, estimateId: estimate.id }); await h.offline.done; assert.equal(h.offline.job.skipped, 1); assert.equal(transfers.length, 1);
-  await h.invoke('downloads:start', { ...options, kind: 'audio' }); await h.offline.done; assert.equal(h.offline.job.completed, 1); assert.equal(transfers.length, 2);
-  await h.invoke('downloads:start', { ...options, kind: 'audio' }); await h.offline.done; assert.equal(h.offline.job.skipped, 1); assert.equal(transfers.length, 2);
-  assert.ok(h.offline.Find(entry, 'audio')); assert.ok(h.offline.Find(entry, 'video')); assert.deepEqual(h.store.Snapshot(), before);
+  await h.invoke('downloads:start', { ...options, kind: 'audio' }); await h.offline.done; assert.equal(h.offline.job.skipped, 1); assert.equal(transfers.length, 1);
+  await h.invoke('downloads:start', { ...options, kind: 'audio' }); await h.offline.done; assert.equal(h.offline.job.skipped, 1); assert.equal(transfers.length, 1);
+  assert.equal(h.offline.Find(entry, 'audio', true), null); assert.equal(h.offline.Find(entry, 'audio').kind, 'video'); assert.deepEqual(h.store.Snapshot(), before);
 });
 test('067 main rejects incomplete, forged, local and stale single targets before any transfer', async t => {
   let resolves = 0; const h = await MainHarness(t, { downloadOptions: { ffmpeg: process.execPath, resolve: async () => { resolves++; throw new Error('must not resolve'); } } }), id = h.store.data.activePlaylistId;

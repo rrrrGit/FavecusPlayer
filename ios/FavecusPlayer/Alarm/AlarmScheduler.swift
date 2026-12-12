@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 #if canImport(AlarmKit)
 import ActivityKit
 import AlarmKit
@@ -33,11 +34,13 @@ protocol AlarmScheduling {
     func cancel(id: UUID) async
     /// OS側に予約が残っているアラームのID（取得できないときは nil）。
     func scheduledIDs() async -> Set<UUID>?
+    func completeIDs(for items: [AlarmItem]) async -> Set<UUID>?
     /// 稼働履歴用：OS側にあるアラームのIDと状態（取得できないときは nil）。
     func scheduledSnapshots() async -> [AlarmSnapshot]?
 }
 
 extension AlarmScheduling {
+    func completeIDs(for items: [AlarmItem]) async -> Set<UUID>? { await scheduledIDs() }
     func scheduledSnapshots() async -> [AlarmSnapshot]? { nil }
 }
 
@@ -130,3 +133,69 @@ struct AlarmKitScheduler: AlarmScheduling {
     }
 }
 #endif
+
+/// 1回限りは1件、繰り返しは曜日ごとに1件。アプリ内の別の通知には触れない。
+struct NotificationAlarmScheduler: AlarmScheduling {
+    private let center = UNUserNotificationCenter.current()
+
+    static func identifier(_ id: UUID, day: Int) -> String {
+        "favecus.alarm.\(id.uuidString).\(day)"
+    }
+
+    static func days(_ item: AlarmItem) -> [Int] {
+        item.weekdays.isEmpty ? [0] : item.weekdays.sorted()
+    }
+
+    func requestAuthorization() async -> AlarmAuthorization {
+        do { return try await center.requestAuthorization(options: [.alert, .sound]) ? .authorized : .denied }
+        catch { return .denied }
+    }
+
+    func schedule(_ item: AlarmItem, soundName: String?, songTitle: String?) async throws {
+        guard item.isValid else { throw AlarmError.invalid }
+        guard await requestAuthorization() == .authorized else {
+            throw AlarmError.sound("設定でFavecusPlayerの通知を許可してください。")
+        }
+        let content = UNMutableNotificationContent()
+        content.title = AlarmAlertTitle.make(label: item.label, songTitle: songTitle)
+        content.sound = soundName.map { UNNotificationSound(named: UNNotificationSoundName(rawValue: $0)) } ?? .default
+        content.interruptionLevel = .active
+        await cancel(id: item.id)
+        do {
+            for day in Self.days(item) {
+                var parts = DateComponents(hour: item.hour, minute: item.minute, second: 0)
+                if day != 0 { parts.weekday = day }
+                let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: day != 0)
+                let request = UNNotificationRequest(identifier: Self.identifier(item.id, day: day), content: content, trigger: trigger)
+                try await center.add(request)
+            }
+            guard await completeIDs(for: [item])?.contains(item.id) == true else {
+                throw AlarmError.sound("すべての通知を予約できませんでした。通知の件数を確認してください。")
+            }
+        } catch {
+            await cancel(id: item.id)
+            throw error
+        }
+    }
+
+    func cancel(id: UUID) async {
+        center.removePendingNotificationRequests(withIdentifiers: (0...7).map { Self.identifier(id, day: $0) })
+    }
+
+    func scheduledIDs() async -> Set<UUID>? {
+        let requests = await center.pendingNotificationRequests()
+        return Set(requests.compactMap { request -> UUID? in
+            let parts = request.identifier.split(separator: ".")
+            guard parts.count == 4, parts[0] == "favecus", parts[1] == "alarm" else { return nil }
+            return UUID(uuidString: String(parts[2]))
+        })
+    }
+
+    func completeIDs(for items: [AlarmItem]) async -> Set<UUID>? {
+        let requests = await center.pendingNotificationRequests()
+        let ids = Set(requests.map(\.identifier))
+        return Set(items.filter { item in
+            Self.days(item).allSatisfy { ids.contains(Self.identifier(item.id, day: $0)) }
+        }.map(\.id))
+    }
+}
