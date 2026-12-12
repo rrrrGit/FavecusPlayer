@@ -143,6 +143,7 @@ struct PlaylistItem: Decodable, Identifiable, Equatable {
     var childIds: [String]
     var entries: [EntryItem]
     var includeInAll: Bool?
+    var locked: Bool?
 }
 
 struct EntryItem: Decodable, Identifiable, Equatable {

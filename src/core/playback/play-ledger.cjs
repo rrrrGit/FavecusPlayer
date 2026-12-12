@@ -78,7 +78,7 @@ function Stats(ledger, { topLimit = 20, months = 12, nowMs = Date.now(), canonic
 const Weight = count => 1 / (1 + Math.max(0, Number(count) || 0));
 // お気に入りの曲は、重みに倍率を掛けて、少しだけ選ばれやすくする（再生回数が多くても、完全には、逆転させない程度）。
 const FAVORITE_BOOST = 1.5;
-const WeightOf = (count, favorite) => Weight(count) * (favorite === true ? FAVORITE_BOOST : 1);
+const WeightOf = (count, favorite, reduced = false) => Weight(count) * (reduced === true ? 0.25 : favorite === true ? FAVORITE_BOOST : 1);
 // この端末で1回数える。戻り値：更新した行 { id, device, epoch, month, key, n }（同期へ送る）。
 function Increment(ledger, key, nowMs, month = null) {
   if (!KEY.test(key)) throw new Error('曲のキーが正しくありません。');

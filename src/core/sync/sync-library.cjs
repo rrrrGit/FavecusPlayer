@@ -72,7 +72,7 @@ function Make(id, fields, hlc) {
 }
 function FromLibrary(library, hlc = Clock.GENESIS) {
   const out = [], map = new Map(library.playlists.map(p => [p.id, p]));
-  for (const p of library.playlists) out.push(Make(S.PlaylistId(p.id), { name: p.name, includeInAll: p.includeInAll !== false, createdAt: p.createdAt || '', born: hlc, deleted: false }, hlc));
+  for (const p of library.playlists) out.push(Make(S.PlaylistId(p.id), { name: p.name, includeInAll: p.includeInAll !== false, ...(p.locked === true ? { locked: true } : {}), createdAt: p.createdAt || '', born: hlc, deleted: false }, hlc));
   const edges = (parent, children) => { const keys = Order.Spread(children.length); children.forEach((child, i) => { if (map.has(child)) out.push(Make(S.EdgeId(parent, child), { order: keys[i], born: hlc, deleted: false }, hlc)); }); };
   edges(S.ROOT, library.rootPlaylistIds || []);
   for (const p of library.playlists) edges(p.id, p.childIds || []);
@@ -93,10 +93,11 @@ function Diff(previous, next, state, tick, derivedEdges = new Set()) {
   for (const p of next.playlists) {
     const old = prevLists.get(p.id), id = S.PlaylistId(p.id);
     const same = (a, b) => a.length === b.length && a.every((value, n) => value === b[n]);
-    const touched = old && !records[id] && (old.name !== p.name || (old.includeInAll !== false) !== (p.includeInAll !== false) || !same(old.childIds, p.childIds) || !same(old.entries.map(e => e.id), p.entries.map(e => e.id)));
-    if (!old || touched) { const stamp = born(); out.push(Make(id, { name: p.name, includeInAll: p.includeInAll !== false, createdAt: p.createdAt || '', born: stamp, deleted: false }, stamp)); continue; }
+    const touched = old && !records[id] && (old.name !== p.name || !!old.locked !== !!p.locked || (old.includeInAll !== false) !== (p.includeInAll !== false) || !same(old.childIds, p.childIds) || !same(old.entries.map(e => e.id), p.entries.map(e => e.id)));
+    if (!old || touched) { const stamp = born(); out.push(Make(id, { name: p.name, includeInAll: p.includeInAll !== false, ...(p.locked === true ? { locked: true } : {}), createdAt: p.createdAt || '', born: stamp, deleted: false }, stamp)); continue; }
     const fields = {};
     if (old.name !== p.name) fields.name = p.name;
+    if (!!old.locked !== !!p.locked) fields.locked = !!p.locked;
     if ((old.includeInAll !== false) !== (p.includeInAll !== false)) fields.includeInAll = p.includeInAll !== false;
     if (Object.keys(fields).length) change(id, fields);
   }
@@ -269,7 +270,7 @@ function Materialize(state, context = {}) {
   }
   const playlists = [...kept].map(([id, record]) => {
     const synthetic = record.synthetic === true, entries = entriesOf.get(id).sort((a, b) => Less(a.order, b.order) || Less(a.born, b.born) || Less(a.entry.id, b.entry.id)).map(x => x.entry);
-    return { id, name: synthetic ? record.name : (S.Value(record, 'name') || '無題のリスト'), entries, childIds: childIds.get(id), createdAt: synthetic ? '' : (S.Value(record, 'createdAt') || ''), lastAddedAt: '', includeInAll: synthetic ? true : S.Value(record, 'includeInAll') !== false };
+    return { id, name: synthetic ? record.name : (S.Value(record, 'name') || '無題のリスト'), entries, childIds: childIds.get(id), createdAt: synthetic ? '' : (S.Value(record, 'createdAt') || ''), lastAddedAt: '', ...(!synthetic && S.Value(record, 'locked') === true ? { locked: true } : {}), includeInAll: synthetic ? true : S.Value(record, 'includeInAll') !== false };
   }).sort((a, b) => Less(a.id, b.id));
   return { library: { version: 3, identityVersion: 2, videoAliases: aliases, rootPlaylistIds: childIds.get(S.ROOT), playlists },
     held: { playlists: held.playlists.sort(), tracks: held.tracks.sort() }, pending: pending.sort(), recovered, derived, cut: cut.sort(), skipped: skipped.sort() };

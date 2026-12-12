@@ -91,9 +91,9 @@ final class PlayCountStore: ObservableObject {
     private func currentAliases() -> [[String: String]] { aliasesProvider?() ?? [] }
 
     /// 曲のキー → 抽選の重み（1/(1+回数)。お気に入りは倍率つき。共通JS）。
-    func weights(for keys: [String], favorites: Set<String> = []) async -> [String: Double] {
+    func weights(for keys: [String], favorites: Set<String> = [], reduced: Set<String> = []) async -> [String: Double] {
         guard !text.isEmpty, !keys.isEmpty,
-              let result = try? await call("LedgerCounts", ["text": text, "keys": keys, "favorites": Array(favorites), "aliases": currentAliases()]), let weights = result["weights"] as? [String: Double] else { return [:] }
+              let result = try? await call("LedgerCounts", ["text": text, "keys": keys, "favorites": Array(favorites), "reduced": Array(reduced), "aliases": currentAliases()]), let weights = result["weights"] as? [String: Double] else { return [:] }
         return weights
     }
 

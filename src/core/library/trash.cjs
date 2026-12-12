@@ -34,7 +34,10 @@ function Capture(before, after, action, now) {
     if (before.rootPlaylistIds.includes(list.id)) parents.push(null);
     for (const other of before.playlists) if (other.id !== list.id && other.childIds.includes(list.id)) parents.push(other.id);
     const changes = parents.map(parentId => ({ parentId, before: [...ListOf(before, parentId)], after: [...(ListOf(after, parentId) || [])] }));
-    return { id: `${now}-${list.id}`, kind: 'playlist', deletedAt: now, playlist: Clone(list), position: before.playlists.findIndex(p => p.id === list.id), changes, label: `プレイリスト「${list.name}」（${list.entries.length}曲）` };
+    const retained = new Set(after.playlists.map(p => p.id));
+    const subtree = action.includeChildren === true ? before.playlists.flatMap((p, position) =>
+      p.id !== list.id && !retained.has(p.id) ? [{ playlist: Clone(p), position }] : []) : null;
+    return { ...(subtree ? { subtree } : {}), id: `${now}-${list.id}`, kind: 'playlist', deletedAt: now, playlist: Clone(list), position: before.playlists.findIndex(p => p.id === list.id), changes, label: `プレイリスト「${list.name}」（${list.entries.length}曲）` };
   }
   return null;
 }
@@ -56,6 +59,11 @@ function ValidItem(item) {
     if (!item || typeof item !== 'object' || !KINDS.includes(item.kind) || !Text(item.id) || !Text(item.label) || !Number.isFinite(Date.parse(item.deletedAt))) return false;
     const entryOk = e => e && typeof e === 'object' && typeof e.id === 'string' && UUID.test(e.id) && ['bilibili', 'local'].includes(e.type) && typeof e.title === 'string';
     if (item.kind === 'entry') return typeof item.playlistId === 'string' && UUID.test(item.playlistId) && Number.isInteger(item.index) && item.index >= 0 && entryOk(item.entry);
+    if (item.subtree !== undefined) {
+      if (!Array.isArray(item.subtree) || item.subtree.length > 10000 ||
+          !item.subtree.every(part => part && ValidItem({ ...item, subtree: undefined,
+            playlist: part.playlist, position: part.position, changes: [] }))) return false;
+    }
     const p = item.playlist;
     if (!p || typeof p.id !== 'string' || !UUID.test(p.id) || typeof p.name !== 'string' || !Array.isArray(p.entries) || p.entries.length > MAX_ENTRIES || !Array.isArray(p.childIds) || !p.childIds.every(id => typeof id === 'string' && UUID.test(id))) return false;
     if (!Number.isInteger(item.position) || item.position < 0 || !p.entries.every(entryOk) || !Array.isArray(item.changes) || item.changes.length > 64) return false;
@@ -92,6 +100,35 @@ function Restore(library, item) {
     if (list.entries.some(e => keyOf(e) === targetKey)) throw new Error('同じ動画が、そのプレイリストにすでにあります。');
     if (totalEntries + 1 > MAX_ENTRIES) throw new Error('登録数の上限は全リスト合計10000件です。');
     list.entries.splice(Math.min(item.index, list.entries.length), 0, restoreEntry(item.entry));
+    return;
+  }
+  if (item.subtree) {
+    const parts = [item, ...item.subtree].sort((a, b) => a.position - b.position);
+    ValidatePlaylistCount(library.playlists.length + parts.length);
+    for (const { playlist } of parts) {
+      if (playlistIds.has(playlist.id)) throw new Error('このリストはすでに存在します。');
+      playlistIds.add(playlist.id);
+      for (const entry of playlist.entries) {
+        if (existingEntryIds.has(entry.id) || ++totalEntries > MAX_ENTRIES) throw new Error('登録上限または曲の重複のため復元できません。');
+        existingEntryIds.add(entry.id);
+      }
+    }
+    const root = item.playlist.id;
+    let placed = false;
+    for (const change of item.changes) {
+      const current = ListOf(library, change.parentId);
+      if (!current) continue;
+      current.splice(Math.max(0, change.before.indexOf(root)), 0, root);
+      placed = true;
+    }
+    if (!placed) library.rootPlaylistIds.push(root);
+    for (const { playlist, position } of parts) {
+      const saved = Clone(playlist);
+      saved.entries = saved.entries.map(restoreEntry);
+      saved.childIds = saved.childIds.filter(id => playlistIds.has(id));
+      library.playlists.splice(position, 0, saved);
+    }
+    Tree.ValidateGraph(library.playlists, library.rootPlaylistIds);
     return;
   }
   const saved = Clone(item.playlist);

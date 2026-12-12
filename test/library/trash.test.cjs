@@ -235,3 +235,26 @@ test('PC Store keeps successful deletes, restores cleanly, and main/UI wire tras
   assert.match(read('src/preloads/ui.cjs'), /trashRestore: invoke\('trash:restore'\)/);
   assert.match(readApp(), /\['最近削除', TrashSettings\]/);
 });
+
+test('親の鍵は共有の子孫にも及び、鍵のある子孫の一括削除は変更前に止める', () => {
+  const data = Library();
+  Actions.Apply(data, { type: 'playlist-lock', playlistId: P(2), locked: true }, ctx);
+  const before = clone(data);
+  assert.throws(() => Actions.Apply(data, { type: 'delete', playlistId: P(4) }, ctx), /ロック/);
+  assert.throws(() => Actions.Apply(data, { type: 'delete', playlistId: P(1), includeChildren: true }, ctx), /ロック/);
+  assert.deepEqual(data, before);
+  Actions.Apply(data, { type: 'playlist-lock', playlistId: P(2), locked: false }, ctx);
+  assert.deepEqual(data, Library());
+});
+
+test('一括削除は別の親から辿れる子を保持し、最近削除から階層と順序を復元する', () => {
+  for (const shared of [true, false]) {
+    const data = Library();
+    if (shared) data.playlists.at(-1).childIds = [P(3)];
+    const { after, item } = Delete(data, { type: 'delete', playlistId: P(1), includeChildren: true });
+    assert.deepEqual(after.playlists.map(p => p.id), shared ? [P(3), P(4), P(5)] : [P(5)]);
+    assert.deepEqual(restore(after, item).playlists, data.playlists);
+    assert.deepEqual(restore(after, item).rootPlaylistIds, data.rootPlaylistIds);
+    ValidateLibrary(after);
+  }
+});

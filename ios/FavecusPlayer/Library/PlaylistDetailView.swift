@@ -334,13 +334,13 @@ struct PlaylistDetail: View {
             Button("キャンセル", role: .cancel) {}
         }
         .confirmationDialog("このプレイリストを削除", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("削除", role: .destructive) {
-                store.perform(["type": "delete", "playlistId": parentId])
-                dismiss()
+            Button("このリストだけ削除", role: .destructive) { deleteList(includeChildren: false) }
+            if parent?.childIds.isEmpty == false {
+                Button("子孫もまとめて削除", role: .destructive) { deleteList(includeChildren: true) }
             }
             Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("「\(parent?.name ?? "")」を削除します。曲はこのリストから消え、子のプレイリストは1つ上へ移ります。")
+            Text("このリストだけ削除すると子は1つ上へ移ります。まとめて削除しても、ほかの親に属する子は残ります。")
         }
         .onAppear {
             #if DEBUG
@@ -401,6 +401,14 @@ struct PlaylistDetail: View {
             .background(GeometryReader { Color.clear.preference(key: HeroTopKey.self, value: $0.frame(in: .global).minY) })
     }
 
+    private func deleteList(includeChildren: Bool) {
+        store.perform(["type": "delete", "playlistId": parentId, "includeChildren": includeChildren])
+        Task {
+            await store.waitUntilIdle()
+            if store.document?.playlist(parentId) == nil { dismiss() }
+        }
+    }
+
     private var menuButton: some View {
                         Menu {
                             Button { withAnimation { editMode = .active } } label: { Label("編集（名前・並べ替え・削除）", systemImage: "pencil") }
@@ -415,7 +423,15 @@ struct PlaylistDetail: View {
                             }
                             if services.downloads != nil { Button { includeChildArtwork = false; showArtworkOptions = true } label: { Label("サムネイルを取得", systemImage: "photo") } }
                             if services.downloads != nil { Button { let target = offlineTarget; let saved: (count: Int, bytes: Int64) = services.downloads?.savedSummary(keys: target.keys) ?? (0, 0); offlineRemovalDialogTitle = offlineRemovalTitle(for: target, saved: saved); offlineRemovalKeys = saved.count > 0 ? target.keys : []; confirmRemoveOffline = true } label: { Label("このプレイリストのオフライン用データを削除", systemImage: "trash.slash") } }
-                            Button(role: .destructive) { confirmDelete = true } label: { Label("プレイリストを削除", systemImage: "trash") }
+                            Button {
+                                store.perform(["type": "playlist-lock", "playlistId": parentId, "locked": parent?.locked != true])
+                            } label: {
+                                Label(parent?.locked == true ? "削除ロックを解除" : "子リストも含め削除をロック",
+                                      systemImage: parent?.locked == true ? "lock.open" : "lock")
+                            }
+                            if parent?.locked != true {
+                                Button(role: .destructive) { confirmDelete = true } label: { Label("プレイリストを削除", systemImage: "trash") }
+                            }
                         } label: {
                             Image(systemName: "ellipsis").font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
                                 .frame(width: 44, height: 44).background(Circle().fill(Color.black.opacity(0.45)))

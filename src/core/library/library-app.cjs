@@ -279,13 +279,14 @@ function LedgerOpen(options) {
 function LedgerCounts(options) {
   try {
     const canonical = options.aliases ? CanonicalMediaKey(options.aliases) : null;
+    const reduced = new Set(Array.isArray(options.reduced) ? options.reduced : []);
     const totals = Ledger.Totals(JSON.parse(options.text), canonical), counts = {}, weights = {}, favorites = new Set(Array.isArray(options.favorites) ? options.favorites : []);
     // favorites：お気に入りの曲のキー（任意）。お気に入りは、重みに倍率が掛かる（共通：play-ledger.cjs）
     for (const key of options.keys || []) {
       const k = canonical ? canonical(key) : key;
       const n = totals.get(k) || 0;
       counts[key] = n;
-      weights[key] = Ledger.WeightOf(n, favorites.has(key) || favorites.has(k));
+      weights[key] = Ledger.WeightOf(n, favorites.has(key) || favorites.has(k), reduced.has(key) || reduced.has(k));
     }
     return { counts, weights };
   } catch (error) { return { error: String(error && error.message || error) }; }

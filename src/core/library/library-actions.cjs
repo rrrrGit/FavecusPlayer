@@ -10,7 +10,7 @@ const { LibraryMediaKey, PlanMediaIds } = require('./library-identity.cjs');
 const { ParseBilibili } = require('../bilibili/urls.cjs');
 const Trash = require('./trash.cjs');
 
-const TYPES = new Set(['create', 'select', 'rename', 'playlist-properties', 'delete', 'playlist-move', 'playlist-attach', 'playlist-reorder', 'remove', 'title', 'move', 'reorder', 'add-video', 'restore', 'remove-many', 'entries-transfer', 'title-cleanup-words']);
+const TYPES = new Set(['create', 'select', 'rename', 'playlist-properties', 'playlist-lock', 'delete', 'playlist-move', 'playlist-attach', 'playlist-reorder', 'remove', 'title', 'move', 'reorder', 'add-video', 'restore', 'remove-many', 'entries-transfer', 'title-cleanup-words']);
 
 function Playlist(data, id) {
   const result = data.playlists.find(p => p.id === id);
@@ -111,14 +111,27 @@ function Apply(data, action, ctx) {
   else if (action.type === 'playlist-properties') {
     if (typeof action.includeInAll !== 'boolean') throw new Error('全体再生の設定が正しくありません。');
     p.name = CleanText(action.name, 60) || p.name; p.includeInAll = action.includeInAll;
+  } else if (action.type === 'playlist-lock') {
+    if (typeof action.locked !== 'boolean') throw new Error('ロックの指定が正しくありません。');
+    if (action.locked) p.locked = true;
+    else delete p.locked;
   } else if (action.type === 'delete') {
-    if (data.playlists.length === 1) throw new Error('最後の再生リストは削除できません。');
+    const locked = Tree.RawWalk(data, data.playlists.filter(list => list.locked).map(list => list.id));
+    const removing = new Set([p.id]);
+    if (action.includeChildren === true) {
+      // 起点を除いてもルートから辿れる子孫は、他の親にも属するので残す。
+      const remaining = { playlists: data.playlists.filter(list => list.id !== p.id) };
+      const shared = new Set(Tree.RawWalk(remaining, data.rootPlaylistIds.filter(id => id !== p.id)).map(list => list.id));
+      for (const list of Tree.RawWalk(data, [p.id])) if (!shared.has(list.id)) removing.add(list.id);
+    }
+    if (locked.some(list => removing.has(list.id))) throw new Error('削除対象のリストまたは親がロックされています。先にロックを解除してください。');
+    if (removing.size === data.playlists.length) throw new Error('最後の再生リストは削除できません。');
     const parent = Tree.Parent(data, p.id);
-    data.playlists = data.playlists.filter(x => x.id !== p.id);
-    const promote = siblings => [...new Set(siblings.flatMap(id => id === p.id ? p.childIds : [id]))];
+    data.playlists = data.playlists.filter(x => !removing.has(x.id));
+    const promote = siblings => [...new Set(siblings.flatMap(id => removing.has(id) ? (action.includeChildren === true ? [] : p.childIds) : [id]))];
     data.rootPlaylistIds = promote(data.rootPlaylistIds);
     for (const list of data.playlists) list.childIds = promote(list.childIds);
-    if (data.activePlaylistId === p.id) data.activePlaylistId = p.childIds[0] || parent || data.playlists[0].id;
+    if (removing.has(data.activePlaylistId)) data.activePlaylistId = (action.includeChildren !== true && p.childIds[0]) || parent || data.playlists[0].id;
   } else if (action.type === 'playlist-move') Parent(data, ctx, p.id, action.parentId || null, true);
   else if (action.type === 'playlist-attach') {
     if (!Array.isArray(action.ids) || !action.ids.length || action.ids.length > MAX_PLAYLISTS) throw new Error('取り込むプレイリストを選んでください。');

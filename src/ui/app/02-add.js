@@ -279,9 +279,14 @@ function ListMenu() {
   }
   $('list-delete-area').append(Button('プレイリストを移動', 'button secondary', () => MovePlaylist(p.id)));
   $('list-delete-area').append(Button('このプレイリストの動画・音声を保存', 'button secondary', DownloadsDialog));
-  if (state.playlists.length > 1) $('list-delete-area').append(Button('このプレイリストを削除', 'button secondary danger', () => {
+  $('list-delete-area').append(Button(p.locked ? '削除ロックを解除' : '子リストも含め削除をロック', 'button secondary', () => Run(async () => {
+    await Action({ type: 'playlist-lock', playlistId: p.id, locked: !p.locked });
     CloseModal();
-    OpenModal('プレイリストを削除', '<p class="form-note" id="delete-note"></p>', async () => { await Action({ type: 'delete', playlistId: p.id }); Toast('プレイリストを削除しました。取り込んだ動画ファイルはPCに残ります。'); }, '削除する');
+  })));
+  if (state.playlists.length > 1 && !p.locked) $('list-delete-area').append(Button('このプレイリストを削除', 'button secondary danger', () => {
+    CloseModal();
+    OpenModal('プレイリストを削除', '<p class="form-note" id="delete-note"></p><label class="check-row"><input type="checkbox" id="delete-children">子孫もまとめて削除（他の親にも属する子は残す）</label>', async () => { await Action({ type: 'delete', playlistId: p.id, includeChildren: $('delete-children').checked }); Toast('プレイリストを削除しました。取り込んだ動画ファイルはPCに残ります。'); }, '削除する');
+    $('delete-children').parentElement.hidden = !p.childIds?.length;
     $('delete-note').textContent = `「${p.name}」を削除します。登録した一覧が失われます。`;
   }));
 }

@@ -180,10 +180,13 @@ struct LibraryTab: View {
                 Button("キャンセル", role: .cancel) {}
             }
             .confirmationDialog("プレイリストを削除", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible, presenting: pendingDelete) { item in
-                Button("削除", role: .destructive) { store.perform(["type": "delete", "playlistId": item.id]) }
+            Button("このリストだけ削除", role: .destructive) { store.perform(["type": "delete", "playlistId": item.id]) }
+            if !item.childIds.isEmpty {
+                Button("子孫もまとめて削除", role: .destructive) { store.perform(["type": "delete", "playlistId": item.id, "includeChildren": true]) }
+            }
                 Button("キャンセル", role: .cancel) {}
             } message: { item in
-                Text("「\(item.name)」を削除します。曲はこのリストから消え、子のプレイリストは1つ上へ移ります。")
+            Text("このリストだけ削除すると子は1つ上へ移ります。まとめて削除しても、ほかの親に属する子は残ります。")
             }
         }
         .miniPlayer(services, showPlayer: $showPlayer)
@@ -239,7 +242,7 @@ struct LibraryTab: View {
     private func editControls(_ list: PlaylistItem) -> some View {
         HStack(spacing: 4) {
             round("pencil", label: "名前を変更") { renaming = list; renameText = list.name }
-            round("trash", label: "削除") { pendingDelete = list }
+            if list.locked != true { round("trash", label: "削除") { pendingDelete = list } }
             Spacer(minLength: 0)
         }
         .padding(6)
@@ -261,6 +264,7 @@ struct PlaylistCount: View {
     var body: some View {
         let nested = document?.descendantCount(list.id) ?? 0
         HStack(spacing: 5) {
+            if list.locked == true { Image(systemName: "lock.fill").accessibilityLabel("削除ロック中") }
             Text("\(list.entries.count)曲").foregroundStyle(Theme.muted)
             if nested > 0 {
                 Text("＋\(nested)").foregroundStyle(Theme.accent).accessibilityLabel("子リストに\(nested)曲")

@@ -21,6 +21,8 @@ test('the shared ledger call applies the favorite boost only to the listed keys 
   const text = JSON.stringify(Ledger.NewLedger('devA'));
   const plain = App.LedgerCounts({ text, keys: ['bili:BV1aaaaaaaaa:p1', 'local:a.mp3'] });
   assert.deepEqual(plain.weights, { 'bili:BV1aaaaaaaaa:p1': 1, 'local:a.mp3': 1 });
+  const reduced = App.LedgerCounts({ text, keys: ['local:a.mp3'], favorites: ['local:a.mp3'], reduced: ['local:a.mp3'] });
+  assert.equal(reduced.weights['local:a.mp3'], plain.weights['local:a.mp3'] * 0.25);
   const boosted = App.LedgerCounts({ text, keys: ['bili:BV1aaaaaaaaa:p1', 'local:a.mp3'], favorites: ['local:a.mp3', 'not-in-keys'] });
   assert.equal(boosted.weights['local:a.mp3'], Ledger.FAVORITE_BOOST);
   assert.equal(boosted.weights['bili:BV1aaaaaaaaa:p1'], 1);
@@ -56,7 +58,7 @@ test('the favorite store keeps keys across a restart, rejects bad keys, and igno
 test('PC: the shuffle weight uses the favorite rule, the toggle is on the current song and the song menu', () => {
   const read = file => fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
   const main = readMain();
-  assert.match(main, /PlayLedger\.WeightOf\(playCounts\?\.Count\(entry\) \|\| 0, IsFavorite\(entry\)\)/);
+  assert.match(main, /PlayLedger\.WeightOf\(playCounts\?\.Count\(entry\) \|\| 0, IsFavorite\(entry\), reducedShuffle\?\.Has\(/);
   assert.match(main, /Handle\('library:favorite'/);
   assert.match(main, /favorites\.Set\(key, value === true\)/);
   assert.match(read('src/preloads/ui.cjs'), /favorite: invoke\('library:favorite'\)/);

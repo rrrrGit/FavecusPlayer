@@ -123,3 +123,9 @@ test('Clock.Observe advances past remote wall when local now is ahead of both la
   assert.equal(Clock.Wall(observed), 300);
   assert.ok(observed > remote);
 });
+
+test('プレイリストの削除ロックを同期後も保持する', () => {
+  const lib = library([{ ...list(1, '保護'), locked: true }], [pid(1)]);
+  const state = S.Merge(S.NewState(), L.FromLibrary(lib)).state;
+  assert.equal(L.Materialize(state).library.playlists[0].locked, true);
+});

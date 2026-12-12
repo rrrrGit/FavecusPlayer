@@ -73,7 +73,8 @@ let visibleBounds = { x: 0, y: 0, width: 0, height: 0, visible: false };
 let statuses = { discord: { code: 'off', text: 'Discord連携はオフです' }, taskbar: { code: 'off', text: '下向き矢印を押すと埋め込みを試します' } };
 let playCounts;
 // シャッフルの重み：1/(1+再生回数)。お気に入りの曲は、倍率を掛けて、少しだけ選ばれやすくする（共通の規則：play-ledger.cjs）
-const ShuffleWeight = entry => store?.data.settings.weightedShuffle === false ? 1 : PlayLedger.WeightOf(playCounts?.Count(entry) || 0, IsFavorite(entry));
+let reducedShuffle;
+const ShuffleWeight = entry => store?.data.settings.weightedShuffle === false ? 1 : PlayLedger.WeightOf(playCounts?.Count(entry) || 0, IsFavorite(entry), reducedShuffle?.Has(playCounts?.KeyOf(entry)));
 function IsFavorite(entry) { const key = playCounts?.KeyOf(entry); return !!key && !!favorites?.Has(key); }
 // お気に入りの曲の、登録曲ID（画面の表示用。同じメディアの曲は、すべて）。
 function FavoriteIds() {
@@ -617,6 +618,7 @@ function PlayableEntry(playlistId, entryId) {
 function MigrateAliases() {
   const aliases = store?.data.videoAliases || [];
   playCounts?.InvalidateCache();
+  reducedShuffle?.MigrateAliases(aliases);
   const favChanged = !!favorites?.MigrateAliases(aliases);
   const histChanged = !!historyStore?.MigrateAliases(aliases);
   return { favChanged, histChanged };
@@ -824,6 +826,7 @@ function MakeContext() {
 async function Start() {
   const ffmpeg = process.env.FAVECUS_INSTALL_ROOT ? path.join(process.env.FAVECUS_INSTALL_ROOT, 'runtime', 'ffmpeg', 'ffmpeg.exe') : app.isPackaged ? path.join(process.resourcesPath, 'ffmpeg', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg') : path.join(app.getAppPath(), 'runtime', 'ffmpeg', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
   trashStore = new TrashStore(path.join(app.getPath('userData'), 'trash.json'));
+  reducedShuffle = new FavoriteStore(path.join(app.getPath('userData'), 'shuffle-reduced.json'));
   favorites = new FavoriteStore(path.join(app.getPath('userData'), 'favorites.json'));
   loudness = new LoudnessStore(path.join(app.getPath('userData'), 'loudness.json'), ffmpeg);
   store = new Store(app.getPath('userData'), { trash: item => trashStore.Add(item), committed: () => { offline?.ScheduleCleanup(); sync?.Changed(); }, convertWma: (source, destination) => ConvertWma(ffmpeg, source, destination) });
@@ -846,6 +849,7 @@ async function Start() {
         Read: async () => favorites.SyncRead(playCounts.ledger.deviceId),
         Apply: async ({ rows, cursor }) => {
           const favChanged = favorites.SyncApply({ rows, cursor }) > 0;
+          if (store?.data.videoAliases?.length) reducedShuffle?.MigrateAliases(store.data.videoAliases);
           const aliasChanged = store?.data.videoAliases?.length ? favorites.MigrateAliases(store.data.videoAliases) : false;
           if (favChanged || aliasChanged) { SyncPlayingQueue(); Emit('favorites', FavoriteIds()); }
         },
@@ -1005,6 +1009,15 @@ async function Start() {
     return sync.Status();
   });
   Handle('app:state', () => ({ listViews: listViews ? listViews.All() : {}, speed: speedStore ? speedStore.Get() : 1, favorites: FavoriteIds(), sleep: sleepTimer?.State() || { mode: 'off' }, resume: ResumeOffer(), state: store.Snapshot(), statuses, current, playback, thumbnail, queue: QueueState(), downloads: offline.Snapshot(), foreground: Foreground(), accounts: accountStatus, version: app.getVersion(), platform: process.platform }));
+  Handle('library:shuffle-reduced', (playlistId, entryId, value) => {
+    const key = playCounts?.KeyOf(store.Entry(String(playlistId), String(entryId)));
+    if (!key) throw new Error('曲の識別情報を確認できません。');
+    if (typeof value === 'boolean') {
+      reducedShuffle.Set(key, value);
+      SyncPlayingQueue();
+    }
+    return reducedShuffle.Has(key);
+  });
   Handle('player:reset-counts', () => { playCounts.Reset(); return true; });
   const ctx = MakeContext(); ctx.ffmpeg = ffmpeg; // Start() の中の局所変数（ローカル曲の長さの取得に使う）
   require('./main/ipc-downloads.cjs')(ctx);

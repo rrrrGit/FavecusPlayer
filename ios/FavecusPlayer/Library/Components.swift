@@ -452,6 +452,7 @@ private struct BiliSongRow: View {
         var result = [RowAction(icon: "play.fill", title: "再生") { OpenPlayer.request(after: 0.45); Task { await player.play(entryId: entry.id, scope: scope) } }]
         if player.canPlay(entry) { result.append(contentsOf: queueActions(entry: entry, scope: scope, player: player)) }
         if let favorite = player.favoriteAction(key: key) { result.append(favorite) }
+        if let less = player.reducedShuffleAction(key: key) { result.append(less) }
         if let key {
             for (kind, label) in [("audio", "音声"), ("video", "動画")] {
                 let state = record(kind)?.state

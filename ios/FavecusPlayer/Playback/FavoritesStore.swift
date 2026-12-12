@@ -29,7 +29,7 @@ final class FavoritesStore: ObservableObject {
     private let core: SharedCore?
     private let defaults: UserDefaults
     private let aliasesProvider: (() -> [[String: String]])?
-    private let legacyKey = "favoriteKeys"
+    private let legacyKey: String
     private let fileURL: URL
     private var states: [String: StateEntry] = [:]
     private var syncCursor = 0
@@ -47,12 +47,13 @@ final class FavoritesStore: ObservableObject {
     /// 直近の保存の失敗（なければ nil）。保存できなくても、メモリ上の状態では動く。
     private(set) var saveError: String?
 
-    init(defaults: UserDefaults = .standard, directory: URL? = nil, core: SharedCore? = nil, aliasesProvider: (() -> [[String: String]])? = nil) {
+    init(defaults: UserDefaults = .standard, reducedShuffle: Bool = false, directory: URL? = nil, core: SharedCore? = nil, aliasesProvider: (() -> [[String: String]])? = nil) {
         self.core = core
         self.defaults = defaults
         self.aliasesProvider = aliasesProvider
         let folder = directory ?? Self.defaultDirectory()
-        fileURL = folder.appendingPathComponent("favorites.json")
+        legacyKey = reducedShuffle ? "reducedShuffleKeys" : "favoriteKeys"
+        fileURL = folder.appendingPathComponent(reducedShuffle ? "shuffle-reduced.json" : "favorites.json")
         load()
     }
 

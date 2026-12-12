@@ -80,6 +80,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     /// おやすみタイマー（終わりに、音量を下げて一時停止する）。端末内の一時的な状態。
     let sleepTimer = SleepTimer()
     /// お気に入り（シャッフルで、少しだけ選ばれやすくする）。Bilibili曲は同期対象（v0.7.5）。変わったら、一覧の表示を更新する。
+    let reducedShuffle: FavoritesStore
     let favorites: FavoritesStore
     @Published var favoriteRevision = 0
     @Published private(set) var extrasRevision = 0
@@ -148,6 +149,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         self.core = core
         self.store = store
         self.backend = backend
+        self.reducedShuffle = FavoritesStore(reducedShuffle: true, directory: store.fileURL.deletingLastPathComponent(), core: core)
         self.favorites = favorites ?? FavoritesStore(core: core)
         backend.speed = Float(speed)
         system = makeSystem?(self)
@@ -208,6 +210,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     func migrateAliases(_ aliases: [[String: String]]) async {
         guard !aliases.isEmpty else { return }
         await favorites.migrateAliases(aliases)
+        await reducedShuffle.migrateAliases(aliases)
         await history?.migrateAliases(aliases)
         extrasRevision += 1
     }
@@ -307,7 +310,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         var seen = Set<String>(), unique: [EntryItem] = []
         for entry in entries where seen.insert(entry.id).inserted { unique.append(entry) }
         let keys = await countKeys(for: unique)
-        let weights = await counts.weights(for: keys.compactMap { $0 }, favorites: favorites.keys)
+        let weights = await counts.weights(for: keys.compactMap { $0 }, favorites: favorites.keys, reduced: reducedShuffle.keys)
         var result: [String: Double] = [:]
         for (entry, key) in zip(unique, keys) { if let key, let weight = weights[key] { result[entry.id] = weight } }
         return result
@@ -348,6 +351,16 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     }
 
     /// 曲の行・メニューの「お気に入り」の操作。
+    func reducedShuffleAction(key: String?) -> RowAction? {
+        guard let key else { return nil }
+        let on = reducedShuffle.contains(key)
+        return RowAction(icon: on ? "arrow.uturn.backward" : "minus.circle",
+                         title: on ? "シャッフルの頻度を元に戻す" : "シャッフルで控えめにする") { [weak self] in
+            guard let self, self.reducedShuffle.set(key, !on) else { return }
+            self.message = on ? "通常の頻度に戻しました" : "次の重み付きシャッフルで、この端末での抽選の重みを通常の1/4にします"
+        }
+    }
+
     func favoriteAction(key: String?) -> RowAction? {
         guard let key else { return nil }
         let on = isFavorite(key: key)

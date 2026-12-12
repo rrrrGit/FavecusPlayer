@@ -37,7 +37,7 @@ class TrashStore {
     return true;
   }
   // 保管中の曲（保存済みメディアを、保管が終わるまで残すため、参照として数える）。
-  Entries() { return this.items.flatMap(item => (item.kind === 'entry' ? [item.entry] : item.playlist.entries)); }
+  Entries() { return this.items.flatMap(item => (item.kind === 'entry' ? [item.entry] : [item, ...(item.subtree || [])].flatMap(part => part.playlist.entries))); }
 }
 
 module.exports = { TrashStore };
