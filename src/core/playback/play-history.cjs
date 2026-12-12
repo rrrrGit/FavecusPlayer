@@ -74,13 +74,21 @@ function CleanState(raw) {
   const items = Clean(raw).filter(item => !(IsSyncKey(item.key) && item.at <= clearedAt));
   const lastPlayed = CleanTimes(raw?.lastPlayed, clearedAt);
   for (const { key, at } of items) UpdateTime(lastPlayed, key, at);
-  return { version: 1, items, clearedAt, syncCursor, lastPlayed };
+  return { version: 1, items, clearedAt, syncCursor, lastPlayed, skippedAt: CleanTimes(raw?.skippedAt, clearedAt) };
 }
-function AddState(state, key, atMs) {
+// 抽選時だけ通常再生と手動スキップの新しい方を使う。
+function ShuffleTime(state, key) {
+  return Math.max(state?.lastPlayed?.[key] || 0, state?.skippedAt?.[key] || 0);
+}
+function AddState(state, key, atMs, skipped = false) {
   const s = CleanState(state);
   if (typeof key !== 'string' || !KEY.test(key) || !Number.isFinite(atMs) || atMs <= 0) return { state: s, added: null, syncable: false };
   const syncable = IsSyncKey(key);
   const at = syncable && s.clearedAt > 0 ? Math.max(Math.floor(atMs), s.clearedAt + 1) : Math.floor(atMs);
+  if (skipped) {
+    const updated = UpdateTime(s.skippedAt, key, at);
+    return { state: s, added: null, syncable: updated && syncable };
+  }
   UpdateTime(s.lastPlayed, key, at);
   const items = InsertSorted(s.items, key, at);
   return { state: { ...s, items }, added: { key, at }, syncable };
@@ -88,7 +96,7 @@ function AddState(state, key, atMs) {
 function ClearState(state, nowMs = 1) {
   const s = CleanState(state);
   const baseAt = Number.isFinite(nowMs) && nowMs >= 1 ? Math.floor(nowMs) : 1;
-  return { version: 1, items: [], lastPlayed: {}, clearedAt: Math.max(baseAt, (s.clearedAt || 0) + 1), syncCursor: s.syncCursor };
+  return { version: 1, items: [], lastPlayed: {}, skippedAt: {}, clearedAt: Math.max(baseAt, (s.clearedAt || 0) + 1), syncCursor: s.syncCursor };
 }
 function MergeState(state, { rows = [], clearedAt = 0, cursor = 0 } = {}, nowMs = 0) {
   const s = CleanState(state);
@@ -125,7 +133,7 @@ function MergeState(state, { rows = [], clearedAt = 0, cursor = 0 } = {}, nowMs 
   const nextCursor = moved ? cursor : s.syncCursor;
   const changed = itemsChanged || clearChanged;
   return {
-    state: changed || moved ? { version: 1, lastPlayed, items: mergedItems, clearedAt: nextCleared, syncCursor: nextCursor } : s,
+    state: changed || moved ? { version: 1, lastPlayed, skippedAt: CleanTimes(s.skippedAt, nextCleared), items: mergedItems, clearedAt: nextCleared, syncCursor: nextCursor } : s,
     changed,
     moved
   };
@@ -151,19 +159,23 @@ function MigrateAliases(state, canonical) {
     if (IsSyncKey(nextKey)) migrated.add(nextKey);
     return { key: nextKey, at: item.at };
   });
-  const lastPlayed = {};
-  for (const [key, at] of Object.entries(s.lastPlayed)) {
-    const target = canonical(key);
-    const next = TimeKey(target) ? target : key;
-    if (next !== key) { changed = true; if (IsSyncKey(next)) migrated.add(next); }
-    UpdateTime(lastPlayed, next, at);
+  function remap(times) {
+    const result = {};
+    for (const [key, at] of Object.entries(times)) {
+      const target = canonical(key);
+      const next = TimeKey(target) ? target : key;
+      if (next !== key) { changed = true; if (IsSyncKey(next)) migrated.add(next); }
+      UpdateTime(result, next, at);
+    }
+    return result;
   }
+  const lastPlayed = remap(s.lastPlayed), skippedAt = remap(s.skippedAt);
   if (!changed) return { state: s, changed: false, migratedKeys: [] };
   return {
-    state: { version: 1, lastPlayed, items: Clean({ items: mapped }), clearedAt: s.clearedAt, syncCursor: s.syncCursor },
+    state: { ...s, lastPlayed, skippedAt, items: Clean({ items: mapped }) },
     changed: true,
     migratedKeys: [...migrated].sort()
   };
 }
 
-module.exports = { MAX_ITEMS, SAME_SONG_MS, MAX_FUTURE_SKEW_MS, SYNC_KEY, IsSyncKey, Clean, Add, RecentKeys, OpenState, CleanState, AddState, ClearState, MergeState, MigrateAliases, SyncRows };
+module.exports = { MAX_ITEMS, SAME_SONG_MS, MAX_FUTURE_SKEW_MS, SYNC_KEY, IsSyncKey, Clean, Add, RecentKeys, OpenState, ShuffleTime, CleanState, AddState, ClearState, MergeState, MigrateAliases, SyncRows };

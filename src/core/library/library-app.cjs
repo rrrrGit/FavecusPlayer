@@ -322,7 +322,7 @@ function HistoryOpen(options) {
 }
 function HistoryAddState(options) {
   try {
-    const res = History.AddState(JSON.parse(options.text), options.key, options.at);
+    const res = History.AddState(JSON.parse(options.text), options.key, options.at, options.skipped === true);
     return { text: JSON.stringify(res.state), syncable: res.syncable };
   } catch (error) { return { error: String(error && error.message || error) }; }
 }

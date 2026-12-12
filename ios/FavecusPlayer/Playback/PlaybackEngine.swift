@@ -125,6 +125,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     var generation = 0
     private var playSession = 0
     private var loadedSession = 0
+    private var playedBeforeMove = false
     private var libraryObserver: AnyCancellable?
     private var entryIndex: [String: EntryItem] = [:]
     private var extrasObservers = Set<AnyCancellable>()
@@ -412,14 +413,14 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
             await prepareRestoredQueue()
             restoredPending = false
         } // 起動直後の表示だけの状態：先に、前回の曲を基準に再生キューを作る
-        await advance(direction: 1, automatic: false)
+        await advance(direction: 1, automatic: false, manual: true)
     }
 
     func goPrevious() async {
         if restoredPending { await playRestored(fromStart: true); return } // 読み込み前：この曲の頭から再生する
         // 再生位置が数秒進んでいれば、前の曲ではなく、この曲の頭へ戻る（一般的なプレイヤーの動作）。
         if position > 3 { seek(to: 0); return }
-        await advance(direction: -1, automatic: false)
+        await advance(direction: -1, automatic: false, manual: true)
     }
 
     func resume() {
@@ -545,7 +546,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         return request
     }
 
-    func advance(direction: Int, automatic: Bool) async {
+    func advance(direction: Int, automatic: Bool, manual: Bool = false) async {
         guard let sync = syncRequest() else { return }
         generation += 1
         let mine = generation
@@ -561,6 +562,14 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
             playTime.observe(position: position, paused: true, rate: speed)
             playTime.flush()
             return
+        }
+        if manual, !automatic, loadedSession == playSession, loadedSession != 0,
+           playedBeforeMove || (backend.isPlaying && backend.position > 0),
+           let history, let previous = currentEntry, previous.id != id {
+            let key = await countKeys(for: [previous]).first ?? nil
+            guard generation == mine else { return }
+            if let key { await history.add(key: key, skipped: true) }
+            guard generation == mine else { return }
         }
         await load(id: id, playlistId: playlistId)
     }
@@ -646,6 +655,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
             guard mine == generation else { return } // 取得している間に、別の曲を選ばれた・止められた
             isPreparing = false
         }
+        playedBeforeMove = false
         loadedSession = playSession
         backend.load(url: file)
         applyLeveling(file: file, generation: mine)
@@ -977,6 +987,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     func refresh() {
         isPlaying = backend.isPlaying
         position = backend.position
+        if isPlaying && position > 0 { playedBeforeMove = true }
         duration = backend.duration
         pushSystem(position: position, playing: isPlaying)
     }

@@ -16,8 +16,8 @@ class HistoryStore {
     this.state = History.OpenState(ReadJson(file));
   }
   get items() { return this.state.items; }
-  Add(key, atMs) {
-    const prev = this.state, res = History.AddState(this.state, key, atMs);
+  Add(key, atMs, skipped = false) {
+    const prev = this.state, res = History.AddState(this.state, key, atMs, skipped);
     this.state = res.state;
     if (!WriteJsonAtomic(this.file, this.state)) { this.state = prev; throw new Error('再生履歴を保存できませんでした。'); }
     if (res.syncable) { this.dirty.add(key); if (this.inFlight.has(key)) this.touched.add(key); }

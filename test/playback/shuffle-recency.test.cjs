@@ -40,3 +40,31 @@ test('最終再生時刻は別表記を統合しても逆行せず、同期ク�
   assert.deepEqual(s.lastPlayed, { [local]: 4 });
   assert.deepEqual(History.ClearState(s, 9).lastPlayed, {});
 });
+
+test('手動スキップは両版で抽選時刻だけを更新し、表示履歴と通常の同期行を増やさない', t => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'shuffle-skip-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const file = path.join(folder, 'play-history.json');
+  const store = new HistoryStore(file);
+  let text = App.HistoryOpen({}).text;
+  for (const [at, skipped] of [[4, true], [6, false], [8, true], [7, true]]) {
+    store.Add(key, at, skipped);
+    text = App.HistoryAddState({ text, key, at, skipped }).text;
+    assert.deepEqual(JSON.parse(text), store.state);
+    assert.equal(History.ShuffleTime(store.state, key), at === 7 ? 8 : at);
+    assert.equal(store.items.length, at === 4 ? 0 : 1);
+  }
+  assert.deepEqual(new HistoryStore(file).items, [{ key, at: 6 }]);
+  assert.deepEqual(store.SyncRead('pc').rows, [{ key, at: 6 }]);
+  assert.equal(History.ShuffleTime(new HistoryStore(file).state, key), 8);
+});
+
+test('スキップ時刻も別表記・端末限定・履歴クリアの規則に従う', () => {
+  const alias = 'bili-av:123:p1';
+  let s = History.OpenState({ skippedAt: { [alias]: 11, [key]: 9, [local]: 7 } });
+  s = History.MigrateAliases(s, id => id === alias ? key : id).state;
+  assert.deepEqual(s.skippedAt, { [key]: 11, [local]: 7 });
+  s = History.MergeState(s, { clearedAt: 11 }).state;
+  assert.deepEqual(s.skippedAt, { [local]: 7 });
+  assert.deepEqual(History.ClearState(s, 12).skippedAt, {});
+});

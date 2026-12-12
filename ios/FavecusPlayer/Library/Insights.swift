@@ -123,9 +123,9 @@ final class PlayHistoryStore: ObservableObject {
     }
 
     /// 1回の再生を足す。順に1つずつ行う（await の間に、古い内容で上書きしないため）。
-    func add(key: String) async {
+    func add(key: String, skipped: Bool = false) async {
         await serialized { [self] in
-            guard let reply = try? await core.callAsync("HistoryAddState", Self.json(["text": text, "key": key, "at": Self.nowMs()])),
+            guard let reply = try? await core.callAsync("HistoryAddState", Self.json(["text": text, "key": key, "at": Self.nowMs(), "skipped": skipped])),
                   let object = try? Self.object(reply), let next = object["text"] as? String else { return }
             guard persist(next) else { return }
             text = next

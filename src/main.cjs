@@ -416,7 +416,9 @@ function UpdateThumbar() {
   const active = store.Playlist(store.data.activePlaylistId);
   thumbar.Update(win, { hasTrack: !!current, playing: !!current && playback?.paused === false, canPlay: !!current || !!(active && HasPlayableEntry(active.id)) });
 }
+let playedBeforeMove = false;
 function AcceptPlayback(data) {
+  if (data.paused === false && data.position > 0) playedBeforeMove = true;
   playback = data; playCounts?.Observe(data); playTimeStore?.Observe(data); Emit('playback', data); UpdatePresence(); UpdateThumbar();
   if (current?.entryId && store) {
     const playlistName = AUTO_NAMES[queue?.playlistId] || store.data.playlists.find(p => p.id === current.playlistId)?.name || '';
@@ -669,7 +671,7 @@ async function LoadEntry(playlistId, entryId, pageMode = false, { allowRecovery 
     view.releaseOffline = () => { playbackRoutes.delete(id); release(); };
   }
   const gen = generation; view.resume = resume;
-  if (!preserveCount) playCounts?.Begin(entry);
+  if (!preserveCount) { playedBeforeMove = false; playCounts?.Begin(entry); }
   playTimeStore?.Begin();
   songGain = 1; void LevelCurrent(request, saved ? offline.ResolvePath(saved.file) : entry.type === 'local' ? path.join(store.media, entry.fileName) : null);
   current = { source, queuePlaylistId: queue.playlistId, playlistId, entryId, entry: structuredClone(entry), pageMode, officialPlayer, recoveryAttempt, offline: saved ? { token: saved.token, kind: saved.kind, height: saved.height } : null };
@@ -693,7 +695,10 @@ async function Step(direction, automatic = false) {
   if (!next) return;
   PlayableEntry(next.playlistId, id);
   const previousQueue = queue.Clone(); queue = nextQueue;
-  await RunWithQueueRollback(previousQueue, () => LoadEntry(next.playlistId, id));
+  const skippedKey = !automatic && playedBeforeMove && current.entryId !== id ? playCounts?.KeyOf(current.entry) : null;
+  const at = Date.now();
+  const loaded = await RunWithQueueRollback(previousQueue, () => LoadEntry(next.playlistId, id));
+  if (skippedKey && loaded?.entryId === id) historyStore?.Add(skippedKey, at, true);
 }
 function SyncPlayingQueue(notify = true) {
   if (!current?.playlistId) return;
