@@ -62,21 +62,34 @@ async function SyncHistoryBlock(histAdapter, repository, isAborted) {
   let remoteCleared = remoteState ? remoteState.clearedAt : 0;
   const pulled = await repository.PullHistory(local.cursor);
   if (isAborted?.()) return null;
+  let skips = null;
+  if (Number.isSafeInteger(local.skipCursor)) {
+    try { skips = await repository.PullHistory(local.skipCursor, true); }
+    catch (error) {
+      // 旧スキーマでは表示履歴だけ同期し、次回もスキップ時刻を全件照合する。
+      if (error.code !== 'missing') throw error;
+    }
+    if (isAborted?.()) return null;
+  }
   const afterState = await repository.GetHistoryState();
   if (isAborted?.()) return null;
   if (afterState && afterState.clearedAt > remoteCleared) remoteCleared = afterState.clearedAt;
   const clearedAt = Math.max(local.clearedAt || 0, remoteCleared);
-  await histAdapter.Apply({ rows: pulled.rows, clearedAt, cursor: pulled.cursor });
+  await histAdapter.Apply({ rows: pulled.rows, clearedAt, cursor: pulled.cursor,
+    ...(skips ? { skipRows: skips.rows, skipCursor: skips.cursor } : { retrySkips: true }) });
   if (isAborted?.()) return null;
-  const pulledMap = new Map();
-  for (const row of pulled.rows) {
-    const prev = pulledMap.get(row.key) || 0;
-    if (row.at > prev) pulledMap.set(row.key, row.at);
+  function newer(rows, remote) {
+    const latest = new Map();
+    for (const row of remote) latest.set(row.key, Math.max(row.at, latest.get(row.key) || 0));
+    return (rows || []).filter(row => row.at > clearedAt && row.at > (latest.get(row.key) || 0));
   }
-  const toPush = (local.rows || []).filter(row => row.at > clearedAt && row.at > (pulledMap.get(row.key) || 0));
+  const toPush = newer(local.rows, pulled.rows);
+  const skipPush = skips ? newer(local.skipRows, skips.rows) : [];
   if ((local.clearedAt || 0) > remoteCleared) await repository.PutHistoryState({ clearedAt: local.clearedAt });
   if (isAborted?.()) return null;
   if (toPush.length) await repository.PushHistory(local.deviceId, toPush);
+  if (isAborted?.()) return null;
+  if (skipPush.length) await repository.PushHistory(local.deviceId, skipPush, true);
   if (isAborted?.()) return null;
   await histAdapter.Pushed();
   return { pushed: toPush.length, pulled: pulled.rows.length, clearedAt };

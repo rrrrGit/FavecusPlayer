@@ -862,8 +862,8 @@ async function Start() {
       },
       history: {
         Read: async () => historyStore.SyncRead(playCounts.ledger.deviceId),
-        Apply: async ({ rows, clearedAt, cursor }) => {
-          const histChanged = historyStore.SyncApply({ rows, clearedAt, cursor }) > 0;
+        Apply: async value => {
+          const histChanged = historyStore.SyncApply(value) > 0;
           const aliasChanged = store?.data.videoAliases?.length ? historyStore.MigrateAliases(store.data.videoAliases) : false;
           if (histChanged || aliasChanged) { SyncPlayingQueue(); Emit('extras-updated', { history: true }); }
         },

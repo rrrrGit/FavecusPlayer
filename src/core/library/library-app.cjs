@@ -334,14 +334,15 @@ function HistoryClear(options) {
 }
 function HistoryMerge(options) {
   try {
-    const res = History.MergeState(JSON.parse(options.text), { rows: options.rows || [], clearedAt: options.clearedAt || 0, cursor: options.cursor || 0 }, options.now || 0);
+    const res = History.MergeState(JSON.parse(options.text), options, options.now || 0);
     return { text: JSON.stringify(res.state), changed: res.changed || res.moved, itemsChanged: res.changed };
   } catch (error) { return { error: String(error && error.message || error) }; }
 }
 function HistorySyncState(options) {
   try {
     const state = History.CleanState(JSON.parse(options.text));
-    return { cursor: state.syncCursor || 0, clearedAt: state.clearedAt || 0, rows: History.SyncRows(state, options.keys || null) };
+    return { cursor: state.syncCursor || 0, clearedAt: state.clearedAt || 0, rows: History.SyncRows(state, options.keys || null),
+      skipRows: History.SyncRows(state, options.retrySkips ? null : options.keys || null, true), skipCursor: state.skipCursor };
   } catch (error) { return { error: String(error && error.message || error) }; }
 }
 function HistoryMigrateAliases(options) {

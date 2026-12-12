@@ -236,7 +236,8 @@ class SupabaseSyncRepository {
     return { rows, cursor: last };
   }
   // 再生履歴（v0.7.5）：曲ごとに最新の再生時刻を保持。送信前に一意化・ソートする。
-  async PushHistory(deviceId, rows) {
+  async PushHistory(deviceId, rows, skipped = false) {
+    const table = skipped ? 'sync_shuffle_skips' : 'sync_history';
     const best = new Map();
     for (const row of rows || []) {
       if (!row || !History.IsSyncKey(row.key) || !Number.isFinite(row.at) || row.at < 1) continue;
@@ -246,13 +247,14 @@ class SupabaseSyncRepository {
     const body = [...best.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
       .map(([key, at]) => ({ media_key: key, played_at: at, device_id: deviceId }));
     for (let i = 0; i < body.length; i += this.chunk) {
-      await this.Extra('POST', 'sync_history?on_conflict=user_id,media_key', { body: body.slice(i, i + this.chunk), prefer: 'resolution=merge-duplicates,return=minimal' });
+      await this.Extra('POST', table + '?on_conflict=user_id,media_key', { body: body.slice(i, i + this.chunk), prefer: 'resolution=merge-duplicates,return=minimal' });
     }
   }
-  async PullHistory(cursor) {
+  async PullHistory(cursor, skipped = false) {
+    const table = skipped ? 'sync_shuffle_skips' : 'sync_history';
     const rows = []; let last = Number.isInteger(cursor) && cursor >= 0 ? cursor : 0, done = false;
     for (let page = 0; page < 10000; page++) {
-      const got = await this.Extra('GET', `sync_history?select=seq,media_key,played_at&seq=gt.${last}&order=seq.asc&limit=${this.pageSize}`);
+      const got = await this.Extra('GET', table + `?select=seq,media_key,played_at&seq=gt.${last}&order=seq.asc&limit=${this.pageSize}`);
       if (!Array.isArray(got)) throw new SyncError('bad', FRIENDLY.bad);
       if (got.length === 0) { done = true; break; }
       for (const row of got) {

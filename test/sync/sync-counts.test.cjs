@@ -137,7 +137,7 @@ function FullDevice(root, name, server) {
       },
       history: {
         Read: async () => hist.SyncRead(counts.ledger.deviceId),
-        Apply: async ({ rows, clearedAt, cursor }) => hist.SyncApply({ rows, clearedAt, cursor }),
+        Apply: async value => hist.SyncApply(value),
         Pushed: async () => hist.SyncPushed()
       }
     }),
@@ -290,4 +290,35 @@ test('SyncService suppresses resync loop when receiving remote prefs and resets 
   assert.equal(a.counts.ledger.syncCursor, 0);
   assert.equal(a.favs.doc.syncCursor, 0);
   assert.equal(a.hist.state.syncCursor, 0);
+});
+
+test('手動スキップは旧スキーマでも保持し、更新後はBilibiliだけを別に同期する', async t => {
+  const server = FakeServer({ now: 100000 }), root = Temp(t);
+  const pc = FullDevice(root, 'pc', server), phone = FullDevice(root, 'phone', server);
+  const key = 'bili:BV1aaaaaaaaa:p1', local = 'local:music.mp3';
+  server.skipTable = false;
+  pc.hist.Add(key, 1000, true);
+  pc.hist.Add(local, 1100, true);
+  pc.hist.Add('bili-av:123:p1', 900);
+  assert.ok((await pc.sync()).ok);
+  assert.equal(server.history.size, 1);
+  assert.equal(server.skips.size, 0);
+  server.skipTable = true;
+  assert.ok((await pc.sync()).ok);
+  assert.equal(server.skips.size, 1);
+  assert.ok((await phone.sync()).ok);
+  assert.deepEqual(phone.hist.state.skippedAt, { [key]: 1000 });
+  assert.deepEqual(phone.hist.Keys(), ['bili-av:123:p1']);
+  assert.ok(phone.hist.state.skipCursor > 0);
+  phone.hist.Add(key, 1500, true);
+  await phone.sync();
+  await pc.sync();
+  assert.equal(pc.hist.state.skippedAt[key], 1500);
+  phone.hist.Clear();
+  await phone.sync();
+  await pc.sync();
+  assert.deepEqual(pc.hist.state.skippedAt, { [local]: 1100 });
+  assert.equal(server.skips.size, 0);
+  pc.hist.ResetSync();
+  assert.equal(pc.hist.state.skipCursor, 0);
 });

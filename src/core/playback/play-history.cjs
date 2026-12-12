@@ -74,7 +74,8 @@ function CleanState(raw) {
   const items = Clean(raw).filter(item => !(IsSyncKey(item.key) && item.at <= clearedAt));
   const lastPlayed = CleanTimes(raw?.lastPlayed, clearedAt);
   for (const { key, at } of items) UpdateTime(lastPlayed, key, at);
-  return { version: 1, items, clearedAt, syncCursor, lastPlayed, skippedAt: CleanTimes(raw?.skippedAt, clearedAt) };
+  const skipCursor = Number.isSafeInteger(raw?.skipCursor) && raw.skipCursor > 0 ? raw.skipCursor : 0;
+  return { version: 1, items, clearedAt, syncCursor, skipCursor, lastPlayed, skippedAt: CleanTimes(raw?.skippedAt, clearedAt) };
 }
 // 抽選時だけ通常再生と手動スキップの新しい方を使う。
 function ShuffleTime(state, key) {
@@ -96,14 +97,21 @@ function AddState(state, key, atMs, skipped = false) {
 function ClearState(state, nowMs = 1) {
   const s = CleanState(state);
   const baseAt = Number.isFinite(nowMs) && nowMs >= 1 ? Math.floor(nowMs) : 1;
-  return { version: 1, items: [], lastPlayed: {}, skippedAt: {}, clearedAt: Math.max(baseAt, (s.clearedAt || 0) + 1), syncCursor: s.syncCursor };
+  return { version: 1, items: [], lastPlayed: {}, skippedAt: {}, clearedAt: Math.max(baseAt, (s.clearedAt || 0) + 1), syncCursor: s.syncCursor, skipCursor: s.skipCursor };
 }
-function MergeState(state, { rows = [], clearedAt = 0, cursor = 0 } = {}, nowMs = 0) {
+function MergeState(state, { rows = [], clearedAt = 0, cursor = 0, skipRows = [], skipCursor = 0 } = {}, nowMs = 0) {
   const s = CleanState(state);
   const maxAt = Number.isFinite(nowMs) && nowMs > 0 ? Math.floor(nowMs) + MAX_FUTURE_SKEW_MS : Infinity;
   const clampedClear = Number.isFinite(clearedAt) && clearedAt > 0 ? Math.min(Math.floor(clearedAt), maxAt) : 0;
   const nextCleared = Math.max(s.clearedAt || 0, clampedClear);
   const lastPlayed = CleanTimes(s.lastPlayed, nextCleared);
+  const skippedAt = CleanTimes(s.skippedAt, nextCleared);
+  let skipChanged = false;
+  for (const row of skipRows || []) {
+    if (!IsSyncKey(row?.key) || !Number.isFinite(row.at)) continue;
+    const at = Math.min(Math.floor(row.at), maxAt);
+    if (at > nextCleared && UpdateTime(skippedAt, row.key, at)) skipChanged = true;
+  }
   let itemsChanged = false;
   // リモートの履歴クリアは Bilibili の曲だけに適用し、ローカルの曲（この端末だけ）の履歴は残す
   const kept = [];
@@ -129,19 +137,19 @@ function MergeState(state, { rows = [], clearedAt = 0, cursor = 0 } = {}, nowMs 
     mergedItems = itemsChanged ? Clean({ items: kept }) : s.items;
   }
   const clearChanged = nextCleared !== (s.clearedAt || 0);
-  const moved = Number.isSafeInteger(cursor) && cursor > (s.syncCursor || 0);
-  const nextCursor = moved ? cursor : s.syncCursor;
-  const changed = itemsChanged || clearChanged;
+  const nextCursor = Number.isSafeInteger(cursor) ? Math.max(cursor, s.syncCursor) : s.syncCursor;
+  const nextSkip = Number.isSafeInteger(skipCursor) ? Math.max(skipCursor, s.skipCursor) : s.skipCursor;
+  const moved = nextCursor > s.syncCursor || nextSkip > s.skipCursor;
+  const changed = itemsChanged || clearChanged || skipChanged;
   return {
-    state: changed || moved ? { version: 1, lastPlayed, skippedAt: CleanTimes(s.skippedAt, nextCleared), items: mergedItems, clearedAt: nextCleared, syncCursor: nextCursor } : s,
-    changed,
-    moved
+    state: changed || moved ? { ...s, lastPlayed, skippedAt, items: mergedItems, clearedAt: nextCleared, syncCursor: nextCursor, skipCursor: nextSkip } : s,
+    changed, moved
   };
 }
-function SyncRows(state, filterKeys = null) {
+function SyncRows(state, filterKeys = null, skipped = false) {
   const s = CleanState(state), cleared = s.clearedAt || 0;
   const filterSet = filterKeys instanceof Set ? filterKeys : Array.isArray(filterKeys) ? new Set(filterKeys) : null;
-  return Object.entries(s.lastPlayed)
+  return Object.entries(skipped ? s.skippedAt : s.lastPlayed)
     .filter(([key, at]) => IsSyncKey(key) && at > cleared && (!filterSet || filterSet.has(key)))
     .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
     .map(([key, at]) => ({ key, at }));

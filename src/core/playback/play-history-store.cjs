@@ -34,12 +34,14 @@ class HistoryStore {
   }
   SyncRead(deviceId) {
     const rows = History.SyncRows(this.state, this.pushedOnce ? this.dirty : null);
-    this.inFlight = new Set(rows.map(row => row.key)); this.touched = new Set();
+    const skipRows = History.SyncRows(this.state, this.pushedOnce && !this.retrySkips ? this.dirty : null, true);
+    this.inFlight = new Set(rows.concat(skipRows).map(row => row.key)); this.touched = new Set();
     this.inFlightCleared = this.dirtyCleared; this.touchedCleared = false;
-    return { deviceId, cursor: this.state.syncCursor || 0, clearedAt: this.state.clearedAt || 0, rows };
+    return { deviceId, skipRows, skipCursor: this.state.skipCursor, cursor: this.state.syncCursor || 0, clearedAt: this.state.clearedAt || 0, rows };
   }
-  SyncApply({ rows = [], clearedAt = 0, cursor = 0 } = {}) {
-    const prev = this.state, res = History.MergeState(this.state, { rows, clearedAt, cursor }, this.now());
+  SyncApply(value = {}) {
+    this.retrySkips = value.retrySkips === true;
+    const prev = this.state, res = History.MergeState(this.state, value, this.now());
     if (res.changed || res.moved) {
       this.state = res.state;
       if (!WriteJsonAtomic(this.file, this.state)) { this.state = prev; throw new Error('再生履歴を保存できませんでした。'); }
@@ -68,7 +70,7 @@ class HistoryStore {
     this.inFlightCleared = false; this.touchedCleared = false; this.pushedOnce = true;
   }
   ResetSync() {
-    this.state = { ...this.state, syncCursor: 0 };
+    this.state = { ...this.state, syncCursor: 0, skipCursor: 0 };
     this.dirty.clear(); this.dirtyCleared = false;
     this.inFlight.clear(); this.inFlightCleared = false;
     this.touched.clear(); this.touchedCleared = false;

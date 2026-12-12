@@ -13,7 +13,7 @@ function FakeServer(options = {}) {
     // v0.7.1〜v0.7.5：再生回数・設定・お気に入り・再生履歴（schema.sql と同じ規則）
     countsTable: true, counts: new Map(), countsSeq: 0, prefs: null,
     favoritesTable: true, favorites: new Map(), favoritesSeq: 0,
-    historyTable: true, history: new Map(), historySeq: 0, historyState: null,
+    skipTable: true, skips: new Map(), historyTable: true, history: new Map(), historySeq: 0, historyState: null,
     titleWordsTable: true, titleWords: null };
   const issue = user => {
     const n = s.tokens.size + 1, access = `acc-${n}`, refresh = `ref-${n}`;
@@ -92,28 +92,31 @@ function FakeServer(options = {}) {
       const after = Number(u.searchParams.get('seq').replace('gt.', '')), limit = Number(u.searchParams.get('limit'));
       return { status: 200, json: [...s.favorites.values()].filter(r => r.seq > after).sort((a, b) => a.seq - b.seq).slice(0, limit) };
     }
-    if (path === '/rest/v1/sync_history' || path === '/rest/v1/sync_history_state') {
-      if (!s.historyTable) return { status: 404, json: { code: 'PGRST205' } };
-      if (path === '/rest/v1/sync_history' && method === 'POST') {
+    const skip = path === '/rest/v1/sync_shuffle_skips';
+    const times = skip ? s.skips : s.history;
+    if (skip || path === '/rest/v1/sync_history' || path === '/rest/v1/sync_history_state') {
+      if (!s.historyTable || (skip && !s.skipTable)) return { status: 404, json: { code: 'PGRST205' } };
+      if ((skip || path === '/rest/v1/sync_history') && method === 'POST') {
         const seen = new Set();
         for (const row of body) { if (seen.has(row.media_key)) return { status: 400, json: { code: '21000' } }; seen.add(row.media_key); }
         const cleared = s.historyState ? s.historyState.cleared_at : 0;
         for (const row of body) {
-          const playedAt = Math.min(row.played_at, s.now + 600000), old = s.history.get(row.media_key);
+          const playedAt = Math.min(row.played_at, s.now + 600000), old = times.get(row.media_key);
           if (cleared >= playedAt || (old && playedAt <= old.played_at)) continue;
-          s.history.set(row.media_key, { seq: ++s.historySeq, ...row, played_at: playedAt });
+          times.set(row.media_key, { seq: ++s.historySeq, ...row, played_at: playedAt });
         }
         return { status: 201, json: null };
       }
-      if (path === '/rest/v1/sync_history') {
+      if (skip || path === '/rest/v1/sync_history') {
         const after = Number(u.searchParams.get('seq').replace('gt.', '')), limit = Number(u.searchParams.get('limit'));
-        return { status: 200, json: [...s.history.values()].filter(r => r.seq > after).sort((a, b) => a.seq - b.seq).slice(0, limit) };
+        return { status: 200, json: [...times.values()].filter(r => r.seq > after).sort((a, b) => a.seq - b.seq).slice(0, limit) };
       }
       if (method === 'GET') return { status: 200, json: s.historyState ? [{ ...s.historyState }] : [] };
       const clearedAt = Math.min(body[0].cleared_at, s.now + 599000);
       if (!s.historyState || clearedAt > s.historyState.cleared_at) {
         s.historyState = { cleared_at: clearedAt };
         for (const [k, row] of s.history) if (row.played_at <= clearedAt) s.history.delete(k);
+        for (const [k, row] of s.skips) if (row.played_at <= clearedAt) s.skips.delete(k);
       }
       return { status: 201, json: null };
     }

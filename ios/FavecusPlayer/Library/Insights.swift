@@ -172,13 +172,16 @@ final class PlayHistoryStore: ObservableObject {
 
     // MARK: 同期（sync-counts.cjs の history アダプター）
 
+    private var retrySkips = false
+
     func syncRead(deviceId: String) async -> String? {
         await serialized { [self] () async -> String? in
             let filterKeys: Any = pushedOnce ? Array(dirty) : NSNull()
-            guard let reply = try? await core.callAsync("HistorySyncState", Self.json(["text": text, "keys": filterKeys])),
+            guard let reply = try? await core.callAsync("HistorySyncState", Self.json(["text": text, "keys": filterKeys, "retrySkips": retrySkips])),
                   var state = try? Self.object(reply) else { return nil }
             let rows = state["rows"] as? [[String: Any]] ?? []
-            inFlight = Set(rows.compactMap { $0["key"] as? String })
+            let skips = state["skipRows"] as? [[String: Any]] ?? []
+            inFlight = Set((rows + skips).compactMap { $0["key"] as? String })
             touched = []
             inFlightCleared = dirtyCleared
             touchedCleared = false
@@ -190,7 +193,10 @@ final class PlayHistoryStore: ObservableObject {
     func syncApply(_ json: String) async {
         guard let value = try? Self.object(json) else { return }
         await serialized { [self] in
-            let request: [String: Any] = ["text": text, "rows": value["rows"] ?? [], "clearedAt": value["clearedAt"] ?? 0, "cursor": value["cursor"] ?? 0, "now": Self.nowMs()]
+            retrySkips = value["retrySkips"] as? Bool == true
+            var request = value
+            request["text"] = text
+            request["now"] = Self.nowMs()
             var didItemsChange = false
             if let reply = try? await core.callAsync("HistoryMerge", Self.json(request)),
                let merged = try? Self.object(reply), let next = merged["text"] as? String {
@@ -246,6 +252,7 @@ final class PlayHistoryStore: ObservableObject {
         enqueue { [self] in
             if var obj = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] {
                 obj["syncCursor"] = 0
+                obj["skipCursor"] = 0
                 let next = Self.json(obj)
                 if persist(next) { text = next }
             }

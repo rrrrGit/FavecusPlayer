@@ -18147,6 +18147,7 @@
     ],
     "clearedAt": 2500,
     "syncCursor": 5,
+    "skipCursor": 0,
     "lastPlayed": {
      "local:a.mp3": 1500,
      "bili:BV1bbbbbbbbb:p1": 5000,
