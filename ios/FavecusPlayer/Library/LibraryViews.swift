@@ -184,6 +184,42 @@ struct LibraryRootView: View {
                 .tint(Theme.accent).preferredColorScheme(.dark)
             }
         }
+        .overlay(alignment: .bottom) {
+            if let banner = store.undoBanner {
+                HStack(spacing: 10) {
+                    Text(banner.message)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button("元に戻す") { store.performUndo(banner) }
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color(hex: 0x2E2647)))
+                        .buttonStyle(.plain)
+                    Button { store.dismissUndoBanner() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("閉じる")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(hex: 0x222536)))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.accent.opacity(0.45), lineWidth: 1))
+                .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
+                .padding(.horizontal, 14)
+                .padding(.bottom, player?.current != nil ? 116 : 62)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: store.undoBanner?.id)
         .alert("お知らせ", isPresented: Binding(get: { store.notice != nil }, set: { if !$0 { store.notice = nil } })) {
             Button("コピー") { Clipboard.copy(store.notice ?? ""); store.notice = nil }
             Button("閉じる", role: .cancel) { store.notice = nil }

@@ -209,13 +209,39 @@ const searchArtwork = window.FavecusListArtwork && api?.entryThumbnail && typeof
 
 // 通知は、7秒以内の新しいものを、最大3件まで重ねて出す（続けて起きたエラーで、前のものが消えない）。同じ内容は、1つにまとめる。
 const toastLog = [];
-function Toast(message) {
+function Toast(message, options = null) {
+  const undo = options?.undo;
+  if (undo && typeof undo.run === 'function') {
+    toastLog.length = 0;
+    const toast = $('toast');
+    toast.replaceChildren();
+    toast.classList.add('has-undo');
+    toast.append(Element('span', 'toast-text', message));
+    let running = false;
+    const btn = Button(undo.label || '元に戻す', 'button secondary toast-undo', async () => {
+      if (running) return;
+      running = true; btn.disabled = true;
+      clearTimeout(toastTimer);
+      try {
+        await undo.run();
+        Toast('元に戻しました。');
+      } finally { running = false; }
+    });
+    toast.append(btn);
+    toast.classList.remove('hidden');
+    if ($('modal').open) { $('modal-notice').textContent = message; $('modal-notice').classList.remove('hidden'); }
+    SendBounds();
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toast.classList.add('hidden'); toast.classList.remove('has-undo'); $('modal-notice')?.classList.add('hidden'); SendBounds(); }, 8000);
+    return;
+  }
   const now = Date.now();
   while (toastLog.length && (now - toastLog[0].at > 7000 || toastLog.length >= 3)) toastLog.shift();
   const last = toastLog.at(-1);
   if (last && last.message === message) last.at = now; else toastLog.push({ message, at: now });
   const text = toastLog.map(item => item.message).join('\n');
   if ($('modal').open) { $('modal-notice').textContent = text; $('modal-notice').classList.remove('hidden'); }
+  $('toast').classList.remove('has-undo');
   $('toast').textContent = text; $('toast').classList.remove('hidden');
   SendBounds();
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').classList.add('hidden'); $('modal-notice')?.classList.add('hidden'); SendBounds(); }, 7000);
@@ -230,7 +256,146 @@ function Button(label, className, handler, ariaLabel) {
   if (ariaLabel) { b.setAttribute('aria-label', ariaLabel); b.title = ariaLabel; }
   b.addEventListener('click', () => Run(handler)); return b;
 }
-async function Action(action) { const result = await api.action(action); state = result; Render(); return result; }
+function SnapshotPlaylistEntryIds(ids) {
+  const map = new Map();
+  if (!state?.playlists) return map;
+  for (const id of ids || []) {
+    const p = state.playlists.find(list => list.id === id);
+    map.set(id, new Set((p?.entries || []).map(e => e.id)));
+  }
+  return map;
+}
+function BuildMoveUndo(beforeIdsByDest, moves) {
+  if (!Array.isArray(moves) || !moves.length || !api?.transferEntry) return null;
+  const plan = moves.map(item => {
+    const created = (item.destinations || []).filter(d => !beforeIdsByDest.get(d.playlistId)?.has(d.entryId));
+    return { originPlaylistId: item.playlistId, anchorId: item.anchorId, anchorAfter: item.anchorAfter, created, fallback: item.destinations?.[0] || null };
+  }).filter(item => item.created.length || item.fallback);
+  if (!plan.length) return null;
+  return {
+    run: async () => {
+      for (const item of plan) {
+        if (item.created.length) {
+          const [primary, ...extras] = item.created;
+          const origin = state?.playlists.find(p => p.id === item.originPlaylistId);
+          const hasAnchor = item.anchorId && origin?.entries.some(e => e.id === item.anchorId);
+          const result = await api.transferEntry({
+            playlistId: primary.playlistId, entryId: primary.entryId,
+            destinationIds: [item.originPlaylistId], mode: 'move',
+            ...(hasAnchor ? { targetId: item.anchorId, after: !!item.anchorAfter } : {})
+          });
+          if (result?.state) state = result.state;
+          for (const extra of extras) {
+            state = await api.action({ type: 'remove', playlistId: extra.playlistId, entryId: extra.entryId });
+          }
+        } else if (item.fallback) {
+          const result = await api.transferEntry({
+            playlistId: item.fallback.playlistId, entryId: item.fallback.entryId,
+            destinationIds: [item.originPlaylistId], mode: 'copy'
+          });
+          if (result?.state) state = result.state;
+        }
+      }
+      Render();
+    }
+  };
+}
+function EntryPlacement(playlistId, entryId) {
+  const p = state?.playlists?.find(list => list.id === playlistId);
+  if (!p) return {};
+  const idx = p.entries.findIndex(e => e.id === entryId);
+  if (idx < 0) return {};
+  if (idx > 0) return { anchorId: p.entries[idx - 1].id, anchorAfter: true };
+  if (p.entries.length > 1) return { anchorId: p.entries[1].id, anchorAfter: false };
+  return {};
+}
+async function PrepareUndoForAction(action) {
+  if (!state?.playlists || !action?.type) return null;
+  const type = action.type;
+  if (type === 'title') {
+    const p = state.playlists.find(list => list.id === action.playlistId);
+    const e = p?.entries.find(item => item.id === action.entryId);
+    if (!e || e.title === action.title) return null;
+    const prevTitle = e.title || '';
+    return { message: '曲名を変更しました。', undo: { run: () => Action({ type: 'title', playlistId: action.playlistId, entryId: action.entryId, title: prevTitle }, { suppressUndo: true }) } };
+  }
+  if (type === 'rename' || type === 'playlist-properties') {
+    const p = state.playlists.find(list => list.id === action.playlistId);
+    if (!p) return null;
+    const prevName = p.name, prevInclude = p.includeInAll !== false;
+    const changedName = action.name !== undefined && String(action.name).trim() && String(action.name).trim() !== prevName;
+    if (type === 'rename' && !changedName) return null;
+    if (type === 'playlist-properties' && !changedName && action.includeInAll === prevInclude) return null;
+    return {
+      message: type === 'rename' || changedName ? `「${prevName}」の名前を変更しました。` : 'プレイリストの設定を変更しました。',
+      undo: {
+        run: () => Action(type === 'rename'
+          ? { type: 'rename', playlistId: action.playlistId, name: prevName }
+          : { type: 'playlist-properties', playlistId: action.playlistId, name: prevName, includeInAll: prevInclude }, { suppressUndo: true })
+      }
+    };
+  }
+  if (type === 'move') {
+    const p = state.playlists.find(list => list.id === action.playlistId);
+    const idx = p?.entries.findIndex(item => item.id === action.entryId) ?? -1;
+    const dir = action.direction === -1 ? -1 : 1;
+    if (idx < 0 || idx + dir < 0 || idx + dir >= p.entries.length) return null;
+    return { message: '曲の並び順を変更しました。', undo: { run: () => Action({ type: 'move', playlistId: action.playlistId, entryId: action.entryId, direction: -dir }, { suppressUndo: true }) } };
+  }
+  if (type === 'reorder') {
+    const place = EntryPlacement(action.playlistId, action.entryId);
+    if (!place.anchorId) return null;
+    return { message: '曲の並び順を変更しました。', undo: { run: () => Action({ type: 'reorder', playlistId: action.playlistId, entryId: action.entryId, targetId: place.anchorId, after: place.anchorAfter }, { suppressUndo: true }) } };
+  }
+  if (type === 'playlist-reorder') {
+    const siblings = action.parentId ? state.playlists.find(list => list.id === action.parentId)?.childIds : state.rootPlaylistIds;
+    const idx = siblings?.indexOf(action.playlistId) ?? -1;
+    if (idx < 0 || siblings.length < 2) return null;
+    const anchorId = idx > 0 ? siblings[idx - 1] : siblings[1];
+    const after = idx > 0;
+    return { message: 'プレイリストの並び順を変更しました。', undo: { run: () => Action({ type: 'playlist-reorder', playlistId: action.playlistId, parentId: action.parentId, targetId: anchorId, after }, { suppressUndo: true }) } };
+  }
+  if (type === 'playlist-move') {
+    const parents = state.playlists.filter(list => (list.childIds || []).includes(action.playlistId)).map(list => list.id);
+    if (parents.length > 1) return null; // 複数の親に共有されていた場合は単純移動では完全復元しない
+    const prevParentId = parents[0] || null;
+    if (prevParentId === (action.parentId || null)) return null;
+    return { message: 'プレイリストの階層を変更しました。', undo: { run: () => Action({ type: 'playlist-move', playlistId: action.playlistId, parentId: prevParentId }, { suppressUndo: true }) } };
+  }
+  if (['remove', 'remove-many', 'delete'].includes(type) && api?.trashList && api?.trashRestore) {
+    let beforeTrashIds = null;
+    try { beforeTrashIds = new Set((await api.trashList() || []).map(item => item.id)); } catch { return null; }
+    const count = type === 'remove-many' ? (action.entryIds?.length || 0) : 1;
+    const message = type === 'delete' ? 'プレイリストを削除しました。' : count > 1 ? `${count}曲をリストから外しました。` : '曲をリストから外しました。';
+    return {
+      message,
+      after: async () => {
+        try {
+          const afterList = await api.trashList() || [];
+          const addedIds = afterList.filter(item => !beforeTrashIds.has(item.id)).map(item => item.id);
+          if (!addedIds.length) return null;
+          return {
+            run: async () => {
+              for (const id of addedIds) await api.trashRestore(id);
+              const refreshed = await api.state?.();
+              if (refreshed?.state) { state = refreshed.state; Render(); }
+            }
+          };
+        } catch { return null; }
+      }
+    };
+  }
+  return null;
+}
+async function Action(action, { suppressUndo = false } = {}) {
+  const undoPlan = suppressUndo ? null : await PrepareUndoForAction(action);
+  const result = await api.action(action); state = result; Render();
+  if (undoPlan) {
+    const undo = undoPlan.after ? await undoPlan.after() : undoPlan.undo;
+    if (undo) Toast(undoPlan.message, { undo });
+  }
+  return result;
+}
 const pickerArtworks = new Set();
 function ResetPickerArtworks() {
   for (const loader of pickerArtworks) loader.Reset();

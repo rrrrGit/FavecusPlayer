@@ -226,7 +226,15 @@ function ExistingTracks() {
     <div id="existing-tracks" class="favorite-list"></div><button id="existing-move" type="button" class="button secondary">既存のプレイリストから移動</button>`, () => AddSelected({ type: 'add-existing', entries: [...selected.values()] }, destinations()), '選択した曲を追加');
   $('modal-actions').append($('existing-move'));
   destinations = AddDestinations({ exclude: () => [...new Set([sourcePicker?.get(), ...[...selected.values()].map(e => e.playlistId)].filter(Boolean))] });
-  $('existing-move').onclick = () => PerformModal(async () => { const destinationIds = destinations(); const result = await api.moveTracks({ entries: [...selected.values()], destinationIds }); RecordRecentDestinations(destinationIds); state = result.state; Render(); Toast(`${result.moved}曲を移動しました。`); }, true);
+  $('existing-move').onclick = () => PerformModal(async () => {
+    const destinationIds = destinations(), entries = [...selected.values()];
+    const beforeDestIds = SnapshotPlaylistEntryIds(destinationIds);
+    const placements = new Map(entries.map(e => [`${e.playlistId}:${e.entryId}`, EntryPlacement(e.playlistId, e.entryId)]));
+    const result = await api.moveTracks({ entries, destinationIds });
+    RecordRecentDestinations(destinationIds); state = result.state; Render();
+    const moves = (result.mappings || []).map(m => ({ ...m, ...(placements.get(`${m.playlistId}:${m.entryId}`) || {}) }));
+    Toast(`${result.moved}曲を移動しました。`, { undo: BuildMoveUndo(beforeDestIds, moves) });
+  }, true);
   let visible = [];
   const updateCount = () => { destinations.refresh(); $('existing-count').textContent = `${selected.size}曲を選択中`; $('modal-submit').disabled = !selected.size; if ($('existing-move')) $('existing-move').disabled = !selected.size; };
   const render = () => {

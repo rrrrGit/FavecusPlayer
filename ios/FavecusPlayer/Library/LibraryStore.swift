@@ -11,9 +11,17 @@ final class LibraryStore: ObservableObject {
         case blocked(String)
     }
 
+    struct UndoBanner: Identifiable {
+        let id = UUID()
+        let message: String
+        let undo: @MainActor () -> Void
+    }
+
     @Published private(set) var state: State = .loading
     @Published private(set) var document: LibraryDocument?
     @Published var notice: String?
+    @Published private(set) var undoBanner: UndoBanner?
+    private var undoDismissTask: Task<Void, Never>?
     /// 今回の起動で、壊れた・なくなったライブラリをバックアップから復元した（同期は、空の状態を他の端末へ反映しないよう止まる）。
     private(set) var restoredThisLaunch = false
     /// ライブラリが変わった通知（引数：同期自身の書き込みか）。同期が、利用者の編集だけで再実行を予約するために使う。
@@ -184,15 +192,138 @@ final class LibraryStore: ObservableObject {
 
     /// 最近削除から元に戻す。成功したときだけ、保管から外す（失敗したときは、保管を残し、理由を知らせる）。
     func restoreFromTrash(id: String) {
+        restoreFromTrash(ids: [id], notifyAlert: true)
+    }
+
+    func restoreFromTrash(ids: [String], notifyAlert: Bool = false) {
+        guard !ids.isEmpty else { return }
         let previous = chain
         chain = Task { [weak self] in
             await previous?.value
             guard let self else { return }
-            guard let item = self.trash.item(id: id) else { self.notice = "この項目は、保管の期限が切れたか、なくなっています。"; return }
-            if await self.run(["type": "restore", "item": item]) {
-                self.trash.remove(id: id)
+            var restored = 0
+            for id in ids {
+                guard let item = self.trash.item(id: id) else { continue }
+                if await self.run(["type": "restore", "item": item], recordUndo: false) {
+                    self.trash.remove(id: id)
+                    restored += 1
+                }
+            }
+            if restored == 0 {
+                self.notice = "この項目は、保管の期限が切れたか、なくなっています。"
+            } else if notifyAlert {
                 self.notice = "元に戻しました。"
             }
+        }
+    }
+
+    func dismissUndoBanner() {
+        undoDismissTask?.cancel()
+        undoDismissTask = nil
+        undoBanner = nil
+    }
+
+    func performUndo(_ banner: UndoBanner) {
+        guard undoBanner?.id == banner.id else { return }
+        dismissUndoBanner()
+        banner.undo()
+    }
+
+    private func presentUndoBanner(message: String, undo: @escaping @MainActor () -> Void) {
+        undoDismissTask?.cancel()
+        let banner = UndoBanner(message: message, undo: undo)
+        undoBanner = banner
+        undoDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 7_000_000_000)
+            guard !Task.isCancelled, let self, self.undoBanner?.id == banner.id else { return }
+            self.undoBanner = nil
+            self.undoDismissTask = nil
+        }
+    }
+
+    private func performWithoutUndo(_ action: [String: Any]) {
+        let previous = chain
+        chain = Task { [weak self] in
+            await previous?.value
+            _ = await self?.run(action, recordUndo: false)
+        }
+    }
+
+    private func buildUndo(for action: [String: Any], before: LibraryDocument?, after: LibraryDocument, trashIds: [String]) -> (String, @MainActor () -> Void)? {
+        guard let type = action["type"] as? String else { return nil }
+        switch type {
+        case "remove", "remove-many", "delete":
+            guard !trashIds.isEmpty else { return nil }
+            let message: String
+            if type == "delete" { message = "プレイリストを削除しました" }
+            else if trashIds.count > 1 { message = "\(trashIds.count)曲をリストから外しました" }
+            else { message = "曲をリストから外しました" }
+            return (message, { [weak self] in self?.restoreFromTrash(ids: trashIds, notifyAlert: false) })
+        case "title":
+            guard let pid = action["playlistId"] as? String, let eid = action["entryId"] as? String,
+                  let prev = before?.playlist(pid)?.entries.first(where: { $0.id == eid })?.title else { return nil }
+            return ("曲名を変更しました", { [weak self] in
+                self?.performWithoutUndo(["type": "title", "playlistId": pid, "entryId": eid, "title": prev])
+            })
+        case "rename":
+            guard let pid = action["playlistId"] as? String, let prev = before?.playlist(pid)?.name else { return nil }
+            return ("「\(prev)」の名前を変更しました", { [weak self] in
+                self?.performWithoutUndo(["type": "rename", "playlistId": pid, "name": prev])
+            })
+        case "reorder":
+            guard let pid = action["playlistId"] as? String, let eid = action["entryId"] as? String,
+                  let entries = before?.playlist(pid)?.entries,
+                  let idx = entries.firstIndex(where: { $0.id == eid }), entries.count >= 2 else { return nil }
+            let anchorId = idx > 0 ? entries[idx - 1].id : entries[1].id
+            let afterFlag = idx > 0
+            return ("曲の並び順を変更しました", { [weak self] in
+                self?.performWithoutUndo(["type": "reorder", "playlistId": pid, "entryId": eid, "targetId": anchorId, "after": afterFlag])
+            })
+        case "playlist-reorder":
+            guard let pid = action["playlistId"] as? String, let before else { return nil }
+            let parentId = action["parentId"] as? String
+            let siblings = parentId.flatMap { before.playlist($0)?.childIds } ?? before.rootPlaylistIds
+            guard let idx = siblings.firstIndex(of: pid), siblings.count >= 2 else { return nil }
+            let anchorId = idx > 0 ? siblings[idx - 1] : siblings[1]
+            let afterFlag = idx > 0
+            return ("プレイリストの並び順を変更しました", { [weak self] in
+                var rev: [String: Any] = ["type": "playlist-reorder", "playlistId": pid, "targetId": anchorId, "after": afterFlag]
+                if let parentId { rev["parentId"] = parentId }
+                self?.performWithoutUndo(rev)
+            })
+        case "playlist-move":
+            guard let pid = action["playlistId"] as? String, let before else { return nil }
+            let parents = before.playlists.filter { $0.childIds.contains(pid) }.map(\.id)
+            guard parents.count <= 1 else { return nil }
+            let prevParent = parents.first
+            return ("プレイリストの階層を変更しました", { [weak self] in
+                var rev: [String: Any] = ["type": "playlist-move", "playlistId": pid]
+                if let prevParent { rev["parentId"] = prevParent }
+                self?.performWithoutUndo(rev)
+            })
+        case "entries-transfer":
+            guard (action["mode"] as? String) == "move",
+                  let originId = action["playlistId"] as? String,
+                  let destIds = action["destinationIds"] as? [String], !destIds.isEmpty,
+                  let before else { return nil }
+            var addedByDest: [(String, [String])] = []
+            for destId in destIds where destId != originId {
+                let beforeIds = Set((before.playlist(destId)?.entries ?? []).map(\.id))
+                let added = (after.playlist(destId)?.entries ?? []).filter { !beforeIds.contains($0.id) }.map(\.id)
+                if !added.isEmpty { addedByDest.append((destId, added)) }
+            }
+            guard !addedByDest.isEmpty else { return nil }
+            let movedCount = (action["entryIds"] as? [String])?.count ?? addedByDest[0].1.count
+            return ("\(movedCount)曲を移動しました", { [weak self] in
+                guard let self else { return }
+                let (primaryDest, primaryIds) = addedByDest[0]
+                self.performWithoutUndo(["type": "entries-transfer", "playlistId": primaryDest, "entryIds": primaryIds, "destinationIds": [originId], "mode": "move"])
+                for (extraDest, extraIds) in addedByDest.dropFirst() {
+                    self.performWithoutUndo(["type": "remove-many", "playlistId": extraDest, "entryIds": extraIds])
+                }
+            })
+        default:
+            return nil
         }
     }
 
@@ -213,8 +344,9 @@ final class LibraryStore: ObservableObject {
     }
 
     @discardableResult
-    private func run(_ action: [String: Any], bySync: Bool = false) async -> Bool {
+    private func run(_ action: [String: Any], bySync: Bool = false, recordUndo: Bool = true) async -> Bool {
         guard let core, state == .ready else { return false }
+        let beforeDocument = document
         do {
             let request: [String: Any] = ["text": text, "action": action, "ids": Self.freshIds(count: Self.idsNeeded(for: action)), "now": Self.now(), "keepTrash": true]
             let response = try await core.callAsync("LibraryApply", try Self.json(request))
@@ -231,7 +363,17 @@ final class LibraryStore: ObservableObject {
             try persist(updated) // 保存できなければ、画面も更新しない
             try show(updated, decoded: decoded, bySync: bySync)
             // 削除は、保存に成功したあとに、最近削除へ保管する（複数の曲を外したときは、曲ごと）
-            if let items = result.trashItems { for kept in items { trash.add(json: kept) } } else if let kept = result.trash { trash.add(json: kept) }
+            var addedTrashIds: [String] = []
+            if let items = result.trashItems {
+                for kept in items {
+                    if let id = trash.addReturningId(json: kept) { addedTrashIds.append(id) }
+                }
+            } else if let kept = result.trash {
+                if let id = trash.addReturningId(json: kept) { addedTrashIds.append(id) }
+            }
+            if !bySync && recordUndo, let (message, undo) = buildUndo(for: action, before: beforeDocument, after: decoded, trashIds: addedTrashIds) {
+                presentUndoBanner(message: message, undo: undo)
+            }
             return true
         } catch {
             notice = "保存できません：\(ErrorText.safe(error))"

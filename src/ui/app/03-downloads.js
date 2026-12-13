@@ -172,8 +172,12 @@ function DropTrackIntoPlaylist(item, targetId, placement = {}) {
   const perform = async mode => {
     if (epoch !== modalEpoch) return false;
     if (mode === 'copy' && !anchor) return AddSelected({ type: 'add-existing', entries: [{ playlistId: item.playlistId, entryId: item.entryId }] }, [targetId]);
+    const beforeDestIds = SnapshotPlaylistEntryIds([targetId]);
+    const placement0 = mode === 'move' ? EntryPlacement(item.playlistId, item.entryId) : {};
     const result = await api.transferEntry({ ...item, destinationIds: [targetId], mode, ...(anchor ? { targetId: anchor.id, after: !!placement.after } : {}) });
-    state = result.state; Render(); Toast(mode === 'move' ? '楽曲を移動しました。' : result.skipped ? '追加先にある同じ楽曲を指定位置へ移動しました。' : '楽曲を追加しました。');
+    state = result.state; Render();
+    const undo = mode === 'move' ? BuildMoveUndo(beforeDestIds, [{ playlistId: item.playlistId, entryId: item.entryId, destinations: result.destinations, ...placement0 }]) : null;
+    Toast(mode === 'move' ? '楽曲を移動しました。' : result.skipped ? '追加先にある同じ楽曲を指定位置へ移動しました。' : '楽曲を追加しました。', undo ? { undo } : null);
   };
   $('drop-track-actions').append(Button('追加（元にも残す）', 'button primary', () => PerformModal(() => perform('copy'), true)), Button('移動', 'button secondary', () => PerformModal(() => perform('move'), true)));
   $('modal-cancel').textContent = 'キャンセル';
@@ -182,10 +186,13 @@ function TransferEntry(playlistId, entry) {
   OpenModal('別のリストへ移動・追加', '<p id="transfer-track" class="form-note"></p><label class="field">操作<select id="transfer-mode"><option value="copy">追加：元のリストにも残す</option><option value="move">移動：元のリストから外す</option></select></label><p class="form-note">移動・追加先は複数選べます。追加では重複候補を確認できます。移動では同じ動画やファイルがあるリストへ重複登録しません。</p>', async () => {
     const destinationIds = choose();
     if ($('transfer-mode').value === 'copy') return AddSelected({ type: 'add-existing', entries: [{ playlistId, entryId: entry.id }] }, destinationIds);
+    const beforeDestIds = SnapshotPlaylistEntryIds(destinationIds);
+    const placement0 = EntryPlacement(playlistId, entry.id);
     const result = await api.transferEntry({ playlistId, entryId: entry.id, destinationIds, mode: 'move' });
     RecordRecentDestinations(destinationIds);
     state = result.state; Render();
-    Toast(`${result.moved ? '移動' : '追加'}しました。追加先 ${result.destinations.length}リスト${result.skipped ? `（登録済み ${result.skipped}リスト）` : ''}。`);
+    const undo = result.moved ? BuildMoveUndo(beforeDestIds, [{ playlistId, entryId: entry.id, destinations: result.destinations, ...placement0 }]) : null;
+    Toast(`${result.moved ? '移動' : '追加'}しました。追加先 ${result.destinations.length}リスト${result.skipped ? `（登録済み ${result.skipped}リスト）` : ''}。`, undo ? { undo } : null);
   }, '実行する');
   $('transfer-track').textContent = EntryTitle(entry);
   const choose = AddDestinations({ exclude: [playlistId] });

@@ -1249,3 +1249,70 @@ test('異なる4曲以上あるリストはホームカードと同階層ポッ�
   assert.equal(itemA.querySelectorAll('.cover-collage-tile').length, 4);
   assert.equal(itemB.querySelector('.cover-collage'), undefined);
 });
+
+test('名前変更・並び替え・階層変更・曲移動・削除の直後にトースト「元に戻す」が出て復元できる', async t => {
+  const h = await Harness(t), ids = ParentTree(h);
+  const s = h.store;
+  const entry0 = s.Playlist(h.id).entries[0];
+  const entry1 = s.Playlist(h.id).entries[1];
+
+  // 1) 曲名変更 → 元に戻す
+  const origTitle = entry0.title;
+  await h.run(`Action({type:'title',playlistId:'${h.id}',entryId:'${entry0.id}',title:'改名テスト'})`);
+  assert.equal(s.Entry(h.id, entry0.id).title, '改名テスト');
+  let undoBtn = h.node('toast').querySelector('.toast-undo');
+  assert.ok(undoBtn);
+  await undoBtn.events.click();
+  assert.equal(s.Entry(h.id, entry0.id).title, origTitle);
+
+  // 2) 曲の並び替え → 元に戻す
+  await h.run(`Action({type:'move',playlistId:'${h.id}',entryId:'${entry0.id}',direction:1})`);
+  assert.equal(s.Playlist(h.id).entries[1].id, entry0.id);
+  await h.node('toast').querySelector('.toast-undo').events.click();
+  assert.equal(s.Playlist(h.id).entries[0].id, entry0.id);
+  assert.equal(s.Playlist(h.id).entries[1].id, entry1.id);
+
+  // 3) プレイリストの階層変更 → 元に戻す
+  await h.run(`Action({type:'playlist-move',playlistId:'${ids.a}',parentId:null})`);
+  assert.equal(s.data.rootPlaylistIds.includes(ids.a), true);
+  await h.node('toast').querySelector('.toast-undo').events.click();
+  assert.equal(s.Playlist(ids.parent).childIds.includes(ids.a), true);
+
+  // 4) 曲の移動（TransferEntry）→ 元に戻す
+  h.api.transferEntry = async action => s.Transfer(action);
+  h.run(`TransferEntry('${h.id}', ${JSON.stringify({ ...s.Entry(h.id, entry0.id), playlistId: h.id })})`);
+  h.node('transfer-mode').value = 'move';
+  const boxOther = h.node('modal-body').querySelectorAll('input').find(i => i.value === ids.other);
+  boxOther.checked = true; boxOther.onchange();
+  await h.submit();
+  assert.equal(s.Playlist(h.id).entries.some(e => e.id === entry0.id), false);
+  assert.equal(s.Playlist(ids.other).entries.length, 1);
+  await h.node('toast').querySelector('.toast-undo').events.click();
+  assert.equal(s.Playlist(h.id).entries[0].url, entry0.url);
+  assert.equal(s.Playlist(ids.other).entries.length, 0);
+
+  // 5) 曲の削除 → trashRestore 経由の「元に戻す」
+  const trashItems = [];
+  const origAction = h.api.action;
+  h.api.trashList = async () => [...trashItems];
+  h.api.trashRestore = async id => {
+    const idx = trashItems.findIndex(x => x.id === id);
+    if (idx >= 0) {
+      const [restored] = trashItems.splice(idx, 1);
+      s.Playlist(restored.playlistId).entries.unshift(restored.entry);
+    }
+    return [...trashItems];
+  };
+  h.api.action = async action => {
+    if (action.type === 'remove') {
+      const removed = structuredClone(s.Entry(action.playlistId, action.entryId));
+      trashItems.push({ id: 'trash-1', playlistId: action.playlistId, entry: removed });
+    }
+    return origAction(action);
+  };
+  const target = s.Playlist(h.id).entries[0];
+  await h.run(`Action({type:'remove',playlistId:'${h.id}',entryId:'${target.id}'})`);
+  assert.equal(s.Playlist(h.id).entries.some(e => e.id === target.id), false);
+  await h.node('toast').querySelector('.toast-undo').events.click();
+  assert.equal(s.Playlist(h.id).entries.some(e => e.id === target.id), true);
+});

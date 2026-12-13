@@ -78,10 +78,13 @@ function BulkTransfer(mode) {
     `<p class="form-note">${refs.length}曲を、${mode === 'move' ? '移動' : '追加（元のリストにも残す）'}します。移動・追加先は複数選べます。</p>`, async () => {
       const destinationIds = choose();
       if (mode === 'copy') return AddSelected({ type: 'add-existing', entries: refs }, destinationIds, () => { selectedEntries.clear(); UpdateBulkBar(); RenderEntries(); });
+      const beforeDestIds = SnapshotPlaylistEntryIds(destinationIds);
+      const placements = new Map(refs.map(ref => [`${ref.playlistId}:${ref.entryId}`, EntryPlacement(ref.playlistId, ref.entryId)]));
       const result = await api.moveTracks({ entries: refs, destinationIds });
       RecordRecentDestinations(destinationIds);
       state = result.state; selectedEntries.clear(); Render(); UpdateBulkBar();
-      Toast(`${refs.length}曲を移動しました。`);
+      const moves = (result.mappings || []).map(m => ({ ...m, ...(placements.get(`${m.playlistId}:${m.entryId}`) || {}) }));
+      Toast(`${refs.length}曲を移動しました。`, { undo: BuildMoveUndo(beforeDestIds, moves) });
     }, mode === 'move' ? '移動する' : '確認へ進む');
   const choose = AddDestinations({ exclude: owners.length === 1 ? owners : [] });
 }

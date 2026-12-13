@@ -81,9 +81,15 @@ final class TrashStore: ObservableObject {
     /// 削除の保存に成功したあとに呼ぶ（共通JSが作った項目のJSON）。形が正しくなければ入れない。
     @discardableResult
     func add(json: String) -> Bool {
-        guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any], let added = entry(from: object) else { return false }
+        addReturningId(json: json) != nil
+    }
+
+    /// 削除の保存に成功したあとに追加し、保存できた項目のIDを返す（トーストの「元に戻す」用）。
+    @discardableResult
+    func addReturningId(json: String) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any], let added = entry(from: object) else { return nil }
         items = pruned([added] + items.filter { $0.id != added.id })
-        return save()
+        return save() ? added.id : nil
     }
 
     func remove(id: String) {
