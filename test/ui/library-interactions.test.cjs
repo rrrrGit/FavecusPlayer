@@ -1194,3 +1194,32 @@ test('再生キューにサムネイル・残り再生時間が表示され、�
   await new Promise(setImmediate);
   assert.deepEqual(reorders, [[0, 1]]);
 });
+
+test('追加先・移動先・親選択ピッカーにサムネイルが付き、最近使った追加先から選択を切り替えられる', async t => {
+  const h = await Harness(t), ids = ParentTree(h);
+  // 親選択ピッカーにサムネイルが付く
+  h.node('new-list').onclick({ type: 'click' });
+  const parentRows = h.node('new-parent').querySelectorAll('.parent-row');
+  assert.ok(parentRows.length >= 2);
+  assert.ok(parentRows.every(r => r.querySelector('.picker-thumb')?.tagName === 'img'));
+  h.run('CloseModal()');
+
+  // URL追加で追加先にサムネイルが付き、追加完了後に最近使った追加先へ記録される
+  h.run(`RecordRecentDestinations(['${ids.b}', '${ids.other}'])`);
+  h.node('add-url').onclick();
+  const destRows = h.node('modal-body').querySelectorAll('.tree-row');
+  assert.ok(destRows.length >= 2);
+  assert.ok(destRows.every(r => r.querySelector('.picker-thumb')?.tagName === 'img'));
+  const chips = h.node('modal-body').querySelectorAll('.recent-dest-chip');
+  assert.deepEqual(chips.map(c => c.dataset.playlistId), [ids.b, ids.other]);
+  assert.ok(chips.every(c => c.querySelector('.picker-thumb')?.tagName === 'img'));
+  assert.equal(chips[0].getAttribute('aria-pressed'), 'false');
+
+  // 最近使った追加先チップを押すとチェックボックスと連動して選択状態になる
+  await chips[0].events.click();
+  const updatedChip = h.node('modal-body').querySelectorAll('.recent-dest-chip').find(c => c.dataset.playlistId === ids.b);
+  assert.equal(updatedChip.getAttribute('aria-pressed'), 'true');
+  const checkedValues = h.node('modal-body').querySelectorAll('input:checked').map(i => i.value);
+  assert.ok(checkedValues.includes(ids.b));
+  h.run('CloseModal()');
+});

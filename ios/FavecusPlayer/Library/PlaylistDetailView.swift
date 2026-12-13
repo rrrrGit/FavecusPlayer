@@ -224,7 +224,7 @@ struct PlaylistDetail: View {
         }
         .safeAreaInset(edge: .bottom) { if selecting { bulkBar(shownEntries: shownEntries) } }
         .sheet(item: $transfer) { request in
-            PlaylistPickerSheet(document: store.document, exclude: [parentId], title: request.mode == "move" ? "移動先のリスト" : "追加先のリスト", actionLabel: request.mode == "move" ? "移動する" : "追加する") { destinations in
+            PlaylistPickerSheet(document: store.document, services: services, exclude: [parentId], title: request.mode == "move" ? "移動先のリスト" : "追加先のリスト", actionLabel: request.mode == "move" ? "移動する" : "追加する") { destinations in
                 store.perform(["type": "entries-transfer", "playlistId": parentId, "entryIds": request.entryIds, "destinationIds": destinations, "mode": request.mode])
                 selection = []
                 if request.mode == "move" { selecting = false }

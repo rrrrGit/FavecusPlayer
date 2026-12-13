@@ -104,7 +104,7 @@ function DownloadsDialog(target = null, back = null) {
     catch (error) { if (valid() && nonce === revision) $('download-estimate').textContent = `見積もりを取得できませんでした。${error.message}`; }
     finally { if (valid() && nonce === revision) UpdateDownloads(); }
   };
-  downloadPicker = target ? { get: () => target.playlistId } : window.FavecusParentPicker($('download-list-picker'), state, { selected: downloadInfo.job?.status === 'running' ? downloadInfo.job.playlistId : list.id, allowRoot: false, label: '保存するプレイリストを検索', onChange: () => { void recalculate(); } });
+  downloadPicker = target ? { get: () => target.playlistId } : window.FavecusParentPicker($('download-list-picker'), state, { selected: downloadInfo.job?.status === 'running' ? downloadInfo.job.playlistId : list.id, allowRoot: false, label: '保存するプレイリストを検索', ...PickerThumbOptions($('download-list-picker')), onChange: () => { void recalculate(); } });
   $('download-kind').value = 'video'; $('download-height').value = '720'; if ($('download-children')) $('download-children').checked = true;
   refreshDownloadEstimate = recalculate;
   cancelModal = () => { revision++; downloadEstimate = null; downloadPicker = null; downloadSingle = null; refreshDownloadEstimate = null; return api.cancelDownloadEstimate(); };
@@ -183,6 +183,7 @@ function TransferEntry(playlistId, entry) {
     const destinationIds = choose();
     if ($('transfer-mode').value === 'copy') return AddSelected({ type: 'add-existing', entries: [{ playlistId, entryId: entry.id }] }, destinationIds);
     const result = await api.transferEntry({ playlistId, entryId: entry.id, destinationIds, mode: 'move' });
+    RecordRecentDestinations(destinationIds);
     state = result.state; Render();
     Toast(`${result.moved ? '移動' : '追加'}しました。追加先 ${result.destinations.length}リスト${result.skipped ? `（登録済み ${result.skipped}リスト）` : ''}。`);
   }, '実行する');

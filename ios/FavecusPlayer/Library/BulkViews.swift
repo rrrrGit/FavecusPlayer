@@ -2,47 +2,125 @@ import SwiftUI
 
 /// 移動・追加先のプレイリストを選ぶ（複数選べる。親子の階層を字下げで示す）。複数選択の一括操作・1曲の移動/追加に使う。
 struct PlaylistPickerSheet: View {
+    @EnvironmentObject private var observer: ServicesObserver
     @Environment(\.dismiss) private var dismiss
     let document: LibraryDocument?
+    let services: Services
     let exclude: Set<String>
     let title: String
     let actionLabel: String
     let onPick: ([String]) -> Void
     @State private var selected: Set<String> = []
+    @State private var query = ""
+    @State private var recentIds: [String] = UserDefaults.standard.stringArray(forKey: Self.recentDefaultsKey) ?? []
+
+    static let recentDefaultsKey = "recentDestinationPlaylistIds"
 
     private var rows: [FlattenedPlaylistChoice] {
         document?.flattenedChoices() ?? []
     }
 
+    private var filteredRows: [FlattenedPlaylistChoice] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return rows }
+        let norm = Self.normalize(trimmed)
+        let tokens = norm.split(whereSeparator: \.isWhitespace).map(String.init)
+        return rows.filter { row in
+            let target = Self.normalize(row.name)
+            return tokens.allSatisfy { target.contains($0) }
+        }
+    }
+
+    private var recentChoices: [FlattenedPlaylistChoice] {
+        guard query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        let byId = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return recentIds.compactMap { id -> FlattenedPlaylistChoice? in
+            guard !exclude.contains(id) else { return nil }
+            return byId[id]
+        }
+    }
+
+    private static func normalize(_ value: String) -> String {
+        let folded = value.precomposedStringWithCompatibilityMapping.lowercased()
+        return folded.applyingTransform(.hiraganaToKatakana, reverse: true) ?? folded
+    }
+
+    private static func recordRecent(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        let existing = UserDefaults.standard.stringArray(forKey: recentDefaultsKey) ?? []
+        var merged: [String] = []
+        for id in ids + existing {
+            if !merged.contains(id) { merged.append(id) }
+            if merged.count >= 5 { break }
+        }
+        UserDefaults.standard.set(merged, forKey: recentDefaultsKey)
+    }
+
+    @ViewBuilder
+    private func rowButton(_ row: FlattenedPlaylistChoice, indented: Bool) -> some View {
+        let disabled = exclude.contains(row.id)
+        let cover = document?.playlist(row.id).flatMap { firstCoverInfo(of: $0, document: document, services: services) }
+        Button {
+            if selected.contains(row.id) { selected.remove(row.id) } else { selected.insert(row.id) }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: selected.contains(row.id) ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selected.contains(row.id) ? Theme.accent : Theme.faint)
+                SquareCover(image: cover?.image, focus: cover?.focus, aspectRatio: 1, placeholderSize: 14)
+                    .frame(width: 36, height: 36)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.coverLine, lineWidth: 1))
+                Text(row.name).foregroundStyle(disabled ? Theme.faint : Theme.text).lineLimit(1)
+                Spacer()
+            }
+            .padding(.leading, indented ? CGFloat(row.depth) * 18 : 0)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .listRowBackground(Theme.background)
+    }
+
     var body: some View {
+        let _ = observer
         NavigationStack {
             List {
-                ForEach(rows) { row in
-                    let disabled = exclude.contains(row.id)
-                    Button {
-                        if selected.contains(row.id) { selected.remove(row.id) } else { selected.insert(row.id) }
-                    } label: {
-                        HStack {
-                            Image(systemName: selected.contains(row.id) ? "checkmark.circle.fill" : "circle").foregroundStyle(selected.contains(row.id) ? Theme.accent : Theme.faint)
-                            Text(row.name).foregroundStyle(disabled ? Theme.faint : Theme.text).lineLimit(1)
-                            Spacer()
+                if !recentChoices.isEmpty {
+                    Section {
+                        ForEach(recentChoices) { row in
+                            rowButton(row, indented: false)
+                                .id("recent-" + row.id)
                         }
-                        .padding(.leading, CGFloat(row.depth) * 18)
-                        .contentShape(Rectangle())
+                    } header: {
+                        Text("最近使ったリスト").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted)
                     }
-                    .disabled(disabled)
-                    .listRowBackground(Theme.background)
+                }
+                Section {
+                    ForEach(filteredRows) { row in
+                        rowButton(row, indented: query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                } header: {
+                    if !recentChoices.isEmpty {
+                        Text("すべてのプレイリスト").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.muted)
+                    }
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(Theme.background)
+            .searchable(text: $query, prompt: "プレイリストを検索")
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(actionLabel) { onPick(rows.map(\.id).filter { selected.contains($0) }); dismiss() }.disabled(selected.isEmpty)
+                    Button(actionLabel) {
+                        let picked = rows.map(\.id).filter { selected.contains($0) }
+                        Self.recordRecent(picked)
+                        recentIds = UserDefaults.standard.stringArray(forKey: Self.recentDefaultsKey) ?? []
+                        onPick(picked)
+                        dismiss()
+                    }.disabled(selected.isEmpty)
                 }
             }
         }

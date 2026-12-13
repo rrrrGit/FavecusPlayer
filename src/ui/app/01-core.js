@@ -231,11 +231,35 @@ function Button(label, className, handler, ariaLabel) {
   b.addEventListener('click', () => Run(handler)); return b;
 }
 async function Action(action) { const result = await api.action(action); state = result; Render(); return result; }
+const pickerArtworks = new Set();
+function ResetPickerArtworks() {
+  for (const loader of pickerArtworks) loader.Reset();
+  pickerArtworks.clear();
+}
+function PickerThumbOptions(root) {
+  let loader = null;
+  if (window.FavecusListArtwork && api?.entryThumbnail && typeof IntersectionObserver !== 'undefined') {
+    loader = new window.FavecusListArtwork.ListArtwork({
+      root, load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*', 'cover'),
+      observe: (callback, options) => new IntersectionObserver(callback, options)
+    });
+    loader.SetEnabled(true);
+    pickerArtworks.add(loader);
+  }
+  return {
+    onBeforeRender: () => { loader?.Reset(); loader?.SetEnabled(true); },
+    decorateThumb: (img, playlistId) => {
+      const cover = typeof PlaylistCoverRef === 'function' ? PlaylistCoverRef(playlistId) : null;
+      if (cover) loader?.Add(img, cover.playlistId, cover.entryId);
+    }
+  };
+}
 let modalClosed = true;
 function FinishModalClose() {
   if (modalClosed || $('modal').open) return;
   modalClosed = true;
   if (typeof ResetPlaceArtwork === 'function') ResetPlaceArtwork();
+  ResetPickerArtworks();
   CancelModalTask(); modalEpoch++; BackgroundInteractive(true); SendBounds(); RunAfterModal();
 }
 function OpenModal(title, content, submit, submitLabel = '保存', back = null) {

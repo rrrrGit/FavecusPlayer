@@ -79,6 +79,7 @@ function BulkTransfer(mode) {
       const destinationIds = choose();
       if (mode === 'copy') return AddSelected({ type: 'add-existing', entries: refs }, destinationIds, () => { selectedEntries.clear(); UpdateBulkBar(); RenderEntries(); });
       const result = await api.moveTracks({ entries: refs, destinationIds });
+      RecordRecentDestinations(destinationIds);
       state = result.state; selectedEntries.clear(); Render(); UpdateBulkBar();
       Toast(`${refs.length}曲を移動しました。`);
     }, mode === 'move' ? '移動する' : '確認へ進む');

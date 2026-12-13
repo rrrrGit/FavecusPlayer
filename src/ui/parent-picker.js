@@ -32,6 +32,7 @@
       selected = id; render(); options.onChange?.(selected); (id ? names.get(path) : top)?.focus({ preventScroll: true });
     }
     function render() {
+      options.onBeforeRender?.();
       choices.replaceChildren(); rows = []; names = new Map(); arrows = new Map();
       const highlighted = new Set(matches), focusId = matches[matchIndex];
       const label = selected ? tree.Path(data, selected).map(p => p.name).join('/') : options.allowRoot === false ? 'なし（選択できるプレイリストがありません）' : rootLabel;
@@ -46,7 +47,14 @@
         const arrow = button(open ? '⌄' : '›', 'tree-expand', () => { open ? expanded.delete(path) : expanded.add(path); render(); arrows.get(path)?.focus({ preventScroll: true }); });
         arrow.disabled = !children.length; arrow.setAttribute('aria-expanded', String(open)); arrow.setAttribute('aria-label', `${p.name}の子プレイリストを${open ? '閉じる' : '開く'}`);
         const name = button(p.name, 'parent-name', () => choose(id, path)); name.title = path.split('/').map(part => map.get(part)?.name || '').join('/'); name.setAttribute('aria-pressed', String(selected === id));
-        name.disabled = excluded.has(id); row.append(arrow, name);
+        name.disabled = excluded.has(id);
+        row.append(arrow);
+        if (options.decorateThumb) {
+          const thumb = node('img', 'picker-thumb'); thumb.src = 'music.png'; thumb.alt = ''; thumb.draggable = false;
+          options.decorateThumb(thumb, id);
+          row.append(thumb);
+        }
+        row.append(name);
         if (name.disabled) row.append(node('span', 'selection-unavailable', '選択不可'));
         choices.append(row); rows.push(row); names.set(path, name); arrows.set(path, arrow);
         if (open) for (const child of children) visit(child, `${path}/${child}`, depth + 1, new Set([...ancestors, id]));
