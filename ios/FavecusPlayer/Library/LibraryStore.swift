@@ -213,17 +213,19 @@ final class LibraryStore: ObservableObject {
         chain = Task { [weak self] in
             await previous?.value
             guard let self else { return }
+            var foundAny = false
             var restored = 0
             for id in ids {
                 guard let item = self.trash.item(id: id) else { continue }
+                foundAny = true
                 if await self.run(["type": "restore", "item": item], recordUndo: false) {
                     self.trash.remove(id: id)
                     restored += 1
                 }
             }
-            if restored == 0 {
+            if !foundAny {
                 self.notice = "この項目は、保管の期限が切れたか、なくなっています。"
-            } else if notifyAlert {
+            } else if restored > 0 && notifyAlert {
                 self.notice = "元に戻しました。"
             }
         }
