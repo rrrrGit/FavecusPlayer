@@ -25,10 +25,10 @@ extension PlaybackEngine {
         let mine = generation
         queueSyncSerial += 1
         let serial = queueSyncSerial
-        guard syncRequest() != nil else { return }
+        guard scope != nil, current != nil else { return }
         Task {
-            guard self.shuffle == on, mine == self.generation, serial == self.queueSyncSerial, let request = syncRequest() else { return }
-            _ = await queue("QueueSync", request)
+            guard self.shuffle == on, mine == self.generation, serial == self.queueSyncSerial, let prepared = syncRequestWithShuffle() else { return }
+            _ = await queue("QueueSync", prepared.request, shuffleSignature: prepared.signature)
             guard self.shuffle == on, mine == self.generation, serial == self.queueSyncSerial else { return }
             await refreshQueue()
         }

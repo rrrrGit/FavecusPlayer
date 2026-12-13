@@ -588,8 +588,12 @@ final class PlaybackTests: XCTestCase {
         XCTAssertTrue((data["favorites"] as? [String])?.contains("local:" + (b.fileName ?? "")) == true)
         await engine.resync()
         XCTAssertEqual(Set(engine.upcoming.map(\.id)), Set([a.id, b.id, q4.id]))
+        XCTAssertNil(engine.syncRequest(omitUnchangedShuffle: true)?["shuffleData"], "未変更の同期・移動では shuffleData を再送しない")
+        XCTAssertTrue(engine.favorites.set("local:" + (a.fileName ?? ""), true))
+        XCTAssertNotNil(engine.syncRequest(omitUnchangedShuffle: true)?["shuffleData"] as? [String: Any], "お気に入り変更後は再送する")
         counts.setWeighted(false)
         XCTAssertTrue(engine.syncRequest()?["shuffleData"] is NSNull)
+        XCTAssertTrue(engine.syncRequest(omitUnchangedShuffle: true)?["shuffleData"] is NSNull)
     }
 
     func testLockScreenPublishesPlaylistSubtitleAndTogglesFavorite() async throws {

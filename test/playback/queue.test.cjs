@@ -487,3 +487,34 @@ test('確定済みの予定を維持し、新しい候補を加えた時だけ�
   assert.deepEqual(pools, [sixPlayable.slice(0, 4), sixPlayable]);
   assert.deepEqual(q.Upcoming().filter(id => before.includes(id)), before);
 });
+
+test('QueueSyncはshuffleData省略時に直前の統計を維持し、nullで均等抽選へ戻す', () => {
+  const keys = App.MediaKeys({ entries: sixEntries }).keys;
+  const ledger = Ledger.NewLedger('devA');
+  for (let i = 0; i < 40; i++) Ledger.Increment(ledger, keys[1], 1700000000000 + i * 1000);
+  const shuffleData = {
+    ledger: JSON.stringify(ledger),
+    history: JSON.stringify({ lastPlayed: { [keys[1]]: 1700000099000 } }),
+    favorites: [keys[2]]
+  };
+  const run = withOmission => {
+    App.QueueStart({ text: sixLibraryText, scope: sixScope, entryId: sixPlayable[0], shuffle: false, playable: sixPlayable, seed: 77, shuffleData });
+    const sync = { text: sixLibraryText, scope: sixScope, entryId: sixPlayable[0], ownScope: sixScope, shuffle: true, playable: sixPlayable };
+    if (!withOmission) sync.shuffleData = shuffleData;
+    assert.equal(App.QueueSync(sync).stopped, false);
+    return App.QueueList().upcoming;
+  };
+  assert.deepEqual(run(true), run(false));
+
+  // shuffleData: null で重み付けを解除できる
+  App.QueueStart({ text: sixLibraryText, scope: sixScope, entryId: sixPlayable[0], shuffle: false, playable: sixPlayable, seed: 77, shuffleData });
+  assert.equal(App.QueueSync({ text: sixLibraryText, scope: sixScope, entryId: sixPlayable[0], ownScope: sixScope, shuffle: true, playable: sixPlayable, shuffleData: null }).stopped, false);
+  const clearedOrder = App.QueueList().upcoming;
+  App.QueueStart({ text: sixLibraryText, scope: sixScope, entryId: sixPlayable[0], shuffle: false, playable: sixPlayable, seed: 77 });
+  assert.equal(App.QueueSync({ text: sixLibraryText, scope: sixScope, entryId: sixPlayable[0], ownScope: sixScope, shuffle: true, playable: sixPlayable }).stopped, false);
+  assert.deepEqual(clearedOrder, App.QueueList().upcoming);
+
+  // PC 版の Queue 生成も重みオフ時は Fisher-Yates 経路を使う
+  const main = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/main.cjs'), 'utf8');
+  assert.doesNotMatch(main, /new Queue\(null,\s*\(\)\s*=>\s*1/);
+});

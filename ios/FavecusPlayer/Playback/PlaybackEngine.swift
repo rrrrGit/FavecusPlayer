@@ -125,6 +125,15 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     private var playSession = 0
     private var loadedSession = 0
     private var playedBeforeMove = false
+    struct ShuffleSignature: Equatable {
+        let active: Bool
+        let ledger: String
+        let history: String
+        let favorites: Set<String>
+        let aliases: [[String: String]]
+    }
+    private var sentShuffleSignature: ShuffleSignature?
+    private var shuffleSyncInFlight = 0
     private var libraryObserver: AnyCancellable?
     private var entryIndex: [String: EntryItem] = [:]
     private var extrasObservers = Set<AnyCancellable>()
@@ -310,22 +319,39 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         var request: [String: Any] = ["text": store.currentText, "scope": scope, "entryId": entryId ?? "", "shuffle": shuffle || entryId == nil, "playable": playableIds()]
         if let entryIds { request["entryIds"] = entryIds }
         if entryId == nil { request["randomStart"] = true; shuffle = true }
-        attachShuffleData(to: &request)
-        return await queue("QueueStart", request)
+        let signature = attachShuffleData(to: &request, force: true)
+        return await queue("QueueStart", request, shuffleSignature: signature)
     }
 
-    // 抽選の母集団は共通JSで決まる。確定済みキューは変えず、次の抽選に最新の記録を使う。
-    func attachShuffleData(to request: inout [String: Any]) {
+    private func currentShuffleSignature() -> ShuffleSignature {
         guard shuffle, let counts, counts.weighted, !counts.shuffleLedger.isEmpty else {
-            request["shuffleData"] = NSNull()
-            return
+            return ShuffleSignature(active: false, ledger: "", history: "", favorites: [], aliases: [])
         }
-        request["shuffleData"] = [
-            "ledger": counts.shuffleLedger,
-            "history": history?.shuffleHistory ?? "{}",
-            "favorites": Array(favorites.keys),
-            "aliases": counts.shuffleAliases
-        ] as [String: Any]
+        return ShuffleSignature(
+            active: true,
+            ledger: counts.shuffleLedger,
+            history: history?.shuffleHistory ?? "{}",
+            favorites: favorites.keys,
+            aliases: counts.shuffleAliases
+        )
+    }
+
+    // 抽選の母集団は共通JSで決まる。未変更時は転送を省き、記録が変わったときだけ最新の記録を送る。
+    @discardableResult
+    func attachShuffleData(to request: inout [String: Any], force: Bool = false) -> ShuffleSignature? {
+        let signature = currentShuffleSignature()
+        if !force, shuffleSyncInFlight == 0, sentShuffleSignature == signature { return nil }
+        if signature.active {
+            request["shuffleData"] = [
+                "ledger": signature.ledger,
+                "history": signature.history,
+                "favorites": Array(signature.favorites),
+                "aliases": signature.aliases
+            ] as [String: Any]
+        } else {
+            request["shuffleData"] = NSNull()
+        }
+        return signature
     }
 
     func isFavorite(key: String?) -> Bool { favorites.contains(key) }
@@ -485,6 +511,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         restoredQueueTask?.cancel()
         restoredQueueTask = nil
         playSession += 1
+        sentShuffleSignature = nil
         loadedSession = 0
         restoredPending = false
         restoredQueuePrepared = false
@@ -513,33 +540,50 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         var stopped: Bool?
     }
 
-    func queue(_ function: String, _ request: [String: Any]) async -> QueueResult? {
+    func queue(_ function: String, _ request: [String: Any], shuffleSignature: ShuffleSignature? = nil) async -> QueueResult? {
+        if shuffleSignature != nil { shuffleSyncInFlight += 1 }
+        defer { if shuffleSignature != nil { shuffleSyncInFlight -= 1 } }
         do {
             let text = String(decoding: try JSONSerialization.data(withJSONObject: request), as: UTF8.self)
             let result = try JSONDecoder().decode(QueueResult.self, from: Data(try await core.callAsync(function, text).utf8))
-            if let error = result.error { message = error; return nil }
+            if let error = result.error {
+                if shuffleSignature != nil { sentShuffleSignature = nil }
+                message = error
+                return nil
+            }
+            if let shuffleSignature {
+                let applied = function != "QueueStart" || result.id != nil
+                if applied {
+                    sentShuffleSignature = shuffleSyncInFlight == 1 ? shuffleSignature : nil
+                }
+            }
             return result
         } catch {
+            if shuffleSignature != nil { sentShuffleSignature = nil }
             message = "再生順を決められません：\(ErrorText.safe(error))"
             return nil
         }
     }
 
     /// 前後の曲へ。automatic：曲の終わりでの自動送り（1曲リピートではそのまま繰り返す）。
-    func syncRequest() -> [String: Any]? {
+    func syncRequest(omitUnchangedShuffle: Bool = false) -> [String: Any]? {
+        syncRequestWithShuffle(omitUnchangedShuffle: omitUnchangedShuffle)?.request
+    }
+
+    func syncRequestWithShuffle(omitUnchangedShuffle: Bool = true) -> (request: [String: Any], signature: ShuffleSignature?)? {
         guard let scope, let current else { return nil }
         var request: [String: Any] = ["text": store.currentText, "scope": scope, "entryId": current.entryId, "ownScope": current.playlistId, "shuffle": shuffle, "playable": playableIds()]
         if let scopeEntryIds { request["entryIds"] = scopeEntryIds }
-        attachShuffleData(to: &request)
-        return request
+        let signature = attachShuffleData(to: &request, force: !omitUnchangedShuffle)
+        return (request, signature)
     }
 
     func advance(direction: Int, automatic: Bool, manual: Bool = false) async {
-        guard let sync = syncRequest() else { return }
+        guard let prepared = syncRequestWithShuffle() else { return }
         generation += 1
         let mine = generation
-        let request: [String: Any] = ["direction": direction, "repeat": repeatMode.rawValue, "automatic": automatic, "sync": sync]
-        let result = await queue("QueueMove", request)
+        let request: [String: Any] = ["direction": direction, "repeat": repeatMode.rawValue, "automatic": automatic, "sync": prepared.request]
+        let result = await queue("QueueMove", request, shuffleSignature: prepared.signature)
         guard mine == generation else { return } // 待っている間に、別の曲を選ばれた・止められた・次の曲へ進んだ
         if result?.stopped == true { stop(); return } // 現在の曲がライブラリからなくなった（Windows版と同じく止める）
         guard let result, let id = result.id, let playlistId = result.playlistId else {
@@ -551,24 +595,30 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
             playTime.flush()
             return
         }
+        // スキップ時刻の保存で次曲の読み込み開始を待たせず、呼び出し終了前に完了だけ揃える。
+        let skipTask: Task<Void, Never>?
         if manual, !automatic, loadedSession == playSession, loadedSession != 0,
            playedBeforeMove || (backend.isPlaying && backend.position > 0),
            let history, let previous = currentEntry, previous.id != id {
-            let key = await countKeys(for: [previous]).first ?? nil
-            guard generation == mine else { return }
-            if let key { await history.add(key: key, skipped: true) }
-            guard generation == mine else { return }
+            skipTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                let key = await self.countKeys(for: [previous]).first ?? nil
+                if let key { await history.add(key: key, skipped: true) }
+            }
+        } else {
+            skipTask = nil
         }
         await load(id: id, playlistId: playlistId)
+        await skipTask?.value
     }
 
     /// ライブラリが変わったとき、再生中の曲が再生範囲に残っているかを確かめる（なくなったら止める）。
     func resync() async {
-        guard let sync = syncRequest() else { return }
+        guard let prepared = syncRequestWithShuffle() else { return }
         let mine = generation
         queueSyncSerial += 1
         let serial = queueSyncSerial
-        let result = await queue("QueueSync", sync)
+        let result = await queue("QueueSync", prepared.request, shuffleSignature: prepared.signature)
         guard mine == generation, serial == queueSyncSerial else { return }
         if result?.stopped == true { stop(); return }
         await refreshQueue()

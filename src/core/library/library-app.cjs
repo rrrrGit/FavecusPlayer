@@ -154,25 +154,36 @@ function AutoLists(options) {
   catch (error) { return { error: String(error && error.message || error) }; }
 }
 const Found = (entries, id) => { const entry = entries.find(e => e.id === id); return { id: id || null, playlistId: entry ? entry.playlistId : null }; };
-// iPhone からは記録を渡す。対象となる曲やその順位はキューで新たに抽選する時点で決まる。
+// iPhone からは記録を渡す。抽選が実際に走る時点で1回だけ解析し、未変更の同期・移動では再利用する。
+function MakeShuffleStats(data) {
+  if (!data) return null;
+  let parsed = null;
+  return entries => {
+    if (!parsed) {
+      const aliases = data.aliases || [];
+      parsed = {
+        keyOf: LibrarySyncKey(aliases),
+        totals: Ledger.Totals(JSON.parse(data.ledger), CanonicalMediaKey(aliases)),
+        history: JSON.parse(data.history || '{}'),
+        favorites: new Set(data.favorites || [])
+      };
+    }
+    const { keyOf, totals, history, favorites } = parsed;
+    return entries.map(entry => {
+      let key = null;
+      if (entry.type === 'local') {
+        if (/^[A-Za-z0-9._-]{1,200}$/.test(entry.fileName || '')) key = 'local:' + entry.fileName;
+      } else if (entry.type === 'bilibili') {
+        try { key = keyOf(entry); } catch { /* 識別できない曲も候補には残す */ }
+      }
+      return { count: totals.get(key) || 0, favorite: favorites.has(key), playedAt: History.ShuffleTime(history, key) };
+    });
+  };
+}
 function QueueWeights(target, options) {
   if (options.shuffleData !== undefined) {
-    const data = options.shuffleData;
     target.weight = null;
-    target.shuffleStats = data ? entries => {
-      const keyOf = LibrarySyncKey(data.aliases || []);
-      const totals = Ledger.Totals(JSON.parse(data.ledger), CanonicalMediaKey(data.aliases || []));
-      const history = JSON.parse(data.history || '{}'), favorites = new Set(data.favorites || []);
-      return entries.map(entry => {
-        let key = null;
-        if (entry.type === 'local') {
-          if (/^[A-Za-z0-9._-]{1,200}$/.test(entry.fileName || '')) key = 'local:' + entry.fileName;
-        } else if (entry.type === 'bilibili') {
-          try { key = keyOf(entry); } catch { /* 識別できない曲も候補には残す */ }
-        }
-        return { count: totals.get(key) || 0, favorite: favorites.has(key), playedAt: History.ShuffleTime(history, key) };
-      });
-    } : null;
+    target.shuffleStats = MakeShuffleStats(options.shuffleData);
   } else if (options.weights !== undefined) {
     const weights = options.weights;
     target.shuffleStats = null;

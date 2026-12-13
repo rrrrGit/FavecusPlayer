@@ -72,7 +72,7 @@ let thumbnails, thumbnail = null, sleepTimer = null, resumeStore = null, trashSt
 let visibleBounds = { x: 0, y: 0, width: 0, height: 0, visible: false };
 let statuses = { discord: { code: 'off', text: 'Discord連携はオフです' }, taskbar: { code: 'off', text: '下向き矢印を押すと埋め込みを試します' } };
 let playCounts;
-// シャッフルの重み：1/(1+再生回数)。お気に入りの曲は、倍率を掛けて、少しだけ選ばれやすくする（共通の規則：play-ledger.cjs）
+// シャッフルの重み：最終再生順位と区分別回数中央値から算出（共通の規則：shuffle-weight.cjs）
 function ShuffleStats(entries) {
   if (store?.data.settings.weightedShuffle === false) return null;
   return entries.map(entry => {
@@ -87,7 +87,7 @@ function FavoriteIds() {
   for (const list of store?.data.playlists || []) for (const entry of list.entries) if (IsFavorite(entry)) ids.push(entry.id);
   return ids;
 }
-let queue = new Queue(null, () => 1, randomInt, ShuffleStats);
+let queue = new Queue(null, null, randomInt, ShuffleStats);
 const playbackMetadata = new Map(), metadataPending = new Map(), officialPreferred = new Set();
 let generation = 0, loadRequest = 0, lastPlayerCommand = null, nativeDiagnostics;
 let biliAccount, additionReview, biliBrowser, recovery, archive, helpWindow, offline;
@@ -154,7 +154,7 @@ const ScopeEntries = scope => AUTO_NAMES[scope]
   : KeepCurrent(scope, ArrangedEntries(scope));
 async function StartShuffled(scope, entries) {
   if (!entries.length) throw new Error('再生する曲がありません。');
-  const nextQueue = new Queue(null, () => 1, randomInt, ShuffleStats), first = nextQueue.ShuffleStart(scope, entries), selected = entries.find(e => e.id === first);
+  const nextQueue = new Queue(null, null, randomInt, ShuffleStats), first = nextQueue.ShuffleStart(scope, entries), selected = entries.find(e => e.id === first);
   PlayableEntry(selected.playlistId, first);
   const previousQueue = queue.Clone(), previousSettings = { shuffle: store.data.settings.shuffle, repeat: store.data.settings.repeat };
   const settings = { shuffle: true };
