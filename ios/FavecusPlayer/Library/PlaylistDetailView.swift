@@ -20,6 +20,8 @@ struct PlaylistDetail: View {
     @State private var placesRequest: SongPlacesRequest?
     /// 「Nリスト」を押した行の登録曲ID（閉じたあとの移動で使う）。
     @State private var placesEntryId: String?
+    @State private var showSiblingPicker = false
+    @State private var pendingSiblingTarget: RevealTarget?
     @State private var editMode: EditMode = .inactive
     @State private var showAdd = false
     /// 「コピーしたリンクを追加」から開いた（貼り付けたら、そのまま追加する）。クリップボードにリンクらしいものがあるときだけ、ボタンを出す。
@@ -259,11 +261,32 @@ struct PlaylistDetail: View {
             Button("キャンセル", role: .cancel) {}
         }
         .onChange(of: reveal) { _ in scrollToRevealed(proxy) }
-        .modifier(PlaylistLocations(document: store.document, player: services.player, playlistId: parentId, parentPath: $parentPath, places: $places, request: $placesRequest) { place in
+        .modifier(PlaylistLocations(document: store.document, services: services, player: services.player, playlistId: parentId, parentPath: $parentPath, places: $places, request: $placesRequest) { place in
             // 同じリストに同じ曲が複数あるときは、押した行へ戻る
             let entryId = place.playlistId == parentId ? (placesEntryId ?? place.entryId) : place.entryId
             openPlace(RevealTarget(chain: place.chain, listId: place.playlistId, entryId: entryId))
         })
+        .sheet(isPresented: $showSiblingPicker, onDismiss: {
+            guard let target = pendingSiblingTarget else { return }
+            pendingSiblingTarget = nil
+            openPlace(target)
+        }) {
+            if let document = store.document, let chain = document.path(to: parentId) {
+                let prefix = Array(chain.dropLast())
+                let siblings = document.children(of: prefix.last)
+                SiblingPlaylistPickerSheet(
+                    document: document,
+                    services: services,
+                    siblings: siblings,
+                    currentId: parentId
+                ) { selectedId in
+                    if selectedId != parentId {
+                        pendingSiblingTarget = RevealTarget(chain: prefix + [selectedId], listId: selectedId, entryId: nil)
+                    }
+                    showSiblingPicker = false
+                }
+            }
+        }
         .onDrop(of: [.text], delegate: ClearDrag(dragging: $dragging))
         .environment(\.editMode, $editMode)
         .toolbar(.hidden, for: .navigationBar)
@@ -481,21 +504,17 @@ struct PlaylistDetail: View {
             if let document = store.document, let chain = document.path(to: parentId) {
                 let prefix = Array(chain.dropLast())
                 let siblings = document.children(of: prefix.last)
-                Menu {
-                    ForEach(siblings) { list in
-                        Button {
-                            openPlace(RevealTarget(chain: prefix + [list.id], listId: list.id, entryId: nil))
-                        } label: {
-                            if list.id == parentId { Label(list.name, systemImage: "checkmark") }
-                            else { Text(list.name) }
-                        }.disabled(list.id == parentId)
-                    }
+                Button {
+                    showSiblingPicker = true
                 } label: {
                     HStack(spacing: 4) {
                         Text(parentPath.isEmpty ? "ホーム" : parentPath).lineLimit(1).truncationMode(.head)
                         if siblings.count > 1 { Image(systemName: "chevron.down.circle") }
-                    }.font(.system(size: 13)).foregroundStyle(Theme.mint)
-                }.disabled(siblings.count < 2).accessibilityHint("同じ階層のプレイリストへ移動")
+                    }.font(.system(size: 13)).foregroundStyle(Theme.mint).padding(.vertical, 2).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(siblings.count < 2)
+                .accessibilityHint("同じ階層のプレイリストへ移動")
             }
             HStack {
                 if editing {
@@ -766,9 +785,110 @@ struct SongPlacesRequest: Identifiable {
     let places: [SongPlace]
 }
 
+/// 同じ階層のプレイリストをサムネイル付きの一覧から選んで移動するシート。
+private struct SiblingPlaylistPickerSheet: View {
+    @EnvironmentObject private var observer: ServicesObserver
+    let document: LibraryDocument
+    let services: Services
+    let siblings: [PlaylistItem]
+    let currentId: String
+    let onPick: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    private var filtered: [PlaylistItem] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return siblings }
+        let normalizedQuery = Self.normalize(trimmed)
+        let tokens = normalizedQuery.split(whereSeparator: \.isWhitespace).map(String.init)
+        return siblings.filter { list in
+            let target = Self.normalize(list.name)
+            return tokens.allSatisfy { target.contains($0) }
+        }
+    }
+
+    private static func normalize(_ value: String) -> String {
+        let folded = value.precomposedStringWithCompatibilityMapping.lowercased()
+        let katakanaToHiragana = folded.applyingTransform(.hiraganaToKatakana, reverse: true) ?? folded
+        return katakanaToHiragana
+    }
+
+    var body: some View {
+        let _ = observer
+        NavigationStack {
+            ScrollViewReader { proxy in
+                List {
+                    if filtered.isEmpty {
+                        Text("一致するプレイリストがありません。")
+                            .font(.system(size: 14))
+                            .foregroundStyle(Theme.muted)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 28)
+                            .listRowBackground(Theme.background)
+                            .listRowSeparator(.hidden)
+                    } else {
+                        ForEach(filtered) { list in
+                            let isCurrent = list.id == currentId
+                            let cover = firstCoverInfo(of: list, document: document, services: services)
+                            Button {
+                                onPick(list.id)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    SquareCover(image: cover?.image, focus: cover?.focus, aspectRatio: 1, placeholderSize: 18)
+                                        .frame(width: 46, height: 46)
+                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.coverLine, lineWidth: 1))
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(list.name)
+                                            .font(.system(size: 15, weight: isCurrent ? .bold : .semibold))
+                                            .foregroundStyle(isCurrent ? Theme.accent : Theme.text)
+                                            .lineLimit(2)
+                                        PlaylistCount(list: list, document: document)
+                                    }
+                                    Spacer(minLength: 4)
+                                    if isCurrent {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundStyle(Theme.accent)
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .id(list.id)
+                            .listRowBackground(isCurrent ? Color(hex: 0x2A2440) : Theme.panel)
+                        }
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .background(Theme.background)
+                .onAppear {
+                    proxy.scrollTo(currentId, anchor: .center)
+                }
+            }
+            .searchable(text: $query, prompt: "同じ階層のプレイリストを検索")
+            .navigationTitle("同じ階層のプレイリスト")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("閉じる") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .preferredColorScheme(.dark)
+        .tint(Theme.accent)
+    }
+}
+
 /// 現在地（親の経路）と、ほかのリストにもある曲の読み込み・一覧。画面本体の式を大きくしないため分けている。
 private struct PlaylistLocations: ViewModifier {
+    @EnvironmentObject private var observer: ServicesObserver
     let document: LibraryDocument?
+    let services: Services
     let player: PlaybackEngine?
     let playlistId: String
     @Binding var parentPath: String
@@ -784,6 +904,7 @@ private struct PlaylistLocations: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        let _ = observer
         content
             .task(id: Key(playlistId: playlistId, document: document)) {
                 guard let player else { return }
@@ -800,15 +921,26 @@ private struct PlaylistLocations: ViewModifier {
             }) { current in
                 NavigationStack {
                     List(current.places, id: \.playlistId) { place in
+                        let list = document?.playlist(place.playlistId)
+                        let cover = list.flatMap { firstCoverInfo(of: $0, document: document, services: services) }
                         Button {
                             picked = place
                             request = nil
                         } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(shortPlacePath(place.path)).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
-                                if place.playlistId == current.listId { Text("このリスト").font(.system(size: 11)).foregroundStyle(Theme.mint) }
+                            HStack(spacing: 12) {
+                                SquareCover(image: cover?.image, focus: cover?.focus, aspectRatio: 1, placeholderSize: 16)
+                                    .frame(width: 40, height: 40)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.coverLine, lineWidth: 1))
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(shortPlacePath(place.path)).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                                    if place.playlistId == current.listId { Text("このリスト").font(.system(size: 11)).foregroundStyle(Theme.mint) }
+                                }
+                                Spacer(minLength: 0)
                             }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .listRowBackground(Theme.panel)
                     }
                     .scrollContentBackground(.hidden)

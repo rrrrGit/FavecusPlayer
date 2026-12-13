@@ -4,7 +4,7 @@ function HasView() { return HasPlayback(current); }
 function SendBounds() {
   if (!api?.bounds) return;
   const b = $('player-slot').getBoundingClientRect();
-  api.bounds({ x: b.x, y: b.y, width: b.width, height: b.height, modalOpen: !!$('modal').open, visible: !allListsView && HasView() && !state?.settings.thumbnailMode && !$('modal').open && !transportMenuOpen && !(typeof existingPopup !== 'undefined' && existingPopup) });
+  api.bounds({ x: b.x, y: b.y, width: b.width, height: b.height, modalOpen: !!$('modal').open, visible: !allListsView && HasView() && !state?.settings.thumbnailMode && !$('modal').open && !transportMenuOpen && !(typeof existingPopup !== 'undefined' && existingPopup) && !(typeof crumbPopup !== 'undefined' && crumbPopup) });
 }
 async function SelectDisplayMode(mode) {
   if (!['song', 'video'].includes(mode) || !state) return;
@@ -136,11 +136,12 @@ if (typeof IntersectionObserver !== 'undefined') durationObserver = new Intersec
 }, { root: $('entries'), rootMargin: '60px' });
 document.addEventListener('pointerdown', event => {
   if (existingPopup && !existingPopup.contains(event.target) && event.target !== $('add-existing')) CloseExistingPopup();
+  if (typeof crumbPopup !== 'undefined' && crumbPopup && !crumbPopup.contains(event.target) && !crumbTrigger?.contains?.(event.target)) CloseCrumbPopup();
   if (transportMenuOpen && !$('transport-menu')?.contains(event.target) && !$('transport-more')?.contains(event.target)) CloseTransportMenu();
 });
-document.addEventListener('keydown', event => { if (event.key === 'Escape') { queueDrag?.Cancel(); CloseExistingPopup(true); CloseTransportMenu(true); } });
-window.addEventListener?.('blur', () => { CloseExistingPopup(); CloseTransportMenu(); EndSeeking(); queueDrag?.Cancel(); queueFollower?.Release(); BackgroundInteractive(false); });
-window.addEventListener?.('resize', () => CloseExistingPopup());
+document.addEventListener('keydown', event => { if (event.key === 'Escape') { queueDrag?.Cancel(); CloseExistingPopup(true); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(true); CloseTransportMenu(true); } });
+window.addEventListener?.('blur', () => { CloseExistingPopup(); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(); CloseTransportMenu(); EndSeeking(); queueDrag?.Cancel(); queueFollower?.Release(); BackgroundInteractive(false); });
+window.addEventListener?.('resize', () => { CloseExistingPopup(); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(); });
 window.addEventListener?.('focus', () => { if (!$('modal').open) BackgroundInteractive(true); });
 $('modal-form').addEventListener('submit', event => {
   event.preventDefault(); if (submitModal && !$('modal-submit').disabled) PerformModal(submitModal, true);

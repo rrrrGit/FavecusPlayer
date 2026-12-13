@@ -138,21 +138,104 @@ function RevealPlace() {
   if (!row) { Toast('この曲は、いまの絞り込みでは表示されていません。「曲の表示」で確認してください。'); return; }
   queueFollower?.Interact(); EnsureRowBuilt(row).scrollIntoView?.({ block: 'center' });
 }
+function PlaylistCoverRef(playlistId) {
+  for (const list of tree.Walk(state, [playlistId])) {
+    if (list.entries.length) return { playlistId: list.id, entryId: list.entries[0].id };
+  }
+  return null;
+}
+let placeArtwork = null;
+function ResetPlaceArtwork() { placeArtwork?.Reset(); placeArtwork = null; }
 function ShowPlaces(entry, found) {
   OpenModal('この曲があるリスト', '', null);
+  ResetPlaceArtwork();
   const box = Element('div', 'place-list');
   box.append(Element('p', 'form-note', `「${EntryTitle(entry)}」が入っているリストです。選ぶと、そのリストを開きます。`));
+  if (window.FavecusListArtwork && api?.entryThumbnail && typeof IntersectionObserver !== 'undefined') {
+    placeArtwork = new window.FavecusListArtwork.ListArtwork({
+      root: $('modal-body'), load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*', 'cover'),
+      observe: (callback, options) => new IntersectionObserver(callback, options)
+    });
+    placeArtwork.SetEnabled(true);
+  }
+  const inherited = tree.InheritedLocks(state);
+  const byId = new Map(state.playlists.map(p => [p.id, p]));
   for (const item of found) {
-    box.append(Button(item.playlistId === entry.playlistId ? `${item.pathText}（この行のリスト）` : item.pathText, 'button secondary place-row', async () => {
+    const target = byId.get(item.playlistId), cover = PlaylistCoverRef(item.playlistId);
+    const label = item.playlistId === entry.playlistId ? `${item.pathText}（この行のリスト）` : item.pathText;
+    const row = Button('', 'button secondary place-row', async () => {
       CloseModal(); queueFollower?.Interact(); await OpenPlaylist(item.playlistId);
       // 同じリストに同じ曲が複数あるときは、押した行へ戻る
       placeTarget = { playlistId: item.playlistId, entryId: item.playlistId === entry.playlistId ? entry.id : item.entryId }; RevealPlace();
-    }));
+    }, label);
+    const thumb = Element('img', 'place-thumb'); thumb.src = 'music.png'; thumb.alt = ''; thumb.draggable = false;
+    if (cover) placeArtwork?.Add(thumb, cover.playlistId, cover.entryId);
+    row.append(thumb, Element('span', 'place-row-text', label));
+    if (target && (target.locked || inherited.has(target.id))) row.append(MakeLockBadge(PlaylistLockStatus(target, inherited.has(target.id))));
+    box.append(row);
   }
   $('modal-body').append(box);
 }
+let crumbPopup = null, crumbTrigger = null, crumbArtwork = null;
+function CloseCrumbPopup(restoreFocus = false) {
+  if (!crumbPopup) return;
+  crumbArtwork?.Reset(); crumbArtwork = null;
+  crumbPopup.remove(); crumbPopup = null;
+  const trigger = crumbTrigger; crumbTrigger = null;
+  trigger?.setAttribute?.('aria-expanded', 'false');
+  if (typeof SendBounds === 'function') SendBounds();
+  if (restoreFocus) trigger?.focus?.();
+}
+function OpenCrumbPopup(trigger, ids, currentId) {
+  if (crumbPopup && crumbTrigger === trigger) { CloseCrumbPopup(true); return; }
+  CloseCrumbPopup(); CloseExistingPopup?.(); CloseTransportMenu?.();
+  const menu = Element('div', 'crumb-jump-menu');
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', '同じ階層のプレイリスト');
+  crumbPopup = menu; crumbTrigger = trigger;
+  trigger.setAttribute('aria-expanded', 'true');
+  if (window.FavecusListArtwork && api?.entryThumbnail && typeof IntersectionObserver !== 'undefined') {
+    crumbArtwork = new window.FavecusListArtwork.ListArtwork({
+      root: menu, load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*', 'cover'),
+      observe: (callback, options) => new IntersectionObserver(callback, options)
+    });
+    crumbArtwork.SetEnabled(true);
+  }
+  const byId = new Map(state.playlists.map(p => [p.id, p]));
+  const inherited = tree.InheritedLocks(state);
+  const orderedIds = tree.Ordered(state, ids.filter(id => byId.has(id)));
+  let currentItem = null;
+  for (const id of orderedIds) {
+    const list = byId.get(id), isCurrent = id === currentId, cover = PlaylistCoverRef(id);
+    const count = tree.Entries(state, id).length;
+    const item = Button('', 'crumb-jump-item' + (isCurrent ? ' current' : ''), () => {
+      CloseCrumbPopup();
+      if (!isCurrent) return OpenPlaylist(id);
+    }, isCurrent ? `${list.name}（表示中）` : `${list.name}を開く`);
+    item.setAttribute('role', 'menuitem');
+    item.dataset.playlistId = id;
+    if (isCurrent) item.setAttribute('aria-current', 'page');
+    const thumb = Element('img', 'crumb-jump-thumb'); thumb.src = 'music.png'; thumb.alt = ''; thumb.draggable = false;
+    if (cover) crumbArtwork?.Add(thumb, cover.playlistId, cover.entryId);
+    const meta = Element('span', 'crumb-jump-meta');
+    meta.append(Element('strong', 'crumb-jump-name', list.name), Element('small', 'crumb-jump-count', `${count}曲`));
+    item.append(thumb, meta);
+    if (list.locked || inherited.has(id)) item.append(MakeLockBadge(PlaylistLockStatus(list, inherited.has(id))));
+    if (isCurrent) { item.append(Element('span', 'crumb-jump-check', '✓')); currentItem = item; }
+    menu.append(item);
+  }
+  (document.body || trigger.parentElement).append(menu);
+  const bounds = trigger.getBoundingClientRect();
+  const maxLeft = (typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1200) - 332;
+  menu.style.top = `${bounds.bottom + 6}px`;
+  menu.style.left = `${Math.max(8, Math.min(bounds.left, maxLeft))}px`;
+  // ElectronのWebContentsViewと重ならないよう表示境界を更新する。
+  if (typeof SendBounds === 'function') SendBounds();
+  currentItem?.scrollIntoView?.({ block: 'nearest' });
+}
 // 上部の現在地。親は「↑」ボタンと同じ経路（共有の子は最初の親）。長い経路は末尾の3段を出す。
 function RenderBreadcrumb(playlist) {
+  CloseCrumbPopup();
   const nav = $('breadcrumb'), path = allListsView || !playlist ? [] : tree.Path(state, playlist.id);
   nav.replaceChildren();
   SetTitle(nav, ['ホーム', ...path.map(p => p.name)].join(' ＞ '));
@@ -166,13 +249,12 @@ function RenderBreadcrumb(playlist) {
   nav.append(separator(), current(path[path.length - 1].name));
   const ids = path.length > 1 ? path.at(-2).childIds : tree.Roots(state);
   if (ids?.length > 1) {
-    const picker = Element('select', 'crumb-jump');
-    picker.setAttribute('aria-label', '同じ階層のプレイリストへ移動');
-    const names = new Map(state.playlists.map(p => [p.id, p.name]));
-    const addOption = (text, value) => { const option = Element('option', '', text); option.value = value; picker.append(option); };
-    addOption('同じ階層へ', '');
-    for (const id of ids) if (id !== playlist.id && names.has(id)) addOption(names.get(id), id);
-    picker.onchange = () => { if (picker.value) OpenPlaylist(picker.value); };
+    const picker = Button('', 'crumb-jump', () => OpenCrumbPopup(picker, ids, playlist.id), '同じ階層のプレイリストへ移動');
+    picker.setAttribute('aria-haspopup', 'menu');
+    picker.setAttribute('aria-expanded', 'false');
+    const caret = Element('span', 'crumb-jump-caret');
+    caret.innerHTML = '<svg aria-hidden="true"><use href="icons.svg#down"/></svg>';
+    picker.append(Element('span', '', '同じ階層へ'), caret);
     nav.append(picker);
   }
 }
@@ -191,7 +273,10 @@ function MakePlaylistRow(item, inherited) {
   const child = item.playlist, row = Element('div', 'playlist-entry'); row.dataset.playlistId = child.id; row.style.marginLeft = `${Math.min(item.depth * 18, 90)}px`;
   const open = Button('', 'playlist-entry-open', () => { allListsView = false; tree.ExpandTo(state, child.id, expandedLists); return Action({ type: 'select', playlistId: child.id }); }, `${child.name}を開く`);
   const locked = !!child.locked || inherited.has(child.id);
-  open.append(Element('span', 'playlist-entry-icon', '≡'), Element('strong', '', child.name));
+  const thumb = Element('img', 'playlist-entry-cover'); thumb.src = 'music.png'; thumb.alt = ''; thumb.draggable = false;
+  const cover = PlaylistCoverRef(child.id);
+  if (cover) listArtwork?.Add(thumb, cover.playlistId, cover.entryId);
+  open.append(Element('span', 'playlist-entry-icon', '≡'), thumb, Element('strong', '', child.name));
   if (locked) open.append(MakeLockBadge(PlaylistLockStatus(child, inherited.has(child.id))));
   open.append(Element('small', '', `${tree.Entries(state, child.id).length}曲`));
   const expand = Button('', 'icon-button playlist-entry-expand', () => {

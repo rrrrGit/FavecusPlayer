@@ -1001,5 +1001,61 @@ test('子リスト行のロック表示に絵文字を使わずSVGバッジを�
   assert.ok(rowA);
   assert.equal(rowA.textContent.includes('🔒'), false);
   assert.ok(rowA.querySelector('.playlist-lock-badge'));
+  assert.ok(rowA.querySelector('.playlist-entry-cover'));
   assert.equal(rowB.querySelector('.playlist-lock-badge'), undefined);
+});
+
+test('同じ階層への遷移ポップオーバーがサムネイルとSVG鍵付きで開き、動画退避・遷移・自動クローズを行う', async t => {
+  const h = await Harness(t), ids = ParentTree(h);
+  const sharedUrl = h.store.Playlist(h.id).entries[0].url;
+  h.store.Apply({ type: 'add', playlistId: ids.a, urls: sharedUrl, title: '共有曲' });
+  h.store.Apply({ type: 'add', playlistId: ids.b, urls: sharedUrl, title: '共有曲' });
+  h.emit('state', h.store.Snapshot());
+  const select = id => h.run("Action({type:'select',playlistId:'" + id + "'})");
+  await select(ids.b);
+  await h.run(`Action({type:'playlist-lock',playlistId:'${ids.b}',locked:true,includeChildren:false})`);
+  await select(ids.a);
+  h.play(0);
+
+  const jump = h.node('breadcrumb').querySelector('.crumb-jump');
+  assert.ok(jump);
+  assert.equal(jump.tagName, 'button');
+  assert.equal(jump.getAttribute('aria-expanded'), 'false');
+
+  await jump.events.click();
+  const menu = h.document.body.querySelector('.crumb-jump-menu');
+  assert.ok(menu);
+  assert.equal(jump.getAttribute('aria-expanded'), 'true');
+  assert.equal(h.bounds.at(-1).visible, false, 'ポップオーバー表示中はネイティブ動画領域を退避する');
+
+  const items = menu.querySelectorAll('.crumb-jump-item');
+  assert.equal(items.length, 2);
+  assert.ok(items.every(item => item.querySelector('.crumb-jump-thumb')?.tagName === 'img'));
+  const itemA = items.find(i => i.dataset.playlistId === ids.a);
+  const itemB = items.find(i => i.dataset.playlistId === ids.b);
+  assert.equal(itemA.classList.contains('current'), true);
+  assert.ok(itemB.querySelector('.playlist-lock-badge'));
+  assert.equal(itemB.textContent.includes('🔒'), false);
+
+  // window blur で自動クローズする
+  h.windowEvent('blur');
+  assert.equal(h.document.body.querySelector('.crumb-jump-menu'), undefined);
+
+  // 再び開いて別リストへ遷移する
+  await h.node('breadcrumb').querySelector('.crumb-jump').events.click();
+  const reopened = h.document.body.querySelector('.crumb-jump-menu');
+  const target = reopened.querySelectorAll('.crumb-jump-item').find(i => i.dataset.playlistId === ids.b);
+  await target.events.click();
+  await new Promise(setImmediate);
+  assert.equal(h.store.data.activePlaylistId, ids.b);
+  assert.equal(h.document.body.querySelector('.crumb-jump-menu'), undefined);
+
+  // 「この曲があるリスト」モーダルにもサムネイルとSVG鍵バッジが付く
+  const placeBadge = h.node('entries').querySelectorAll('.entry').map(r => r.querySelector('.entry-places')).find(Boolean);
+  assert.ok(placeBadge);
+  await placeBadge.events.click();
+  const placeRows = h.node('modal-body').querySelectorAll('.place-row');
+  assert.ok(placeRows.length >= 2);
+  assert.ok(placeRows.every(r => r.querySelector('.place-thumb')?.tagName === 'img'));
+  assert.ok(placeRows.some(r => r.querySelector('.playlist-lock-badge')));
 });

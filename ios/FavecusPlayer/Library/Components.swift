@@ -97,6 +97,7 @@ struct SquareCover: View {
     let image: UIImage?
     var focus: ArtworkFocus? = nil
     var aspectRatio: CGFloat = 1
+    var placeholderSize: CGFloat = 36
 
     var body: some View {
         ZStack {
@@ -104,7 +105,7 @@ struct SquareCover: View {
             if let image {
                 FocusedCoverImage(image: image, focus: focus)
             } else {
-                Image(systemName: "music.note.list").font(.system(size: 36)).foregroundStyle(Color(hex: 0x50586F))
+                Image(systemName: "music.note.list").font(.system(size: placeholderSize)).foregroundStyle(Color(hex: 0x50586F))
             }
         }
         .aspectRatio(aspectRatio, contentMode: .fit)

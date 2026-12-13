@@ -235,11 +235,12 @@ let modalClosed = true;
 function FinishModalClose() {
   if (modalClosed || $('modal').open) return;
   modalClosed = true;
+  if (typeof ResetPlaceArtwork === 'function') ResetPlaceArtwork();
   CancelModalTask(); modalEpoch++; BackgroundInteractive(true); SendBounds(); RunAfterModal();
 }
 function OpenModal(title, content, submit, submitLabel = '保存', back = null) {
   CloseTransportMenu();
-  queueDrag?.Cancel(); CloseExistingPopup();
+  queueDrag?.Cancel(); CloseExistingPopup(); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup();
   CancelModalTask(); $('modal-actions').replaceChildren(); $('modal-cancel').textContent = '閉じる';
   modalEpoch++; modalClosed = false; $('modal-submit').disabled = false; $('modal-notice').classList.add('hidden');
   $('modal-title').textContent = title;
