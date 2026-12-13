@@ -309,7 +309,7 @@ function EntryPlacement(playlistId, entryId) {
   if (p.entries.length > 1) return { anchorId: p.entries[1].id, anchorAfter: false };
   return {};
 }
-async function PrepareUndoForAction(action) {
+function PrepareUndoForAction(action) {
   if (!state?.playlists || !action?.type) return null;
   const type = action.type;
   if (type === 'title') {
@@ -363,35 +363,36 @@ async function PrepareUndoForAction(action) {
     return { message: 'プレイリストの階層を変更しました。', undo: { run: () => Action({ type: 'playlist-move', playlistId: action.playlistId, parentId: prevParentId }, { suppressUndo: true }) } };
   }
   if (['remove', 'remove-many', 'delete'].includes(type) && api?.trashList && api?.trashRestore) {
-    let beforeTrashIds = null;
-    try { beforeTrashIds = new Set((await api.trashList() || []).map(item => item.id)); } catch { return null; }
     const count = type === 'remove-many' ? (action.entryIds?.length || 0) : 1;
     const message = type === 'delete' ? 'プレイリストを削除しました。' : count > 1 ? `${count}曲をリストから外しました。` : '曲をリストから外しました。';
-    return {
-      message,
-      after: async () => {
-        try {
-          const afterList = await api.trashList() || [];
-          const addedIds = afterList.filter(item => !beforeTrashIds.has(item.id)).map(item => item.id);
-          if (!addedIds.length) return null;
-          return {
+    return { message, trash: true };
+  }
+  return null;
+}
+async function Action(action, { suppressUndo = false } = {}) {
+  const undoPlan = suppressUndo ? null : PrepareUndoForAction(action);
+  let beforeTrashIds = null;
+  if (undoPlan?.trash) {
+    try { beforeTrashIds = new Set((await api.trashList() || []).map(item => item.id)); } catch { beforeTrashIds = null; }
+  }
+  const result = await api.action(action); state = result; Render();
+  if (undoPlan) {
+    let undo = undoPlan.undo || null;
+    if (undoPlan.trash && beforeTrashIds) {
+      try {
+        const afterList = await api.trashList() || [];
+        const addedIds = afterList.filter(item => !beforeTrashIds.has(item.id)).map(item => item.id);
+        if (addedIds.length) {
+          undo = {
             run: async () => {
               for (const id of addedIds) await api.trashRestore(id);
               const refreshed = await api.state?.();
               if (refreshed?.state) { state = refreshed.state; Render(); }
             }
           };
-        } catch { return null; }
-      }
-    };
-  }
-  return null;
-}
-async function Action(action, { suppressUndo = false } = {}) {
-  const undoPlan = suppressUndo ? null : await PrepareUndoForAction(action);
-  const result = await api.action(action); state = result; Render();
-  if (undoPlan) {
-    const undo = undoPlan.after ? await undoPlan.after() : undoPlan.undo;
+        }
+      } catch { undo = null; }
+    }
     if (undo) Toast(undoPlan.message, { undo });
   }
   return result;

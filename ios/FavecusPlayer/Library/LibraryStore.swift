@@ -375,14 +375,9 @@ final class LibraryStore: ObservableObject {
             try persist(updated) // 保存できなければ、画面も更新しない
             try show(updated, decoded: decoded, bySync: bySync)
             // 削除は、保存に成功したあとに、最近削除へ保管する（複数の曲を外したときは、曲ごと）
-            var addedTrashIds: [String] = []
-            if let items = result.trashItems {
-                for kept in items {
-                    if let id = trash.addReturningId(json: kept) { addedTrashIds.append(id) }
-                }
-            } else if let kept = result.trash {
-                if let id = trash.addReturningId(json: kept) { addedTrashIds.append(id) }
-            }
+            let beforeTrashIds = Set(trash.items.map(\.id))
+            if let items = result.trashItems { for kept in items { trash.add(json: kept) } } else if let kept = result.trash { trash.add(json: kept) }
+            let addedTrashIds = trash.items.map(\.id).filter { !beforeTrashIds.contains($0) }
             if !bySync && recordUndo, let (message, undo) = buildUndo(for: action, before: beforeDocument, after: decoded, trashIds: addedTrashIds) {
                 presentUndoBanner(message: message, undo: undo)
             }
