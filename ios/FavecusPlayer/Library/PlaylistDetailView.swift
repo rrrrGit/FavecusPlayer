@@ -426,6 +426,12 @@ struct PlaylistDetail: View {
         store.perform(["type": "playlist-lock", "playlistId": parentId, "locked": !selected, "includeChildren": children])
     }
 
+    private var lockHeader: String {
+        let parentNote = inheritedLock ? "親からの保護は親で解除できます。" : ""
+        if locksChildren { return "\(parentNote)チェックを再度押すと子・孫の個別の鍵も解除します" }
+        return "削除ロック ・ \(lockStatus)"
+    }
+
     private var lockOptions: some View {
         Section {
             Button { toggleLock(children: false) } label: {
@@ -435,7 +441,7 @@ struct PlaylistDetail: View {
                 Label("子リストもすべて含める", systemImage: locksChildren ? "checkmark" : "folder")
             }
         } header: {
-            Text(locksChildren ? "チェックを再度押すと子・孫の個別の鍵も解除します" : "削除ロック ・ \(lockStatus)")
+            Text(lockHeader)
         }
     }
 

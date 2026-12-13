@@ -37,7 +37,11 @@ function Capture(before, after, action, now) {
     const retained = new Set(after.playlists.map(p => p.id));
     const subtree = action.includeChildren === true ? before.playlists.flatMap((p, position) =>
       p.id !== list.id && !retained.has(p.id) ? [{ playlist: Clone(p), position }] : []) : null;
-    return { ...(subtree ? { subtree } : {}), id: `${now}-${list.id}`, kind: 'playlist', deletedAt: now, playlist: Clone(list), position: before.playlists.findIndex(p => p.id === list.id), changes, label: `プレイリスト「${list.name}」（${list.entries.length}曲）` };
+    const totalSongs = list.entries.length + (subtree ? subtree.reduce((sum, part) => sum + part.playlist.entries.length, 0) : 0);
+    const label = subtree && subtree.length
+      ? `プレイリスト「${list.name}」（子孫${subtree.length}件・計${totalSongs}曲）`
+      : `プレイリスト「${list.name}」（${list.entries.length}曲）`;
+    return { ...(subtree ? { subtree } : {}), id: `${now}-${list.id}`, kind: 'playlist', deletedAt: now, playlist: Clone(list), position: before.playlists.findIndex(p => p.id === list.id), changes, label };
   }
   return null;
 }

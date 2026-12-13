@@ -126,7 +126,15 @@ function Apply(data, action, ctx) {
       const shared = new Set(Tree.RawWalk(remaining, data.rootPlaylistIds.filter(id => id !== p.id)).map(list => list.id));
       for (const list of Tree.RawWalk(data, [p.id])) if (!shared.has(list.id)) removing.add(list.id);
     }
-    if (data.playlists.some(list => removing.has(list.id) && (list.locked || inherited.has(list.id)))) throw new Error('削除対象のリストまたは親がロックされています。先にロックを解除してください。');
+    const lockedLists = data.playlists.filter(list => removing.has(list.id) && (list.locked || inherited.has(list.id)));
+    if (lockedLists.length) {
+      const ownLocked = lockedLists.filter(list => list.locked);
+      if (!ownLocked.length) throw new Error(`「${p.name}」は親リストからロックされています。先に親のロックを解除してください。`);
+      if (ownLocked.length === 1 && ownLocked[0].id === p.id) throw new Error(`「${p.name}」はロックされています。先にロックを解除してください。`);
+      const shown = ownLocked.slice(0, 3).map(list => `「${list.name}」`).join('・');
+      const rest = ownLocked.length - Math.min(ownLocked.length, 3);
+      throw new Error(`${shown}${rest > 0 ? `ほか${rest}件` : ''}がロックされているため削除できません。先にロックを解除してください。`);
+    }
     if (removing.size === data.playlists.length) throw new Error('最後の再生リストは削除できません。');
     const parent = Tree.Parent(data, p.id);
     data.playlists = data.playlists.filter(x => !removing.has(x.id));
