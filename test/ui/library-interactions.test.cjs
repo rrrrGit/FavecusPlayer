@@ -1127,3 +1127,70 @@ test('再生バーの曲名・経路クリックで別リストやホームか�
   assert.equal(h.run('allListsView'), false);
   assert.equal(s.data.activePlaylistId, h.id);
 });
+
+test('曲行の右クリックメニューから次に再生・キュー末尾追加ができ、動画退避と自動クローズが働く', async t => {
+  const h = await Harness(t);
+  const entry = h.store.Playlist(h.id).entries[2];
+  const inserted = [];
+  h.api.queueInsert = async (playlistId, entryId, where) => { inserted.push({ playlistId, entryId, where }); return { ok: true }; };
+  h.play(0);
+
+  const row = h.node('entries').querySelectorAll('.entry').find(r => r.dataset.entryId === entry.id);
+  assert.ok(row);
+  row.events.contextmenu({ clientX: 200, clientY: 180, preventDefault() {} });
+  const menu = h.document.body.querySelector('.entry-context-menu');
+  assert.ok(menu);
+  assert.equal(h.bounds.at(-1).visible, false, '右クリックメニュー表示中はネイティブ動画領域を退避する');
+
+  const nextBtn = menu.querySelectorAll('.entry-context-item').find(b => b.textContent.includes('次に再生'));
+  assert.ok(nextBtn);
+  await nextBtn.events.click();
+  assert.deepEqual(inserted, [{ playlistId: h.id, entryId: entry.id, where: 'next' }]);
+  assert.equal(h.document.body.querySelector('.entry-context-menu'), undefined);
+
+  row.events.contextmenu({ clientX: 200, clientY: 180, preventDefault() {} });
+  const endBtn = h.document.body.querySelector('.entry-context-menu').querySelectorAll('.entry-context-item').find(b => b.textContent.includes('キューの最後に追加'));
+  await endBtn.events.click();
+  assert.deepEqual(inserted[1], { playlistId: h.id, entryId: entry.id, where: 'end' });
+
+  row.events.contextmenu({ clientX: 200, clientY: 180, preventDefault() {} });
+  h.windowEvent('blur');
+  assert.equal(h.document.body.querySelector('.entry-context-menu'), undefined);
+});
+
+test('再生キューにサムネイル・残り再生時間が表示され、ドラッグ並べ替えでqueueReorderを呼ぶ', async t => {
+  const h = await Harness(t);
+  const reorders = [];
+  h.api.queueReorder = async (from, to) => { reorders.push([from, to]); };
+  const entries = h.store.Playlist(h.id).entries;
+  entries[1].duration = 125;
+  entries[2].duration = 180;
+  h.play(0);
+  h.emit('queue', {
+    playlistId: h.id,
+    editableUpcoming: 2,
+    repeat: 'off',
+    next: { id: entries[1].id, playlistId: h.id, index: 2, title: entries[1].title },
+    timeline: {
+      history: [],
+      current: { id: entries[0].id, playlistId: h.id, title: entries[0].title, duration: 200 },
+      upcoming: [
+        { id: entries[1].id, playlistId: h.id, title: entries[1].title, duration: 125 },
+        { id: entries[2].id, playlistId: h.id, title: entries[2].title, duration: 180 }
+      ]
+    }
+  });
+  h.node('up-next-toggle').onclick();
+  const box = h.node('queue-timeline');
+  assert.match(box.querySelector('.timeline-toolbar').textContent, /これからの予定 2曲 · 残り5分05秒/);
+  const futures = box.querySelectorAll('.timeline-future');
+  assert.equal(futures.length, 2);
+  assert.ok(futures.every(r => r.querySelector('.timeline-thumb')?.tagName === 'img'));
+  assert.equal(futures[0].draggable, true);
+
+  futures[0].events.dragstart({ dataTransfer: { setData() {} } });
+  futures[1].events.dragover({ preventDefault() {} });
+  futures[1].events.drop({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.deepEqual(reorders, [[0, 1]]);
+});

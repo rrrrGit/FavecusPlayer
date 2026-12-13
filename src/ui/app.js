@@ -4,7 +4,7 @@ function HasView() { return HasPlayback(current); }
 function SendBounds() {
   if (!api?.bounds) return;
   const b = $('player-slot').getBoundingClientRect();
-  api.bounds({ x: b.x, y: b.y, width: b.width, height: b.height, modalOpen: !!$('modal').open, visible: !allListsView && HasView() && !state?.settings.thumbnailMode && !$('modal').open && !transportMenuOpen && !(typeof existingPopup !== 'undefined' && existingPopup) && !(typeof crumbPopup !== 'undefined' && crumbPopup) });
+  api.bounds({ x: b.x, y: b.y, width: b.width, height: b.height, modalOpen: !!$('modal').open, visible: !allListsView && HasView() && !state?.settings.thumbnailMode && !$('modal').open && !transportMenuOpen && !(typeof existingPopup !== 'undefined' && existingPopup) && !(typeof crumbPopup !== 'undefined' && crumbPopup) && !(typeof entryContextMenu !== 'undefined' && entryContextMenu) });
 }
 async function SelectDisplayMode(mode) {
   if (!['song', 'video'].includes(mode) || !state) return;
@@ -144,11 +144,12 @@ if (typeof IntersectionObserver !== 'undefined') durationObserver = new Intersec
 document.addEventListener('pointerdown', event => {
   if (existingPopup && !existingPopup.contains(event.target) && event.target !== $('add-existing')) CloseExistingPopup();
   if (typeof crumbPopup !== 'undefined' && crumbPopup && !crumbPopup.contains(event.target) && !crumbTrigger?.contains?.(event.target)) CloseCrumbPopup();
+  if (typeof entryContextMenu !== 'undefined' && entryContextMenu && !entryContextMenu.contains(event.target)) CloseEntryContextMenu();
   if (transportMenuOpen && !$('transport-menu')?.contains(event.target) && !$('transport-more')?.contains(event.target)) CloseTransportMenu();
 });
-document.addEventListener('keydown', event => { if (event.key === 'Escape') { queueDrag?.Cancel(); CloseExistingPopup(true); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(true); CloseTransportMenu(true); } });
-window.addEventListener?.('blur', () => { CloseExistingPopup(); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(); CloseTransportMenu(); EndSeeking(); queueDrag?.Cancel(); queueFollower?.Release(); BackgroundInteractive(false); });
-window.addEventListener?.('resize', () => { CloseExistingPopup(); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(); });
+document.addEventListener('keydown', event => { if (event.key === 'Escape') { queueDrag?.Cancel(); CloseExistingPopup(true); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(true); if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu(true); CloseTransportMenu(true); } });
+window.addEventListener?.('blur', () => { CloseExistingPopup(); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(); if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu(); CloseTransportMenu(); EndSeeking(); queueDrag?.Cancel(); queueFollower?.Release(); BackgroundInteractive(false); });
+window.addEventListener?.('resize', () => { CloseExistingPopup(); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(); if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu(); });
 window.addEventListener?.('focus', () => { if (!$('modal').open) BackgroundInteractive(true); });
 $('modal-form').addEventListener('submit', event => {
   event.preventDefault(); if (submitModal && !$('modal-submit').disabled) PerformModal(submitModal, true);

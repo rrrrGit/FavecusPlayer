@@ -240,7 +240,7 @@ function FinishModalClose() {
 }
 function OpenModal(title, content, submit, submitLabel = '保存', back = null) {
   CloseTransportMenu();
-  queueDrag?.Cancel(); CloseExistingPopup(); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup();
+  queueDrag?.Cancel(); CloseExistingPopup(); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(); if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu();
   CancelModalTask(); $('modal-actions').replaceChildren(); $('modal-cancel').textContent = '閉じる';
   modalEpoch++; modalClosed = false; $('modal-submit').disabled = false; $('modal-notice').classList.add('hidden');
   $('modal-title').textContent = title;

@@ -41,17 +41,48 @@ function RenderNext() {
   SetTitle(box, next ? `${path || queueInfo.name} / ${next.index}. ${next.title}` : '');
   if (timelineOpen) RenderTimeline(!timelineManual);
 }
+function FormatRemainingDuration(seconds) {
+  const total = Math.max(0, Math.round(seconds || 0));
+  const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), s = total % 60;
+  return h > 0 ? `${h}時間${m}分` : m > 0 ? `${m}分${String(s).padStart(2, '0')}秒` : `${s}秒`;
+}
+const timelineArtwork = window.FavecusListArtwork && api?.entryThumbnail && typeof IntersectionObserver !== 'undefined' ? new window.FavecusListArtwork.ListArtwork({
+  root: $('queue-timeline'), load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*'),
+  observe: (callback, options) => new IntersectionObserver(callback, options)
+}) : null;
+let timelineDragIndex = -1;
 function RenderTimeline(focusNext = false) {
   const list = $('queue-timeline'), previousTop = list.scrollTop; list.replaceChildren();
+  timelineArtwork?.Reset();
   const data = queueInfo?.timeline; if (!data) return;
-  const row = (track, label, className) => { const line = Element('div', `timeline-row ${className}`); line.append(Element('small', '', label), Element('strong', '', track.title)); list.append(line); return line; };
+  timelineArtwork?.SetEnabled(timelineOpen && foreground && !$('modal').open);
+  const liveById = new Map();
+  if (state?.playlists) for (const p of state.playlists) for (const e of p.entries) liveById.set(e.id, { playlistId: p.id, duration: Number(e.duration) || 0 });
+  const row = (track, label, className) => {
+    const line = Element('div', `timeline-row ${className}`);
+    const thumb = Element('img', 'timeline-thumb'); thumb.src = 'music.png'; thumb.alt = ''; thumb.draggable = false;
+    const ownerId = track.playlistId || liveById.get(track.id)?.playlistId;
+    if (track.id && ownerId) timelineArtwork?.Add(thumb, ownerId, track.id);
+    const copy = Element('div', 'timeline-copy');
+    copy.append(Element('small', '', label), Element('strong', '', track.title));
+    line.append(thumb, copy);
+    list.append(line);
+    return line;
+  };
   for (const track of data.history) row(track, '再生済み', 'timeline-history');
   if (data.current) row(data.current, '現在の曲', 'timeline-current');
   const editable = Number.isInteger(queueInfo.editableUpcoming) ? queueInfo.editableUpcoming : data.upcoming.length;
-  const hasEditableTracks = data.upcoming.slice(0, editable).some(track => !!track.id);
+  const upcomingSlice = data.upcoming.slice(0, editable);
+  const hasEditableTracks = upcomingSlice.some(track => !!track.id);
   if (queueInfo.repeat !== 'one' && editable > 0 && hasEditableTracks) {
+    let knownSeconds = 0, unknownCount = 0;
+    for (const track of upcomingSlice) {
+      const sec = Number(track.duration) > 0 ? Number(track.duration) : (liveById.get(track.id)?.duration || 0);
+      if (sec > 0) knownSeconds += sec; else unknownCount++;
+    }
+    const timeText = knownSeconds > 0 ? ` · 残り${unknownCount > 0 ? '約' : ''}${FormatRemainingDuration(knownSeconds)}` : '';
     const bar = Element('div', 'timeline-toolbar');
-    bar.append(Element('span', '', `これからの予定 ${editable}曲`), Button('キューをクリア', 'timeline-action timeline-clear', () => { queueFollower?.Interact(); return api.queueClear(); }, 'これからの再生予定をすべて外す'));
+    bar.append(Element('span', '', `これからの予定 ${editable}曲${timeText}`), Button('キューをクリア', 'timeline-action timeline-clear', () => { queueFollower?.Interact(); return api.queueClear(); }, 'これからの再生予定をすべて外す'));
     list.append(bar);
   }
   let first;
@@ -59,6 +90,28 @@ function RenderTimeline(focusNext = false) {
     const line = row(track, `次の${index + 1}曲目`, 'timeline-future'); if (!first) first = line;
     // 並べ替え・削除・この曲へ移る（1曲リピート中や次周プレビュー行は編集不可）
     if (queueInfo.repeat !== 'one' && track.id && index < editable) {
+      line.dataset.queueIndex = String(index);
+      line.draggable = true;
+      line.addEventListener('dragstart', event => {
+        timelineDragIndex = index;
+        line.classList.add('dragging');
+        event.dataTransfer?.setData?.('text/plain', String(index));
+      });
+      line.addEventListener('dragover', event => {
+        if (timelineDragIndex < 0 || timelineDragIndex === index) return;
+        event.preventDefault();
+        line.classList.toggle('drop-before', timelineDragIndex > index);
+        line.classList.toggle('drop-after', timelineDragIndex < index);
+      });
+      line.addEventListener('dragleave', () => line.classList.remove('drop-before', 'drop-after'));
+      line.addEventListener('drop', event => {
+        event.preventDefault();
+        line.classList.remove('drop-before', 'drop-after');
+        const from = timelineDragIndex;
+        timelineDragIndex = -1;
+        if (from >= 0 && from !== index) { queueFollower?.Interact(); void Run(() => api.queueReorder(from, index)); }
+      });
+      line.addEventListener('dragend', () => { timelineDragIndex = -1; line.classList.remove('dragging', 'drop-before', 'drop-after'); });
       const actions = Element('span', 'timeline-actions');
       const make = (text, label, run, disabled) => { const b = Button(text, 'timeline-action', () => { queueFollower?.Interact(); return run(); }, label); b.disabled = !!disabled; return b; };
       actions.append(make('▲', '1つ前へ', () => api.queueReorder(index, index - 1), index === 0), make('▼', '1つ後ろへ', () => api.queueReorder(index, index + 1), index >= editable - 1), make('▶', 'この曲へ移る', () => PlaybackAction(() => api.queueJump(track.id))), make('×', 'キューから外す', () => api.queueRemove(index)));
@@ -214,6 +267,70 @@ function ShowPlaces(entry, found) {
     box.append(row);
   }
   $('modal-body').append(box);
+}
+let entryContextMenu = null, entryContextAnchor = null;
+function CloseEntryContextMenu(restoreFocus = false) {
+  if (!entryContextMenu) return;
+  entryContextMenu.remove();
+  entryContextMenu = null;
+  const anchor = entryContextAnchor;
+  entryContextAnchor = null;
+  if (typeof SendBounds === 'function') SendBounds();
+  if (restoreFocus) anchor?.focus?.();
+}
+function OpenEntryContextMenu(entry, x, y, anchor = null) {
+  CloseEntryContextMenu(); CloseCrumbPopup?.(); CloseExistingPopup?.(); CloseTransportMenu?.();
+  const ownerId = entry.playlistId || List()?.id;
+  if (!ownerId) return;
+  const menu = Element('div', 'entry-context-menu');
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', `${EntryTitle(entry)}の操作`);
+  entryContextMenu = menu;
+  entryContextAnchor = anchor;
+  const addItem = (label, action, extraClass = '') => {
+    const item = Button(label, 'entry-context-item' + (extraClass ? ' ' + extraClass : ''), async () => {
+      CloseEntryContextMenu();
+      await action();
+    });
+    item.setAttribute('role', 'menuitem');
+    menu.append(item);
+    return item;
+  };
+  const addSep = () => menu.append(Element('div', 'entry-context-sep'));
+  addItem('▶ 今すぐ再生', () => PlayEntry(entry));
+  addItem('⏭ 次に再生', async () => {
+    const r = await api.queueInsert(ownerId, entry.id, 'next');
+    Toast(r?.ok ? '次に再生します。' : r?.idle ? '再生中のときに使えます。' : '追加できませんでした。');
+  });
+  addItem('＋ キューの最後に追加', async () => {
+    const r = await api.queueInsert(ownerId, entry.id, 'end');
+    Toast(r?.ok ? 'キューの最後に追加しました。' : r?.idle ? '再生中のときに使えます。' : '追加できませんでした。');
+  });
+  addSep();
+  const fav = IsFavorite(entry.id);
+  addItem(fav ? '♥ お気に入りから外す' : '♡ お気に入りにする', async () => {
+    await SetFavorite(ownerId, entry.id, !fav);
+    Toast(fav ? 'お気に入りから外しました。' : 'お気に入りにしました。');
+  });
+  addItem('別のリストへ移動・追加', () => TransferEntry(ownerId, entry));
+  const found = PlacesOf(entry);
+  if (found) addItem(`この曲があるリスト（${found.length}件）`, () => ShowPlaces(entry, found));
+  if (entry.type === 'bilibili') {
+    addItem('この動画のみをダウンロード', () => DownloadsDialog({ playlistId: ownerId, entryId: entry.id, entryURL: entry.url }));
+  }
+  addItem('動画の編集', () => EntryMenu(entry));
+  addSep();
+  addItem('このリストから外す', () => Action({ type: 'remove', playlistId: ownerId, entryId: entry.id }), 'danger');
+
+  (document.body || $('entries')).append(menu);
+  const vw = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1200;
+  const vh = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 800;
+  const left = Math.max(8, Math.min(Number(x) || 0, vw - 244));
+  const top = Math.max(8, Math.min(Number(y) || 0, vh - 320));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  if (typeof SendBounds === 'function') SendBounds();
+  menu.querySelector('.entry-context-item')?.focus?.({ preventScroll: true });
 }
 let crumbPopup = null, crumbTrigger = null, crumbArtwork = null;
 function CloseCrumbPopup(restoreFocus = false) {
@@ -462,6 +579,11 @@ function RenderEntries() {
       if (found) tags.append(Button(`${found.length}リスト`, 'entry-places', () => ShowPlaces(entry, found), `${EntryTitle(entry)}があるリスト（${found.length}件）を表示`));
       tags.append(badge); row.append(info, tags);
       row.append(Button('•••', 'icon-button', () => EntryMenu(entry), `${EntryTitle(entry)}を編集`));
+      row.addEventListener('contextmenu', event => {
+        if (selectionMode) return;
+        event.preventDefault();
+        OpenEntryContextMenu(entry, event.clientX, event.clientY, row.querySelector('.entry-info'));
+      });
       if (selectionMode) BindSelection(row, entry); // 選んでいる間は、チェックと、行を押して選ぶ動きを付ける
     };
     if (!entry.duration) { row.durationEntry = entry; durationObserver?.observe(row); }

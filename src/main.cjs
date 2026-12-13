@@ -205,7 +205,7 @@ function QueueState() {
   const next = entries.find(entry => entry.id === nextId);
   const timeline = queue.Timeline(store.data.settings.repeat);
   const byId = new Map(entries.map(e => [e.id, e]));
-  const describe = id => { const e = byId.get(id) || queue.catalog.get(id); return e ? { id, playlistId: e.playlistId, title: e.title || e.videoId || 'ローカルファイル' } : { id, title: '一覧から削除された曲' }; };
+  const describe = id => { const e = byId.get(id) || queue.catalog.get(id); return e ? { id, playlistId: e.playlistId, title: e.title || e.videoId || 'ローカルファイル', duration: Number(e.duration) > 0 ? Number(e.duration) : 0 } : { id, title: '一覧から削除された曲', duration: 0 }; };
   return { playlistId: scope, name: scope === '*' ? '全プレイリスト' : AUTO_NAMES[scope] || store.data.playlists.find(p => p.id === scope)?.name || '', shuffle: queue.shuffle, repeat: store.data.settings.repeat,
     editableUpcoming: queue.Upcoming().length,
     timeline: { history: timeline.history.map(describe), current: timeline.current ? describe(timeline.current) : null, upcoming: timeline.upcoming.map(describe) },

@@ -488,6 +488,23 @@ struct QueuePanel: View {
         ArtworkTile(image: services.artwork.thumbnailImage(for: services.downloads?.entryKeys[id]), side: 50)
     }
 
+    private var remainingSummary: String? {
+        guard !player.upcoming.isEmpty else { return nil }
+        var knownSeconds = 0.0
+        var unknownCount = 0
+        for entry in player.upcoming {
+            if let d = entry.duration, d.isFinite, d > 0 { knownSeconds += d }
+            else { unknownCount += 1 }
+        }
+        guard knownSeconds > 0 else { return "残り \(player.upcoming.count)曲" }
+        let total = Int(knownSeconds.rounded())
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        let formatted = h > 0 ? "\(h)時間\(m)分" : m > 0 ? String(format: "%d分%02d秒", m, s) : "\(s)秒"
+        return "残り \(player.upcoming.count)曲 · \(unknownCount > 0 ? "約" : "")\(formatted)"
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 6) {
@@ -501,7 +518,12 @@ struct QueuePanel: View {
                 .accessibilityLabel("再生キューを閉じる")
                 HStack(spacing: 12) {
                     Button(action: close) {
-                        Text("再生キュー").font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.text)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("再生キュー").font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.text)
+                            if let summary = remainingSummary {
+                                Text(summary).font(.system(size: 11)).foregroundStyle(Theme.muted).monospacedDigit()
+                            }
+                        }
                     }
                     .buttonStyle(.plain)
                     Spacer()
