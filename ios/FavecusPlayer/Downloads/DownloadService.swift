@@ -15,6 +15,10 @@ final class DownloadService: ObservableObject, MediaProvider {
     @Published private(set) var entryKeys: [String: String] = [:]
     /// サムネイルの取得（配信先を取得できたときに1回だけ）。
     var artwork: ArtworkStore?
+    /// 再生中など現在使用しているファイル名（旧音声の自動整理から保護する）。
+    var inUseFileNames: (() -> Set<String>)?
+    private var deferredRetireKeys: Set<String> = []
+    private var retireDeferredTask: Task<Void, Never>?
 
     private let catalog: DownloadCatalog
     private let bilibili: BilibiliService
@@ -804,17 +808,54 @@ final class DownloadService: ObservableObject, MediaProvider {
         _ = await save(record)
     }
 
+    private func attemptRetireAudio(after video: DeviceMediaRecord) async {
+        let inUse = inUseFileNames?() ?? []
+        do {
+            let done = try await catalog.retireAudio(after: video, excludingInUse: inUse)
+            if done { deferredRetireKeys.remove(video.key) }
+            else { deferredRetireKeys.insert(video.key) }
+        } catch {
+            deferredRetireKeys.insert(video.key)
+        }
+    }
+
+    /// 再生終了・曲切替のタイミングで、使用中だったため延期した旧音声を安全に整理する。
+    func retireDeferredAudio() {
+        guard started, !deferredRetireKeys.isEmpty else { return }
+        retireDeferredTask?.cancel()
+        retireDeferredTask = Task { [weak self] in
+            await self?.retireDeferredAudioNow()
+        }
+    }
+
+    func retireDeferredAudioNow() async {
+        guard started, !deferredRetireKeys.isEmpty else { return }
+        let keys = Array(deferredRetireKeys)
+        var retired = false
+        for key in keys {
+            guard !Task.isCancelled else { return }
+            guard let video = await catalog.record(key: key, kind: "video"), video.state == .completed else {
+                deferredRetireKeys.remove(key)
+                continue
+            }
+            let before = await catalog.record(key: key, kind: "audio")
+            await attemptRetireAudio(after: video)
+            if before != nil, await catalog.record(key: key, kind: "audio") == nil { retired = true }
+        }
+        if retired { await publish() }
+    }
+
     private func save(_ record: DeviceMediaRecord) async -> Bool {
         var saved = true
         do {
             try await catalog.upsert(record)
             if record.state == .completed {
                 if record.kind == "video" {
-                    try? await catalog.retireAudio(after: record)
+                    await attemptRetireAudio(after: record)
                 } else if let video = await catalog.record(key: record.key, kind: "video"), video.state == .completed,
                           let file = savedFile(key: record.key, kind: "video"),
                           (try? await MediaProcessor.validate(file: file, needsVideo: true, expectedDuration: video.duration)) != nil {
-                    try? await catalog.retireAudio(after: video)
+                    await attemptRetireAudio(after: video)
                 }
             }
         } catch { saved = false; message = "保存の記録を書き込めません：\(ErrorText.safe(error))" }

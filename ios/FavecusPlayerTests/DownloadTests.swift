@@ -886,4 +886,45 @@ final class DownloadRegressionTests: XCTestCase {
         XCTAssertEqual(decoded.retryCount, 0)
         XCTAssertEqual(decoded.requestedHeight, 1080)
     }
+
+    func testRetireAudioDefersWhileFileIsInUseAndRemovesOnceReleased() async throws {
+        let media = directory.appendingPathComponent("retire-in-use", isDirectory: true)
+        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+        let catalog = DownloadCatalog(url: directory.appendingPathComponent("retire-downloads.json"), mediaDirectory: media)
+        try await catalog.load()
+
+        let audioName = "\(UUID().uuidString.lowercased()).m4a"
+        let videoName = "\(UUID().uuidString.lowercased()).mp4"
+        let audioData = Data("audio-bytes".utf8)
+        let videoData = Data("video-bytes-larger".utf8)
+        let audioURL = media.appendingPathComponent(audioName)
+        let videoURL = media.appendingPathComponent(videoName)
+        try audioData.write(to: audioURL)
+        try videoData.write(to: videoURL)
+
+        var audio = DeviceMediaRecord(key: "bili:BV1aaaaaaaaa:p1", kind: "audio", state: .completed)
+        audio.fileName = audioName
+        audio.duration = 12
+        audio.bytes = Int64(audioData.count)
+        try await catalog.upsert(audio)
+
+        var video = DeviceMediaRecord(key: "bili:BV1aaaaaaaaa:p1", kind: "video", state: .completed)
+        video.fileName = videoName
+        video.duration = 12
+        video.bytes = Int64(videoData.count)
+        try await catalog.upsert(video)
+
+        let retiredWhileInUse = try await catalog.retireAudio(after: video, excludingInUse: [audioName])
+        XCTAssertFalse(retiredWhileInUse, "使用中の旧音声は削除を延期する")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: audioURL.path))
+        let keptRecord = await catalog.record(key: video.key, kind: "audio")
+        XCTAssertNotNil(keptRecord)
+
+        let retiredAfterRelease = try await catalog.retireAudio(after: video, excludingInUse: [])
+        XCTAssertTrue(retiredAfterRelease, "使用解除後は安全に整理する")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: audioURL.path))
+        let removedRecord = await catalog.record(key: video.key, kind: "audio")
+        XCTAssertNil(removedRecord)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: videoURL.path))
+    }
 }

@@ -112,6 +112,12 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     var isActive: () -> Bool = { UIApplication.shared.applicationState == .active }
     /// 再生の範囲（"*" はすべて、または、リストのID）。曲の所在の表示に使う。
     var playScope: String? { scope }
+    /// 再生中ファイルの参照を外した通知（延期していた旧音声整理の再開に使う）。
+    var onMediaReleased: (() -> Void)?
+    /// 再生中・切替候補として参照しているファイル名（旧音声の自動整理から保護する）。
+    var activeDownloadFileNames: Set<String> {
+        Set([loadedFile, audioFile, videoFile].compactMap { $0?.lastPathComponent })
+    }
     let core: SharedCore
     let store: LibraryStore
     let backend: PlayerBackend
@@ -523,6 +529,10 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         videoMode = false
         videoAvailable = false
         backend.stop()
+        audioFile = nil
+        videoFile = nil
+        loadedFile = nil
+        onMediaReleased?()
         current = nil
         queueHistory = []
         upcoming = []
@@ -668,6 +678,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         audioFile = nil
         videoFile = nil
         loadedFile = nil
+        onMediaReleased?()
         current = NowPlaying(entryId: id, playlistId: playlistId, title: target.title.isEmpty ? "（無題）" : target.title)
         let file: URL
         if target.type == "local" {

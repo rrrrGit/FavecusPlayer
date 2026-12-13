@@ -351,13 +351,15 @@ class OfflineLibrary {
   }
   async SaveEntry(entry, plan, signal, task) {
     const staging = `.partial/favecus-${randomUUID()}`, directory = this.ResolvePath(staging); await fs.promises.mkdir(directory, { recursive: true }); this.ResolvePath(staging);
-    let finalFile = null, coverFile = null, committed = false;
+    let finalFile = null, coverFile = null, committed = false, releaseAudio = null;
     try {
       const files = []; task.phase = 'ダウンロード中'; task.stage = 'transfer'; let offset = 0, lastNotify = 0;
       const audio = plan.kind === 'video' ? this.Find(entry, 'audio', true) : null;
       const reuseAudio = audio && plan.layout === 'dash' && plan.streams.length === 2 &&
         audio.path.endsWith('.m4a') && plan.duration > 0 && audio.duration > 0 &&
         Math.abs(audio.duration - plan.duration) <= Math.max(1, plan.duration * .005);
+      // 合成入力に使う既存音声は、作業完了まで削除待ち整理から保護する。
+      if (reuseAudio) releaseAudio = this.Pin(audio);
       const transfer = async (i, stream) => {
         const file = path.join(directory, `stream-${i}.bin`); files.push(file); let accounted = 0;
         offset += await this.transfer(this.fetch, stream, file, plan.url, signal, (bytes, total) => { task.bytes = offset + bytes; this.job.downloadedBytes += Math.max(0, bytes - accounted); accounted = Math.max(accounted, bytes); task.totalBytes = i === plan.streams.length - 1 && total ? offset + total : 0; if (Date.now() - lastNotify > 250) { lastNotify = Date.now(); this.Notify(); } });
@@ -374,6 +376,7 @@ class OfflineLibrary {
       catch (error) {
         signal.throwIfAborted();
         if (!reuseAudio || ['ENOSPC', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+        releaseAudio?.(); releaseAudio = null;
         await fs.promises.rm(output, { force: true });
         files.pop();
         task.stage = 'transfer'; task.phase = '音声を再取得中';
@@ -432,9 +435,10 @@ class OfflineLibrary {
           if (signal.aborted) throw error;
         }
       }
-      signal.throwIfAborted(); const previous = this.records.get(token); this.CommitRecord(record, audio); committed = true; await this.CleanupRecord(previous, record);
+      signal.throwIfAborted(); releaseAudio?.(); releaseAudio = null; const previous = this.records.get(token); this.CommitRecord(record, audio); committed = true; await this.CleanupRecord(previous, record);
       this.liveEstimate?.Completed(entry, record.bytes, !!record.thumbnail);
     } finally {
+      releaseAudio?.();
       if (!committed) {
         if (finalFile) await fs.promises.rm(finalFile, { force: true }).catch(() => {});
         if (coverFile) await this.CleanupRecord({ file: path.relative(this.directory, coverFile).split(path.sep).join('/') }, null);
