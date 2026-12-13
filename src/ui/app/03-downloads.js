@@ -159,7 +159,36 @@ function EntryMenu(entry, draft = undefined) {
     }
   }
   $('entry-actions').append(Button('別のリストへ移動・追加', 'button secondary', () => { CloseModal(); TransferEntry(p.id, entry); }));
+  if (entry.type === 'bilibili' && api?.replaceEntryURL) {
+    $('entry-actions').append(Button('リンク切れURLを差し替え', 'button secondary', () => { CloseModal(); ReplaceEntryURLDialog(p.id, entry); }));
+  }
   $('entry-actions').append(Button('リストから外す', 'button secondary danger', async () => { await Action({ type: 'remove', playlistId: p.id, entryId: entry.id }); CloseModal(); }));
+}
+function ReplaceEntryURLDialog(playlistId, entry) {
+  if (!entry || entry.type !== 'bilibili') return;
+  const found = typeof PlacesOf === 'function' ? PlacesOf(entry) : null;
+  const placeCount = found?.length || 1;
+  const multiHtml = placeCount > 1
+    ? `<label class="check-row"><input id="replace-url-all" type="checkbox" checked>同じ動画が入っている他のリスト（全${placeCount}箇所）もまとめて差し替える</label>`
+    : '';
+  OpenModal('リンク切れURLを差し替え', `
+    <p class="form-note">曲名・並び順・所属リスト・再生回数・お気に入りを引き継いだまま、Bilibili動画のURLだけを差し替えます。</p>
+    <p id="replace-url-current" class="status-detail"></p>
+    <label class="field">差し替え先の新URL（またはBV番号）<input id="replace-url-input" type="text" maxlength="500" placeholder="https://www.bilibili.com/video/BV…/" required></label>
+    ${multiHtml}`, async () => {
+    const newUrl = $('replace-url-input').value.trim();
+    if (!newUrl) throw new Error('差し替え先のURLを入力してください。');
+    const applyAll = placeCount > 1 ? !!$('replace-url-all')?.checked : true;
+    const result = await api.replaceEntryURL({ playlistId, entryId: entry.id, url: newUrl, applyAll });
+    if (result?.state) { state = result.state; Render(); }
+    const notes = [`${result?.replacedCount || 1}箇所のURLを差し替えました。`];
+    if (result?.transferredCounts > 0) notes.push(`再生回数${result.transferredCounts}回を引き継ぎ`);
+    if (result?.transferredFavorite) notes.push('お気に入りを引き継ぎ');
+    Toast(notes.join(' '));
+  }, '差し替える');
+  $('replace-url-current').textContent = `対象：${EntryTitle(entry)}\n現在のURL：${entry.url || entry.videoId || ''}`;
+  if ($('replace-url-all')) $('replace-url-all').checked = true;
+  $('replace-url-input').focus?.();
 }
 function DropTrackIntoPlaylist(item, targetId, placement = {}) {
   const entry = state.playlists.find(p => p.id === item.playlistId)?.entries.find(e => e.id === item.entryId), target = state.playlists.find(p => p.id === targetId);

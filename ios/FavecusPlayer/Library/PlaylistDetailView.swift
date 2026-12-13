@@ -54,9 +54,10 @@ struct PlaylistDetail: View {
     @State private var confirmBulkSave = false
     /// リスト内検索の入力文字列。
     @State private var searchQuery = ""
-    /// 曲名の変更・1曲の移動/追加・URLのまとめ追加。
+    /// 曲名の変更・1曲の移動/追加・URLのまとめ追加・リンク切れURL差し替え。
     @State private var renameTarget: EntryItem?
     @State private var renameSong = ""
+    @State private var replaceURLTarget: EntryItem?
     @State private var transfer: TransferRequest?
     @State private var showBulkAdd = false
     @State private var extrasRevision = 0
@@ -232,6 +233,15 @@ struct PlaylistDetail: View {
         }
         .sheet(isPresented: $showBulkAdd) {
             BulkAddSheet(store: store, downloads: services.downloads, playlistId: parentId, playlistName: parent?.name ?? "", isPresented: $showBulkAdd)
+        }
+        .sheet(item: $replaceURLTarget) { entry in
+            ReplaceURLSheet(
+                store: store,
+                services: services,
+                playlistId: parentId,
+                entry: entry,
+                placeCount: places[entry.id]?.count ?? 1
+            )
         }
         .alert("曲名を変更", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } })) {
             TextField("曲名", text: $renameSong)
@@ -594,11 +604,17 @@ struct PlaylistDetail: View {
         .listRowBackground(Theme.background)
     }
 
-    /// 曲の操作に足す項目：曲名の変更・別のリストへ移動/追加。
+    /// 曲の操作に足す項目：曲名の変更・別のリストへ移動/追加・リンク切れURL差し替え。
     private func songActions(_ entry: EntryItem) -> [RowAction] {
-        [RowAction(icon: "pencil", title: "曲名を変更") { renameSong = entry.title; renameTarget = entry },
-         RowAction(icon: "arrow.right.circle", title: "別のリストへ移動") { transfer = TransferRequest(entryIds: [entry.id], mode: "move") },
-         RowAction(icon: "plus.circle", title: "別のリストへ追加") { transfer = TransferRequest(entryIds: [entry.id], mode: "copy") }]
+        var actions = [
+            RowAction(icon: "pencil", title: "曲名を変更") { renameSong = entry.title; renameTarget = entry },
+            RowAction(icon: "arrow.right.circle", title: "別のリストへ移動") { transfer = TransferRequest(entryIds: [entry.id], mode: "move") },
+            RowAction(icon: "plus.circle", title: "別のリストへ追加") { transfer = TransferRequest(entryIds: [entry.id], mode: "copy") }
+        ]
+        if entry.type == "bilibili" {
+            actions.append(RowAction(icon: "link.badge.plus", title: "リンク切れURLを差し替え") { replaceURLTarget = entry })
+        }
+        return actions
     }
 
     private func toggle(_ id: String) {
@@ -783,6 +799,123 @@ struct SongPlacesRequest: Identifiable {
     let title: String
     let listId: String
     let places: [SongPlace]
+}
+
+/// リンク切れ時に曲名・並び順・所属リスト・再生回数・お気に入りを引き継いでURLだけを差し替えるシート。
+private struct ReplaceURLSheet: View {
+    @ObservedObject var store: LibraryStore
+    let services: Services
+    let playlistId: String
+    let entry: EntryItem
+    let placeCount: Int
+    @Environment(\.dismiss) private var dismiss
+    @State private var newURL = ""
+    @State private var applyAll = true
+    @State private var working = false
+    @State private var errorMessage: String?
+
+    private static func syncKey(of entry: EntryItem) -> String? {
+        guard entry.type == "bilibili", let vid = entry.videoId, !vid.isEmpty else { return nil }
+        let part = max(1, entry.part ?? 1)
+        if vid.hasPrefix("BV") { return "bili:\(vid):p\(part)" }
+        if vid.lowercased().hasPrefix("av") { return "bili-av:\(vid.dropFirst(2)):p\(part)" }
+        return nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(entry.title.isEmpty ? (entry.videoId ?? "（無題）") : entry.title)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Theme.text)
+                        Text(entry.url ?? entry.videoId ?? "")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(2)
+                    }
+                    TextField("https://www.bilibili.com/video/BV…/", text: $newURL)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .foregroundStyle(Theme.text)
+                    if placeCount > 1 {
+                        Toggle("同じ動画がある他のリスト（全\(placeCount)箇所）も差し替える", isOn: $applyAll)
+                            .font(.system(size: 13))
+                            .tint(Theme.accent)
+                    }
+                } header: {
+                    Text("新しい動画URL（またはBV番号）")
+                } footer: {
+                    Text("曲名・並び順・所属リスト・再生回数・お気に入りを引き継いだまま、動画のURLだけを差し替えます。")
+                }
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage).font(.footnote).foregroundStyle(Theme.warning)
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
+            .navigationTitle("URLを差し替え")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("キャンセル") { dismiss() }.disabled(working)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(working ? "処理中…" : "差し替える") { submit() }
+                        .disabled(working || newURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .tint(Theme.accent)
+        .presentationDetents([.medium, .large])
+    }
+
+    private func submit() {
+        let trimmed = newURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !working else { return }
+        working = true
+        errorMessage = nil
+        let oldKey = services.downloads?.entryKeys[entry.id] ?? Self.syncKey(of: entry)
+        Task {
+            let ok = await store.performAsync([
+                "type": "replace-url",
+                "playlistId": playlistId,
+                "entryId": entry.id,
+                "url": trimmed,
+                "applyAll": placeCount > 1 ? applyAll : true
+            ])
+            guard ok else {
+                errorMessage = store.notice ?? "URLを差し替えできませんでした。"
+                store.notice = nil
+                working = false
+                return
+            }
+            if let updated = store.document?.playlist(playlistId)?.entries.first(where: { $0.id == entry.id }),
+               let oldKey,
+               let newKey = Self.syncKey(of: updated),
+               oldKey != newKey {
+                await services.player?.counts?.transferKey(from: oldKey, to: newKey)
+                if let fav = services.player?.favorites, fav.contains(oldKey) {
+                    _ = fav.set(newKey, true)
+                    let stillUsed = store.document?.playlists.contains { list in
+                        list.entries.contains { Self.syncKey(of: $0) == oldKey }
+                    } ?? false
+                    if !stillUsed { _ = fav.set(oldKey, false) }
+                }
+                if let hist = services.player?.history {
+                    let recent = await hist.keys(limit: 500)
+                    if recent.contains(oldKey) { await hist.add(key: newKey) }
+                }
+            }
+            working = false
+            dismiss()
+        }
+    }
 }
 
 /// 同じ階層のプレイリストをサムネイル付きの一覧から選んで移動するシート。

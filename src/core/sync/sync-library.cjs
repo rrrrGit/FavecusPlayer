@@ -132,7 +132,7 @@ function Diff(previous, next, state, tick, derivedEdges = new Set()) {
       let prevOrder = '';
       for (let i = 0; i < p.entries.length; i++) {
         const cur = p.entries[i], old = prevList.entries[i];
-        if (cur.id !== old.id || (old.title || '') !== (cur.title || '') || (old.duration || 0) !== (cur.duration || 0)) { fastUnchanged = false; break; }
+        if (cur.id !== old.id || (old.title || '') !== (cur.title || '') || (old.duration || 0) !== (cur.duration || 0) || (old.url || '') !== (cur.url || '')) { fastUnchanged = false; break; }
         const rec = records[S.TrackId(cur.id)];
         if (!S.IsLive(rec) || S.Value(rec, 'playlist') !== p.id) { fastUnchanged = false; break; }
         const ord = S.Value(rec, 'order');
@@ -153,6 +153,7 @@ function Diff(previous, next, state, tick, derivedEdges = new Set()) {
       if (old.playlist !== p.id) fields.playlist = p.id;
       if (assigned[i].changed || old.playlist !== p.id) fields.order = assigned[i].key;
       if ((old.entry.title || '') !== (entry.title || '')) fields.title = entry.title || '';
+      if (entry.type !== 'local' && (old.entry.url || '') !== (entry.url || '')) fields.url = entry.url;
       if ((old.entry.duration || 0) !== (entry.duration || 0) && Number.isFinite(entry.duration) && entry.duration >= 0) fields.duration = Math.min(entry.duration, 604800);
       if (record && !S.IsLive(record)) fields.deleted = false;
       if (Object.keys(fields).length) change(id, fields);

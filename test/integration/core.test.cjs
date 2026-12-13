@@ -182,3 +182,63 @@ test('DiscordPresence sends a new track immediately after clear, suppresses tiny
   assert.equal(activities[3].assets.large_image, 'https://i0.hdslb.com/new.jpg');
   assert.ok(Date.now() - thumbStart < 3500, 'サムネイル更新は15秒待たず速やかに反映される');
 });
+
+test('リンク切れURL差し替えで曲名・ID・並び順・複数所属・同期Diff・再生回数を引き継ぎ、重複先は拒否する', t => {
+  const dir = Temp(t);
+  const store = new Store(dir);
+  const p1 = store.data.activePlaylistId;
+  store.Apply({ type: 'create', name: 'サブ' });
+  const p2 = store.data.activePlaylistId;
+  store.Apply({ type: 'add', playlistId: p1, urls: 'https://www.bilibili.com/video/BV1xx411c7mD/\nhttps://www.bilibili.com/video/BV1yy411c7mD/' });
+  store.Apply({ type: 'add', playlistId: p2, urls: 'https://www.bilibili.com/video/BV1xx411c7mD/' });
+  const orig1 = store.Playlist(p1).entries[0];
+  const orig2 = store.Playlist(p2).entries[0];
+  store.Apply({ type: 'title', playlistId: p1, entryId: orig1.id, title: '大切な曲名' });
+
+  // すでにリスト内にある動画への差し替えは拒否される
+  assert.throws(() => store.Apply({
+    type: 'replace-url', playlistId: p1, entryId: orig1.id,
+    url: 'https://www.bilibili.com/video/BV1yy411c7mD/', applyAll: true
+  }), /すでに登録されています/);
+
+  const beforeSnap = store.Snapshot();
+  const SyncLib = require('../../src/core/sync/sync-library.cjs');
+  const SyncState = require('../../src/core/sync/sync-state.cjs');
+  const Clock = require('../../src/core/sync/sync-clock.cjs');
+  let seq = 0;
+  const tick = () => Clock.Tick(Clock.GENESIS, 1700000000000 + (++seq) * 1000, 'dev1');
+  const syncState = { records: {} };
+  for (const rec of SyncLib.FromLibrary(beforeSnap, Clock.GENESIS)) syncState.records[rec.id] = rec;
+
+  // 新URLへ2リストまとめて差し替え
+  store.Apply({
+    type: 'replace-url', playlistId: p1, entryId: orig1.id,
+    url: 'https://www.bilibili.com/video/BV1zz411c7mD/?p=2', applyAll: true, duration: 245
+  });
+  const after1 = store.Playlist(p1).entries[0];
+  const after2 = store.Playlist(p2).entries[0];
+  assert.equal(after1.id, orig1.id, '登録曲IDと並び順を維持する');
+  assert.equal(after1.title, '大切な曲名', '編集済み曲名を維持する');
+  assert.equal(after1.videoId, 'BV1zz411c7mD');
+  assert.equal(after1.part, 2);
+  assert.equal(after1.duration, 245);
+  assert.equal(after2.id, orig2.id);
+  assert.equal(after2.videoId, 'BV1zz411c7mD');
+  assert.equal(after1.mediaId, after2.mediaId, '同一新動画は同一mediaIdを共有する');
+
+  // 同期Diffがurl更新レコードを生成する
+  const diffs = SyncLib.Diff(beforeSnap, store.Snapshot(), syncState, tick);
+  const trackDiff1 = diffs.find(r => r.id === SyncState.TrackId(orig1.id));
+  assert.ok(trackDiff1?.f?.url?.[0]?.includes('BV1zz411c7mD'), '同期Diffに新URLの変更が含まれる');
+
+  // PlayCounts.TransferKey で旧キーの再生回数が新キーへ引き継がれる
+  const { PlayCounts } = require('../../src/core/playback/play-counts.cjs');
+  const counts = new PlayCounts(path.join(dir, 'play-ledger.json'));
+  const Ledger = require('../../src/core/playback/play-ledger.cjs');
+  const oldKey = 'bili:BV1xx411c7mD:p1', newKey = 'bili:BV1zz411c7mD:p2';
+  Ledger.Increment(counts.ledger, oldKey, 1700000000000);
+  Ledger.Increment(counts.ledger, oldKey, 1700000060000);
+  counts.InvalidateCache();
+  assert.equal(counts.TransferKey(oldKey, newKey), 2);
+  assert.equal(Ledger.Count(counts.ledger, newKey), 2);
+});

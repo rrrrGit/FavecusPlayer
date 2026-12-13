@@ -68,6 +68,17 @@ class PlayCounts {
     try { this.Persist(); } catch (error) { this.warn(`再生回数を保存できません: ${error.message}`); }
     this.onChange?.({ rows: Ledger.IsSyncKey(key) ? [row] : [] });
   }
+  // リンク切れURL差し替え時の再生回数引き継ぎ（旧キーの現在世代合計を新キーへ加算し、同期対象として記録する）。
+  TransferKey(fromKey, toKey) {
+    if (!fromKey || !toKey || fromKey === toKey) return 0;
+    const row = Ledger.TransferKey(this.ledger, fromKey, toKey, this.now(), this.Canonical());
+    if (!row) return 0;
+    this.totals = null;
+    this.dirty.add(row.id); if (this.inFlight.has(row.id)) this.touched.add(row.id);
+    try { this.Persist(); } catch (error) { this.warn(`再生回数を保存できません: ${error.message}`); }
+    this.onChange?.({ rows: Ledger.IsSyncKey(toKey) ? [row] : [] });
+    return row.transferred || 0;
+  }
   // 他の端末から受け取った行・世代を取り込む（同期から）。
   MergeRemote({ rows = [], epoch } = {}) {
     const changed = Ledger.MergeRows(this.ledger, rows) + (epoch !== undefined && Ledger.MergeEpoch(this.ledger, epoch) ? 1 : 0);

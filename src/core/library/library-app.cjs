@@ -431,6 +431,14 @@ function LedgerIncrement(options) {
   try { const ledger = JSON.parse(options.text), row = Ledger.Increment(ledger, options.key, options.now); return { text: JSON.stringify(ledger), row }; }
   catch (error) { return { error: String(error && error.message || error) }; }
 }
+function LedgerTransferKey(options) {
+  try {
+    const ledger = JSON.parse(options.text);
+    const canonical = options.aliases ? CanonicalMediaKey(options.aliases) : null;
+    const row = Ledger.TransferKey(ledger, options.fromKey, options.toKey, options.now, canonical);
+    return { text: JSON.stringify(ledger), row: row || null, transferred: row?.transferred || 0 };
+  } catch (error) { return { error: String(error && error.message || error) }; }
+}
 function LedgerReset(options) {
   try { const ledger = JSON.parse(options.text), epoch = Ledger.Reset(ledger); return { text: JSON.stringify(ledger), epoch }; }
   catch (error) { return { error: String(error && error.message || error) }; }
@@ -472,4 +480,4 @@ function MediaKeys(options) {
     return { keys: (options.entries || []).map(entry => { try { return keyOf({ type: 'bilibili', url: entry.url }); } catch { return null; } }) };
   } catch (error) { return { error: String(error && error.message || error) }; }
 }
-module.exports = { MediaKeys, Open, Apply, TransferPrepare, TransferImport, TransferExport, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, QueueRun, ArrangeEntries, Search, SongPlaces, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop };
+module.exports = { MediaKeys, Open, Apply, TransferPrepare, TransferImport, TransferExport, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, QueueRun, ArrangeEntries, Search, SongPlaces, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerTransferKey, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop };

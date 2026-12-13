@@ -210,6 +210,33 @@ final class PlayCountStore: ObservableObject {
         onChange?()
     }
 
+    /// リンク切れURL差し替え時：旧キーの現在世代合計再生回数を新キーへ引き継ぐ（G-Counter単調増加で同期整合を維持）。
+    @discardableResult
+    func transferKey(from oldKey: String, to newKey: String) async -> Int {
+        guard !oldKey.isEmpty, !newKey.isEmpty, oldKey != newKey else { return 0 }
+        return await serialized { [self] in
+            guard !text.isEmpty,
+                  let result = try? await call("LedgerTransferKey", [
+                    "text": text,
+                    "fromKey": oldKey,
+                    "toKey": newKey,
+                    "now": Self.nowMs(),
+                    "aliases": currentAliases()
+                  ]),
+                  let next = result["text"] as? String,
+                  let transferred = result["transferred"] as? Int, transferred > 0 else { return 0 }
+            guard persist(next) else { return 0 }
+            text = next
+            if let row = result["row"] as? [String: Any], let id = row["id"] as? String, newKey.hasPrefix("bili") {
+                dirty.insert(id)
+                if inFlight.contains(id) { touched.insert(id) }
+            }
+            revision += 1
+            onChange?()
+            return transferred
+        }
+    }
+
     // MARK: 同期（sync-counts.cjs のアダプター。JSの host から呼ばれる）
 
     /// { deviceId, epoch, cursor, rows（送る行）, prefs } のJSON文字列。

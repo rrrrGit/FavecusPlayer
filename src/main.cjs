@@ -849,6 +849,7 @@ function MakeContext() {
     get current() { return current; },
     get loadRequest() { return loadRequest; },
     get favorites() { return favorites; },
+    get historyStore() { return historyStore; },
     get mini() { return mini; },
     get offline() { return offline; },
     get playCounts() { return playCounts; },

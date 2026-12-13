@@ -187,6 +187,18 @@ final class LibraryStore: ObservableObject {
         }
     }
 
+    /// 編集操作を1つ適用し、保存の成否を返す（URL差し替えなど成功後に後続処理を行う画面向け）。
+    func performAsync(_ action: [String: Any]) async -> Bool {
+        let previous = chain
+        let task = Task { @MainActor [weak self] () -> Bool in
+            await previous?.value
+            guard let self else { return false }
+            return await self.run(action)
+        }
+        chain = Task { _ = await task.value }
+        return await task.value
+    }
+
     /// 直前に積んだ操作がすべて終わるまで待つ（テスト・終了処理用）。
     func waitUntilIdle() async { await chain?.value }
 

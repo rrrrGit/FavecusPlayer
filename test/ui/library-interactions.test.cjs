@@ -1316,3 +1316,33 @@ test('名前変更・並び替え・階層変更・曲移動・削除の直後�
   await h.node('toast').querySelector('.toast-undo').events.click();
   assert.equal(s.Playlist(h.id).entries.some(e => e.id === target.id), true);
 });
+
+test('右クリックメニューからリンク切れURL差し替えモーダルを開き、メタデータ維持で差し替えできる', async t => {
+  const h = await Harness(t), ids = ParentTree(h);
+  const s = h.store;
+  const entry = s.Playlist(h.id).entries[0];
+  s.Apply({ type: 'add', playlistId: ids.other, urls: entry.url });
+  h.emit('state', s.Snapshot());
+
+  const calls = [];
+  h.api.replaceEntryURL = async payload => {
+    calls.push(payload);
+    const state = s.Apply({ type: 'replace-url', playlistId: payload.playlistId, entryId: payload.entryId, url: payload.url, applyAll: payload.applyAll });
+    return { state, replacedCount: 2, transferredCounts: 5, transferredFavorite: true };
+  };
+
+  const row = h.node('entries').querySelectorAll('.entry').find(r => r.dataset.entryId === entry.id);
+  row.events.contextmenu({ clientX: 180, clientY: 160, preventDefault() {} });
+  const replaceItem = h.document.body.querySelector('.entry-context-menu').querySelectorAll('.entry-context-item').find(b => b.textContent.includes('URLを差し替え'));
+  assert.ok(replaceItem);
+  await replaceItem.events.click();
+  assert.equal(h.node('modal-title').textContent, 'リンク切れURLを差し替え');
+  assert.equal(h.node('replace-url-all').checked, true);
+  h.node('replace-url-input').value = 'https://www.bilibili.com/video/BV1zz411c7mD/';
+  await h.submit();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].applyAll, true);
+  assert.equal(s.Entry(h.id, entry.id).videoId, 'BV1zz411c7mD');
+  assert.equal(s.Playlist(ids.other).entries[0].videoId, 'BV1zz411c7mD');
+  assert.match(h.node('toast').textContent, /2箇所のURLを差し替えました/);
+});

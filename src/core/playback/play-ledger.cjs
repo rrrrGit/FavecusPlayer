@@ -81,6 +81,16 @@ function Increment(ledger, key, nowMs, month = null) {
   ledger.rows[id] = Math.min(MAX_COUNT, (ledger.rows[id] || 0) + 1);
   return { id, device: ledger.deviceId, epoch: ledger.epoch, month: resolvedMonth, key, n: ledger.rows[id] };
 }
+// リンク切れURL差し替え時：旧キーの現在世代合計再生回数を、G-Counterの単調増加を保ったまま新キーの当月行へ引き継ぐ。
+function TransferKey(ledger, fromKey, toKey, nowMs, canonical = null) {
+  if (!KEY.test(fromKey) || !KEY.test(toKey) || fromKey === toKey) return null;
+  const fromCount = Count(ledger, fromKey, canonical);
+  if (!(fromCount > 0)) return null;
+  const resolvedMonth = MonthOf(nowMs);
+  const id = RowId(ledger.deviceId, ledger.epoch, resolvedMonth, toKey);
+  ledger.rows[id] = Math.min(MAX_COUNT, (ledger.rows[id] || 0) + fromCount);
+  return { id, device: ledger.deviceId, epoch: ledger.epoch, month: resolvedMonth, key: toKey, n: ledger.rows[id], transferred: fromCount };
+}
 // 他の端末から受け取った行を取り込む（行ごとに大きい方）。不正な行は無視する。戻り値：変わった行の数。
 function MergeRows(ledger, rows) {
   let changed = 0, rowCount = Object.keys(ledger.rows).length;
@@ -148,4 +158,4 @@ class PlayTracker {
     return null;
   }
 }
-module.exports = { TZ_OFFSET_MS, LEGACY, KEY, IsSyncKey, MonthOf, RowId, ParseRowId, NewLedger, Clean, Totals, Count, Stats, Increment, MergeRows, MergeEpoch, Reset, ImportLegacy, SyncRows, PlayTracker };
+module.exports = { TZ_OFFSET_MS, LEGACY, KEY, IsSyncKey, MonthOf, RowId, ParseRowId, NewLedger, Clean, Totals, Count, Stats, Increment, TransferKey, MergeRows, MergeEpoch, Reset, ImportLegacy, SyncRows, PlayTracker };

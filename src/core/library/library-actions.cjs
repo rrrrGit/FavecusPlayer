@@ -10,7 +10,7 @@ const { LibraryMediaKey, PlanMediaIds } = require('./library-identity.cjs');
 const { ParseBilibili } = require('../bilibili/urls.cjs');
 const Trash = require('./trash.cjs');
 
-const TYPES = new Set(['create', 'select', 'rename', 'playlist-properties', 'playlist-lock', 'delete', 'playlist-move', 'playlist-attach', 'playlist-reorder', 'remove', 'title', 'move', 'reorder', 'add-video', 'restore', 'remove-many', 'entries-transfer', 'title-cleanup-words']);
+const TYPES = new Set(['create', 'select', 'rename', 'playlist-properties', 'playlist-lock', 'delete', 'playlist-move', 'playlist-attach', 'playlist-reorder', 'remove', 'title', 'move', 'reorder', 'add-video', 'replace-url', 'restore', 'remove-many', 'entries-transfer', 'title-cleanup-words']);
 
 function Playlist(data, id) {
   const result = data.playlists.find(p => p.id === id);
@@ -184,6 +184,52 @@ function Apply(data, action, ctx) {
       added.mediaId = assignedMediaId;
     } else {
       for (const [entry, mediaId] of PlanMediaIds(data.playlists, ctx.createId, keyOf)) if (!Object.hasOwn(entry, 'mediaId')) entry.mediaId = mediaId;
+    }
+  } else if (action.type === 'replace-url') {
+    // リンク切れ等でBilibili動画のURLのみを差し替える。曲名・登録曲ID・並び順・所属リストを維持し、mediaIdの一対一制約も保つ。
+    const target = Entry(data, p.id, action.entryId);
+    if (target.type !== 'bilibili') throw new Error('ローカル曲のURLは差し替えできません。');
+    const parsed = ParseBilibili(action.url), keyOf = LibraryMediaKey(data.videoAliases || []);
+    const oldKey = keyOf(target), newKey = keyOf(parsed);
+    if (oldKey === newKey) throw new Error('現在と同じ動画・パートです。別のURLを指定してください。');
+    const applyAll = action.applyAll !== false;
+    const targets = [];
+    for (const q of data.playlists) {
+      for (const e of q.entries) {
+        if (applyAll ? (e.type === 'bilibili' && keyOf(e) === oldKey) : (q.id === p.id && e.id === target.id)) {
+          targets.push({ playlist: q, entry: e });
+        }
+      }
+    }
+    const targetSet = new Set(targets.map(t => t.entry));
+    for (const { playlist } of targets) {
+      if (playlist.entries.some(e => !targetSet.has(e) && e.type === 'bilibili' && keyOf(e) === newKey)) {
+        throw new Error(`「${playlist.name}」には差し替え先の動画がすでに登録されています。`);
+      }
+    }
+    let existingNewMediaId = null, oldRemains = false;
+    const usedMediaIds = new Set();
+    for (const q of data.playlists) for (const e of q.entries) {
+      if (e.mediaId) usedMediaIds.add(e.mediaId);
+      if (!targetSet.has(e)) {
+        const k = keyOf(e);
+        if (!existingNewMediaId && k === newKey && e.mediaId) existingNewMediaId = e.mediaId;
+        if (k === oldKey) oldRemains = true;
+      }
+    }
+    let nextMediaId = existingNewMediaId;
+    if (!nextMediaId) {
+      if (!oldRemains && target.mediaId) nextMediaId = target.mediaId;
+      else { do { nextMediaId = ctx.createId(); } while (usedMediaIds.has(nextMediaId)); }
+    }
+    const nextDuration = Number.isFinite(action.duration) && action.duration > 0 ? Math.min(action.duration, 604800) : null;
+    for (const { entry } of targets) {
+      entry.url = parsed.url;
+      entry.videoId = parsed.videoId;
+      entry.part = parsed.part;
+      if (nextMediaId) entry.mediaId = nextMediaId;
+      if (nextDuration !== null) entry.duration = nextDuration;
+      else delete entry.duration;
     }
   } else if (action.type === 'reorder') {
     const index = p.entries.findIndex(e => e.id === action.entryId);

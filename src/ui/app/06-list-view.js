@@ -339,6 +339,7 @@ function OpenEntryContextMenu(entry, x, y, anchor = null) {
   if (found) addItem(`この曲があるリスト（${found.length}件）`, () => ShowPlaces(entry, found));
   if (entry.type === 'bilibili') {
     addItem('この動画のみをダウンロード', () => DownloadsDialog({ playlistId: ownerId, entryId: entry.id, entryURL: entry.url }));
+    if (api?.replaceEntryURL) addItem('リンク切れURLを差し替え', () => ReplaceEntryURLDialog(ownerId, entry));
   }
   addItem('動画の編集', () => EntryMenu(entry));
   addSep();
