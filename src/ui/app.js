@@ -63,6 +63,13 @@ function UpdateTransport() {
   const path = internal ? PlayingPath() : '';
   $('now-artist').textContent = internal ? `${path}${!data ? ' · 読み込み中' : data.paused ? ' · 一時停止' : ''}` : canStart ? '▶ で最初の動画から再生' : '動画を選んで再生';
   SetTitle($('now-artist'), internal ? `${path}${data?.artist ? `\nアーティスト：${data.artist}` : ''}` : $('now-artist').textContent);
+  const canJump = !!(internal && current?.playlistId && current?.entryId);
+  for (const id of ['now-title', 'now-artist', 'now-icon']) {
+    const node = $(id); if (!node) continue;
+    node.classList.toggle('jumpable', canJump);
+    if (canJump) { node.setAttribute('role', 'button'); node.tabIndex = 0; }
+    else { node.removeAttribute('role'); node.removeAttribute('tabindex'); }
+  }
   const entry = internal ? CurrentTransportEntry() : null;
   $('now-saved').classList.toggle('hidden', !entry);
   if (entry) {
@@ -202,6 +209,11 @@ $('shuffle-play').onclick = () => PlaybackAction(() => api.shufflePlay(ViewScope
 $('play-all').onclick = () => PlaybackAction(() => api.play(ViewScope()));
 $('shuffle').onclick = () => Run(() => Action({ type: 'settings', settings: { shuffle: !state.settings.shuffle } }));
 $('resume-last').onclick = () => Run(() => api.resumeLast());
+for (const id of ['now-title', 'now-artist', 'now-icon']) {
+  const node = $(id); if (!node) continue;
+  node.onclick = () => { if (current?.playlistId && current?.entryId) return Run(JumpToPlayingTrack); };
+  node.addEventListener('keydown', event => { if ((event.key === 'Enter' || event.key === ' ') && current?.playlistId && current?.entryId) { event.preventDefault(); void Run(JumpToPlayingTrack); } });
+}
 $('favorite').onclick = () => Run(() => current?.playlistId ? SetFavorite(current.playlistId, current.entryId, !IsFavorite(current.entryId)) : undefined);
 $('view-open').onclick = () => ViewSettings();
 $('select-mode').onclick = () => SetSelectionMode(!selectionMode);

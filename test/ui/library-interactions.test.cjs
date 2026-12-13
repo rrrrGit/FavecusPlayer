@@ -1059,3 +1059,71 @@ test('同じ階層への遷移ポップオーバーがサムネイルとSVG鍵�
   assert.ok(placeRows.every(r => r.querySelector('.place-thumb')?.tagName === 'img'));
   assert.ok(placeRows.some(r => r.querySelector('.playlist-lock-badge')));
 });
+
+test('同じ階層への遷移ポップオーバーでかな・カナ・大小文字区別なしの検索と上下キー・Enter移動ができる', async t => {
+  const h = await Harness(t), ids = ParentTree(h);
+  const s = h.store;
+  s.Apply({ type: 'create', name: 'Purple Software', parentId: ids.parent });
+  const purple = s.data.activePlaylistId;
+  s.Apply({ type: 'select', playlistId: ids.a });
+  h.emit('state', s.Snapshot());
+
+  await h.node('breadcrumb').querySelector('.crumb-jump').events.click();
+  const menu = h.document.body.querySelector('.crumb-jump-menu');
+  const search = menu.querySelector('.crumb-jump-search');
+  assert.ok(search);
+  assert.equal(h.document.activeElement, search);
+
+  // ひらがな入力「さくらの刻」でカタカナ混在名「サクラノ刻」に一致する
+  search.value = 'さくらの刻';
+  search.events.input({ isComposing: false });
+  assert.deepEqual(menu.querySelectorAll('.crumb-jump-item').map(i => i.dataset.playlistId), [ids.b]);
+
+  // 英字小文字「purple」で「Purple Software」に一致し、Enterで移動できる
+  search.value = 'purple';
+  search.events.input({ isComposing: false });
+  assert.deepEqual(menu.querySelectorAll('.crumb-jump-item').map(i => i.dataset.playlistId), [purple]);
+  search.events.keydown({ key: 'Enter', isComposing: false, preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(s.data.activePlaylistId, purple);
+  assert.equal(h.document.body.querySelector('.crumb-jump-menu'), undefined);
+
+  // クリア後に ArrowDown + Enter で次のリストへ遷移できる
+  await h.node('breadcrumb').querySelector('.crumb-jump').events.click();
+  const menu2 = h.document.body.querySelector('.crumb-jump-menu');
+  const search2 = menu2.querySelector('.crumb-jump-search');
+  const ordered = menu2.querySelectorAll('.crumb-jump-item').map(i => i.dataset.playlistId);
+  const expectedNext = ordered[(ordered.indexOf(purple) + 1) % ordered.length];
+  search2.events.keydown({ key: 'ArrowDown', isComposing: false, preventDefault() {} });
+  search2.events.keydown({ key: 'Enter', isComposing: false, preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(s.data.activePlaylistId, expectedNext);
+});
+
+test('再生バーの曲名・経路クリックで別リストやホームから再生中の曲へ移動し一時ハイライトする', async t => {
+  const h = await Harness(t), ids = ParentTree(h);
+  const s = h.store;
+  const entry = s.Playlist(h.id).entries[3];
+  h.play(3);
+  h.emit('playback', { title: entry.title, paused: false, position: 12, duration: 180 });
+  assert.equal(h.node('now-title').classList.contains('jumpable'), true);
+
+  // 別リスト閲覧中に再生バーをクリックすると再生中の曲のリストへ移動しハイライトされる
+  await h.run(`Action({type:'select',playlistId:'${ids.b}'})`);
+  assert.equal(s.data.activePlaylistId, ids.b);
+  await h.node('now-title').onclick();
+  assert.equal(s.data.activePlaylistId, h.id);
+  assert.equal(h.run('allListsView'), false);
+  const row = h.node('entries').querySelectorAll('.entry').find(r => r.dataset.entryId === entry.id);
+  assert.ok(row);
+  assert.equal(row.classList.contains('reveal-flash'), true);
+  h.tick(1900);
+  assert.equal(row.classList.contains('reveal-flash'), false);
+
+  // ホーム表示中でも経路クリックで復帰する
+  h.node('all-lists').onclick();
+  assert.equal(h.run('allListsView'), true);
+  await h.node('now-artist').onclick();
+  assert.equal(h.run('allListsView'), false);
+  assert.equal(s.data.activePlaylistId, h.id);
+});

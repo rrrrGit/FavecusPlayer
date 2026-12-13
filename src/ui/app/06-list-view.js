@@ -127,7 +127,19 @@ function PlacesOf(entry) {
   return places.get(search.MediaOf(entry)) || null;
 }
 // 一覧から選んだ曲へ移る。並べ替え・絞り込みの材料を待つ間は保留し、描き直しのあとで動かす。
-let placeTarget = null;
+let placeTarget = null, flashRow = null, flashTimer = null;
+function FlashEntryRow(row) {
+  if (!row) return;
+  clearTimeout(flashTimer);
+  flashRow?.classList.remove('reveal-flash');
+  flashRow = row;
+  row.classList.add('reveal-flash');
+  flashTimer = setTimeout(() => {
+    flashRow?.classList.remove('reveal-flash');
+    flashRow = null;
+    flashTimer = null;
+  }, 1800);
+}
 function RevealPlace() {
   if (!placeTarget) return;
   const { playlistId, entryId } = placeTarget;
@@ -136,7 +148,34 @@ function RevealPlace() {
   placeTarget = null;
   const row = entryRows.get(entryId);
   if (!row) { Toast('この曲は、いまの絞り込みでは表示されていません。「曲の表示」で確認してください。'); return; }
-  queueFollower?.Interact(); EnsureRowBuilt(row).scrollIntoView?.({ block: 'center' });
+  queueFollower?.Interact();
+  const built = EnsureRowBuilt(row);
+  built.scrollIntoView?.({ block: 'center' });
+  FlashEntryRow(built);
+}
+async function JumpToPlayingTrack() {
+  if (!current?.playlistId || !current?.entryId || !state) return;
+  const owner = state.playlists.find(p => p.id === current.playlistId);
+  if (!owner?.entries.some(e => e.id === current.entryId)) {
+    Toast('再生中の曲は現在のプレイリストに見つかりません。');
+    return;
+  }
+  CloseCrumbPopup?.();
+  queueFollower?.Interact();
+  placeTarget = { playlistId: current.playlistId, entryId: current.entryId };
+  if (!allListsView && state.activePlaylistId === current.playlistId) {
+    if ($('filter').value.trim() && !entryRows.get(current.entryId)) {
+      $('filter').value = '';
+      RenderEntries();
+      return;
+    }
+    RevealPlace();
+    return;
+  }
+  await OpenPlaylist(current.playlistId);
+}
+function NormalizeFilterText(value) {
+  return String(value || '').normalize('NFKC').toLowerCase().replace(/[\u30a1-\u30f6]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
 }
 function PlaylistCoverRef(playlistId) {
   for (const list of tree.Walk(state, [playlistId])) {
@@ -194,36 +233,100 @@ function OpenCrumbPopup(trigger, ids, currentId) {
   menu.setAttribute('aria-label', '同じ階層のプレイリスト');
   crumbPopup = menu; crumbTrigger = trigger;
   trigger.setAttribute('aria-expanded', 'true');
+
+  const searchWrap = Element('div', 'crumb-jump-search-wrap');
+  const search = Element('input', 'crumb-jump-search');
+  search.type = 'search';
+  search.placeholder = '同じ階層のプレイリストを検索';
+  search.setAttribute('aria-label', '同じ階層のプレイリストを検索');
+  searchWrap.append(search);
+
+  const listBox = Element('div', 'crumb-jump-list');
   if (window.FavecusListArtwork && api?.entryThumbnail && typeof IntersectionObserver !== 'undefined') {
     crumbArtwork = new window.FavecusListArtwork.ListArtwork({
-      root: menu, load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*', 'cover'),
+      root: listBox, load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*', 'cover'),
       observe: (callback, options) => new IntersectionObserver(callback, options)
     });
     crumbArtwork.SetEnabled(true);
   }
+
   const byId = new Map(state.playlists.map(p => [p.id, p]));
   const inherited = tree.InheritedLocks(state);
   const orderedIds = tree.Ordered(state, ids.filter(id => byId.has(id)));
-  let currentItem = null;
-  for (const id of orderedIds) {
-    const list = byId.get(id), isCurrent = id === currentId, cover = PlaylistCoverRef(id);
-    const count = tree.Entries(state, id).length;
-    const item = Button('', 'crumb-jump-item' + (isCurrent ? ' current' : ''), () => {
-      CloseCrumbPopup();
-      if (!isCurrent) return OpenPlaylist(id);
-    }, isCurrent ? `${list.name}（表示中）` : `${list.name}を開く`);
-    item.setAttribute('role', 'menuitem');
-    item.dataset.playlistId = id;
-    if (isCurrent) item.setAttribute('aria-current', 'page');
-    const thumb = Element('img', 'crumb-jump-thumb'); thumb.src = 'music.png'; thumb.alt = ''; thumb.draggable = false;
-    if (cover) crumbArtwork?.Add(thumb, cover.playlistId, cover.entryId);
-    const meta = Element('span', 'crumb-jump-meta');
-    meta.append(Element('strong', 'crumb-jump-name', list.name), Element('small', 'crumb-jump-count', `${count}曲`));
-    item.append(thumb, meta);
-    if (list.locked || inherited.has(id)) item.append(MakeLockBadge(PlaylistLockStatus(list, inherited.has(id))));
-    if (isCurrent) { item.append(Element('span', 'crumb-jump-check', '✓')); currentItem = item; }
-    menu.append(item);
-  }
+  const entries = orderedIds.map(id => {
+    const list = byId.get(id);
+    return { id, list, normName: NormalizeFilterText(list.name), count: tree.Entries(state, id).length, cover: PlaylistCoverRef(id) };
+  });
+
+  let visibleItems = [], activeIndex = -1;
+  const setActive = (index, scroll = true) => {
+    if (!visibleItems.length) { activeIndex = -1; return; }
+    const next = ((index % visibleItems.length) + visibleItems.length) % visibleItems.length;
+    if (activeIndex >= 0 && visibleItems[activeIndex]) visibleItems[activeIndex].classList.remove('active');
+    activeIndex = next;
+    const node = visibleItems[activeIndex];
+    node.classList.add('active');
+    if (scroll) node.scrollIntoView?.({ block: 'nearest' });
+  };
+  const choose = entry => {
+    CloseCrumbPopup();
+    if (entry.id !== currentId) return OpenPlaylist(entry.id);
+  };
+  const renderItems = (query = '') => {
+    crumbArtwork?.Reset();
+    crumbArtwork?.SetEnabled(true);
+    listBox.replaceChildren();
+    visibleItems = [];
+    activeIndex = -1;
+    const tokens = NormalizeFilterText(query).trim().split(/\s+/).filter(Boolean);
+    const matched = tokens.length ? entries.filter(e => tokens.every(t => e.normName.includes(t))) : entries;
+    if (!matched.length) {
+      listBox.append(Element('p', 'crumb-jump-empty', '一致するプレイリストがありません'));
+      return;
+    }
+    let currentIdx = -1;
+    for (const [idx, entry] of matched.entries()) {
+      const { id, list, count, cover } = entry;
+      const isCurrent = id === currentId;
+      const item = Button('', 'crumb-jump-item' + (isCurrent ? ' current' : ''), () => choose(entry), isCurrent ? `${list.name}（表示中）` : `${list.name}を開く`);
+      item.setAttribute('role', 'menuitem');
+      item.dataset.playlistId = id;
+      if (isCurrent) { item.setAttribute('aria-current', 'page'); currentIdx = idx; }
+      const thumb = Element('img', 'crumb-jump-thumb'); thumb.src = 'music.png'; thumb.alt = ''; thumb.draggable = false;
+      if (cover) crumbArtwork?.Add(thumb, cover.playlistId, cover.entryId);
+      const meta = Element('span', 'crumb-jump-meta');
+      meta.append(Element('strong', 'crumb-jump-name', list.name), Element('small', 'crumb-jump-count', `${count}曲`));
+      item.append(thumb, meta);
+      if (list.locked || inherited.has(id)) item.append(MakeLockBadge(PlaylistLockStatus(list, inherited.has(id))));
+      if (isCurrent) item.append(Element('span', 'crumb-jump-check', '✓'));
+      item.addEventListener('pointerenter', () => setActive(idx, false));
+      listBox.append(item);
+      visibleItems.push(item);
+    }
+    setActive(tokens.length ? 0 : (currentIdx >= 0 ? currentIdx : 0), true);
+  };
+
+  search.addEventListener('input', event => { if (!event?.isComposing) renderItems(search.value); });
+  search.addEventListener('compositionend', () => renderItems(search.value));
+  const handleKeys = event => {
+    if (event.isComposing) return;
+    if (event.key === 'ArrowDown') { event.preventDefault(); setActive(activeIndex + 1, true); }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); setActive(activeIndex - 1, true); }
+    else if (event.key === 'Enter' && visibleItems.length) {
+      event.preventDefault();
+      const targetItem = visibleItems[activeIndex >= 0 ? activeIndex : 0];
+      const entry = entries.find(e => e.id === targetItem?.dataset.playlistId);
+      if (entry) void Run(() => choose(entry));
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      CloseCrumbPopup(true);
+    }
+  };
+  search.addEventListener('keydown', handleKeys);
+  menu.addEventListener('keydown', handleKeys);
+
+  menu.append(searchWrap, listBox);
+  renderItems('');
   (document.body || trigger.parentElement).append(menu);
   const bounds = trigger.getBoundingClientRect();
   const maxLeft = (typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1200) - 332;
@@ -231,7 +334,7 @@ function OpenCrumbPopup(trigger, ids, currentId) {
   menu.style.left = `${Math.max(8, Math.min(bounds.left, maxLeft))}px`;
   // ElectronのWebContentsViewと重ならないよう表示境界を更新する。
   if (typeof SendBounds === 'function') SendBounds();
-  currentItem?.scrollIntoView?.({ block: 'nearest' });
+  search.focus?.({ preventScroll: true });
 }
 // 上部の現在地。親は「↑」ボタンと同じ経路（共有の子は最初の親）。長い経路は末尾の3段を出す。
 function RenderBreadcrumb(playlist) {
