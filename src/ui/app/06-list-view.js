@@ -236,6 +236,29 @@ function PlaylistCoverRef(playlistId) {
   }
   return null;
 }
+function PlaylistCoverRefs(playlistId, max = 4) {
+  if (window.FavecusHome?.CollectCovers) {
+    const map = new Map(state.playlists.map(p => [p.id, p]));
+    return window.FavecusHome.CollectCovers(state, playlistId, map, max);
+  }
+  const first = PlaylistCoverRef(playlistId);
+  return first ? [first] : [];
+}
+function CreateCoverVisual(playlistId, className, artworkLoader) {
+  const covers = PlaylistCoverRefs(playlistId, 4);
+  if (covers.length >= 4) {
+    const box = Element('span', `${className} cover-collage`);
+    for (const ref of covers.slice(0, 4)) {
+      const tile = Element('img', 'cover-collage-tile'); tile.src = 'music.png'; tile.alt = ''; tile.draggable = false;
+      artworkLoader?.Add(tile, ref.playlistId, ref.entryId);
+      box.append(tile);
+    }
+    return box;
+  }
+  const thumb = Element('img', className); thumb.src = 'music.png'; thumb.alt = ''; thumb.draggable = false;
+  if (covers[0]) artworkLoader?.Add(thumb, covers[0].playlistId, covers[0].entryId);
+  return thumb;
+}
 let placeArtwork = null;
 function ResetPlaceArtwork() { placeArtwork?.Reset(); placeArtwork = null; }
 function ShowPlaces(entry, found) {
@@ -253,15 +276,14 @@ function ShowPlaces(entry, found) {
   const inherited = tree.InheritedLocks(state);
   const byId = new Map(state.playlists.map(p => [p.id, p]));
   for (const item of found) {
-    const target = byId.get(item.playlistId), cover = PlaylistCoverRef(item.playlistId);
+    const target = byId.get(item.playlistId);
     const label = item.playlistId === entry.playlistId ? `${item.pathText}（この行のリスト）` : item.pathText;
     const row = Button('', 'button secondary place-row', async () => {
       CloseModal(); queueFollower?.Interact(); await OpenPlaylist(item.playlistId);
       // 同じリストに同じ曲が複数あるときは、押した行へ戻る
       placeTarget = { playlistId: item.playlistId, entryId: item.playlistId === entry.playlistId ? entry.id : item.entryId }; RevealPlace();
     }, label);
-    const thumb = Element('img', 'place-thumb'); thumb.src = 'music.png'; thumb.alt = ''; thumb.draggable = false;
-    if (cover) placeArtwork?.Add(thumb, cover.playlistId, cover.entryId);
+    const thumb = CreateCoverVisual(item.playlistId, 'place-thumb', placeArtwork);
     row.append(thumb, Element('span', 'place-row-text', label));
     if (target && (target.locked || inherited.has(target.id))) row.append(MakeLockBadge(PlaylistLockStatus(target, inherited.has(target.id))));
     box.append(row);
@@ -409,8 +431,7 @@ function OpenCrumbPopup(trigger, ids, currentId) {
       item.setAttribute('role', 'menuitem');
       item.dataset.playlistId = id;
       if (isCurrent) { item.setAttribute('aria-current', 'page'); currentIdx = idx; }
-      const thumb = Element('img', 'crumb-jump-thumb'); thumb.src = 'music.png'; thumb.alt = ''; thumb.draggable = false;
-      if (cover) crumbArtwork?.Add(thumb, cover.playlistId, cover.entryId);
+      const thumb = CreateCoverVisual(id, 'crumb-jump-thumb', crumbArtwork);
       const meta = Element('span', 'crumb-jump-meta');
       meta.append(Element('strong', 'crumb-jump-name', list.name), Element('small', 'crumb-jump-count', `${count}曲`));
       item.append(thumb, meta);

@@ -59,14 +59,14 @@ struct PlaylistPickerSheet: View {
     @ViewBuilder
     private func rowButton(_ row: FlattenedPlaylistChoice, indented: Bool) -> some View {
         let disabled = exclude.contains(row.id)
-        let cover = document?.playlist(row.id).flatMap { firstCoverInfo(of: $0, document: document, services: services) }
+        let covers = document?.playlist(row.id).map { coverCollageInfo(of: $0, document: document, services: services) } ?? []
         Button {
             if selected.contains(row.id) { selected.remove(row.id) } else { selected.insert(row.id) }
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: selected.contains(row.id) ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(selected.contains(row.id) ? Theme.accent : Theme.faint)
-                SquareCover(image: cover?.image, focus: cover?.focus, aspectRatio: 1, placeholderSize: 14)
+                CollageCover(covers: covers, aspectRatio: 1, placeholderSize: 14)
                     .frame(width: 36, height: 36)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.coverLine, lineWidth: 1))

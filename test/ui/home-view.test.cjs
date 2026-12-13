@@ -57,3 +57,23 @@ test('home uses the existing sibling sort and the first track as the card artwor
   }
   data.settings.playlistSort = 'manual'; assert.deepEqual(Page(data).cards.map(p => p.id), ['a', 'b']);
 });
+test('home cards automatically collect up to 4 distinct cover sources across direct entries and child playlists', () => {
+  const data = {
+    settings: {},
+    rootPlaylistIds: ['brand', 'multiPart', 'fourOwn'],
+    playlists: [
+      { id: 'brand', name: 'ブランド', entries: [], childIds: ['c1', 'c2', 'c3', 'c4'] },
+      { id: 'c1', name: '作品1', entries: [{ id: 'e1', type: 'bilibili', videoId: 'BV1aaa' }, { id: 'e1b', type: 'bilibili', videoId: 'BV1aab' }], childIds: [] },
+      { id: 'c2', name: '作品2', entries: [{ id: 'e2', type: 'bilibili', videoId: 'BV1bbb' }], childIds: [] },
+      { id: 'c3', name: '作品3', entries: [{ id: 'e3', type: 'bilibili', videoId: 'BV1ccc' }], childIds: [] },
+      { id: 'c4', name: '作品4', entries: [{ id: 'e4', type: 'bilibili', videoId: 'BV1ddd' }], childIds: [] },
+      { id: 'multiPart', name: '同一動画4パート', entries: [1, 2, 3, 4].map(p => ({ id: `m${p}`, type: 'bilibili', videoId: 'BV1same', part: p })), childIds: [] },
+      { id: 'fourOwn', name: '4曲入り', entries: ['BV1a', 'BV1b', 'BV1c', 'BV1d'].map((v, i) => ({ id: `f${i}`, type: 'bilibili', videoId: v })), childIds: [] }
+    ]
+  };
+  const view = Page(data);
+  const byId = new Map(view.cards.map(c => [c.id, c]));
+  assert.deepEqual(byId.get('brand').covers.map(c => c.entryId), ['e1', 'e2', 'e3', 'e4'], '子リストごとの代表曲をバランスよく4枚選ぶ');
+  assert.equal(byId.get('multiPart').covers.length, 1, '同一動画の別パートは4分割しない');
+  assert.deepEqual(byId.get('fourOwn').covers.map(c => c.entryId), ['f0', 'f1', 'f2', 'f3']);
+});

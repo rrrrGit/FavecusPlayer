@@ -371,4 +371,14 @@ final class ArtworkTests: XCTestCase {
         XCTAssertFalse(artwork.hasKnownImage(for: key))
         XCTAssertNil(artwork.thumbnailImage(for: key))
     }
+
+    func testCollageCover2x2KeepsBoundsWithWide16x9Images() {
+        let wide = makeImage(width: 1920, height: 1080) { _, _ in (100, 140, 200) }
+        let tiles = (0..<4).map { _ in CoverTileInfo(image: wide, focus: ArtworkFocus(x: 0.65, y: 0.45)) }
+        let view = CollageCover(covers: tiles, aspectRatio: 16 / 10).frame(width: 160)
+        let host = UIHostingController(rootView: view)
+        let size = host.sizeThatFits(in: CGSize(width: 160, height: 300))
+        XCTAssertEqual(size.width, 160, accuracy: 1.0)
+        XCTAssertEqual(size.height, 100, accuracy: 1.0, "4分割コラージュでも16:10比率で枠内に収まり横膨張しないこと")
+    }
 }
