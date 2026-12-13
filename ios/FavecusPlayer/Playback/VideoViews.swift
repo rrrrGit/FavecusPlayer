@@ -252,6 +252,8 @@ struct VideoSurface: UIViewRepresentable {
             guard pipController?.isPictureInPictureActive == true, let player = currentPlayer else { return }
             detachTask?.cancel()
             playerLayer.player = player
+            // アプリアイコン復帰で restoreUserInterface が呼ばれない場合もキュー等を閉じて映像を表示する。
+            pipBridge?.restoreRequest &+= 1
             pipController?.stopPictureInPicture()
         }
         private nonisolated(unsafe) var detachTask: Task<Void, Never>?

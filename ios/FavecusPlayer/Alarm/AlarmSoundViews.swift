@@ -98,6 +98,52 @@ struct AlarmSongCatalog {
         guard let name = entry.fileName, store.mediaFiles.contains(name) else { return nil }
         return AlarmSong(key: "local:" + name, title: entry.title, file: store.mediaDirectory.appendingPathComponent(name))
     }
+
+    /// 全曲の保存有無をディレクトリ1回の走査でまとめて調べ、UIスレッドの連続I/Oを避ける。
+    func songsByEntryId() async -> [String: AlarmSong] {
+        let playlists = store.document?.playlists ?? []
+        let mediaDirectory = store.mediaDirectory
+        let mediaFiles = store.mediaFiles
+        let downloadsDirectory = downloads?.directory
+        let entryKeys = downloads?.entryKeys ?? [:]
+        var audioNames: [String: String] = [:]
+        var videoNames: [String: String] = [:]
+        if let downloads {
+            for record in downloads.records.values where record.state == .completed {
+                guard let name = record.fileName else { continue }
+                if record.kind == "audio" { audioNames[record.key] = name }
+                else if record.kind == "video" { videoNames[record.key] = name }
+            }
+        }
+        let audioMap = audioNames
+        let videoMap = videoNames
+        return await Task.detached(priority: .userInitiated) {
+            let existingDownloads: Set<String>
+            if let downloadsDirectory {
+                existingDownloads = Set((try? FileManager.default.contentsOfDirectory(atPath: downloadsDirectory.path)) ?? [])
+            } else {
+                existingDownloads = []
+            }
+            var songs: [String: AlarmSong] = [:]
+            for list in playlists {
+                for entry in list.entries {
+                    if entry.type == "bilibili" {
+                        guard let downloadsDirectory, let key = entryKeys[entry.id] else { continue }
+                        let pickedName: String?
+                        if let name = audioMap[key], existingDownloads.contains(name) { pickedName = name }
+                        else if let name = videoMap[key], existingDownloads.contains(name) { pickedName = name }
+                        else { pickedName = nil }
+                        if let pickedName {
+                            songs[entry.id] = AlarmSong(key: key, title: entry.title, file: downloadsDirectory.appendingPathComponent(pickedName))
+                        }
+                    } else if let name = entry.fileName, mediaFiles.contains(name) {
+                        songs[entry.id] = AlarmSong(key: "local:" + name, title: entry.title, file: mediaDirectory.appendingPathComponent(name))
+                    }
+                }
+            }
+            return songs
+        }.value
+    }
 }
 
 /// 曲を選び、続けて範囲（開始・長さ）を選ぶ。
@@ -188,11 +234,8 @@ struct AlarmSoundPicker: View {
         .navigationBarTitleDisplayMode(.inline)
         .tint(Theme.accent)
         .task {
-            var songs: [String: AlarmSong] = [:]
-            for list in catalog.store.document?.playlists ?? [] {
-                for entry in list.entries { songs[entry.id] = catalog.song(for: entry) }
-            }
-            cachedSongs = songs
+            let loaded = await catalog.songsByEntryId()
+            if !Task.isCancelled { cachedSongs = loaded }
         }
     }
 }

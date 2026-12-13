@@ -174,18 +174,30 @@ struct SongActionSheet: View {
     @State private var item: MediaShareFile.Prepared?
     @State private var cleanup: URL?
     @State private var preparing = false
+    @State private var prepareTask: Task<Void, Never>?
     @State private var errorText = ""
 
     private func prepare(_ choice: ShareChoice) {
         guard !preparing else { return }
         preparing = true
-        Task {
-            defer { preparing = false }
+        prepareTask = Task {
+            defer {
+                preparing = false
+                prepareTask = nil
+            }
             do {
                 let prepared = try await choice.prepare(title: title)
+                if Task.isCancelled {
+                    MediaShareFile.cleanup(prepared.cleanupDirectory)
+                    return
+                }
                 cleanup = prepared.cleanupDirectory
                 item = prepared
-            } catch { errorText = "共有の準備ができませんでした。\(error.localizedDescription)" }
+            } catch is CancellationError {
+                return
+            } catch {
+                errorText = "共有の準備ができませんでした。\(error.localizedDescription)"
+            }
         }
     }
 
@@ -242,6 +254,14 @@ struct SongActionSheet: View {
         .alert("共有できません", isPresented: Binding(get: { !errorText.isEmpty }, set: { if !$0 { errorText = "" } })) {
             Button("閉じる", role: .cancel) {}
         } message: { Text(errorText) }
+        .onDisappear {
+            prepareTask?.cancel()
+            prepareTask = nil
+            if item == nil, let directory = cleanup {
+                cleanup = nil
+                MediaShareFile.cleanup(directory)
+            }
+        }
     }
 }
 

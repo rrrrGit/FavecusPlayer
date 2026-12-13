@@ -101,19 +101,44 @@ struct ShareChoice: Identifiable {
         return result
     }
 
-    func prepare(title: String) async throws -> MediaShareFile.Prepared {
-        if !extractAudio { return try MediaShareFile.prepare(source: source, title: title) }
-        let asset = AVURLAsset(url: source)
-        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+    func prepare(title: String, baseTempDirectory: URL = FileManager.default.temporaryDirectory) async throws -> MediaShareFile.Prepared {
+        let sourceURL = source
+        if !extractAudio {
+            // 大容量ファイルのコピーでUIスレッドを止めないようバックグラウンドで実行する。
+            let prepared = try await Task.detached(priority: .userInitiated) {
+                try MediaShareFile.prepare(source: sourceURL, title: title, baseTempDirectory: baseTempDirectory)
+            }.value
+            if Task.isCancelled {
+                MediaShareFile.cleanup(prepared.cleanupDirectory)
+                throw CancellationError()
+            }
+            return prepared
+        }
+        try Task.checkCancellation()
+        await Task.detached(priority: .utility) {
+            MediaShareFile.cleanupStale(in: baseTempDirectory)
+        }.value
+        try Task.checkCancellation()
+        let asset = AVURLAsset(url: sourceURL)
+        guard let exportSession = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
             throw CocoaError(.fileReadUnknown)
         }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(MediaShareFile.tempFolderName).appendingPathComponent(UUID().uuidString)
+        nonisolated(unsafe) let session = exportSession
+        let dir = baseTempDirectory.appendingPathComponent(MediaShareFile.tempFolderName, isDirectory: true).appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent(MediaShareFile.sanitizedFileName(title: title, fallbackName: "audio", pathExtension: "m4a"))
         session.outputURL = url
         session.outputFileType = .m4a
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            session.exportAsynchronously { continuation.resume() }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                session.exportAsynchronously { continuation.resume() }
+            }
+        } onCancel: {
+            session.cancelExport()
+        }
+        if Task.isCancelled || session.status == .cancelled {
+            MediaShareFile.cleanup(dir)
+            throw CancellationError()
         }
         guard session.status == .completed else {
             MediaShareFile.cleanup(dir)
