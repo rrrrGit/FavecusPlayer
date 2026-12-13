@@ -180,10 +180,20 @@ function PlayEntry(entry) {
   const selected = allListsView ? PlaybackEntries().find(e => e.id === entry.id || (entry.type === 'local' ? e.fileName === entry.fileName : e.url === entry.url)) : entry;
   return PlaybackAction(() => api.play(allListsView && !selected ? entry.playlistId : ViewScope(), selected?.id || entry.id));
 }
+function MakeLockBadge(label = '削除ロック中') {
+  const badge = Element('span', 'playlist-lock-badge');
+  badge.innerHTML = '<svg aria-hidden="true"><use href="icons.svg#lock"/></svg>';
+  badge.title = label;
+  badge.setAttribute('aria-label', label);
+  return badge;
+}
 function MakePlaylistRow(item, inherited) {
   const child = item.playlist, row = Element('div', 'playlist-entry'); row.dataset.playlistId = child.id; row.style.marginLeft = `${Math.min(item.depth * 18, 90)}px`;
   const open = Button('', 'playlist-entry-open', () => { allListsView = false; tree.ExpandTo(state, child.id, expandedLists); return Action({ type: 'select', playlistId: child.id }); }, `${child.name}を開く`);
-  open.append(Element('span', 'playlist-entry-icon', '≡'), Element('strong', '', (child.locked || inherited.has(child.id) ? '🔒 ' : '') + child.name), Element('small', '', `${tree.Entries(state, child.id).length}曲`));
+  const locked = !!child.locked || inherited.has(child.id);
+  open.append(Element('span', 'playlist-entry-icon', '≡'), Element('strong', '', child.name));
+  if (locked) open.append(MakeLockBadge(PlaylistLockStatus(child, inherited.has(child.id))));
+  open.append(Element('small', '', `${tree.Entries(state, child.id).length}曲`));
   const expand = Button('', 'icon-button playlist-entry-expand', () => {
     queueFollower?.Interact(); item.expanded ? expandedEntryLists.delete(item.path) : expandedEntryLists.add(item.path);
     RenderEntries(); playlistExpandButtons.get(item.path)?.focus({ preventScroll: true });

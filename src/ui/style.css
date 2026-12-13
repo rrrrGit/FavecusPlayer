@@ -149,3 +149,5 @@ body{grid-template-columns:var(--sidebar-width,218px) minmax(0,1fr)}.sidebar{pad
 .lock-choice.button{width:100%;padding:14px;text-align:left;justify-content:flex-start}
 .lock-choice[aria-pressed=true]{opacity:1;color:var(--accent);border-color:var(--accent);background:#2a2440}
 .lock-choice[aria-pressed=true]::before{content:"✓";margin-right:6px}
+.playlist-lock-badge{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:22px;height:22px;border-radius:6px;background:#2a2440;color:var(--accent);border:1px solid #4c4270}
+.playlist-lock-badge svg{width:13px;height:13px;display:block}

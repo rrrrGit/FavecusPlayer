@@ -988,3 +988,18 @@ test('見出しの鍵を再度押して単独・子孫込みを解除する', as
   h.run('allListsView = true; Render()');
   assert.ok(lock.classList.contains('hidden'));
 });
+
+test('子リスト行のロック表示に絵文字を使わずSVGバッジを使う', async t => {
+  const h = await Harness(t), ids = ParentTree(h);
+  const select = id => h.run("Action({type:'select',playlistId:'" + id + "'})");
+  await select(ids.a);
+  await h.run(`Action({type:'playlist-lock',playlistId:'${ids.a}',locked:true,includeChildren:false})`);
+  await select(ids.parent);
+  const childRows = h.node('entries').querySelectorAll('.playlist-entry');
+  const rowA = childRows.find(r => r.dataset.playlistId === ids.a);
+  const rowB = childRows.find(r => r.dataset.playlistId === ids.b);
+  assert.ok(rowA);
+  assert.equal(rowA.textContent.includes('🔒'), false);
+  assert.ok(rowA.querySelector('.playlist-lock-badge'));
+  assert.equal(rowB.querySelector('.playlist-lock-badge'), undefined);
+});
