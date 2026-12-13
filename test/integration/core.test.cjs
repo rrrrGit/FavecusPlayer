@@ -137,3 +137,48 @@ test('Discord frame exchange over mock transport handshakes, sends and clears', 
   const message=await sent; assert.equal(message.args.activity.details,'動画名');assert.equal(commands[0].data.client_id,'123456789012345678');
   client.SetActivity(null); const clear=await cleared;assert.equal(clear.args.activity,null);
 });
+test('DiscordPresence sends a new track immediately after clear, suppresses tiny timestamp jitter, and refreshes updated thumbnails quickly', {timeout:8000}, async t => {
+  const server=net.createServer(); await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  const socketPath={host:'127.0.0.1',port:server.address().port};
+  t.after(()=>server.close()); let connection;
+  const activities=[];
+  const waitForCount = n => new Promise((resolve, reject) => {
+    const start = Date.now();
+    const poll = () => {
+      if (activities.length >= n) return resolve();
+      if (Date.now() - start > 5000) return reject(new Error(`expected ${n} activities, got ${activities.length}`));
+      setTimeout(poll, 20);
+    };
+    poll();
+  });
+  server.on('connection',socket=>{
+    connection=socket; const decoder=new FrameDecoder();
+    socket.on('data',chunk=>{ for(const frame of decoder.Push(chunk)) {
+      if(frame.opcode===0) socket.write(EncodeFrame(1,{evt:'READY'}));
+      if(frame.data?.cmd==='SET_ACTIVITY') activities.push(frame.data.args.activity);
+    }});
+  });
+  const client=new DiscordPresence(()=>{}, {paths:[socketPath]}); t.after(()=>{client.Stop();connection?.destroy();});
+  const trackA = { type: 2, details: '曲A', state: 'Bilibili', assets: { large_image: 'https://i0.hdslb.com/old.jpg' }, timestamps: { start: 1000, end: 1200 } };
+  client.SetActivity(trackA); client.Configure(true,'123456789012345678');
+  await waitForCount(1);
+  // ±2秒以内のタイムスタンプ揺らぎでは不要な再送をしない
+  client.SetActivity({ ...trackA, timestamps: { start: 1001, end: 1201 } });
+  await new Promise(r => setTimeout(r, 80));
+  assert.equal(activities.length, 1);
+  // 曲切替（クリア→新曲）は15秒待たずに即座に反映される
+  const switchedAt = Date.now();
+  client.SetActivity(null);
+  await waitForCount(2);
+  const trackBNoThumb = { type: 2, details: '曲B', state: 'Bilibili', assets: { large_image: 'favecus_player_music' }, timestamps: { start: 1300, end: 1500 } };
+  client.SetActivity(trackBNoThumb);
+  await waitForCount(3);
+  assert.equal(activities[2].details, '曲B');
+  assert.ok(Date.now() - switchedAt < 1000, 'クリア直後の新曲は15秒待たず即座に送信される');
+  // 後から最新サムネイルURLが届いた場合も15秒待たず2秒前後で反映される
+  const thumbStart = Date.now();
+  client.SetActivity({ ...trackBNoThumb, assets: { large_image: 'https://i0.hdslb.com/new.jpg' } });
+  await waitForCount(4);
+  assert.equal(activities[3].assets.large_image, 'https://i0.hdslb.com/new.jpg');
+  assert.ok(Date.now() - thumbStart < 3500, 'サムネイル更新は15秒待たず速やかに反映される');
+});

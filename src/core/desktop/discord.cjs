@@ -74,11 +74,25 @@ function BuildActivity(media, hidePaused, now = Date.now(), imageKey = 'favecus_
   return activity;
 }
 
+function ActivitySignature(activity) {
+  if (!activity) return 'null';
+  const { timestamps: _timestamps, ...rest } = activity;
+  return JSON.stringify(rest);
+}
+function SamePlaybackActivity(previous, next) {
+  if (previous === next) return true;
+  if (!previous || !next) return false;
+  if (ActivitySignature(previous) !== ActivitySignature(next)) return false;
+  if (!previous.timestamps && !next.timestamps) return true;
+  if (!previous.timestamps || !next.timestamps) return false;
+  return Math.abs(previous.timestamps.start - next.timestamps.start) <= 2 && Math.abs(previous.timestamps.end - next.timestamps.end) <= 2;
+}
+
 class DiscordPresence {
   constructor(onStatus, options = {}) {
     this.onStatus = onStatus; this.options = options;
     this.enabled = false; this.clientId = ''; this.socket = null; this.ready = false;
-    this.timer = null; this.flushTimer = null; this.lastSent = 0; this.lastKey = undefined;
+    this.timer = null; this.flushTimer = null; this.lastSent = 0; this.lastKey = undefined; this.lastActivity = undefined;
     this.activity = null; this.epoch = 0;
   }
   Configure(enabled, clientId) {
@@ -115,11 +129,11 @@ class DiscordPresence {
             if (frame.opcode === 3) socket.write(EncodeFrame(4, frame.data));
             else if (frame.opcode === 2) { this.onStatus('error', 'Discordが接続を閉じました。Application IDを確認してください'); socket.destroy(); }
             else if (frame.data?.evt === 'READY') {
-              clearTimeout(timeout); connected = true; this.ready = true; this.lastKey = undefined; this.lastSent = 0;
+              clearTimeout(timeout); connected = true; this.ready = true; this.lastKey = undefined; this.lastActivity = undefined; this.lastSent = 0;
               this.onStatus('connected', 'Discordに接続しました'); this.Flush();
             } else if (frame.data?.evt === 'ERROR') {
               this.onStatus('error', `Discord: ${String(frame.data.data?.message || '設定を確認してください').slice(0, 140)}`);
-              this.lastKey = undefined;
+              this.lastKey = undefined; this.lastActivity = undefined;
             }
           }
         } catch { socket.destroy(); }
@@ -141,13 +155,17 @@ class DiscordPresence {
   Flush() {
     if (!this.ready || !this.socket || this.socket.destroyed) return;
     const key = JSON.stringify(this.activity);
-    if (key === this.lastKey) return;
+    if (key === this.lastKey || (this.lastActivity !== undefined && SamePlaybackActivity(this.lastActivity, this.activity))) return;
     clearTimeout(this.flushTimer);
-    // 時間表示はDiscord側に進めさせ、連続した操作による更新をまとめる。
-    const wait = this.activity === null ? 0 : Math.max(0, 15000 - (Date.now() - this.lastSent));
+    // クリア直後の開始は即座に反映し、曲・サムネイル変更は短い間隔、シーク等の時間補正だけ広めにまとめる。
+    const elapsed = Date.now() - this.lastSent;
+    const contentChanged = !this.lastActivity || ActivitySignature(this.activity) !== ActivitySignature(this.lastActivity);
+    const minInterval = this.activity === null || this.lastActivity === null ? 0 : contentChanged ? 1500 : 5000;
+    const wait = Math.max(0, minInterval - elapsed);
     if (wait > 0) { this.flushTimer = setTimeout(() => this.Flush(), wait); this.flushTimer.unref?.(); return; }
     this.socket.write(EncodeFrame(1, { cmd: 'SET_ACTIVITY', args: { pid: process.pid, activity: this.activity }, nonce: randomUUID() }));
-    this.lastKey = key; this.lastSent = Date.now();
+    this.lastKey = key; this.lastActivity = this.activity;
+    if (this.activity !== null) this.lastSent = Date.now();
   }
   Disconnect() {
     ++this.epoch; clearTimeout(this.timer); clearTimeout(this.flushTimer);
@@ -155,7 +173,7 @@ class DiscordPresence {
       if (this.ready) this.socket.end(EncodeFrame(1, { cmd: 'SET_ACTIVITY', args: { pid: process.pid, activity: null }, nonce: randomUUID() }));
       else this.socket.destroy();
     }
-    this.socket = null; this.ready = false; this.lastKey = undefined;
+    this.socket = null; this.ready = false; this.lastKey = undefined; this.lastActivity = undefined;
   }
   Stop() { this.enabled = false; this.Disconnect(); }
 }

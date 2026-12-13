@@ -879,3 +879,28 @@ test('064 renderer-initiated main-frame navigation closes the media IPC gate unt
   wc.loading = false; wc.emit('dom-ready');
   assert.equal(wc.muted, false); assert.ok(wc.sent.length > sent);
 });
+
+test('オフライン保存済みBilibili曲でもDiscordサムネイル有効時は最新表紙を取得して反映する', async t => {
+  const h = await MainHarness(t, {
+    details: { aid: 123, bvid: 'BV1oo4y1t7GX', title: '曲', pic: 'https://i0.hdslb.com/bfs/archive/fresh-cover.jpg', pages: [{ page: 1, cid: 1 }] }
+  });
+  let s = (await h.invoke('app:state')).state, id = s.activePlaylistId;
+  s = await h.invoke('library:action', { type: 'add', playlistId: id, urls: 'av123' });
+  const e = s.playlists[0].entries[0];
+  const directory = path.join(h.root, 'downloads-discord');
+  fs.mkdirSync(directory);
+  fs.writeFileSync(path.join(directory, 'saved.mp4'), 'media');
+  const token = require('../../src/core/downloads/offline-library.cjs').Key(e.url, 'video') + '.mp4';
+  fs.writeFileSync(path.join(directory, 'index.json'), JSON.stringify({
+    version: 1,
+    files: [{ token, kind: 'video', url: e.url, file: 'saved.mp4', bytes: 5, height: 720, thumbnailURL: 'https://i0.hdslb.com/bfs/archive/old-first-frame.jpg' }]
+  }));
+  h.chooseFiles([directory]);
+  await h.invoke('downloads:directory');
+  await h.invoke('library:action', { type: 'settings', settings: { discordEnabled: true, discordClientId: '123456789012345678', discordThumbnail: true, discordThumbnailSize: 'large' } });
+  await h.invoke('player:play', id, e.id);
+  const wc = h.views.at(-1).webContents;
+  h.ipcMain.emit('media:state', { sender: wc, senderFrame: wc.mainFrame }, { url: wc.getURL(), title: e.title, position: 5, duration: 120, paused: false });
+  await FlushPlayer();
+  assert.equal(h.activities.at(-1)?.assets?.large_image, 'https://i0.hdslb.com/bfs/archive/fresh-cover.jpg');
+});

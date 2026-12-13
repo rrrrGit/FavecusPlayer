@@ -359,10 +359,20 @@ function CloseView() {
   retiredPlayers.set(old, { contents: wc, closing: false, timer: quitting ? null : setImmediate(() => DisposePlayer(old)) });
   if (quitting) DisposePlayer(old);
 }
+function LookupMetadata(entry) {
+  if (entry?.type !== 'bilibili') return null;
+  if (playbackMetadata.has(entry.videoId)) return playbackMetadata.get(entry.videoId);
+  const alias = (store?.data.videoAliases || []).find(pair => pair.bvid === entry.videoId || `av${pair.aid}` === entry.videoId);
+  if (!alias) return null;
+  return playbackMetadata.get(alias.bvid) || playbackMetadata.get(`av${alias.aid}`) || null;
+}
 function UpdatePresence() {
   const internal = playback && Date.now() - playback.receivedAt < 15000 ? playback : null;
-  const entry = current?.entry, details = entry?.type === 'bilibili' ? playbackMetadata.get(entry.videoId) : null;
-  presence?.SetActivity(BuildActivity(internal ? { ...internal, source: entry?.type || internal.source, thumbnailURL: store.data.settings.discordThumbnail ? details?.pic || (current.offline && offline?.File(current.offline.token)?.thumbnailURL) : null, videoURL: store.data.settings.discordVideoLink && entry?.type === 'bilibili' ? entry.url : null } : null, store.data.settings.hideWhenPaused, Date.now(), store.data.settings.discordImageKey, store.data.settings.discordThumbnailSize));
+  const entry = current?.entry, details = LookupMetadata(entry);
+  const thumbnailURL = internal && store.data.settings.discordThumbnail
+    ? (details?.pic || (current?.offline && offline?.File(current.offline.token)?.thumbnailURL) || null)
+    : null;
+  presence?.SetActivity(BuildActivity(internal ? { ...internal, source: entry?.type || internal.source, thumbnailURL, videoURL: store.data.settings.discordVideoLink && entry?.type === 'bilibili' ? entry.url : null } : null, store.data.settings.hideWhenPaused, Date.now(), store.data.settings.discordImageKey, store.data.settings.discordThumbnailSize));
 }
 async function LoadThumbnail() {
   try {
@@ -643,14 +653,31 @@ function RememberVideo(entry, details) {
   }
   catch (error) { Notify(`動画の対応情報を保存できません: ${error.message}`); }
 }
+function NeedsCurrentMetadata() {
+  if (!current?.entry || current.entry.type !== 'bilibili') return false;
+  return current.source === 'bilibili' || !!(store?.data.settings.discordEnabled && store?.data.settings.discordThumbnail);
+}
 function WarmMetadata(entry) {
-  if (entry?.type !== 'bilibili' || playbackMetadata.has(entry.videoId)) return Promise.resolve(playbackMetadata.get(entry?.videoId));
+  if (entry?.type !== 'bilibili') return Promise.resolve(null);
+  const cached = LookupMetadata(entry);
+  if (cached) return Promise.resolve(cached);
   if (!metadataPending.has(entry.videoId) && metadataPending.size >= 2) return Promise.resolve(null);
   if (!metadataPending.has(entry.videoId)) metadataPending.set(entry.videoId, biliAccount.Details(entry.videoId).then(details => {
     RememberVideo(entry, details);
-    if (playbackMetadata.size >= 200) playbackMetadata.delete(playbackMetadata.keys().next().value);
-    playbackMetadata.set(entry.videoId, details); if (current?.entry.videoId === entry.videoId) UpdatePresence(); return details;
-  }).catch(() => null).finally(() => metadataPending.delete(entry.videoId)));
+    const keys = [...new Set([entry.videoId, details?.bvid, details?.aid ? `av${details.aid}` : null].filter(Boolean))];
+    for (const key of keys) {
+      if (playbackMetadata.size >= 200 && !playbackMetadata.has(key)) playbackMetadata.delete(playbackMetadata.keys().next().value);
+      playbackMetadata.set(key, details);
+    }
+    if (current?.entry?.type === 'bilibili' && keys.includes(current.entry.videoId)) UpdatePresence();
+    return details;
+  }).catch(() => null).finally(() => {
+    metadataPending.delete(entry.videoId);
+    // 連続スキップ中に上限で飛ばされた現在曲があれば、枠が空いたタイミングで追いかけて取得する。
+    if (!quitting && NeedsCurrentMetadata() && !LookupMetadata(current.entry) && !metadataPending.has(current.entry.videoId) && current.entry.videoId !== entry.videoId) {
+      void WarmMetadata(current.entry);
+    }
+  }));
   return metadataPending.get(entry.videoId);
 }
 async function LoadEntry(playlistId, entryId, pageMode = false, { allowRecovery = true, forceNew = false, useSaved = true, officialPlayer = null, recoveryAttempt = 0, resume = null, preserveCount = false, skippedKey = null } = {}) {
@@ -664,7 +691,7 @@ async function LoadEntry(playlistId, entryId, pageMode = false, { allowRecovery 
   const entry = PlayableEntry(playlistId, entryId);
   const saved = useSaved && !pageMode && offline?.preferSaved ? offline.Find(entry, store.data.settings.thumbnailMode ? 'audio' : 'video') : null;
   const source = saved ? 'local' : entry.type;
-  const details = playbackMetadata.get(entry.videoId);
+  const details = LookupMetadata(entry);
   officialPlayer = source === 'bilibili' && !pageMode && (officialPlayer ?? (officialPreferred.has(entry.videoId) || officialPreferred.has(`season:${details?.ugc_season?.id}`)));
   const release = saved ? offline.Pin(saved) : null; let view;
   try { view = MakeView(source, forceNew || pageMode || !!saved || !!remoteView?.offlineRoute, officialPlayer); }
@@ -689,6 +716,7 @@ async function LoadEntry(playlistId, entryId, pageMode = false, { allowRecovery 
   const url = saved ? `favecus://app/local.html?offline=${saved.token}&playback=${view.offlineRoute}&kind=${saved.kind === 'audio' ? 'audio' : 'video'}${Number.isInteger(saved.height) && saved.height > 0 && saved.height < 10000 ? `&height=${saved.height}` : ''}` : entry.type === 'local' ? `favecus://app/local.html?media=${encodeURIComponent(entry.fileName)}` : pageMode ? entry.url : officialPlayer ? `${entry.url}${entry.url.includes('?') ? '&' : '?'}autoplay=1` : PlayerURL(entry, details);
   view.requestedURL = url;
   if (source === 'bilibili') { void WarmMetadata(entry); const upcoming = queue.Timeline(store.data.settings.repeat).upcoming.slice(0, 2); for (const id of upcoming) void WarmMetadata(queue.catalog.get(id)); }
+  else if (entry.type === 'bilibili' && store.data.settings.discordEnabled && store.data.settings.discordThumbnail) { void WarmMetadata(entry); }
   PlayerDiagnostic('navigation-start'); nativeDiagnostics?.Annotate({ operation: 'load-url' });
   try { await view.webContents.loadURL(url); }
   catch (error) { if (gen === generation && error.code !== 'ERR_ABORTED') { PlayerDiagnostic('navigation-error', { code: error.code, message: String(error.message).slice(0, 200) }); Notify('[FP-PLAYER-NAVIGATION-ERROR] 再生ページを読み込めませんでした。「再読み込み」または「ブラウザーで開く」を使用してください。'); } }
@@ -737,6 +765,7 @@ function SyncMediaKeys() {
 async function Configure() {
   const settings = store.data.settings;
   presence.Configure(settings.discordEnabled, settings.discordClientId);
+  if (NeedsCurrentMetadata()) void WarmMetadata(current.entry);
   UpdatePresence();
   SetVolume();
   SyncMediaKeys();
