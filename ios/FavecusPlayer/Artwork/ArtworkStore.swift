@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import ImageIO
 import UIKit
 import Vision
 
@@ -27,9 +28,20 @@ final class ArtworkStore: ObservableObject {
     private let configuration: URLSessionConfiguration
     private var inFlight: [String: Task<Void, Never>] = [:]
     private let cache = NSCache<NSString, UIImage>()
+    private let thumbnailCache = NSCache<NSString, UIImage>()
+    private var existingImageKeys: Set<String> = []
     private var missingImageKeys: Set<String> = []
     private var focusCache: [String: ArtworkFocus?] = [:]
+    private var thumbnailInFlight: Set<String> = []
+    private var thumbnailPendingQueue: [String] = []
+    private var thumbnailPendingSet: Set<String> = []
+    private var thumbnailActiveCount = 0
+    private var cacheEpoch = 0
+    private var keyEpochs: [String: Int] = [:]
+    private let maxConcurrentThumbnailDecodes = 3
+    private let maxPendingThumbnailDecodes = 80
     nonisolated static let maxSavedSide: CGFloat = 1920
+    nonisolated static let listThumbnailMaxPixel: CGFloat = 320
     nonisolated private static let limit = 4 * 1024 * 1024
 
     /// directory：表紙の保存先（従来の場所）。派生キャッシュはその隣に保存する。
@@ -47,6 +59,8 @@ final class ArtworkStore: ObservableObject {
         self.configuration = copy
         cache.countLimit = 120
         cache.totalCostLimit = 64 * 1024 * 1024 // 1920px デコード画像のメモリ上限（64 MB）
+        thumbnailCache.countLimit = 400
+        thumbnailCache.totalCostLimit = 24 * 1024 * 1024 // 一覧用の縮小サムネイル上限（24 MB）
     }
 
     /// 配信先（サムネイル）として許可するURL。
@@ -134,10 +148,18 @@ final class ArtworkStore: ObservableObject {
                   values.isRegularFile == true, values.isSymbolicLink != true else { continue }
             try? FileManager.default.removeItem(at: file)
         }
-        cache.removeObject(forKey: key as NSString)
-        missingImageKeys.remove(key)
+        invalidateMemoryCache(for: key)
         focusCache.removeValue(forKey: key)
         revision += 1
+    }
+
+    private func invalidateMemoryCache(for key: String) {
+        keyEpochs[key, default: 0] += 1
+        cache.removeObject(forKey: key as NSString)
+        thumbnailCache.removeObject(forKey: key as NSString)
+        existingImageKeys.remove(key)
+        missingImageKeys.remove(key)
+        thumbnailPendingSet.remove(key)
     }
 
     /// 古い低画質画像（旧 frames/ を含む）とキャッシュ済みサムネイル・焦点をすべて安全に削除する。
@@ -168,9 +190,15 @@ final class ArtworkStore: ObservableObject {
                 }
             }
         }
+        cacheEpoch += 1
+        keyEpochs.removeAll()
         cache.removeAllObjects()
+        thumbnailCache.removeAllObjects()
+        existingImageKeys.removeAll()
         missingImageKeys.removeAll()
         focusCache.removeAll()
+        thumbnailPendingQueue.removeAll()
+        thumbnailPendingSet.removeAll()
         revision += 1
         return (removedFiles, removedBytes)
     }
@@ -189,10 +217,102 @@ final class ArtworkStore: ObservableObject {
             ?? UIImage(contentsOfFile: coverFile(key).path)
             ?? UIImage(contentsOfFile: frameFile(key).path) else {
             missingImageKeys.insert(key)
+            existingImageKeys.remove(key)
             return nil
         }
+        existingImageKeys.insert(key)
         cache.setObject(image, forKey: key as NSString, cost: Self.imageCost(image))
         return image
+    }
+
+    /// メモリキャッシュまたはディスク上にサムネイル画像があるかを軽量に判定する（ファイル有無の結果をメモリ保持）。
+    func hasKnownImage(for key: String?) -> Bool {
+        guard let key else { return false }
+        if thumbnailCache.object(forKey: key as NSString) != nil || cache.object(forKey: key as NSString) != nil {
+            return true
+        }
+        if missingImageKeys.contains(key) { return false }
+        if existingImageKeys.contains(key) { return true }
+        if hasImage(for: key) {
+            existingImageKeys.insert(key)
+            return true
+        }
+        missingImageKeys.insert(key)
+        return false
+    }
+
+    /// 一覧表示用の縮小サムネイルを返す。未キャッシュ時はメインスレッドでフル画像を展開せず、非同期デコードを予約して nil を返す。
+    func thumbnailImage(for key: String?) -> UIImage? {
+        guard let key else { return nil }
+        if let cached = thumbnailCache.object(forKey: key as NSString) { return cached }
+        if let full = cache.object(forKey: key as NSString) { return full }
+        if missingImageKeys.contains(key) { return nil }
+        enqueueThumbnailDecode(key: key)
+        return nil
+    }
+
+    private func enqueueThumbnailDecode(key: String) {
+        if thumbnailInFlight.contains(key) || thumbnailPendingSet.contains(key) { return }
+        if thumbnailPendingQueue.count >= maxPendingThumbnailDecodes, let dropped = thumbnailPendingQueue.first {
+            thumbnailPendingQueue.removeFirst()
+            thumbnailPendingSet.remove(dropped)
+        }
+        thumbnailPendingQueue.append(key)
+        thumbnailPendingSet.insert(key)
+        pumpThumbnailDecodes()
+    }
+
+    private func pumpThumbnailDecodes() {
+        while thumbnailActiveCount < maxConcurrentThumbnailDecodes, !thumbnailPendingQueue.isEmpty {
+            // 高速スクロール時は直近に表示領域へ入った末尾の項目を優先する
+            let key = thumbnailPendingQueue.removeLast()
+            guard thumbnailPendingSet.remove(key) != nil else { continue }
+            if thumbnailCache.object(forKey: key as NSString) != nil || missingImageKeys.contains(key) || thumbnailInFlight.contains(key) {
+                continue
+            }
+            let candidates = [videoFrameFile(key), coverFile(key), frameFile(key)]
+            let globalEpoch = cacheEpoch
+            let itemEpoch = keyEpochs[key, default: 0]
+            thumbnailInFlight.insert(key)
+            thumbnailActiveCount += 1
+            Task { @MainActor [weak self] in
+                let decoded = await Task.detached(priority: .utility) {
+                    Self.decodeDownsampled(urls: candidates, maxPixel: Self.listThumbnailMaxPixel)
+                }.value
+                guard let self else { return }
+                self.thumbnailInFlight.remove(key)
+                self.thumbnailActiveCount = max(0, self.thumbnailActiveCount - 1)
+                if self.cacheEpoch == globalEpoch, self.keyEpochs[key, default: 0] == itemEpoch {
+                    if let decoded {
+                        self.existingImageKeys.insert(key)
+                        self.missingImageKeys.remove(key)
+                        self.thumbnailCache.setObject(decoded, forKey: key as NSString, cost: Self.imageCost(decoded))
+                        self.revision += 1
+                    } else {
+                        self.existingImageKeys.remove(key)
+                        self.missingImageKeys.insert(key)
+                    }
+                }
+                self.pumpThumbnailDecodes()
+            }
+        }
+    }
+
+    nonisolated static func decodeDownsampled(urls: [URL], maxPixel: CGFloat) -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, Int(maxPixel.rounded()))
+        ]
+        for url in urls {
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                continue
+            }
+            return UIImage(cgImage: cgImage)
+        }
+        return nil
     }
 
     /// ダウンロード済み動画・ローカル動画について算出済みのスマートクロップ焦点（未対象・未計算なら nil＝中央）。
@@ -387,8 +507,8 @@ final class ArtworkStore: ObservableObject {
             Self.writeJPEG(image, side: Self.maxSavedSide, to: target, directory: folder)
         }.value
         guard ok else { return false }
-        missingImageKeys.remove(key)
-        cache.removeObject(forKey: key as NSString)
+        invalidateMemoryCache(for: key)
+        existingImageKeys.insert(key)
         revision += 1
         return true
     }
@@ -803,8 +923,8 @@ final class ArtworkStore: ObservableObject {
             }.value
             guard let self else { return }
             if saved {
-                self.missingImageKeys.remove(key)
-                self.cache.removeObject(forKey: key as NSString)
+                self.invalidateMemoryCache(for: key)
+                self.existingImageKeys.insert(key)
                 self.revision += 1
             }
             self.inFlight.removeValue(forKey: key)

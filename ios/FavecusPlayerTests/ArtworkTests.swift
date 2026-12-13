@@ -338,4 +338,37 @@ final class ArtworkTests: XCTestCase {
         XCTAssertEqual(size.width, 160, accuracy: 1.0)
         XCTAssertEqual(size.height, 100, accuracy: 1.0, "16:10比率で枠内に収まり横へ膨張しないこと")
     }
+
+    func testThumbnailImageDecodesDownsampledAsynchronouslyAndRespectsClear() async throws {
+        let coversDir = directory.appendingPathComponent("covers", isDirectory: true)
+        try FileManager.default.createDirectory(at: coversDir, withIntermediateDirectories: true)
+        let artwork = ArtworkStore(directory: coversDir)
+        let key = "bili:BV1thumbtest:p1"
+        let big = makeImage(width: 1280, height: 720) { x, y in
+            (UInt8((x * 3) % 256), UInt8((y * 5) % 256), 140)
+        }
+        let file = coversDir.appendingPathComponent("bili_BV1thumbtest_p1.jpg")
+        try XCTUnwrap(big.jpegData(compressionQuality: 0.85)).write(to: file)
+
+        XCTAssertTrue(artwork.hasKnownImage(for: key))
+        XCTAssertNil(artwork.thumbnailImage(for: key), "初回はメインスレッドをブロックせず非同期読み込みを予約する")
+
+        let deadline = Date().addingTimeInterval(5)
+        var loaded: UIImage?
+        while Date() < deadline {
+            if let img = artwork.thumbnailImage(for: key) {
+                loaded = img
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let thumb = try XCTUnwrap(loaded)
+        let longest = max(thumb.size.width * thumb.scale, thumb.size.height * thumb.scale)
+        XCTAssertLessThanOrEqual(longest, ArtworkStore.listThumbnailMaxPixel + 1, "一覧用縮小サイズ上限へ収まる")
+        XCTAssertGreaterThan(longest, 100)
+
+        await artwork.clearArtwork(for: key)
+        XCTAssertFalse(artwork.hasKnownImage(for: key))
+        XCTAssertNil(artwork.thumbnailImage(for: key))
+    }
 }

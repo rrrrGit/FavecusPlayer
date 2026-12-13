@@ -130,7 +130,7 @@ struct PlaylistDetail: View {
         }.presentationDetents([.medium, .large])
     }
     private var editing: Bool { editMode == .active }
-    private var coverInfo: (image: UIImage, focus: ArtworkFocus?)? { parent.flatMap { firstCoverInfo(of: $0, document: store.document, services: services) } }
+    private var coverInfo: (image: UIImage, focus: ArtworkFocus?)? { parent.flatMap { firstCoverInfo(of: $0, document: store.document, services: services, thumbnail: false) } }
 
     var body: some View {
         let shownEntries = shown

@@ -485,7 +485,7 @@ struct QueuePanel: View {
     @State private var sorting = false
 
     private func thumbnail(_ id: String) -> some View {
-        ArtworkTile(image: services.artwork.image(for: services.downloads?.entryKeys[id]), side: 50)
+        ArtworkTile(image: services.artwork.thumbnailImage(for: services.downloads?.entryKeys[id]), side: 50)
     }
 
     var body: some View {

@@ -115,25 +115,47 @@ struct SquareCover: View {
 }
 
 /// リストの画像とスマートクロップ焦点：そのリストの先頭の曲のサムネイル。曲がなければ子のリストの先頭から探す。
+/// thumbnail == true（既定）のときは一覧用の縮小・非同期キャッシュを使い、画像がある最初の1曲だけを読み込む。
 @MainActor
-func firstCoverInfo(of list: PlaylistItem, document: LibraryDocument?, services: Services, depth: Int = 0) -> (image: UIImage, focus: ArtworkFocus?)? {
+func firstCoverInfo(of list: PlaylistItem, document: LibraryDocument?, services: Services, depth: Int = 0, thumbnail: Bool = true) -> (image: UIImage, focus: ArtworkFocus?)? {
     _ = services.artwork.revision
     for entry in list.entries {
-        if let key = services.downloads?.entryKeys[entry.id], let image = services.artwork.image(for: key) {
+        guard let key = services.downloads?.entryKeys[entry.id] else { continue }
+        if thumbnail {
+            guard services.artwork.hasKnownImage(for: key) else { continue }
+            guard let image = services.artwork.thumbnailImage(for: key) else { return nil }
+            return (image, services.artwork.focus(for: key))
+        }
+        if let image = services.artwork.image(for: key) {
             return (image, services.artwork.focus(for: key))
         }
     }
     guard depth < 4, let document else { return nil }
     for child in document.children(of: list.id) {
-        if let info = firstCoverInfo(of: child, document: document, services: services, depth: depth + 1) { return info }
+        if let info = firstCoverInfo(of: child, document: document, services: services, depth: depth + 1, thumbnail: thumbnail) { return info }
+        if thumbnail && hasAnyKnownCover(in: child, document: document, services: services, depth: depth + 1) { return nil }
     }
     return nil
 }
 
+@MainActor
+private func hasAnyKnownCover(in list: PlaylistItem, document: LibraryDocument?, services: Services, depth: Int) -> Bool {
+    for entry in list.entries {
+        if let key = services.downloads?.entryKeys[entry.id], services.artwork.hasKnownImage(for: key) {
+            return true
+        }
+    }
+    guard depth < 4, let document else { return false }
+    for child in document.children(of: list.id) {
+        if hasAnyKnownCover(in: child, document: document, services: services, depth: depth + 1) { return true }
+    }
+    return false
+}
+
 /// リストの画像：そのリストの先頭の曲のサムネイル。曲がなければ（または画像がなければ）、子のリストの先頭から探す。
 @MainActor
-func firstCover(of list: PlaylistItem, document: LibraryDocument?, services: Services, depth: Int = 0) -> UIImage? {
-    firstCoverInfo(of: list, document: document, services: services, depth: depth)?.image
+func firstCover(of list: PlaylistItem, document: LibraryDocument?, services: Services, depth: Int = 0, thumbnail: Bool = true) -> UIImage? {
+    firstCoverInfo(of: list, document: document, services: services, depth: depth, thumbnail: thumbnail)?.image
 }
 
 /// 時間の表示（m:ss）。
@@ -440,7 +462,7 @@ private struct LocalSongRow: View {
         _ = artwork.revision
         _ = player.favoriteRevision // お気に入りが変わったら、表示を更新する
         let playable = player.canPlay(entry)
-        return RowLayout(number: number, title: entry.title, meta: metaText(for: entry), status: playable ? nil : "この端末にファイルがありません", image: artwork.image(for: key),
+        return RowLayout(number: number, title: entry.title, meta: metaText(for: entry), status: playable ? nil : "この端末にファイルがありません", image: artwork.thumbnailImage(for: key),
                          current: player.current?.entryId == entry.id, playing: player.isPlaying, dimmed: !playable, saved: false, progress: nil,
                          actions: { buildActions(playable: playable) },
                          tap: { Task { await player.play(entryId: entry.id, scope: scope) } },
@@ -505,7 +527,7 @@ private struct BiliSongRow: View {
         let video = entryKey.flatMap { downloads.record(key: $0, kind: "video") }
         let saved = audio?.state == .completed || video?.state == .completed
         let activeKind = audio?.state.inProgress == true ? "audio" : (video?.state.inProgress == true ? "video" : nil)
-        return RowLayout(number: number, title: entry.title, meta: metaText(for: entry), status: statusText(key: entryKey, audio: audio, video: video), image: artwork.image(for: entryKey),
+        return RowLayout(number: number, title: entry.title, meta: metaText(for: entry), status: statusText(key: entryKey, audio: audio, video: video), image: artwork.thumbnailImage(for: entryKey),
                          current: player.current?.entryId == entry.id, playing: player.isPlaying, dimmed: false, saved: saved,
                          progress: activeKind.flatMap { kind in entryKey.flatMap { downloads.progress["\($0)|\(kind)"] } },
                          actions: { buildActions() },

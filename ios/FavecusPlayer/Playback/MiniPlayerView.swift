@@ -48,7 +48,7 @@ struct MiniPlayerBar: View {
 
     private func image(for current: PlaybackEngine.NowPlaying) -> UIImage? {
         _ = artwork.revision
-        return artwork.image(for: services.downloads?.entryKeys[current.entryId])
+        return artwork.thumbnailImage(for: services.downloads?.entryKeys[current.entryId])
     }
 }
 
