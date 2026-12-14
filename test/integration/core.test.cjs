@@ -241,4 +241,41 @@ test('リンク切れURL差し替えで曲名・ID・並び順・複数所属・
   counts.InvalidateCache();
   assert.equal(counts.TransferKey(oldKey, newKey), 2);
   assert.equal(Ledger.Count(counts.ledger, newKey), 2);
+
+  // iPhone版共通入口 LibraryApp.Apply の replace-url でも videoAliases を反映した oldKey / newKey / oldStillUsed を返す
+  const LibraryApp = require('../../src/core/library/library-app.cjs');
+  const aliasLib = {
+    version: 3, identityVersion: 2,
+    videoAliases: [{ aid: '170001', bvid: 'BV17x411w7KC' }, { aid: '240002', bvid: 'BV19x411w7KD' }],
+    activePlaylistId: p1, rootPlaylistIds: [p1, p2],
+    playlists: [
+      { id: p1, name: 'メイン', icon: '', childIds: [], createdAt: '2026-12-01T00:00:00.000Z', lastAddedAt: '', includeInAll: true,
+        entries: [{ id: orig1.id, mediaId: '00000000-0000-4000-8000-000000000901', title: '曲A', addedAt: '2026-12-01T00:00:00.000Z', type: 'bilibili', url: 'https://www.bilibili.com/video/av170001/', videoId: 'av170001', part: 1 }] },
+      { id: p2, name: 'サブ', icon: '', childIds: [], createdAt: '2026-12-01T00:00:00.000Z', lastAddedAt: '', includeInAll: true,
+        entries: [{ id: orig2.id, mediaId: '00000000-0000-4000-8000-000000000901', title: '曲A別表記', addedAt: '2026-12-01T00:00:00.000Z', type: 'bilibili', url: 'https://www.bilibili.com/video/BV17x411w7KC/', videoId: 'BV17x411w7KC', part: 1 }] }
+    ]
+  };
+  const singleRes = LibraryApp.Apply({
+    text: JSON.stringify(aliasLib),
+    ids: ['00000000-0000-4000-8000-000000000999'],
+    now: '2026-12-14T00:00:00.000Z',
+    action: { type: 'replace-url', playlistId: p1, entryId: orig1.id, url: 'https://www.bilibili.com/video/av240002/?p=3', applyAll: false, duration: 198 }
+  });
+  assert.equal(singleRes.error, undefined);
+  assert.deepEqual(singleRes.replaced, {
+    oldKey: 'bili:BV17x411w7KC:p1',
+    newKey: 'bili:BV19x411w7KD:p3',
+    oldStillUsed: true
+  });
+  const allRes = LibraryApp.Apply({
+    text: JSON.stringify(aliasLib),
+    ids: ['00000000-0000-4000-8000-000000000998'],
+    now: '2026-12-14T00:00:00.000Z',
+    action: { type: 'replace-url', playlistId: p1, entryId: orig1.id, url: 'https://www.bilibili.com/video/av240002/?p=3', applyAll: true }
+  });
+  assert.deepEqual(allRes.replaced, {
+    oldKey: 'bili:BV17x411w7KC:p1',
+    newKey: 'bili:BV19x411w7KD:p3',
+    oldStillUsed: false
+  });
 });

@@ -814,14 +814,6 @@ private struct ReplaceURLSheet: View {
     @State private var working = false
     @State private var errorMessage: String?
 
-    private static func syncKey(of entry: EntryItem) -> String? {
-        guard entry.type == "bilibili", let vid = entry.videoId, !vid.isEmpty else { return nil }
-        let part = max(1, entry.part ?? 1)
-        if vid.hasPrefix("BV") { return "bili:\(vid):p\(part)" }
-        if vid.lowercased().hasPrefix("av") { return "bili-av:\(vid.dropFirst(2)):p\(part)" }
-        return nil
-    }
-
     var body: some View {
         NavigationStack {
             Form {
@@ -880,37 +872,42 @@ private struct ReplaceURLSheet: View {
         guard !trimmed.isEmpty, !working else { return }
         working = true
         errorMessage = nil
-        let oldKey = services.downloads?.entryKeys[entry.id] ?? Self.syncKey(of: entry)
         Task {
-            let ok = await store.performAsync([
-                "type": "replace-url",
-                "playlistId": playlistId,
-                "entryId": entry.id,
-                "url": trimmed,
-                "applyAll": placeCount > 1 ? applyAll : true
-            ])
-            guard ok else {
+            // Bilibili共有文（題名つき・b23.tv短縮リンク）も展開してから共通JSへ渡す（PC版の ExpandShortBilibiliURLs と揃える）。
+            let normalized = await ClipboardLink.normalized(trimmed)
+            if normalized != trimmed { newURL = normalized }
+            var duration: Double?
+            var thumbnail: String?
+            if let downloads = services.downloads, let info = try? await downloads.videoInfo(url: normalized) {
+                if info.duration > 0 { duration = info.duration }
+                thumbnail = info.thumbnailURL
+            }
+            guard let replaced = await store.replaceURL(
+                playlistId: playlistId,
+                entryId: entry.id,
+                url: normalized,
+                applyAll: placeCount > 1 ? applyAll : true,
+                duration: duration
+            ) else {
                 errorMessage = store.notice ?? "URLを差し替えできませんでした。"
                 store.notice = nil
                 working = false
                 return
             }
-            if let updated = store.document?.playlist(playlistId)?.entries.first(where: { $0.id == entry.id }),
-               let oldKey,
-               let newKey = Self.syncKey(of: updated),
-               oldKey != newKey {
+            if let oldKey = replaced.oldKey, let newKey = replaced.newKey, oldKey != newKey {
                 await services.player?.counts?.transferKey(from: oldKey, to: newKey)
                 if let fav = services.player?.favorites, fav.contains(oldKey) {
                     _ = fav.set(newKey, true)
-                    let stillUsed = store.document?.playlists.contains { list in
-                        list.entries.contains { Self.syncKey(of: $0) == oldKey }
-                    } ?? false
-                    if !stillUsed { _ = fav.set(oldKey, false) }
+                    if !replaced.oldStillUsed { _ = fav.set(oldKey, false) }
                 }
                 if let hist = services.player?.history {
                     let recent = await hist.keys(limit: 500)
                     if recent.contains(oldKey) { await hist.add(key: newKey) }
                 }
+            }
+            await services.downloads?.refreshKeys(entries: store.document?.playlists.flatMap(\.entries) ?? [])
+            if let updatedURL = store.document?.playlist(playlistId)?.entries.first(where: { $0.id == entry.id })?.url {
+                await services.downloads?.fetchThumbnail(forVideoURL: updatedURL, thumbnailURL: thumbnail)
             }
             working = false
             dismiss()

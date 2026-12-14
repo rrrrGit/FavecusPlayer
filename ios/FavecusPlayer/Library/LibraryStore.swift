@@ -187,13 +187,33 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    /// 編集操作を1つ適用し、保存の成否を返す（URL差し替えなど成功後に後続処理を行う画面向け）。
+    /// 編集操作を1つ適用し、保存の成否を返す（成功後に後続処理を行う画面向け）。
     func performAsync(_ action: [String: Any]) async -> Bool {
         let previous = chain
         let task = Task { @MainActor [weak self] () -> Bool in
             await previous?.value
             guard let self else { return false }
             return await self.run(action)
+        }
+        chain = Task { _ = await task.value }
+        return await task.value
+    }
+
+    /// URL差し替えを適用し、共通JS（videoAliases反映）が導出した旧・新SyncMediaKeyと旧キー残存有無を返す。
+    func replaceURL(playlistId: String, entryId: String, url: String, applyAll: Bool = true, duration: Double? = nil) async -> ReplaceURLResult? {
+        var action: [String: Any] = [
+            "type": "replace-url",
+            "playlistId": playlistId,
+            "entryId": entryId,
+            "url": url,
+            "applyAll": applyAll
+        ]
+        if let duration, duration > 0 { action["duration"] = duration }
+        let previous = chain
+        let task = Task { @MainActor [weak self] () -> ReplaceURLResult? in
+            await previous?.value
+            guard let self else { return nil }
+            return await self.runResult(action)?.replaced
         }
         chain = Task { _ = await task.value }
         return await task.value
@@ -357,9 +377,19 @@ final class LibraryStore: ObservableObject {
         await task.value
     }
 
+    struct ReplaceURLResult: Decodable, Equatable {
+        var oldKey: String?
+        var newKey: String?
+        var oldStillUsed: Bool
+    }
+
     @discardableResult
     private func run(_ action: [String: Any], bySync: Bool = false, recordUndo: Bool = true) async -> Bool {
-        guard let core, state == .ready else { return false }
+        await runResult(action, bySync: bySync, recordUndo: recordUndo) != nil
+    }
+
+    private func runResult(_ action: [String: Any], bySync: Bool = false, recordUndo: Bool = true) async -> ApplyResult? {
+        guard let core, state == .ready else { return nil }
         let beforeDocument = document
         do {
             let request: [String: Any] = ["text": text, "action": action, "ids": Self.freshIds(count: Self.idsNeeded(for: action)), "now": Self.now(), "keepTrash": true]
@@ -367,11 +397,11 @@ final class LibraryStore: ObservableObject {
             let result = try JSONDecoder().decode(ApplyResult.self, from: Data(response.utf8))
             if let message = result.error {
                 notice = message
-                return false
+                return nil
             }
             guard let updated = result.text else {
                 notice = "編集結果を取得できません。"
-                return false
+                return nil
             }
             let decoded = try JSONDecoder().decode(LibraryDocument.self, from: Data(updated.utf8))
             try persist(updated) // 保存できなければ、画面も更新しない
@@ -383,10 +413,10 @@ final class LibraryStore: ObservableObject {
             if !bySync && recordUndo, let (message, undo) = buildUndo(for: action, before: beforeDocument, after: decoded, trashIds: addedTrashIds) {
                 presentUndoBanner(message: message, undo: undo)
             }
-            return true
+            return result
         } catch {
             notice = "保存できません：\(ErrorText.safe(error))"
-            return false
+            return nil
         }
     }
 
@@ -405,6 +435,8 @@ final class LibraryStore: ObservableObject {
         var trash: String?
         /// 保管する内容のすべて（複数の曲を外したときは、曲ごと）。
         var trashItems: [String]?
+        /// URL差し替え時の旧・新SyncMediaKey情報。
+        var replaced: ReplaceURLResult?
     }
 
     private func open(_ core: SharedCore, _ fileText: String?) async throws -> OpenResult {

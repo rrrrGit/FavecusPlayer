@@ -25,6 +25,8 @@ def main():
     pkg = json.loads((ROOT/'package.json').read_text(encoding='utf-8')); version = pkg['version']; lock = json.loads((ROOT/'package-lock.json').read_text(encoding='utf-8'))
     require(version == lock['version'] == lock['packages']['']['version'], 'package version mismatch')
     require(f'id="version">{version}<' in (ROOT/'src/ui/index.html').read_text(encoding='utf-8'), 'index.html version mismatch')
+    require(f'MARKETING_VERSION: "{version}"' in (ROOT/'ios/project.yml').read_text(encoding='utf-8'), 'ios/project.yml version mismatch')
+    require(f'static let stage = "v{version}"' in (ROOT/'ios/FavecusPlayer/AppInfo.swift').read_text(encoding='utf-8'), 'AppInfo.swift version mismatch')
     pages = []
     for source in sorted((ROOT/'src/ui').glob('*.html')):
         page = Page(); page.feed(source.read_text(encoding='utf-8')); require(len(page.ids) == len(set(page.ids)), source)

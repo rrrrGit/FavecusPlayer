@@ -65,10 +65,23 @@ function Apply(options) {
   try {
     const library = JSON.parse(options.text), ctx = Context(options, library);
     const needsTrash = options.keepTrash === true && ['remove', 'remove-many', 'delete'].includes(options.action?.type);
-    const before = needsTrash ? JSON.parse(options.text) : null;
+    const before = needsTrash ? structuredClone(library) : null;
+    const isReplaceUrl = options.action?.type === 'replace-url';
+    let oldKey = null;
+    if (isReplaceUrl) {
+      const beforeTarget = library.playlists.find(p => p.id === options.action.playlistId)?.entries.find(e => e.id === options.action.entryId);
+      if (beforeTarget && beforeTarget.type === 'bilibili') oldKey = LibrarySyncKey(library.videoAliases || [])(beforeTarget);
+    }
     if (!Actions.Apply(library, options.action, ctx)) throw new Error('対応していない操作です。');
     Tree.ValidateGraph(library.playlists, library.rootPlaylistIds);
     if (!library.playlists.some(p => p.id === library.activePlaylistId)) library.activePlaylistId = library.rootPlaylistIds[0] || library.playlists[0].id;
+    if (isReplaceUrl) {
+      const syncKeyOf = LibrarySyncKey(library.videoAliases || []);
+      const afterTarget = library.playlists.find(p => p.id === options.action.playlistId)?.entries.find(e => e.id === options.action.entryId);
+      const newKey = afterTarget && afterTarget.type === 'bilibili' ? syncKeyOf(afterTarget) : null;
+      const oldStillUsed = Boolean(oldKey && library.playlists.some(p => p.entries.some(e => e.type === 'bilibili' && syncKeyOf(e) === oldKey)));
+      return { text: Pretty(library), replaced: { oldKey, newKey, oldStillUsed } };
+    }
     // 削除（プレイリスト・曲）は、最近削除へ保管する内容を添える（保管は、保存に成功したあとに、呼び出し側が行う）。JSON文字列で返す。
     const trashItems = needsTrash ? Trash.CaptureMany(before, library, options.action, ctx.now()) : [], trash = trashItems[0] || null; // keepTrash を渡した呼び出し（iPhone版）だけ。共通テストデータの出力は変えない
     // trash：1件目（従来の形）。trashItems：すべて（複数の曲を外したときは、曲ごと）。

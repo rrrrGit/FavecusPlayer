@@ -158,4 +158,4 @@ class PlayTracker {
     return null;
   }
 }
-module.exports = { TZ_OFFSET_MS, LEGACY, KEY, IsSyncKey, MonthOf, RowId, ParseRowId, NewLedger, Clean, Totals, Count, Stats, Increment, TransferKey, MergeRows, MergeEpoch, Reset, ImportLegacy, SyncRows, PlayTracker };
+module.exports = { TZ_OFFSET_MS, LEGACY, DEVICE, KEY, IsSyncKey, MonthOf, RowId, ParseRowId, NewLedger, Clean, Totals, Count, Stats, Increment, TransferKey, MergeRows, MergeEpoch, Reset, ImportLegacy, SyncRows, PlayTracker };
