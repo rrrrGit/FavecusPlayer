@@ -57,9 +57,25 @@ class Store {
     this.media = path.join(directory, 'media');
     fs.mkdirSync(this.media, { recursive: true });
     this.warning = '';
+    this._exclusiveCurrent = null;
     this.data = this.Read();
     this.Save();
     this.recovered = !!this.warning;
+  }
+  RunExclusive(fn) {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const prev = this._exclusiveCurrent;
+    this._exclusiveCurrent = gate;
+    const done = () => {
+      if (this._exclusiveCurrent === gate) this._exclusiveCurrent = null;
+      release();
+    };
+    if (!prev) {
+      try { return Promise.resolve(fn()).finally(done); }
+      catch (error) { done(); return Promise.reject(error); }
+    }
+    return prev.then(() => Promise.resolve(fn()).finally(done));
   }
   Read() {
     for (const candidate of [this.file, `${this.file}.bak`]) {
@@ -260,29 +276,57 @@ class Store {
   }
   Parent(id, parentId, move) { Actions.Parent(this.data, this.ActionContext(), id, parentId, move); }
   Entries(scope) { return Tree.Entries(this.data, scope); }
+  SetVolume(value, { persist = true } = {}) {
+    if (!Number.isFinite(value)) throw new Error('音量の値が正しくありません。');
+    const clamped = Math.max(0, Math.min(1, value));
+    const prev = this.data.settings.volume;
+    this.data.settings.volume = clamped;
+    if (persist && prev !== clamped) {
+      try { this.Save(); } catch (error) { this.data.settings.volume = prev; throw error; }
+    }
+    return clamped;
+  }
+  PersistVolume() {
+    const prev = this.committedData?.settings?.volume ?? this.data.settings.volume;
+    const settings = ValidateSettings({ ...this.data.settings });
+    this.data.settings = settings;
+    try { this.Save(); } catch (error) { this.data.settings.volume = prev; throw error; }
+    return this.data.settings.volume;
+  }
+  SetEntryDuration(playlistId, entryId, duration) {
+    if (!Number.isFinite(duration) || duration <= 0) return false;
+    const target = this.data.playlists.find(p => p.id === playlistId)?.entries.find(e => e.id === entryId);
+    if (!target) return false;
+    const clamped = Math.min(duration, 604800), prev = target.duration;
+    if (prev === clamped) return false;
+    target.duration = clamped;
+    try { this.Save(); return true; } catch (error) { target.duration = prev; throw error; }
+  }
   async AddFiles(destinationIds, files) {
-    const targets = this.Targets(destinationIds);
-    if (!Array.isArray(files) || !files.length) throw new Error('追加するファイルを選んでください。');
-    const count = this.data.playlists.reduce((n, list) => n + list.entries.length, 0);
-    if (count + files.length * targets.length > MAX_ENTRIES) throw new Error('登録数の上限は全リスト合計10000件です。');
-    const items = [], created = [];
-    try {
-    for (const file of files) {
-      const ext = path.extname(file).toLowerCase();
-      if (!MEDIA_EXTENSIONS.has(ext) || !(await fs.promises.stat(file)).isFile()) throw new Error('対応していないファイルです。');
-      const fileName = `${randomUUID()}${ext === '.wma' ? '.flac' : ext}`;
-      created.push(fileName);
-      if (ext === '.wma') {
-        if (!this.options.convertWma) throw new Error('WMAの変換環境が見つかりません。セットアップを再実行してください。');
-        await this.options.convertWma(file, path.join(this.media, fileName));
-      } else await fs.promises.copyFile(file, path.join(this.media, fileName));
-      items.push({ type: 'local', fileName, title: path.basename(file, path.extname(file)) });
-    }
-    return this.AddItems(targets.map(p => p.id), items);
-    } catch (error) {
-      for (const fileName of created) await fs.promises.rm(path.join(this.media, fileName), { force: true }).catch(() => {});
-      throw error;
-    }
+    return this.RunExclusive(async () => {
+      const targets = this.Targets(destinationIds);
+      if (!Array.isArray(files) || !files.length) throw new Error('追加するファイルを選んでください。');
+      const count = this.data.playlists.reduce((n, list) => n + list.entries.length, 0);
+      if (count + files.length * targets.length > MAX_ENTRIES) throw new Error('登録数の上限は全リスト合計10000件です。');
+      const items = [], created = [];
+      try {
+        for (const file of files) {
+          const ext = path.extname(file).toLowerCase();
+          if (!MEDIA_EXTENSIONS.has(ext) || !(await fs.promises.stat(file)).isFile()) throw new Error('対応していないファイルです。');
+          const fileName = `${randomUUID()}${ext === '.wma' ? '.flac' : ext}`;
+          created.push(fileName);
+          if (ext === '.wma') {
+            if (!this.options.convertWma) throw new Error('WMAの変換環境が見つかりません。セットアップを再実行してください。');
+            await this.options.convertWma(file, path.join(this.media, fileName));
+          } else await fs.promises.copyFile(file, path.join(this.media, fileName));
+          items.push({ type: 'local', fileName, title: path.basename(file, path.extname(file)) });
+        }
+        return this.AddItems(targets.map(p => p.id), items);
+      } catch (error) {
+        for (const fileName of created) await fs.promises.rm(path.join(this.media, fileName), { force: true }).catch(() => {});
+        throw error;
+      }
+    });
   }
   // 複数の曲の移動・コピー（複数選択の一括操作。規則は共通の library-actions.cjs の TransferEntries）。全部成功か、操作前へ戻す。
   TransferEntries(options = {}) {

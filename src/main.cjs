@@ -478,12 +478,11 @@ function SyncPlayerExtras() {
   channel?.Send('media:command', { type: 'rate', value: speedStore ? speedStore.Get() : 1 }); // 再生速度も、読み込み・変更時に合わせ直す
 }
 function ChangeVolume(value) {
-  if (!Number.isFinite(value)) throw new Error('音量の値が正しくありません。');
-  store.data.settings.volume = Math.max(0, Math.min(1, value));
-  SetVolume(); Emit('volume', store.data.settings.volume);
+  const next = store.SetVolume(value, { persist: false });
+  SetVolume(); Emit('volume', next);
   clearTimeout(volumeSaveTimer);
-  volumeSaveTimer = setTimeout(() => { volumeSaveTimer = null; try { store.Save(); } catch (error) { Notify(`音量を保存できません: ${error.message}`); } }, 150);
-  return store.data.settings.volume;
+  volumeSaveTimer = setTimeout(() => { volumeSaveTimer = null; try { store.PersistVolume(); } catch (error) { Notify(`音量を保存できません: ${error.message}`); } }, 150);
+  return next;
 }
 function MiniState() {
   const list = store?.data.playlists.find(p => p.id === store.data.activePlaylistId);
@@ -1166,14 +1165,13 @@ async function Start() {
       } catch {}
     }
     if (data.duration > 0 && current?.playlistId && Math.abs((current.entry.duration || 0) - data.duration) > 1) {
-      let target = null, prevDuration;
+      const prevDuration = current.entry.duration;
       try {
-        target = store.Entry(current.playlistId, current.entryId);
-        prevDuration = target.duration;
-        target.duration = data.duration; current.entry.duration = data.duration;
-        store.Save(); Emit('duration', { entryId: current.entryId, duration: data.duration });
+        if (store.SetEntryDuration(current.playlistId, current.entryId, data.duration)) {
+          current.entry.duration = store.Entry(current.playlistId, current.entryId).duration;
+          Emit('duration', { entryId: current.entryId, duration: current.entry.duration });
+        }
       } catch {
-        if (target) target.duration = prevDuration;
         if (current?.entry) current.entry.duration = prevDuration;
       }
     }

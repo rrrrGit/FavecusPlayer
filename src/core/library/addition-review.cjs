@@ -80,33 +80,39 @@ class AdditionReview {
     const known = new Set(plan.operations.filter(op => op.duplicate).map(op => op.id));
     if (allowedIds.some(value => !known.has(value))) throw new Error('重複確認の指定が正しくありません。');
     this.Fresh(plan); plan.busy = true;
-    const allowed = new Set(allowedIds), selected = plan.operations.filter(op => !op.duplicate || allowed.has(op.id)), copied = [];
-    let before = null;
+    const execute = async () => {
+      const allowed = new Set(allowedIds), selected = plan.operations.filter(op => !op.duplicate || allowed.has(op.id)), copied = [];
+      let before = null;
+      try {
+        this.Fresh(plan);
+        if (this.store.data.playlists.reduce((n, p) => n + p.entries.length, 0) + selected.length > LIMIT) throw new Error('登録数の上限は全リスト合計10000件です。');
+        for (const itemIndex of new Set(selected.map(op => op.itemIndex))) {
+          const item = plan.items[itemIndex]; if (!item.sourceFile) continue;
+          this.Fresh(plan, false);
+          const destination = path.join(this.store.media, item.entry.fileName); copied.push(destination);
+          if (path.extname(item.sourceFile).toLowerCase() === '.wma') {
+            if (!this.store.options.convertWma) throw new Error('WMAの変換環境が見つかりません。セットアップを再実行してください。');
+            await this.store.options.convertWma(item.sourceFile, destination);
+          } else await fs.promises.copyFile(item.sourceFile, destination);
+        }
+        this.Fresh(plan); before = structuredClone(this.store.data);
+        const nowIso = new Date().toISOString();
+        for (const op of selected) {
+          const list = this.store.Playlist(op.playlistId);
+          list.entries.push({ ...structuredClone(plan.items[op.itemIndex].entry), id: randomUUID(), addedAt: nowIso });
+          list.lastAddedAt = nowIso;
+        }
+        if (selected.length) this.store.Save();
+        this.plans.delete(id);
+        return { state: this.store.Snapshot(), added: selected.length, skipped: plan.operations.length - selected.length };
+      } catch (error) {
+        if (before) this.store.data = before;
+        for (const file of copied) await fs.promises.rm(file, { force: true }).catch(() => {});
+        throw error;
+      }
+    };
     try {
-      if (this.store.data.playlists.reduce((n, p) => n + p.entries.length, 0) + selected.length > LIMIT) throw new Error('登録数の上限は全リスト合計10000件です。');
-      for (const itemIndex of new Set(selected.map(op => op.itemIndex))) {
-        const item = plan.items[itemIndex]; if (!item.sourceFile) continue;
-        this.Fresh(plan, false);
-        const destination = path.join(this.store.media, item.entry.fileName); copied.push(destination);
-        if (path.extname(item.sourceFile).toLowerCase() === '.wma') {
-          if (!this.store.options.convertWma) throw new Error('WMAの変換環境が見つかりません。セットアップを再実行してください。');
-          await this.store.options.convertWma(item.sourceFile, destination);
-        } else await fs.promises.copyFile(item.sourceFile, destination);
-      }
-      this.Fresh(plan); before = structuredClone(this.store.data);
-      const nowIso = new Date().toISOString();
-      for (const op of selected) {
-        const list = this.store.Playlist(op.playlistId);
-        list.entries.push({ ...structuredClone(plan.items[op.itemIndex].entry), id: randomUUID(), addedAt: nowIso });
-        list.lastAddedAt = nowIso;
-      }
-      if (selected.length) this.store.Save();
-      this.plans.delete(id);
-      return { state: this.store.Snapshot(), added: selected.length, skipped: plan.operations.length - selected.length };
-    } catch (error) {
-      if (before) this.store.data = before;
-      for (const file of copied) await fs.promises.rm(file, { force: true }).catch(() => {});
-      throw error;
+      return typeof this.store.RunExclusive === 'function' ? await this.store.RunExclusive(execute) : await execute();
     } finally { plan.busy = false; }
   }
 }

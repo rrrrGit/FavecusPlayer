@@ -2,11 +2,12 @@
 // お気に入り（v0.7.4〜）：お気に入りの曲は、シャッフル再生で、少しだけ選ばれやすくする（共通の shuffle-weight.cjs）。
 // ・単位＝曲のメディアのキー（再生回数と同じ。同じ動画・パートは、どのリストにあっても共通）。
 // ・ローカルの曲（local:...）はこの端末内のみ、Bilibiliの曲（bili:... / bili-av:...）は同期する（v0.7.5）。規則は favorites-core.cjs（共通JS）。
-const { ReadJson, WriteJsonAtomic } = require('../storage/json-file.cjs');
+const { ReadJsonProtected, WriteJsonAtomic } = require('../storage/json-file.cjs');
 const { CanonicalMediaKey } = require('./library-identity.cjs');
 const FavCore = require('./favorites-core.cjs');
 
 const { ValidKey, MAX_KEYS } = FavCore;
+const ValidFavoriteDoc = raw => !!raw && typeof raw === 'object' && !Array.isArray(raw) && (raw.version === 1 || Array.isArray(raw.keys));
 
 class FavoriteStore {
   constructor(file, options = {}) {
@@ -14,14 +15,14 @@ class FavoriteStore {
     this.now = options.now || (() => Date.now());
     this.onChange = null;
     this.dirty = new Set(); this.inFlight = new Set(); this.touched = new Set(); this.pushedOnce = false;
-    const { doc, migrated } = FavCore.Clean(ReadJson(file));
+    const { doc, migrated } = FavCore.Clean(ReadJsonProtected(file, ValidFavoriteDoc));
     this.doc = doc;
     this.keys = new Set(doc.keys);
     this.migrated = migrated;
   }
   Has(key) { return this.keys.has(key); }
   List() { return [...this.keys]; }
-  Save() { return WriteJsonAtomic(this.file, this.doc); }
+  Save() { return WriteJsonAtomic(this.file, this.doc, { backup: true }); }
   Set(key, value) {
     return this.SetMany([key], value).fav;
   }

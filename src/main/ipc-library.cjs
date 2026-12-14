@@ -155,11 +155,12 @@ module.exports = function RegisterLibrary(ctx) {
   Handle('library:duration', async (playlistId, entryId) => {
     const entry = S.store.Entry(playlistId, entryId); if (entry.duration) return entry.duration;
     const value = S.offline.Find(entry)?.duration || (entry.type === 'bilibili' ? (await S.biliAccount.Resolve(entry.url)).video?.duration : await LocalDuration(S.ffmpeg, path.join(S.store.media, entry.fileName)));
-    const actual = S.store.data.playlists.find(p => p.id === playlistId)?.entries.find(e => e.id === entryId);
-    if (actual && value > 0) {
-      const prev = actual.duration;
-      actual.duration = value;
-      try { S.store.Save(); } catch (error) { actual.duration = prev; throw error; }
+    if (value > 0) {
+      if (typeof S.store.SetEntryDuration === 'function') S.store.SetEntryDuration(playlistId, entryId, value);
+      else {
+        const actual = S.store.data.playlists.find(p => p.id === playlistId)?.entries.find(e => e.id === entryId);
+        if (actual) { const prev = actual.duration; actual.duration = value; try { S.store.Save(); } catch (error) { actual.duration = prev; throw error; } }
+      }
     }
     return value || null;
   });

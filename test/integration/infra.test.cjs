@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
-const { ReadJson, WriteJsonAtomic, RemoveFile } = require('../../src/core/storage/json-file.cjs');
+const { ReadJson, ReadJsonProtected, WriteJsonAtomic, RemoveFile } = require('../../src/core/storage/json-file.cjs');
 const { StartCrashDiagnostics } = require('../../src/core/desktop/crash-diagnostics.cjs');
 
 const root = path.join(__dirname, '../..');
@@ -254,6 +254,70 @@ test('local stores roll back in-memory state when WriteJsonAtomic fails', t => {
     assert.equal(trash.Clear(), false);
   });
   assert.equal(trash.List().length, 1);
+});
+
+test('ReadJsonProtected and auxiliary stores preserve damaged files and recover from atomic .bak backups', t => {
+  const { FavoriteStore } = require('../../src/core/library/favorites.cjs');
+  const { HistoryStore } = require('../../src/core/playback/play-history-store.cjs');
+  const { Store } = require('../../src/core/library/store.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-protected-json-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const favFile = path.join(dir, 'favorites.json');
+  const fav = new FavoriteStore(favFile, { now: () => 1000 });
+  fav.Set('bili:BV1xx411c7mD:p1', true);
+  fav.Set('bili:BV1yy411c7mD:p1', true);
+  assert.equal(fs.existsSync(`${favFile}.bak`), true);
+
+  // 本体を破損させたとき、破損原本を .damaged-* に残し .bak（1件目保存時点）から復旧する
+  fs.writeFileSync(favFile, '{corrupted-favorites', 'utf8');
+  const recoveredFav = new FavoriteStore(favFile, { now: () => 2000 });
+  assert.equal(recoveredFav.Has('bili:BV1xx411c7mD:p1'), true);
+  const damagedFav = fs.readdirSync(dir).find(name => name.startsWith('favorites.json.damaged-'));
+  assert.ok(damagedFav);
+  assert.equal(fs.readFileSync(path.join(dir, damagedFav), 'utf8'), '{corrupted-favorites');
+
+  const histFile = path.join(dir, 'play-history.json');
+  const hist = new HistoryStore(histFile, { now: () => 1000 });
+  hist.Add('bili:BV1xx411c7mD:p1', 1000);
+  hist.Add('bili:BV1yy411c7mD:p1', 2000);
+  fs.writeFileSync(histFile, '{"version":999}', 'utf8');
+  const recoveredHist = new HistoryStore(histFile, { now: () => 3000 });
+  assert.deepEqual(recoveredHist.Keys(10), ['bili:BV1xx411c7mD:p1']);
+  assert.ok(fs.readdirSync(dir).some(name => name.startsWith('play-history.json.damaged-')));
+
+  // Store の正規音量・再生時間更新メソッドと非同期直列化・失敗時ロールバック
+  const storeDir = path.join(dir, 'library-store');
+  const store = new Store(storeDir);
+  const pid = store.data.activePlaylistId;
+  store.Apply({ type: 'add', playlistId: pid, urls: 'https://www.bilibili.com/video/BV1xx411c7mD/' });
+  const eid = store.Playlist(pid).entries[0].id;
+  assert.equal(store.SetEntryDuration(pid, eid, 321), true);
+  assert.equal(store.SetEntryDuration(pid, eid, 321), false);
+  assert.equal(store.Entry(pid, eid).duration, 321);
+  assert.equal(store.SetVolume(0.42, { persist: false }), 0.42);
+  assert.equal(store.PersistVolume(), 0.42);
+
+  const reloadedStore = new Store(storeDir);
+  assert.equal(reloadedStore.Entry(pid, eid).duration, 321);
+  assert.equal(reloadedStore.data.settings.volume, 0.42);
+
+  const order = [];
+  const p1 = store.RunExclusive(async () => {
+    order.push('a-start');
+    await new Promise(r => setTimeout(r, 15));
+    order.push('a-end');
+    throw new Error('expected');
+  }).catch(() => 'caught');
+  const p2 = store.RunExclusive(async () => {
+    order.push('b-run');
+    return 'ok';
+  });
+  return Promise.all([p1, p2]).then(([r1, r2]) => {
+    assert.equal(r1, 'caught');
+    assert.equal(r2, 'ok');
+    assert.deepEqual(order, ['a-start', 'a-end', 'b-run']);
+  });
 });
 
 test('CI workflows, build script, and documentation invariants stay consistent', () => {
