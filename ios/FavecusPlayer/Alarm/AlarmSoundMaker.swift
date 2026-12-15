@@ -7,19 +7,19 @@ import Foundation
 /// iOS（AlarmKit）のシステムアラーム再生経路では通常再生より高域が抜けてこもりやすいため、
 /// 1) 元トラックのサンプルレート（48kHz / 44.1kHz）を維持して不要な2重リサンプリングを防止
 /// 2) ステレオのチャンネルレイアウト（AVChannelLayoutKey）を CAF へ明示
-/// 3) アラーム専用ファイルにのみ、超低域のダブつき整理（120Hzハイパス）と高域の抜け補正（3.5kHz +3.5dBハイシェルフ）を適用し、
-///    フィルタ後の真のピークを −0.5 dBFS へ正規化して音割れなく明瞭に鳴らす。
+/// 3) アラーム専用ファイルにのみ、超低域のダブつき整理（120Hzハイパス）と高域の抜け補正（2.6kHz +8dBハイシェルフ）を適用し、
+///    フィルタ後のサンプルピークを −0.7 dBFS へ正規化して音割れなく明瞭に鳴らす。
 enum AlarmSoundMaker {
     /// 出力フォーマット仕様の版番（既存アラームの自動再生成の判定に使用）。
-    static let formatVersion = 2
+    static let formatVersion = 3
     /// 音量を揃える：EQ＋フェードイン適用後のピークを −0.7 dBFS（0.92）へ（小さい音を上げるのは、最大 +12 dB まで）。最初の0.2秒はなめらかに立ち上げる。
     static let targetPeak: Float = 0.92
     static let maxBoost: Float = 4
     static let fadeInSeconds = 0.2
     /// アラーム用の明瞭化EQ設定（原本の曲ファイルは変更しない）。
     static let highPassHz: Double = 120
-    static let highShelfHz: Double = 3500
-    static let highShelfGainDB: Double = 3.5
+    static let highShelfHz: Double = 2600
+    static let highShelfGainDB: Double = 8
     static let highShelfSlope: Double = 0.75
 
     /// 2次 IIR バイクワッドフィルタ（Direct Form II Transposed・Double精度）。

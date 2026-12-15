@@ -196,7 +196,7 @@ final class AlarmSoundTests: XCTestCase {
         let midGain = steadyPeak(frequency: 1000)
         let highGain = steadyPeak(frequency: 8000)
         XCTAssertLessThan(lowGain, midGain * 0.5, "120Hzハイパスで60Hz超低域が減衰する")
-        XCTAssertGreaterThan(highGain, midGain * 1.30, "3.5kHz +3.5dBハイシェルフで高域が持ち上がる")
+        XCTAssertGreaterThan(highGain, midGain * 1.85, "2.6kHz +8dBハイシェルフで高域が持ち上がる")
 
         // 2) 48kHz 入力を 48kHz ステレオ CAF のまま書き出し、EQ後も音割れせず正規化される
         let source48 = try makeToneWAV(seconds: 3, sampleRate: 48000, frequency: 4000, amplitude: 0.95)
