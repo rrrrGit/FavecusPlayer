@@ -121,6 +121,14 @@ final class DownloadService: ObservableObject, MediaProvider {
             for job in jobs { jobRecords[job.id] = job.recordId }
             started = true
             for job in jobs { await evaluate(job.id, live: live) }
+            let existing = records.values.filter { $0.state == .completed }.compactMap { savedFile(key: $0.key, kind: $0.kind) }
+            Task(priority: .utility) {
+                for file in existing {
+                    guard !Task.isCancelled else { return }
+                    await LoudnessCache.shared.prepare(file)
+                    await Task.yield()
+                }
+            }
         } catch {
             message = "保存の記録を読み込めません：\(ErrorText.safe(error))"
         }
@@ -271,6 +279,7 @@ final class DownloadService: ObservableObject, MediaProvider {
 
     private func publish() async {
         records = Dictionary(uniqueKeysWithValues: await catalog.all().map { ($0.id, $0) })
+        LoudnessCache.shared.keepDownloads(Set(records.values.compactMap { $0.fileName }))
     }
 
     private func setProgress(jobId: String, _ value: Double) {
@@ -601,10 +610,12 @@ final class DownloadService: ObservableObject, MediaProvider {
                     try sharedArchive.extract(media, to: staged)
                 }.value
                 let duration = try await MediaProcessor.validate(file: staged, needsVideo: record.kind == "video", expectedDuration: record.duration)
+                let meanDb = await VolumeLeveling.meanDb(of: staged)
                 // 取り出している間に、同じ曲の保存が始まった・終わった場合は、重ねて記録しない
                 if covered(key: key, kind: record.kind) { continue }
                 let destination = directory.appendingPathComponent(name)
                 try FileManager.default.moveItem(at: staged, to: destination)
+                if let meanDb { LoudnessCache.shared.store(destination, meanDb: meanDb) }
                 var saved = DeviceMediaRecord(key: key, kind: record.kind, state: .completed)
                 saved.fileName = name
                 saved.quality = record.height
@@ -808,6 +819,47 @@ final class DownloadService: ObservableObject, MediaProvider {
         _ = await save(record)
     }
 
+    struct Duplicate: Identifiable {
+        let video: DeviceMediaRecord
+        let audio: DeviceMediaRecord
+        var id: String { video.key }
+    }
+
+    var duplicates: [Duplicate] {
+        records.values.compactMap { video in
+            guard video.kind == "video", video.state == .completed, video.duration > 0,
+                  let audio = record(key: video.key, kind: "audio"), audio.state == .completed,
+                  audio.duration > 0, abs(audio.duration - video.duration) <= max(1, video.duration * 0.005)
+            else { return nil }
+            return Duplicate(video: video, audio: audio)
+        }
+    }
+
+    @Published private(set) var organizing = false
+
+    func organize(_ candidates: [Duplicate]) async {
+        guard started, !organizing, !removingAll else { return }
+        organizing = true
+        defer { organizing = false }
+        var removed = 0
+        for pair in candidates {
+            guard !Task.isCancelled, !removingAll else { break }
+            guard let file = savedFile(key: pair.id, kind: "video"),
+                  let audioFile = savedFile(key: pair.id),
+                  let duration = try? await MediaProcessor.validate(file: file, needsVideo: true, expectedDuration: pair.audio.duration),
+                  abs(duration - pair.audio.duration) <= max(1, pair.audio.duration * 0.005),
+                  await MediaProcessor.comparableAudio(video: file, audio: audioFile),
+                  !Task.isCancelled, !transfers.jobs().contains(where: { $0.key == pair.id })
+            else { continue }
+            do {
+                let done = try await catalog.retireAudio(after: pair.video, excludingInUse: inUseFileNames?() ?? [], expectedAudio: pair.audio)
+                if done, await catalog.record(key: pair.id, kind: "audio") == nil { removed += 1 }
+            } catch { continue }
+        }
+        await publish()
+        message = "重複音声を\(removed)件整理しました。見送り \(candidates.count - removed)件（使用中・音質差・検証失敗など）。"
+    }
+
     private func attemptRetireAudio(after video: DeviceMediaRecord) async {
         let inUse = inUseFileNames?() ?? []
         do {
@@ -920,7 +972,9 @@ final class DownloadService: ObservableObject, MediaProvider {
             var useLocalAudio = false
             if reuseAudio, kind == "video", media.layout == "dash", media.streams.count == 2, media.duration > 0,
                let audio = savedFile(key: key), audio.pathExtension == "m4a",
-               let length = try? await MediaProcessor.validate(file: audio, needsVideo: false, expectedDuration: media.duration) {
+               let length = try? await MediaProcessor.validate(file: audio, needsVideo: false, expectedDuration: media.duration),
+               let bytes = self.record(key: key, kind: "audio")?.bytes, length > 0,
+               Double(bytes) * 8 / length >= Double(media.streams[1].bandwidth) {
                 useLocalAudio = abs(length - media.duration) <= max(1, media.duration * 0.005)
             }
             let wanted = useLocalAudio ? Array(media.streams.prefix(1)) : media.streams
@@ -1096,9 +1150,11 @@ final class DownloadService: ObservableObject, MediaProvider {
             } else {
                 duration = try await MediaProcessor.finalizeAudio(input: files[0], output: output, expectedDuration: job.duration)
             }
+            let meanDb = await VolumeLeveling.meanDb(of: output)
             if cancelRequested.contains(id) { throw DownloadError.cancelled } // 仕上げの間に取り消されたら、完了にしない
             let destination = directory.appendingPathComponent(name)
             try FileManager.default.moveItem(at: output, to: destination)
+            if let meanDb { LoudnessCache.shared.store(destination, meanDb: meanDb) }
             record.state = .completed
             record.fileName = name
             record.duration = duration
@@ -1139,6 +1195,7 @@ final class DownloadService: ObservableObject, MediaProvider {
         guard let measured = try? await MediaProcessor.finalizeAudio(input: audioFile, output: output, expectedDuration: duration) else { return }
         let destination = directory.appendingPathComponent(name)
         guard (try? FileManager.default.moveItem(at: output, to: destination)) != nil else { return }
+        await LoudnessCache.shared.prepare(destination)
         var record = DeviceMediaRecord(key: key, kind: "audio", state: .completed)
         record.fileName = name
         record.duration = measured

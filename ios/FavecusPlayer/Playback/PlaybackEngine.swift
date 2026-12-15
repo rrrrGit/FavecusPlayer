@@ -84,7 +84,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     @Published var favoriteRevision = 0
     @Published private(set) var extrasRevision = 0
     /// 音量の自動調整（曲ごとの平均音量の記録）。設定「曲ごとの音量差を自動で揃える」がオンのときだけ使う。
-    private let loudness = LoudnessCache()
+    private let loudness = LoudnessCache.shared
     /// 前回の続きから再生：最後の曲・位置の保存（端末内。同期しない）。なければ、保存も復元もしない。
     var resumeStore: ResumeStore?
     /// 起動後に、前回の曲を「一時停止の状態」で表示しているだけ（まだ読み込んでいない）。再生を押すと、保存した位置から始める。
@@ -861,6 +861,8 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         guard UserDefaults.standard.object(forKey: "volumeLeveling") as? Bool ?? true else { backend.gain = 1; return }
         if let cached = loudness.cachedGain(file) { backend.gain = Float(cached); return }
         backend.gain = 1
+        if let downloads = provider as? DownloadService,
+           file.deletingLastPathComponent().standardizedFileURL.path == downloads.directory.standardizedFileURL.path { return }
         let levelGen = levelingGeneration
         levelingTask = Task { [weak self] in
             guard let meanDb = await VolumeLeveling.meanDb(of: file), let self, !Task.isCancelled else { return }

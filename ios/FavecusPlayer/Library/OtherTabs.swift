@@ -44,6 +44,8 @@ private struct DownloadsList: View {
     @ObservedObject var downloads: DownloadService
     let stopPlayback: () -> Void
     @AppStorage("downloadWiFiOnly") private var wifiOnly = false
+    @State private var candidates: [DownloadService.Duplicate] = []
+    @State private var confirmOrganize = false
     @State private var confirmDeleteAll = false
     @State private var now = Date()
     @State private var reloading = false
@@ -113,7 +115,7 @@ private struct DownloadsList: View {
                         }
                         .buttonStyle(.borderless)
                         .tint(.red)
-                        .disabled(busy || savedCount == 0)
+                        .disabled(busy || downloads.organizing || savedCount == 0)
                         .accessibilityLabel("すべてのオフライン用データを削除")
                         Button {
                             Task {
@@ -129,6 +131,21 @@ private struct DownloadsList: View {
                         .disabled(reloading)
                         .accessibilityLabel("更新")
                     }
+                }
+                Button(downloads.organizing ? "重複音声を確認中…" : "動画と重複する音声を整理") {
+                    candidates = downloads.duplicates
+                    if candidates.isEmpty { downloads.message = "重複する保存音声はありません。" }
+                    else { confirmOrganize = true }
+                }
+                .disabled(busy || downloads.organizing)
+                .confirmationDialog("候補は\(candidates.count)件です。動画の音声と長さ・音質を確認し、単独の音声ファイルだけを削除します。元に戻せません。", isPresented: $confirmOrganize, titleVisibility: .visible) {
+                    Button("確認して重複音声を削除", role: .destructive) {
+                        Task {
+                            await downloads.organize(candidates)
+                            free = downloads.freeBytes()
+                        }
+                    }
+                    Button("キャンセル", role: .cancel) {}
                 }
                 Toggle("Wi-Fi接続時のみ保存", isOn: $wifiOnly)
             }
@@ -297,7 +314,7 @@ struct SettingsTab: View {
                 } header: {
                     Text("音量")
                 } footer: {
-                    Text("音量が大きい曲だけを、小さくします（大きくはしません）。保存済み・ローカルの曲が対象で、初めて再生する曲は、音量を測るため、数秒だけ遅れて反映されます。測った結果は、この端末に覚えます。")
+                    Text("小さい曲は大きく、大きい曲は小さくします。保存曲はダウンロード時、未保存の曲は再生時に測定します。")
                 }
                 Section("自動リストと統計") {
                     if let autoSettings = services.player?.autoSettings {
