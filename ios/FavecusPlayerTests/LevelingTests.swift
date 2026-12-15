@@ -69,6 +69,21 @@ final class LevelingTests: XCTestCase {
         XCTAssertEqual(VolumeLeveling.gain(meanDb: -70), 1, "無音に近い曲は、変えない")
     }
 
+    func testSampleComparesTheSamePhraseAtTwoLevels() throws {
+        for corrected in [false, true] {
+            let buffer = try XCTUnwrap(LevelSample.buffer(corrected: corrected))
+            let data = try XCTUnwrap(buffer.floatChannelData)[0]
+            let n = LevelSample.frames
+            XCTAssertEqual(Int(buffer.frameLength), 2 * n)
+            var sums = [0.0, 0.0]
+            for i in 0..<(2 * n) {
+                let sample = Double(data[i])
+                sums[i / n] += sample * sample
+            }
+            XCTAssertEqual(10 * log10(sums[1] / sums[0]), corrected ? 0 : 16, accuracy: 0.01)
+        }
+    }
+
     func testPreparedGainSurvivesRestartWithoutChangingAudio() async throws {
         let file = try makeTone(amplitude: 0.1, seconds: 2)
         let before = try Data(contentsOf: file)

@@ -833,7 +833,8 @@ async function Command(command, value) {
     return;
   }
   if (!current) return;
-  if (command === 'stop') StopPlayer();
+  if (command === 'pause') SendToPlayer('media:command', { type: 'pause' });
+  else if (command === 'stop') StopPlayer();
   else if (command === 'next' || command === 'previous') await Step(command === 'next' ? 1 : -1);
   else if (command === 'toggle') {
     if (!LivePlayer()) await LoadEntry(current.playlistId, current.entryId, current.pageMode, { forceNew: true, officialPlayer: current.officialPlayer, preserveCount: true, resume: { position: current.resumeAfterFailure?.position || 0, paused: false } });

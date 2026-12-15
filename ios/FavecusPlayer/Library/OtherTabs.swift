@@ -311,6 +311,9 @@ struct SettingsTab: View {
                 }
                 Section {
                     Toggle("曲ごとの音量差を自動で揃える", isOn: $leveling)
+                    LevelSampleControls {
+                        if services.player?.isPlayingNow == true { services.player?.pause() }
+                    }
                 } header: {
                     Text("音量")
                 } footer: {
