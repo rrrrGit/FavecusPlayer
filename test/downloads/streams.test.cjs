@@ -9,9 +9,24 @@ const signal=()=>new AbortController().signal;
 function Temp(t){const root=fs.mkdtempSync(path.join(os.tmpdir(),'favecus-download-'));t.after(()=>fs.rmSync(root,{force:true,recursive:true}));return root;}
 const stream=(id,height,codecs,bandwidth)=>({id,height,codecs,bandwidth,baseUrl:`https://a.bilivideo.com/${id}-${codecs}`,backupUrl:[`https://b.bilivideo.com/${id}`]});
 const info={dash:{video:[stream(16,360,'avc1',100000),stream(64,720,'avc1',500000),stream(80,1080,'avc1',1000000),stream(64,720,'hev1',200000)],audio:[stream(1,0,'mp4a',64000),stream(2,0,'mp4a',128000),stream(3,0,'mp4a',320000)]}};
-test('download selects compact compatible H264 and AAC streams, prefers <=720p and <=192kbps and rejects protection flags',()=>{
- const p=SelectStreams(info,'video');assert.equal(p.height,720);assert.match(p.streams[0].urls[0],/64-avc1/);assert.match(p.streams[1].urls[0],/2-mp4a/);
+test('FFmpegで動画と単独音声の全パケットを照合し、異なる音声を残す', async t => {
+ const {AudioHash}=require('../../src/core/downloads/duplicate-audio.cjs');
+ if(spawnSync('ffmpeg',['-version']).error) return t.skip('ffmpeg がありません');
+ const dir=Temp(t), audio=path.join(dir,'audio.m4a'), video=path.join(dir,'video.mp4'), other=path.join(dir,'other.m4a');
+ const ff=(...args)=>assert.equal(spawnSync('ffmpeg',['-v','error',...args]).status,0);
+ for(const [file,hz] of [[audio,440],[other,880]]) ff('-f','lavfi','-i','sine=frequency='+hz+':duration=1','-c:a','aac',file);
+ ff('-f','lavfi','-i','color=s=160x90:d=1','-i',audio,'-c:v','mpeg4','-c:a','copy',video);
+ const hash=await AudioHash('ffmpeg',audio,false);
+ assert.ok(hash);
+ assert.equal(await AudioHash('ffmpeg',video,true),hash);
+ assert.notEqual(await AudioHash('ffmpeg',other,false),hash);
+});
+test('download selects compact compatible H264 and AAC streams, prefers <=720p and highest AAC bitrate and rejects protection flags',()=>{
+ const p=SelectStreams(info,'video');assert.equal(p.height,720);assert.match(p.streams[0].urls[0],/64-avc1/);assert.match(p.streams[1].urls[0],/3-mp4a/);
  assert.equal(SelectStreams(info,'video',360).height,360);assert.equal(SelectStreams(info,'audio').streams.length,1);
+ assert.equal(SelectStreams(info,'audio').streams[0].bandwidth,320000);
+ const protectedAudio={...info.dash.audio[2],drm:true};
+ assert.equal(SelectStreams({dash:{audio:[protectedAudio,info.dash.audio[1]]}},'audio').streams[0].bandwidth,128000);
  for(const flag of ['is_preview','is_drm','drm_tech_type'])assert.throws(()=>SelectStreams({...info,[flag]:'1'},'video'),/保護/);
  for(const url of ['https://bilivideo.com.evil.test/a','https://a@a.bilivideo.com/a','http://localhost/a','file:///secret'])assert.throws(()=>MediaURL(url));
  assert.equal(MediaURL('http://a.bilivideo.com/a'),'https://a.bilivideo.com/a');assert.equal(SafeName('CON'),'_CON');

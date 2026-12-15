@@ -104,7 +104,7 @@ function SelectThumbnailVideo(info) {
 function SelectStreams(info, kind, height = 720) {
   if (!['video', 'audio'].includes(kind)) throw new Error('保存形式が正しくありません。');
   if (!info || Number(info.is_preview) > 0 || Number(info.is_drm) > 0 || Number(info.drm_tech_type) > 0) throw new Error('試聴用・保護された動画は保存できません。');
-  const audios = (info.dash?.audio || []).filter(a => /^mp4a/i.test(a.codecs || '') && !a.drm).sort((a, b) => (a.bandwidth > 192000) - (b.bandwidth > 192000) || (a.bandwidth > 192000 ? a.bandwidth - b.bandwidth : b.bandwidth - a.bandwidth));
+  const audios = (info.dash?.audio || []).filter(a => /^mp4a/i.test(a.codecs || '') && !a.drm).sort((a, b) => (Number(b.bandwidth) || 0) - (Number(a.bandwidth) || 0));
   const size = v => Number(v.height) || ({ 16: 360, 32: 480, 64: 720, 80: 1080 }[v.id]) || 9999;
   const videos = (info.dash?.video || []).filter(v => /^avc1/i.test(v.codecs || '') && !v.drm).sort((a, b) => (size(a) > height) - (size(b) > height) || (size(a) > height ? size(a) - size(b) : size(b) - size(a)) || (a.bandwidth || 0) - (b.bandwidth || 0));
   if (audios.length && (kind === 'audio' || videos.length)) {
