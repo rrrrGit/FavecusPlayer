@@ -58,6 +58,7 @@ async function ApplySink() {
   try {
     const devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audiooutput');
     const id = masterSink && devices.find(d => d.label === masterSink)?.deviceId || 'default';
+    if (context?.setSinkId) await context.setSinkId(id === 'default' ? '' : id);
     for (const e of document.querySelectorAll('video, audio')) if (typeof e.setSinkId === 'function' && e.sinkId !== id) await e.setSinkId(id);
   } catch { /* 出力先を変えられない：既定のまま */ }
 }
@@ -67,10 +68,60 @@ function ApplyRate() {
   if (masterRate === null) return;
   for (const e of document.querySelectorAll('video, audio')) if (Math.abs(e.playbackRate - masterRate) > .001) e.playbackRate = masterRate;
 }
+// 保存曲は計算済み倍率のみ。配信は同一オリジンの MediaSource に限り入力を測る。
+let context, onlineLeveling = false;
+const paths = new WeakMap();
+function AudioPath(e) {
+  const local = location.protocol === 'favecus:';
+  const online = onlineLeveling && location.protocol === 'https:' &&
+    e.currentSrc?.startsWith('blob:' + location.origin + '/');
+  let path = paths.get(e);
+  if (!path && typeof AudioContext !== 'undefined' && ((local && masterVolume > 1) || online)) {
+    try {
+      context ??= new AudioContext();
+      const gain = context.createGain(), limiter = context.createWaveShaper(), meter = context.createAnalyser();
+      meter.fftSize = 8192;
+      // 波形整形の入力範囲に収め、ピーク付近だけ滑らかに抑える。
+      limiter.curve = Float32Array.from({ length: 8193 }, (_, i) => {
+        const x = (i - 4096) / 1024;
+        return Math.abs(x) <= .85 ? x : Math.sign(x) * (.85 + .15 * Math.tanh((Math.abs(x) - .85) / .15));
+      });
+      gain.connect(limiter).connect(context.destination);
+      meter.connect(gain);
+      context.createMediaElementSource(e).connect(meter);
+      path = { gain, meter, data: new Float32Array(meter.fftSize), level: 1 };
+      paths.set(e, path);
+      void ApplySink();
+    } catch { return null; }
+  }
+  if (path) {
+    if (context.state === 'suspended') context.resume().catch(() => {});
+    if (path.src !== e.currentSrc || !online) {
+      path.src = e.currentSrc; path.power = 0; path.level = 1; path.samples = 0;
+    }
+    path.online = online;
+    path.gain.gain.setTargetAtTime(masterVolume * path.level / 4, context.currentTime, .025);
+  }
+  return path;
+}
+function MeasureStream(e) {
+  const path = paths.get(e);
+  if (!path?.online || e.paused || !onlineLeveling || !masterVolume) return;
+  path.meter.getFloatTimeDomainData(path.data);
+  let sum = 0;
+  for (const x of path.data) sum += x * x;
+  const power = sum / path.data.length;
+  if (power <= 1e-6) return;
+  path.power += (power - path.power) / Math.min(++path.samples, 24);
+  if (path.samples < 4) return;
+  path.level = Math.max(.25, Math.min(4, 10 ** (-16 / 20) / Math.sqrt(path.power)));
+  path.gain.gain.setTargetAtTime(masterVolume * path.level / 4, context.currentTime, .4);
+}
 function ApplyVolume() {
   if (masterVolume === null) return;
   for (const e of document.querySelectorAll('video, audio')) {
-    if (Math.abs(e.volume - masterVolume) > .001) e.volume = masterVolume;
+    const value = AudioPath(e) ? 1 : Math.min(1, masterVolume);
+    if (Math.abs(e.volume - value) > .001) e.volume = value;
     if (e.muted !== (masterVolume === 0)) e.muted = masterVolume === 0;
     knownMedia.add(e);
   }
@@ -85,8 +136,9 @@ function Report(force = false) {
   if (element !== currentMedia) { currentMedia = element; endReported = false; }
   if (!element) return;
   StartAtZero(element);
-  if (!knownMedia.has(element)) ApplyVolume();
+  if (!knownMedia.has(element) || paths.get(element)?.src !== element.currentSrc) ApplyVolume();
   if (!force && Date.now() - lastSend < 450) return; // 再生位置は約0.5秒ごとに送る（以前は約2秒ごとで、再生バーの位置が遅れて更新されていた）
+  if (!force) MeasureStream(element);
   lastSend = Date.now();
   let title = Text('.bpx-player-video-info-title') || Text('h1.video-title') || document.querySelector('meta[property="og:title"]')?.content || '';
   const artist = Text('.up-name');
@@ -145,7 +197,7 @@ ipcRenderer.on('media:command', (_event, command) => {
     return;
   }
   if (command.type === 'volume') {
-    if (Number.isFinite(command.value)) { masterVolume = Math.max(0, Math.min(1, command.value)); ApplyVolume(); }
+    if (Number.isFinite(command.value)) { onlineLeveling = command.onlineLeveling === true; masterVolume = Math.max(0, Math.min(4, command.value)); ApplyVolume(); }
     return;
   }
   const element = FindMedia();

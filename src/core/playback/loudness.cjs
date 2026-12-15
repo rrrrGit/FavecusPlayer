@@ -1,7 +1,5 @@
 'use strict';
-// 音量の自動調整（v0.7.3 F5）：曲ごとの音量差を、大きい曲を下げて揃える（上げない＝音割れを避ける）。規則は、PC版・iPhone版で同じ。
-// ・測るもの：曲全体の平均音量（RMS、dBFS。PC版は ffmpeg の volumedetect の mean_volume、iPhone版は復号した音声のRMS）。
-// ・補正：目標 −16 dBより大きい曲だけ、差の分だけ下げる。下げすぎないよう、下限は 0.25（−12 dB）。
+// 曲全体のRMSを目標 −16 dBFSへ近づける。補正は上下約12 dBまで。
 // ・測った結果は、曲のファイルごとに端末内へ覚える（ファイルが変わったら測り直す）。同期しない。
 const fs = require('node:fs');
 const path = require('node:path');
@@ -11,11 +9,11 @@ const { ReadJson, WriteJsonAtomic } = require('../storage/json-file.cjs');
 const TARGET_DB = -16;
 const MIN_GAIN = 0.25;
 
-// 平均音量（dBFS）から、再生音量の倍率（0.25〜1）。測れない・無音に近い曲は、1（変えない）。
+// 平均音量（dBFS）から、再生音量の倍率（0.25〜4）。測れない・無音に近い曲は、1（変えない）。
 function Gain(meanDb) {
   if (!Number.isFinite(meanDb) || meanDb <= -60) return 1;
   const gain = 10 ** ((TARGET_DB - meanDb) / 20);
-  return Math.max(MIN_GAIN, Math.min(1, gain));
+  return Math.max(MIN_GAIN, Math.min(4, gain));
 }
 
 // ffmpeg の volumedetect の出力（stderr）から、mean_volume（dB）を取り出す。なければ null。
@@ -48,7 +46,7 @@ class LoudnessStore {
           this.records[key] = { meanDb: value.meanDb, at: Number.isFinite(value.at) ? value.at : 0 };
         }
       }
-      this.Prune();
+      if (!options.downloads) this.Prune();
     }
   }
   Save() { return WriteJsonAtomic(this.file, { version: 1, records: this.records }); }
@@ -81,9 +79,11 @@ class LoudnessStore {
     if (this.running < limit) return run();
     return new Promise(resolve => this.waiting.push(() => resolve(run())));
   }
-  // 古い記録を整理する（最大2000件）。
+  // 保存曲は再生時に測らないので、ほかの曲の上限には含めない。
   Prune() {
-    const keys = Object.keys(this.records);
+    const downloads = this.options.downloads;
+    if (Object.keys(this.records).length <= 2000 + (downloads?.size || 0)) return;
+    const keys = Object.keys(this.records).filter(key => !downloads?.has(key.split('|')[0]));
     if (keys.length <= 2000) return;
     for (const key of keys.sort((a, b) => (this.records[a]?.at || 0) - (this.records[b]?.at || 0)).slice(0, keys.length - 2000)) delete this.records[key];
   }

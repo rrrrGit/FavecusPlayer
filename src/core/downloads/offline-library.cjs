@@ -14,6 +14,7 @@ const { DownloadSelection, EstimateKey, EstimateDownloads, LiveEstimate, PlanByt
 const { SafeName, SharedFolder, TrackFile } = require('./offline-layout.cjs');
 const { DownloadDiagnostic } = require('./download-errors.cjs');
 const { MigrateShared } = require('./offline-migration.cjs');
+const { OrganizeAudio } = require('./duplicate-audio.cjs');
 const { OfflineCleanup, ValidateCleanup } = require('./offline-cleanup.cjs');
 const Token = /^[a-f0-9]{64}\.(mp4|m4a)$/;
 const DEFAULT_MAX_RETRIES = 4;
@@ -32,8 +33,8 @@ function ShouldRetryDownload(error, stage = '') {
 function AtomicJSON(file, value) { const encoded = JSON.stringify(value, null, 2), tmp = `${file}.${randomUUID()}.tmp`; try { fs.writeFileSync(tmp, encoded, { flag: 'wx' }); fs.renameSync(tmp, file); return encoded; } finally { try { fs.rmSync(tmp, { force: true }); } catch {} } }
 function ReadJSON(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return fallback; throw e; } }
 class OfflineLibrary {
-  constructor({ directory, previousDirectories = [], settingsFile, fetch, ffmpeg, changed = () => {}, diagnostic = () => {}, libraryData = () => null, identify = () => {}, referenceData, resolve, cover, thumbnail = RemoteImage, improveCover = null, assemble = Assemble, transfer = DownloadStream, maxRetries = DEFAULT_MAX_RETRIES, retryDelayMs = DEFAULT_RETRY_DELAY_MS }) {
-    Object.assign(this, { settingsFile, fetch, ffmpeg, changed, diagnostic, libraryData, assemble, transfer, thumbnail, improveCover, maxRetries: Math.max(0, Number(maxRetries) || 0), retryDelayMs: Math.max(0, Number(retryDelayMs) || 0) }); this.active = new Map();
+  constructor({ directory, previousDirectories = [], settingsFile, fetch, ffmpeg, changed = () => {}, diagnostic = () => {}, libraryData = () => null, identify = () => {}, referenceData, resolve, cover, thumbnail = RemoteImage, improveCover = null, prepareAudio = null, assemble = Assemble, transfer = DownloadStream, maxRetries = DEFAULT_MAX_RETRIES, retryDelayMs = DEFAULT_RETRY_DELAY_MS }) {
+    Object.assign(this, { settingsFile, fetch, ffmpeg, changed, diagnostic, libraryData, assemble, transfer, thumbnail, improveCover, prepareAudio, maxRetries: Math.max(0, Number(maxRetries) || 0), retryDelayMs: Math.max(0, Number(retryDelayMs) || 0) }); this.active = new Map();
     this.cover = cover || ((...args) => new BilibiliDownloadSource(fetch, identify).Cover(...args));
     this.resolve = resolve || ((...args) => new BilibiliDownloadSource(fetch, identify).Resolve(...args)); this.job = null; this.controller = null; this.done = Promise.resolve();
     let settings = {}; try { settings = ReadJSON(settingsFile, {}); } catch { this.warning = '保存先の設定を読み込めません。標準の保存先を使用します。'; }
@@ -166,6 +167,7 @@ class OfflineLibrary {
     const value = this.IndexValue(records, cleanup);
     const encoded = AtomicJSON(path.join(this.directory, 'index.json'), value); this.records = new Map(records); this.recordIndex = null; this.cleanupRecords = cleanup; this.indexBytes = encoded;
   }
+  OrganizeAudio(confirm) { return OrganizeAudio(this, confirm); }
   ScheduleCleanup() { this.cleanup.Request(); }
   FlushCleanup() { this.cleanup.Flush(); }
   Pin(record) { return this.cleanup.Pin(record); }
@@ -357,6 +359,7 @@ class OfflineLibrary {
       const audio = plan.kind === 'video' ? this.Find(entry, 'audio', true) : null;
       const reuseAudio = audio && plan.layout === 'dash' && plan.streams.length === 2 &&
         audio.path.endsWith('.m4a') && plan.duration > 0 && audio.duration > 0 &&
+        audio.bytes * 8 / audio.duration >= (plan.streams[1].bandwidth || 0) &&
         Math.abs(audio.duration - plan.duration) <= Math.max(1, plan.duration * .005);
       // 合成入力に使う既存音声は、作業完了まで削除待ち整理から保護する。
       if (reuseAudio) releaseAudio = this.Pin(audio);
@@ -434,6 +437,10 @@ class OfflineLibrary {
         } catch (error) {
           if (signal.aborted) throw error;
         }
+      }
+      if (this.prepareAudio) {
+        task.phase = '音量を測定中'; this.Notify();
+        try { await this.prepareAudio(finalFile); } catch { /* 測定失敗でも保存を続ける */ }
       }
       signal.throwIfAborted(); releaseAudio?.(); releaseAudio = null; const previous = this.records.get(token); this.CommitRecord(record, audio); committed = true; await this.CleanupRecord(previous, record);
       this.liveEstimate?.Completed(entry, record.bytes, !!record.thumbnail);

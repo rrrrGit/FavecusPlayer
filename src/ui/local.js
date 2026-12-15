@@ -3,8 +3,8 @@ const params = new URL(location.href).searchParams;
 const name = params.get('media');
 const video = document.getElementById('local-video'), offline = params.get('offline');
 const playback = params.get('playback');
-if (/^[a-f0-9]{64}\.(mp4|m4a)$/.test(offline || '') && /^[a-f0-9-]{36}$/.test(playback || '')) video.src = `favecus://offline/${offline}?playback=${playback}`;
-else if (/^[a-f0-9-]{36}\.[a-z0-9]{2,5}$/.test(name || '')) video.src = `favecus://media/${name}`;
+if (/^[a-f0-9]{64}\.(mp4|m4a)$/.test(offline || '') && /^[a-f0-9-]{36}$/.test(playback || '')) video.src = `favecus://app/offline/${offline}?playback=${playback}`;
+else if (/^[a-f0-9-]{36}\.[a-z0-9]{2,5}$/.test(name || '')) video.src = `favecus://app/media/${name}`;
 video.addEventListener('error', () => { document.getElementById('local-error').textContent = '再生できません。ファイルの有無と形式を確認してください。MP4はH.264/AAC、WebMはVP8/VP9/Opusが目安です。'; });
 
 // ---- オリジナルの操作（ブラウザー標準のコントロールの代わり）。音量は下部の再生バーが担当する（preloadが全体の音量を管理するため、ここでは触れない）。

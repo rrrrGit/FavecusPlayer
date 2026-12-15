@@ -230,8 +230,8 @@ function PlaybackSettings() {
   OpenModal('再生・表示', `
     <label class="field">再生するデータの優先<select id="playback-source"><option value="saved">保存済みの動画・音声を優先</option><option value="online">オンラインを優先</option></select><small>保存済みを優先すると、対応するファイルがある曲はPCから再生します。変更は次の曲の読み込みから反映します。</small></label>
     <label class="field">プレイリスト欄の幅<input id="sidebar-width" type="range" min="170" max="400" step="1"><output id="sidebar-width-value"></output><small>変更はすぐに反映・保存されます。</small></label>
-    <label class="check-row"><input id="volume-leveling" type="checkbox">曲ごとの音量差を自動で揃える（大きい曲を下げます）</label>
-    <p class="form-note">保存済みの音声・動画と、ローカルの曲が対象です（オンライン再生は対象外）。初めて再生する曲は、音量を測るため、数秒だけ遅れて反映されます。曲を上げることはしません。</p>
+    <label class="check-row"><input id="volume-leveling" type="checkbox">曲ごとの音量差を自動で揃える（小さい曲を上げ、大きい曲を下げます）</label>
+    <p class="form-note">保存曲はダウンロード時に測定します。未保存の曲は音声を解析できる場合に再生中に調整します。</p>
     <label class="check-row"><input id="track-change-notice" type="checkbox">バックグラウンド再生中に曲が変わったらデスクトップ通知する（音なし）</label>
     <p class="form-note">最小化・トレイ格納中や別アプリ操作中に次の曲へ移ったときだけ、曲名を通知します。既定はオフです。</p>
     <label class="check-row"><input id="auto-thumbnail" type="checkbox">アプリを前面で使っていない間は、自動で曲モードにする</label>

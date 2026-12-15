@@ -4,6 +4,21 @@
 module.exports = function RegisterDownloads(ctx) {
   const S = ctx;
   const { Handle, ParseBilibili, ScheduleAutoDownload, dialog, fs, path, shell } = ctx;
+  let organizing = false;
+  Handle('downloads:organize-audio', async () => {
+    if (organizing) throw new Error('重複音声を確認中です。');
+    organizing = true;
+    try {
+      return await S.offline.OrganizeAudio(async count => {
+        const answer = await dialog.showMessageBox(S.win, {
+          type: 'warning', buttons: ['キャンセル', '確認して整理'], defaultId: 0, cancelId: 0,
+          message: '重複音声の候補が' + count + '件あります。',
+          detail: '動画内の音声と一致する単独の音声ファイルだけを削除します。使用中のものは残します。元に戻せません。'
+        });
+        return answer.response === 1;
+      });
+    } finally { organizing = false; }
+  });
   Handle('downloads:state', () => S.offline.Snapshot());
   Handle('downloads:auto-get', () => S.autoDownloads ? S.autoDownloads.All() : {});
   Handle('downloads:auto-set', (playlistId, rule) => {
