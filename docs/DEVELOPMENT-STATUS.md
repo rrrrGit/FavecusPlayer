@@ -109,6 +109,13 @@ Windowsで自動テスト765件成功、13件スキップ。購読の開始を�
 - リンク切れURL差し替え（メタデータ引き継ぎ）：共通JSへ `replace-url` と同期 `Diff` のURL更新・再生回数台帳 `TransferKey` を追加し、曲名・登録曲ID・並び順・複数所属リスト・`mediaId` 一対一整合・再生回数・お気に入り・再生履歴を引き継いでBilibili動画URLのみを差し替えられるようにした（PC/iPhone両対応）。
 - ローカル検証：共通JSバンドル生成、構文検査（222ファイル）、Node全テスト776件（763成功、環境依存13件スキップ、失敗0件）に成功。iOSシミュレーターはGitHub Actionsで確認、実機・Windows実画面・Discord実表示は未確認。
 
+## release/v0.8.0 コード診断に基づく仕様統一・保存保護強化・ファイル分割整理（2026-12-20）
+
+- 仕様差・制約差の統一：共通JS `LibraryApp.Apply` の `replace-url` 応答に `videoAliases` 解決済みの `oldKey` / `newKey` / `oldStillUsed` を追加し、iPhone版URL差し替えでの短縮URL展開・長さ取得・キー引き継ぎ・キー一覧更新をPC版と統一。`SupabaseSyncRepository` の送信時 `deviceId` 検証を `schema.sql` と一致する文字種・64文字上限へ統一し、リリース監査スクリプト（`audit-release.py`）にiOS版数一致検証を追加。
+- 保存安全性と競合防止の強化：`main.cjs` 等からの `store.data` 直接変更を廃止して `Store` の検証・ロールバック付きメソッド（`SetVolume` / `PersistVolume` / `SetEntryDuration`）へ統一し、ファイル追加コミットに同期開始型の非同期排他直列化（`RunExclusive`）を導入。補助JSONストア（お気に入り・再生履歴・最近削除・再生時間・リスト表示設定・自動保存）に原子的 `.bak` 更新と破損原本退避（`.damaged-*`）＋自動復旧を追加。
+- 保守性整理とテスト改善：PC版 `main.cjs` に残っていたIPC登録を `ipc-player.cjs` / `ipc-system.cjs` へ分離し、`06-list-view.js` を `06-navigation-menus.js` と `07-list-view.js` へ分割、`style.css` をトークン等価検証つきで複数行整形。iPhone版の肥大化した4ファイルを機能別ファイル（`PlaylistDetailSheets.swift`, `ArtworkStore+Analysis.swift`, `DownloadService+MediaAndCache.swift`, `PlaybackEngine+SessionExtras.swift`）へ分離し、ファイル分割や改行で壊れやすかった正規表現テストを意味契約ベースへ改善。
+- 検証：共通JSバンドル生成、構文検査（227ファイル）、Node全テスト780件（767成功、環境依存13件スキップ、失敗0件）に成功。42640d6 の [iOSビルド](https://github.com/rrrrGit/FavecusPlayer/actions/runs/50565324605) でもシミュレーターXCTest・Windows取り込み検証・未署名IPA生成まで全工程の成功を確認。iPhone実機・Windows実画面・外部サービス実通信は未確認。
+
 ## v0.7.9 残る確認
 
 - 同期する端末を両方更新し、大きな階層や共有リストで削除ロックの範囲変更、解除を実機で確認する。
