@@ -18404,14 +18404,24 @@
   "call": "LedgerTransferKey",
   "args": [
    {
-    "text": "{\"version\":1,\"deviceId\":\"devA\",\"epoch\":1,\"cursor\":0,\"entries\":{\"bili:BV1aaaaaaaa1:p1\":{\"devA\":{\"count\":4,\"at\":1700000000000,\"months\":{\"2026-12\":4}}}}}",
+    "text": "{\"version\":1,\"deviceId\":\"devA\",\"epoch\":0,\"legacyImported\":false,\"syncCursor\":0,\"rows\":{\"devA|0|2026-12|bili:BV1aaaaaaaa1:p1\":4}}",
     "fromKey": "bili:BV1aaaaaaaa1:p1",
     "toKey": "bili:BV1bbbbbbbb2:p1",
     "now": 1800000000000
    }
   ],
   "expect": {
-   "error": "Cannot convert undefined or null to object"
+   "text": "{\"version\":1,\"deviceId\":\"devA\",\"epoch\":0,\"legacyImported\":false,\"syncCursor\":0,\"rows\":{\"devA|0|2026-12|bili:BV1aaaaaaaa1:p1\":4,\"devA|0|2027-01|bili:BV1bbbbbbbb2:p1\":4}}",
+   "row": {
+    "id": "devA|0|2027-01|bili:BV1bbbbbbbb2:p1",
+    "device": "devA",
+    "epoch": 0,
+    "month": "2027-01",
+    "key": "bili:BV1bbbbbbbb2:p1",
+    "n": 4,
+    "transferred": 4
+   },
+   "transferred": 4
   }
  },
  {
@@ -18419,7 +18429,7 @@
   "call": "LedgerTransferKey",
   "args": [
    {
-    "text": "{\"version\":1,\"deviceId\":\"devA\",\"epoch\":1,\"cursor\":0,\"entries\":{\"bili:BV1aaaaaaaa1:p1\":{\"devA\":{\"count\":4,\"at\":1700000000000,\"months\":{\"2026-12\":4}}}}}",
+    "text": "{\"version\":1,\"deviceId\":\"devA\",\"epoch\":0,\"legacyImported\":false,\"syncCursor\":0,\"rows\":{\"devA|0|2026-12|bili:BV1aaaaaaaa1:p1\":4}}",
     "fromKey": "bili-av:12345:p1",
     "toKey": "bili:BV1aaaaaaaa1:p1",
     "now": 1800000000000,
@@ -18432,7 +18442,7 @@
    }
   ],
   "expect": {
-   "text": "{\"version\":1,\"deviceId\":\"devA\",\"epoch\":1,\"cursor\":0,\"entries\":{\"bili:BV1aaaaaaaa1:p1\":{\"devA\":{\"count\":4,\"at\":1700000000000,\"months\":{\"2026-12\":4}}}}}",
+   "text": "{\"version\":1,\"deviceId\":\"devA\",\"epoch\":0,\"legacyImported\":false,\"syncCursor\":0,\"rows\":{\"devA|0|2026-12|bili:BV1aaaaaaaa1:p1\":4}}",
    "row": null,
    "transferred": 0
   }
