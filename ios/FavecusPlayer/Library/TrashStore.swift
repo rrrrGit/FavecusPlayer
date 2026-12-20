@@ -65,17 +65,41 @@ final class TrashStore: ObservableObject {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: file),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any], root["version"] as? Int == 1,
-              let raw = root["items"] as? [[String: Any]] else { return }
-        items = pruned(raw.compactMap { entry(from: $0) })
+        let fm = FileManager.default
+        let bak = file.appendingPathExtension("bak")
+        let decode: (URL) -> (entries: [TrashEntry]?, exists: Bool) = { target in
+            guard fm.fileExists(atPath: target.path) else { return (nil, false) }
+            guard let data = try? Data(contentsOf: target),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  root["version"] as? Int == 1,
+                  let raw = root["items"] as? [[String: Any]] else { return (nil, true) }
+            return (self.pruned(raw.compactMap { self.entry(from: $0) }), true)
+        }
+        let main = decode(file)
+        if let loaded = main.entries {
+            items = loaded
+            return
+        }
+        if main.exists {
+            let aside = file.deletingLastPathComponent().appendingPathComponent("trash.damaged-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8)).json")
+            try? fm.moveItem(at: file, to: aside)
+        }
+        if let recovered = decode(bak).entries {
+            items = recovered
+            _ = save()
+        }
     }
 
     @discardableResult
     private func save() -> Bool {
         let objects = items.compactMap { try? JSONSerialization.jsonObject(with: Data($0.json.utf8)) }
         guard let data = try? JSONSerialization.data(withJSONObject: ["version": 1, "items": objects]) else { return false }
-        do { try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]); return true } catch { return false }
+        do {
+            try AtomicJsonFile.writeData(data, to: file, backup: true)
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// 削除の保存に成功したあとに呼ぶ（共通JSが作った項目のJSON）。形が正しくなければ入れない。
@@ -88,8 +112,11 @@ final class TrashStore: ObservableObject {
     @discardableResult
     func addReturningId(json: String) -> String? {
         guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any], let added = entry(from: object) else { return nil }
+        let prev = items
         items = pruned([added] + items.filter { $0.id != added.id })
-        return save() ? added.id : nil
+        if save() { return added.id }
+        items = prev
+        return nil
     }
 
     func remove(id: String) {

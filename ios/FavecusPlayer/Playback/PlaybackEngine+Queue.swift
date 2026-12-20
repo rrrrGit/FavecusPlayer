@@ -10,7 +10,10 @@ extension PlaybackEngine {
 
     /// 再生キューの表示を、共通JSの再生順（再生済み履歴＋これからの予定）に合わせる。
     func refreshQueue() async {
+        let mine = generation
+        guard current != nil else { return }
         guard let text = try? await core.callAsync("QueueList", "{}"),
+              mine == generation, current != nil,
               let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any], object["error"] == nil,
               let ids = object["upcoming"] as? [String] else { return }
         let historyIds = object["history"] as? [String] ?? []
@@ -18,10 +21,27 @@ extension PlaybackEngine {
         upcoming = ids.compactMap { entry($0) }
     }
 
-    /// シャッフルの切り替え（利用者の操作）。再生キューも、すぐに組み直す。
+    /// シャッフルの切り替え（利用者の操作）。端末内保存・同期反映のうえ、再生キューもすぐに組み直す。
     func setShuffle(_ on: Bool) {
+        let changed = shuffle != on
+        shuffle = on
+        playbackDefaults?.set(on, forKey: Self.shuffleDefaultsKey)
+        if changed {
+            counts?.setShuffleEnabled(on)
+        }
+        guard changed else { return }
+        resyncShuffleQueue(expected: on)
+    }
+
+    /// 他端末から同期受信したシャッフル状態を反映する（同期ループを避けるため counts.setShuffleEnabled は呼ばない）。
+    func applySyncedShuffle(_ on: Bool) {
+        playbackDefaults?.set(on, forKey: Self.shuffleDefaultsKey)
         guard shuffle != on else { return }
         shuffle = on
+        resyncShuffleQueue(expected: on)
+    }
+
+    private func resyncShuffleQueue(expected on: Bool) {
         let mine = generation
         queueSyncSerial += 1
         let serial = queueSyncSerial

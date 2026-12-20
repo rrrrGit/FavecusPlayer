@@ -51,6 +51,19 @@ enum MediaShareFile {
         if trimmed.count > maxBaseLength {
             trimmed = String(trimmed.prefix(maxBaseLength)).trimmingCharacters(in: Self.trimChars)
         }
+        // 4バイト絵文字や結合文字でも APFS の 255 バイト上限を超えないよう UTF-8 バイト長で丸める。
+        let maxUTF8Bytes = max(16, 240 - ext.utf8.count - 1)
+        if trimmed.utf8.count > maxUTF8Bytes {
+            var limited = ""
+            var byteCount = 0
+            for ch in trimmed {
+                let len = String(ch).utf8.count
+                if byteCount + len > maxUTF8Bytes { break }
+                limited.append(ch)
+                byteCount += len
+            }
+            trimmed = limited.trimmingCharacters(in: Self.trimChars)
+        }
         return trimmed
     }
 
@@ -129,12 +142,17 @@ struct ShareChoice: Identifiable {
         let url = dir.appendingPathComponent(MediaShareFile.sanitizedFileName(title: title, fallbackName: "audio", pathExtension: "m4a"))
         session.outputURL = url
         session.outputFileType = .m4a
+        let gate = ExportCancelGate()
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                guard gate.beginIfActive() else {
+                    continuation.resume()
+                    return
+                }
                 session.exportAsynchronously { continuation.resume() }
             }
         } onCancel: {
-            session.cancelExport()
+            if gate.markCancelledAndShouldAbort() { session.cancelExport() }
         }
         if Task.isCancelled || session.status == .cancelled {
             MediaShareFile.cleanup(dir)

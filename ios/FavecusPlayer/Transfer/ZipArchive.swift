@@ -142,6 +142,8 @@ final class ZipArchive {
         }
         let directory = try source.read(at: directoryOffset, count: Int(directorySize))
         var at = 0, total: UInt64 = 0
+        var spans: [(start: UInt64, end: UInt64)] = []
+        spans.reserveCapacity(Int(count))
         for _ in 0..<Int(count) {
             guard at + 46 <= directory.count, directory.u32(at) == 0x02014b50 else { throw ZipError.invalid("ZIPが壊れています。") }
             let flags = directory.u16(at + 8), method = directory.u16(at + 10), crc = UInt32(directory.u32(at + 16))
@@ -184,10 +186,18 @@ final class ZipArchive {
             let localName = try source.read(at: local + 30, count: localNameLength)
             let start = local + 30 + UInt64(localNameLength + localExtraLength)
             guard String(data: localName, encoding: .utf8) == name, start + packed <= directoryOffset, packed == bytes else { throw ZipError.invalid("ZIPの内容が一致しません。") }
+            spans.append((start: local, end: start + packed))
             entries[name] = ZipEntry(name: name, start: start, bytes: bytes, crc: crc)
             names.append(name)
         }
         guard at == directory.count else { throw ZipError.invalid("ZIPの一覧サイズが一致しません。") }
+        // ZIP ボム対策：異なるエントリが重複するバイト領域を指していないことを検証する（P1-9）。
+        if spans.count > 1 {
+            spans.sort { $0.start < $1.start }
+            for i in 1..<spans.count where spans[i].start < spans[i - 1].end {
+                throw ZipError.invalid("ZIPのエントリ領域が重複しています。")
+            }
+        }
         totalBytes = total
     }
 

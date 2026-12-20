@@ -76,12 +76,12 @@ enum StreamStatus: Equatable {
 /// 続けても同じ結果になる拒否（401/412/429）は、別の候補へ進まず止める。403 は PC 版と同じく次の候補 URL を試す。Cookieは付けない。
 final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     static let identifier = "app.favecus.player.downloads"
-    /// AppDelegate が受け取った、背面で終わった通信の完了通知（identifier ごと。メインスレッドだけで触る）。
-    nonisolated(unsafe) static var pendingCompletion: [String: () -> Void] = [:]
-    nonisolated(unsafe) private static var eventsFinished: Set<String> = []
+    /// AppDelegate が受け取った、背面で終わった通信の完了通知（identifier ごと。MainActor 上で保護）。
+    @MainActor static var pendingCompletion: [String: () -> Void] = [:]
+    @MainActor private static var eventsFinished: Set<String> = []
 
-    /// AppDelegate から：背面の通信の完了通知を登録する（先に終了イベントが届いていれば、すぐ呼ぶ）。メインスレッドだけ。
-    static func register(identifier: String, completion: @escaping () -> Void) {
+    /// AppDelegate から：背面の通信の完了通知を登録する（先に終了イベントが届いていれば、すぐ呼ぶ）。
+    @MainActor static func register(identifier: String, completion: @escaping () -> Void) {
         if eventsFinished.remove(identifier) != nil { completion() } else { pendingCompletion[identifier] = completion }
     }
 
@@ -106,14 +106,23 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
     private var jobsCache: [String: DownloadJob] = [:]
     private var jobsCacheLoaded = false
     private var resumes: [String: Int] = [:] // 通信の途中切れからの再開の回数（取得の単位ごと）
+    private var resumedTaskIds: Set<Int> = [] // withResumeData で途中再開したタスク識別子（206 offset>0 許容判定）
     private var cancelling: Set<String> = [] // アプリ自身が取り消したジョブ（それ以外の取り消し＝システムによる中断は、失敗として残す）
     private var removed: Set<String> = [] // 削除済みジョブ（遅れて届くデリゲート通知で .err を復活させない）
     private var activity: [String: Date] = [:] // 取得の単位（ジョブID#番号）ごとの、最後にデータを受け取った（または始めた）時刻
     private var restarting: Set<Int> = [] // 受信が途絶えたため、アプリ自身が取り直しているタスク（taskIdentifier 単位）
+    private var _onChange: (@Sendable (String) -> Void)?
+    private var _onProgress: (@Sendable (String, Double) -> Void)?
     /// 取得の状態が変わった（ジョブID）。
-    var onChange: (@Sendable (String) -> Void)?
+    var onChange: (@Sendable (String) -> Void)? {
+        get { lock.withLock { _onChange } }
+        set { lock.withLock { _onChange = newValue } }
+    }
     /// 進み具合（ジョブID、0〜1）。
-    var onProgress: (@Sendable (String, Double) -> Void)?
+    var onProgress: (@Sendable (String, Double) -> Void)? {
+        get { lock.withLock { _onProgress } }
+        set { lock.withLock { _onProgress = newValue } }
+    }
 
     init(configuration: URLSessionConfiguration, identifier: String = BackgroundTransfers.identifier, jobsDirectory: URL, stagingRoot: URL, wifiOnly: @escaping @Sendable () -> Bool = { false }) {
         self.identifier = identifier
@@ -258,26 +267,35 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
         lock.unlock()
         guard idle >= idleFor else { return 0 }
         let tasks = await session.allTasks.filter { Self.parse($0.taskDescription)?.id == id }
-        guard var latest = self.job(id) else { return 0 }
         var handled = 0
         for index in pending {
-            guard latest.streams.indices.contains(index), !FileManager.default.fileExists(atPath: streamFile(latest, index).path), !FileManager.default.fileExists(atPath: errorFile(id, index).path) else { continue }
             let description = "\(id)#\(index)"
-            lock.lock()
-            let bytes = written[id]?[index] ?? 0
-            for task in tasks where task.taskDescription == description { restarting.insert(task.taskIdentifier) }
-            written[id]?[index] = 0
-            lock.unlock()
+            let step: (bytes: Int64, stream: JobStream, streamCount: Int, nextJob: DownloadJob?)? = lock.withLock {
+                guard !removed.contains(id), !cancelling.contains(id), var latest = jobLocked(id),
+                      latest.streams.indices.contains(index),
+                      !FileManager.default.fileExists(atPath: streamFile(latest, index).path),
+                      !FileManager.default.fileExists(atPath: errorFile(id, index).path) else { return nil }
+                let bytes = written[id]?[index] ?? 0
+                for task in tasks where task.taskDescription == description { restarting.insert(task.taskIdentifier) }
+                written[id]?[index] = 0
+                let currentStream = latest.streams[index]
+                var advanced: DownloadJob? = nil
+                if currentStream.urlIndex + 1 < currentStream.urls.count {
+                    latest.streams[index].urlIndex += 1
+                    if (try? write(latest)) != nil { advanced = latest }
+                }
+                return (bytes, currentStream, latest.streams.count, advanced)
+            }
+            guard let step else { continue }
             for task in tasks where task.taskDescription == description { task.cancel() }
-            let stream = latest.streams[index]
-            if stream.urlIndex + 1 < stream.urls.count {
-                latest.streams[index].urlIndex += 1
-                if (try? lock.withLock { try write(latest) }) != nil, (try? enqueue(latest, index)) != nil { handled += 1; continue }
+            if let nextJob = step.nextJob, (try? enqueue(nextJob, index)) != nil {
+                handled += 1
+                continue
             }
             let wifi = wifiOnly() ? "・Wi-Fi接続時のみ保存がオン" : ""
             // 原因の切り分け用：どの配信先の候補で止まったか（ホスト名のみ。パス・検索条件・認証に関わる部分は出さない）と、何本目の取得か
-            let hosts = stream.urls.compactMap { URL(string: $0)?.host }.joined(separator: " → ")
-            let detail = "受信 \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))・候補 \(stream.urlIndex + 1)/\(max(stream.urls.count, 1))・\(Int(idle / 60))分 受信なし・\(index + 1)/\(latest.streams.count)本目\(hosts.isEmpty ? "" : "・配信先 " + hosts)\(wifi)"
+            let hosts = step.stream.urls.compactMap { URL(string: $0)?.host }.joined(separator: " → ")
+            let detail = "受信 \(ByteCountFormatter.string(fromByteCount: step.bytes, countStyle: .file))・候補 \(step.stream.urlIndex + 1)/\(max(step.stream.urls.count, 1))・\(Int(idle / 60))分 受信なし・\(index + 1)/\(step.streamCount)本目\(hosts.isEmpty ? "" : "・配信先 " + hosts)\(wifi)"
             fail(id, index, "取得が進みません（\(detail)）。時間を置いて、もう一度保存してください。", refused: false, retryable: true)
             handled += 1
         }
@@ -356,17 +374,20 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        handleFinishedDownload(taskDescription: downloadTask.taskDescription, response: downloadTask.response, originalURL: downloadTask.originalRequest?.url, location: location)
+        let resumed = lock.withLock { resumedTaskIds.remove(downloadTask.taskIdentifier) != nil }
+        handleFinishedDownload(taskDescription: downloadTask.taskDescription, response: downloadTask.response, originalURL: downloadTask.originalRequest?.url, location: location, isResumed: resumed)
     }
 
-    func handleFinishedDownload(taskDescription: String?, response rawResponse: URLResponse?, originalURL: URL?, location: URL) {
+    func handleFinishedDownload(taskDescription: String?, response rawResponse: URLResponse?, originalURL: URL?, location: URL, isResumed: Bool = false) {
         // このメソッドを抜けると一時ファイルが消えるため、確認と移動をここで終える。
         guard let (id, index) = Self.parse(taskDescription) else { return }
-        let activeJob: DownloadJob? = lock.withLock {
-            guard !removed.contains(id) else { return nil }
-            return jobLocked(id)
+        let active: (job: DownloadJob, resumedByRecord: Bool)? = lock.withLock {
+            guard !removed.contains(id), let job = jobLocked(id) else { return nil }
+            let resumed = isResumed || (resumes["\(id)#\(index)"] ?? 0) > 0
+            return (job, resumed)
         }
-        guard let job = activeJob, job.streams.indices.contains(index) else { return }
+        guard let active, active.job.streams.indices.contains(index) else { return }
+        let job = active.job
         guard let response = rawResponse as? HTTPURLResponse else { reject(id, index, "配信先の応答を確認できません。", refused: false, retryable: true); return }
         guard response.statusCode == 200 || response.statusCode == 206 else {
             let host = originalURL?.host.map { "・配信先 " + $0 } ?? ""
@@ -379,10 +400,16 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
         let size = (try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? NSNumber)?.int64Value ?? -1
         if size <= 0 { reject(id, index, "取得したデータが空です。", refused: false, retryable: true); return }
         if response.statusCode == 206 {
-            guard let rangeTotal = MediaHeaders.fullContentRangeTotal(response.value(forHTTPHeaderField: "Content-Range")), size == rangeTotal else {
+            // 途中再開タスク（withResumeData）では bytes <offset>-<end>/<total>（offset > 0）を許可する（P0-13）。
+            guard let rangeTotal = MediaHeaders.contentRangeTotal(response.value(forHTTPHeaderField: "Content-Range"), allowNonZeroStart: active.resumedByRecord), size == rangeTotal else {
                 reject(id, index, "取得したサイズが想定と一致しません。", refused: false, retryable: true)
                 return
             }
+        } else if response.statusCode == 200,
+                  let lengthHeader = response.value(forHTTPHeaderField: "Content-Length")?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  let expectedLength = Int64(lengthHeader), expectedLength > 0, size != expectedLength {
+            reject(id, index, "取得したサイズが想定と一致しません。", refused: false, retryable: true)
+            return
         }
         if job.streams[index].size > 0, size != Int64(job.streams[index].size) { reject(id, index, "取得したサイズが想定と一致しません。", refused: false, retryable: true); return }
         let destination = streamFile(job, index)
@@ -394,7 +421,11 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
             lock.withLock {
                 if removed.contains(id) { try? FileManager.default.removeItem(at: staging(id)) }
             }
-            fail(id, index, "取得したファイルを保存できません。", refused: false)
+            let ns = error as NSError
+            let fatalStorage = (ns.domain == NSCocoaErrorDomain && (ns.code == NSFileWriteOutOfSpaceError || ns.code == NSFileWriteNoPermissionError))
+                || (ns.domain == NSPOSIXErrorDomain && [Int(ENOSPC), Int(EACCES), Int(EPERM), Int(EROFS)].contains(ns.code))
+            let message = fatalStorage ? "空き容量または書き込み権限が不足しているため保存できません。" : "取得したファイルを保存できません。"
+            fail(id, index, message, refused: fatalStorage, retryable: false)
             return
         }
         let shouldNotify = lock.withLock {
@@ -410,16 +441,17 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.withLock { _ = resumedTaskIds.remove(task.taskIdentifier) }
         guard let error, let (id, index) = Self.parse(task.taskDescription) else { return }
         if (error as? URLError)?.code == .cancelled {
             let own: Bool = lock.withLock { cancelling.contains(id) || removed.contains(id) || restarting.remove(task.taskIdentifier) != nil }
             if !own { fail(id, index, "中断されました。もう一度保存してください。", refused: false) } // システムによる取り消し（終了など）。既に削除済みのジョブは復活させない
             return
         }
-        // 通信の途中切れ：OSが持つ再開用のデータがあれば、続きから取得し直す（同じURL。2回まで。Wi-Fiのみ設定時は最新制約を保つため使わない）。
+        // 通信の途中切れ：OSが持つ再開用のデータがあれば、続きから取得し直す（同じURL。2回まで。Wi-Fiのみ設定・キャンセル中・削除済みは使わない）。
         if !wifiOnly(), let description = task.taskDescription, let data = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data {
             let canRetry: Bool = lock.withLock {
-                guard !removed.contains(id) else { return false }
+                guard !removed.contains(id), !cancelling.contains(id) else { return false }
                 let attempts = resumes[description, default: 0]
                 if attempts < 2 { resumes[description] = attempts + 1; return true }
                 return false
@@ -427,14 +459,17 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
             if canRetry {
                 let retry = session.downloadTask(withResumeData: data)
                 retry.taskDescription = description
-                lock.withLock { activity[description] = Date() }
+                lock.withLock {
+                    resumedTaskIds.insert(retry.taskIdentifier)
+                    activity[description] = Date()
+                }
                 retry.resume()
                 return
             }
         }
         // 通信の失敗（拒否ではない）：次の候補があれば、そちらで試す。なければ失敗として残す。
         let nextJob: DownloadJob? = lock.withLock {
-            guard !removed.contains(id), var job = jobLocked(id), index < job.streams.count, job.streams[index].urlIndex + 1 < job.streams[index].urls.count else { return nil }
+            guard !removed.contains(id), !cancelling.contains(id), var job = jobLocked(id), index < job.streams.count, job.streams[index].urlIndex + 1 < job.streams[index].urls.count else { return nil }
             job.streams[index].urlIndex += 1
             guard (try? write(job)) != nil else { return nil }
             return job
@@ -451,7 +486,7 @@ final class BackgroundTransfers: NSObject, URLSessionDownloadDelegate, @unchecke
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         let identifier = identifier
-        DispatchQueue.main.async {
+        Task { @MainActor in
             if let completion = BackgroundTransfers.pendingCompletion.removeValue(forKey: identifier) { completion() } else { BackgroundTransfers.eventsFinished.insert(identifier) }
         }
     }

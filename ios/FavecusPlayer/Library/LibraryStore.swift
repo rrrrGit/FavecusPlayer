@@ -85,13 +85,21 @@ final class LibraryStore: ObservableObject {
             }
             var restored = false
             // 本体がない場合も、直前のバックアップがあれば先にそれを試す（Windows版のStore.Readと同じ順序）。
-            if result.status == "new", fileText == nil, let backup = try? readFile(backupURL) {
+            // .bak が存在するのに壊れている・上位版の場合は無警告で空初期化せず停止して .bak を保護する（P1-3）。
+            if result.status == "new", fileText == nil, FileManager.default.fileExists(atPath: backupURL.path) {
+                guard let backup = try? readFile(backupURL) else {
+                    state = .blocked("バックアップファイルを読み込めないため、保護のため停止しました。")
+                    return
+                }
                 let fromBackup = try await open(core, backup)
                 if fromBackup.status == "ok" {
                     result = fromBackup
                     restored = true
                     restoredThisLaunch = true
                     notice = "保存データが見つからなかったため、バックアップから復元しました。"
+                } else {
+                    state = .blocked(fromBackup.message ?? "バックアップファイルをこの版で読み込めないため、保護のため停止しました。")
+                    return
                 }
             }
             switch result.status {
@@ -275,11 +283,11 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    private func performWithoutUndo(_ action: [String: Any]) {
+    private func performWithoutUndo(_ action: [String: Any], keepTrash: Bool = true) {
         let previous = chain
         chain = Task { [weak self] in
             await previous?.value
-            _ = await self?.run(action, recordUndo: false)
+            _ = await self?.run(action, recordUndo: false, keepTrash: keepTrash)
         }
     }
 
@@ -328,7 +336,9 @@ final class LibraryStore: ObservableObject {
         case "playlist-move":
             guard let pid = action["playlistId"] as? String, let before else { return nil }
             let parents = before.playlists.filter { $0.childIds.contains(pid) }.map(\.id)
-            guard parents.count <= 1 else { return nil }
+            let wasRoot = before.rootPlaylistIds.contains(pid)
+            // 複数親・ルート兼子の共有リストは単一 playlist-move で元構造を復元できないため Undo 対象外にする（P1-18）。
+            guard parents.count <= 1, !(wasRoot && !parents.isEmpty) else { return nil }
             let prevParent = parents.first
             return ("プレイリストの階層を変更しました", { [weak self] in
                 var rev: [String: Any] = ["type": "playlist-move", "playlistId": pid]
@@ -340,20 +350,48 @@ final class LibraryStore: ObservableObject {
                   let originId = action["playlistId"] as? String,
                   let destIds = action["destinationIds"] as? [String], !destIds.isEmpty,
                   let before else { return nil }
+            let requestedIds = action["entryIds"] as? [String] ?? []
+            let originBeforeEntries = before.playlist(originId)?.entries ?? []
+            let movedEntries = requestedIds.compactMap { eid in originBeforeEntries.first { $0.id == eid } }
             var addedByDest: [(String, [String])] = []
             for destId in destIds where destId != originId {
                 let beforeIds = Set((before.playlist(destId)?.entries ?? []).map(\.id))
                 let added = (after.playlist(destId)?.entries ?? []).filter { !beforeIds.contains($0.id) }.map(\.id)
                 if !added.isEmpty { addedByDest.append((destId, added)) }
             }
-            guard !addedByDest.isEmpty else { return nil }
-            let movedCount = (action["entryIds"] as? [String])?.count ?? addedByDest[0].1.count
+            // 重複スキップで新規追加されなかった曲は、移動先に既存する同一曲から copy で元リストへ戻す（P1-18）。
+            let addedIdsInPrimary = Set(addedByDest.first?.1 ?? [])
+            var copyBackByDest: [(String, [String])] = []
+            for entry in movedEntries where !addedIdsInPrimary.contains(entry.id) {
+                for destId in destIds where destId != originId {
+                    if let match = (after.playlist(destId)?.entries ?? []).first(where: { candidate in
+                        if entry.type == "local" {
+                            return candidate.type == "local" && candidate.fileName == entry.fileName
+                        }
+                        return candidate.type == entry.type && candidate.videoId == entry.videoId && (candidate.part ?? 1) == (entry.part ?? 1)
+                    }) {
+                        if let idx = copyBackByDest.firstIndex(where: { $0.0 == destId }) {
+                            copyBackByDest[idx].1.append(match.id)
+                        } else {
+                            copyBackByDest.append((destId, [match.id]))
+                        }
+                        break
+                    }
+                }
+            }
+            guard !addedByDest.isEmpty || !copyBackByDest.isEmpty else { return nil }
+            let movedCount = requestedIds.isEmpty ? (addedByDest.first?.1.count ?? 0) : requestedIds.count
             return ("\(movedCount)曲を移動しました", { [weak self] in
                 guard let self else { return }
-                let (primaryDest, primaryIds) = addedByDest[0]
-                self.performWithoutUndo(["type": "entries-transfer", "playlistId": primaryDest, "entryIds": primaryIds, "destinationIds": [originId], "mode": "move"])
-                for (extraDest, extraIds) in addedByDest.dropFirst() {
-                    self.performWithoutUndo(["type": "remove-many", "playlistId": extraDest, "entryIds": extraIds])
+                if let (primaryDest, primaryIds) = addedByDest.first {
+                    self.performWithoutUndo(["type": "entries-transfer", "playlistId": primaryDest, "entryIds": primaryIds, "destinationIds": [originId], "mode": "move"])
+                    for (extraDest, extraIds) in addedByDest.dropFirst() {
+                        // 複数移動先の余分コピー解除はゴミ箱へ積まない（P1-18）。
+                        self.performWithoutUndo(["type": "remove-many", "playlistId": extraDest, "entryIds": extraIds], keepTrash: false)
+                    }
+                }
+                for (destId, dupIds) in copyBackByDest {
+                    self.performWithoutUndo(["type": "entries-transfer", "playlistId": destId, "entryIds": dupIds, "destinationIds": [originId], "mode": "copy"])
                 }
             })
         default:
@@ -384,15 +422,15 @@ final class LibraryStore: ObservableObject {
     }
 
     @discardableResult
-    private func run(_ action: [String: Any], bySync: Bool = false, recordUndo: Bool = true) async -> Bool {
-        await runResult(action, bySync: bySync, recordUndo: recordUndo) != nil
+    private func run(_ action: [String: Any], bySync: Bool = false, recordUndo: Bool = true, keepTrash: Bool = true) async -> Bool {
+        await runResult(action, bySync: bySync, recordUndo: recordUndo, keepTrash: keepTrash) != nil
     }
 
-    private func runResult(_ action: [String: Any], bySync: Bool = false, recordUndo: Bool = true) async -> ApplyResult? {
+    private func runResult(_ action: [String: Any], bySync: Bool = false, recordUndo: Bool = true, keepTrash: Bool = true) async -> ApplyResult? {
         guard let core, state == .ready else { return nil }
         let beforeDocument = document
         do {
-            let request: [String: Any] = ["text": text, "action": action, "ids": Self.freshIds(count: Self.idsNeeded(for: action)), "now": Self.now(), "keepTrash": true]
+            let request: [String: Any] = ["text": text, "action": action, "ids": Self.freshIds(count: Self.idsNeeded(for: action)), "now": Self.now(), "keepTrash": keepTrash]
             let response = try await core.callAsync("LibraryApply", try Self.json(request))
             let result = try JSONDecoder().decode(ApplyResult.self, from: Data(response.utf8))
             if let message = result.error {
@@ -462,11 +500,19 @@ final class LibraryStore: ObservableObject {
     /// 新しいID（小文字。共通JSのID規則は小文字のみ）。操作1回に必要な数より十分多く渡す。
     nonisolated static func freshIds(count: Int = 16) -> [String] { (0..<max(1, count)).map { _ in UUID().uuidString.lowercased() } }
 
-    /// 操作が使う、新しい識別番号の数（キューの保存・複数の曲の移動/追加は、曲の数に応じて増える）。
+    /// 操作が使う、新しい識別番号の数（キューの保存・複数の曲の移動/追加・ゴミ箱復元時のmediaId再採番に応じて増やす）。
     nonisolated static func idsNeeded(for action: [String: Any]) -> Int {
         var needed = 16
         if let entries = action["entries"] as? [Any] { needed = max(needed, entries.count + 4) }
         if let ids = action["entryIds"] as? [Any], let destinations = action["destinationIds"] as? [Any] { needed = max(needed, ids.count * destinations.count + 4) }
+        if (action["type"] as? String) == "restore" {
+            var restoreCount = 16
+            if let item = action["item"] as? [String: Any], let lists = item["playlists"] as? [[String: Any]] {
+                let entryCount = lists.reduce(0) { $0 + (($1["entries"] as? [Any])?.count ?? 0) }
+                restoreCount = max(restoreCount, lists.count + entryCount + 16)
+            }
+            needed = max(needed, restoreCount)
+        }
         return min(needed, 20500)
     }
 

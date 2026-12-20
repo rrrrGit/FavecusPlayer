@@ -59,6 +59,7 @@ final class SyncCoordinator: ObservableObject {
     private nonisolated(unsafe) var foreground: NSObjectProtocol?
     private nonisolated(unsafe) var inactive: NSObjectProtocol?
     private var notifications: Task<Void, Never>?
+    private var lastKnownSeq: Int64 = 0
     var onResetExtras: (() -> Void)?
 
     deinit {
@@ -149,6 +150,9 @@ final class SyncCoordinator: ObservableObject {
         try host.setSession(String(decoding: data, as: UTF8.self))
         signedInCache = true
         opened = false // アカウントが変わり得るので、同期のJSを開き直す
+        notifications?.cancel()
+        notifications = nil
+        lastKnownSeq = 0
         config.email = email.trimmingCharacters(in: .whitespacesAndNewlines)
         try writeConfig()
         publish(state: status.state, message: status.message)
@@ -369,15 +373,17 @@ final class SyncCoordinator: ObservableObject {
         endpoint.queryItems = [URLQueryItem(name: "apikey", value: config.anonKey), URLQueryItem(name: "vsn", value: "1.0.0")]
         guard let url = endpoint.url, let user = session()?.userId else { return }
         notifications = Task { [weak self] in
+            defer { self?.notifications = nil }
             var delay: UInt64 = 3
             while !Task.isCancelled, UIApplication.shared.applicationState == .active {
                 guard let current = self?.session(), current.userId == user,
                       let token = current.json["accessToken"] as? String else { return }
                 do {
-                    try await Self.listen(url: url, user: user, token: token) { [weak self] in
-                        guard !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
+                    try await Self.listen(url: url, user: user, token: token) { [weak self] seq in
+                        guard let self, !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
+                        if let seq, seq > 0, seq <= self.lastKnownSeq { return }
                         delay = 3
-                        self?.scheduleDebouncedSync()
+                        self.scheduleDebouncedSync()
                     }
                 } catch { /* 再接続後に通常の同期で補う */ }
                 guard !Task.isCancelled else { return }
@@ -391,7 +397,7 @@ final class SyncCoordinator: ObservableObject {
         #endif
     }
 
-    private static func listen(url: URL, user: String, token: String, wake: () -> Void) async throws {
+    private static func listen(url: URL, user: String, token: String, wake: (Int64?) -> Void) async throws {
         let socket = URLSession.shared.webSocketTask(with: url)
         let topic = "realtime:library"
         let watch = ["event": "*", "schema": "public", "table": "sync_meta", "filter": "user_id=eq." + user]
@@ -422,11 +428,14 @@ final class SyncCoordinator: ObservableObject {
                 if event == "phx_error" || event == "phx_close" || payload["status"] as? String == "error" { return }
                 if event == "phx_reply", payload["status"] as? String == "ok" {
                     pending = false
-                    if message["ref"] as? String == "1" { wake() }
+                    if message["ref"] as? String == "1" { wake(nil) }
                 }
                 if event == "postgres_changes", message["topic"] as? String == topic,
                    let change = payload["data"] as? [String: Any], change["table"] as? String == "sync_meta",
-                   let record = change["record"] as? [String: Any], record["user_id"] as? String == user { wake() }
+                   let record = change["record"] as? [String: Any], record["user_id"] as? String == user {
+                    let seq = (record["last_seq"] as? NSNumber)?.int64Value
+                    wake(seq)
+                }
             }
         }, onCancel: { socket.cancel() })
     }
@@ -444,6 +453,8 @@ final class SyncCoordinator: ObservableObject {
             let result = try await call("SyncCycle", ["origin": ["url": config.url, "userId": current.userId]])
             guard config.enabled, opened else { return false }
             if result["mismatch"] as? Bool == true {
+                notifications?.cancel()
+                notifications = nil
                 publish(state: .error, message: (result["error"] as? String) ?? "接続先またはアカウントが異なります。", summary: result)
                 return false
             }
@@ -457,6 +468,11 @@ final class SyncCoordinator: ObservableObject {
                 extrasNotice = (extras["ok"] as? Bool == false) ? (extras["error"] as? String ?? "") : ""
             }
             if result["ok"] as? Bool == true {
+                if let stateText = host.readState(),
+                   let obj = try? JSONSerialization.jsonObject(with: Data(stateText.utf8)) as? [String: Any],
+                   let cursor = (obj["cursor"] as? NSNumber)?.int64Value, cursor > lastKnownSeq {
+                    lastKnownSeq = cursor
+                }
                 publish(state: .idle, summary: result)
                 startNotifications()
                 return true

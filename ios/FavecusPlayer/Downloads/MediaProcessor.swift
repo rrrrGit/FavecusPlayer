@@ -1,6 +1,28 @@
 import AVFoundation
 import Foundation
 
+/// AVAssetExportSession の開始前キャンセルと実行中キャンセルの競合を防ぐスレッドセーフなゲート。
+final class ExportCancelGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var started = false
+
+    func beginIfActive() -> Bool {
+        lock.withLock {
+            if cancelled || Task.isCancelled { return false }
+            started = true
+            return true
+        }
+    }
+
+    func markCancelledAndShouldAbort() -> Bool {
+        lock.withLock {
+            cancelled = true
+            return started
+        }
+    }
+}
+
 /// 取得したファイルの仕上げと検証。検証に通ったものだけを「完了」にする（ファイルがあるだけでは完了にしない）。
 enum MediaProcessor {
     /// 音声：配信の音声ファイルを .m4a として置き、読み込めること・音声トラックがあること・長さがAPIの値に近いことを確認する。戻り値：長さ（秒）。
@@ -37,12 +59,17 @@ enum MediaProcessor {
         nonisolated(unsafe) let session = exportSession
         session.outputURL = output
         session.outputFileType = .mp4
+        let gate = ExportCancelGate()
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                guard gate.beginIfActive() else {
+                    continuation.resume()
+                    return
+                }
                 session.exportAsynchronously { continuation.resume() }
             }
         } onCancel: {
-            session.cancelExport()
+            if gate.markCancelledAndShouldAbort() { session.cancelExport() }
         }
         if Task.isCancelled {
             try? manager.removeItem(at: output)

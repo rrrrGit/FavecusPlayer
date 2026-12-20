@@ -13,16 +13,18 @@ extension PlaybackEngine {
         return changed
     }
 
-    /// リストの曲（子のリストの曲も含む。親→子の順）。
+    /// リストの曲（子のリストの曲も含む。親→子の順）。scope == "*" のときは全体再生から除外された枝をスキップする（PC 版 tree.Walk と同仕様）。
     func entriesInScope(_ scope: String) -> [EntryItem] {
         guard let document = store.document else { return [] }
+        let onlyIncluded = scope == "*"
         var seen = Set<String>(), result: [EntryItem] = []
         func visit(_ id: String) {
             guard seen.insert(id).inserted, let list = document.playlist(id) else { return }
+            if onlyIncluded && list.includeInAll == false { return }
             result.append(contentsOf: list.entries)
             for child in list.childIds { visit(child) }
         }
-        if scope == "*" { for id in document.rootPlaylistIds { visit(id) } } else { visit(scope) }
+        if onlyIncluded { for id in document.rootPlaylistIds { visit(id) } } else { visit(scope) }
         return result
     }
 

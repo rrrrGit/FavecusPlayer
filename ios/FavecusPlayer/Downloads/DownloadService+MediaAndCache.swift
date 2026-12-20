@@ -50,6 +50,7 @@ extension DownloadService {
         framesTask = Task {}
         defer { framesTask = nil }
         for entry in entries where entry.type == "bilibili" {
+            if Task.isCancelled { return }
             guard let url = entry.url, let key = entryKeys[entry.id] else { continue }
             let savedVideo = savedFile(key: key, kind: "video")
             if savedVideo == nil, artwork.hasCover(for: key) { continue }
@@ -58,7 +59,9 @@ extension DownloadService {
                 message = "サムネイルの取得を止めました：Bilibiliから制限の応答がありました。時間を置いてください。"
                 return
             }
+            if Task.isCancelled { return }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if Task.isCancelled { return }
         }
     }
 

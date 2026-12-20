@@ -200,8 +200,7 @@ struct ReplaceURLSheet: View {
                     if !replaced.oldStillUsed { _ = fav.set(oldKey, false) }
                 }
                 if let hist = services.player?.history {
-                    let recent = await hist.keys(limit: 500)
-                    if recent.contains(oldKey) { await hist.add(key: newKey) }
+                    await hist.transferKey(from: oldKey, to: newKey)
                 }
             }
             await services.downloads?.refreshKeys(entries: store.document?.playlists.flatMap(\.entries) ?? [])

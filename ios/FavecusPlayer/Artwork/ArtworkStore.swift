@@ -33,10 +33,11 @@ final class ArtworkStore: ObservableObject {
     private var missingImageKeys: Set<String> = []
     private var focusCache: [String: ArtworkFocus?] = [:]
     private var thumbnailInFlight: Set<String> = []
+    private var thumbnailReloadNeeded: Set<String> = []
     private var thumbnailPendingQueue: [String] = []
     private var thumbnailPendingSet: Set<String> = []
     private var thumbnailActiveCount = 0
-    private var cacheEpoch = 0
+    var cacheEpoch = 0
     private var keyEpochs: [String: Int] = [:]
     private let maxConcurrentThumbnailDecodes = 3
     private let maxPendingThumbnailDecodes = 80
@@ -63,10 +64,10 @@ final class ArtworkStore: ObservableObject {
         thumbnailCache.totalCostLimit = 24 * 1024 * 1024 // 一覧用の縮小サムネイル上限（24 MB）
     }
 
-    /// 配信先（サムネイル）として許可するURL。
+    /// 配信先（サムネイル）として許可するURL（PC版 thumbnail.cjs と一致）。
     nonisolated static func isAllowed(_ url: URL) -> Bool {
         guard url.scheme == "https", url.user == nil, url.password == nil, url.port == nil, let host = url.host?.lowercased() else { return false }
-        return host == "hdslb.com" || host.hasSuffix(".hdslb.com")
+        return host == "hdslb.com" || host.hasSuffix(".hdslb.com") || host == "bilibili.com" || host.hasSuffix(".bilibili.com")
     }
 
     private static func name(_ key: String) -> String {
@@ -115,11 +116,23 @@ final class ArtworkStore: ObservableObject {
 
     /// アプリ管理下のサムネイルキャッシュ（covers / video-frames / 旧 frames / focus）の件数と合計容量を返す。
     func cacheSummary() -> (files: Int, bytes: Int64) {
+        Self.computeCacheSummary(directories: [covers, videoFrames, frames, focuses])
+    }
+
+    /// メインスレッドを塞がずバックグラウンドでキャッシュ件数・容量を集計する（P1-27）。
+    func cacheSummaryAsync() async -> (files: Int, bytes: Int64) {
+        let dirs = [covers, videoFrames, frames, focuses]
+        return await Task.detached(priority: .utility) {
+            Self.computeCacheSummary(directories: dirs)
+        }.value
+    }
+
+    nonisolated private static func computeCacheSummary(directories: [URL]) -> (files: Int, bytes: Int64) {
         let allowedExtensions: Set<String> = ["jpg", "json", "none"]
         let manager = FileManager.default
         var files = 0
         var bytes: Int64 = 0
-        for dir in [covers, videoFrames, frames, focuses] {
+        for dir in directories {
             guard let items = try? manager.contentsOfDirectory(
                 at: dir,
                 includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
@@ -160,6 +173,9 @@ final class ArtworkStore: ObservableObject {
         existingImageKeys.remove(key)
         missingImageKeys.remove(key)
         thumbnailPendingSet.remove(key)
+        if thumbnailInFlight.contains(key) {
+            thumbnailReloadNeeded.insert(key)
+        }
     }
 
     /// 古い低画質画像（旧 frames/ を含む）とキャッシュ済みサムネイル・焦点をすべて安全に削除する。
@@ -199,6 +215,7 @@ final class ArtworkStore: ObservableObject {
         focusCache.removeAll()
         thumbnailPendingQueue.removeAll()
         thumbnailPendingSet.removeAll()
+        thumbnailReloadNeeded.removeAll()
         revision += 1
         return (removedFiles, removedBytes)
     }
@@ -252,7 +269,12 @@ final class ArtworkStore: ObservableObject {
     }
 
     private func enqueueThumbnailDecode(key: String) {
-        if thumbnailInFlight.contains(key) || thumbnailPendingSet.contains(key) { return }
+        if thumbnailInFlight.contains(key) {
+            // 実行中のデコードが古いエポックだった場合は完了後に再デコードさせる（P1-24）。
+            thumbnailReloadNeeded.insert(key)
+            return
+        }
+        if thumbnailPendingSet.contains(key) { return }
         if thumbnailPendingQueue.count >= maxPendingThumbnailDecodes, let dropped = thumbnailPendingQueue.first {
             thumbnailPendingQueue.removeFirst()
             thumbnailPendingSet.remove(dropped)
@@ -282,6 +304,7 @@ final class ArtworkStore: ObservableObject {
                 guard let self else { return }
                 self.thumbnailInFlight.remove(key)
                 self.thumbnailActiveCount = max(0, self.thumbnailActiveCount - 1)
+                let needsReload = self.thumbnailReloadNeeded.remove(key) != nil
                 if self.cacheEpoch == globalEpoch, self.keyEpochs[key, default: 0] == itemEpoch {
                     if let decoded {
                         self.existingImageKeys.insert(key)
@@ -292,6 +315,8 @@ final class ArtworkStore: ObservableObject {
                         self.existingImageKeys.remove(key)
                         self.missingImageKeys.insert(key)
                     }
+                } else if needsReload {
+                    self.enqueueThumbnailDecode(key: key)
                 }
                 self.pumpThumbnailDecodes()
             }
@@ -322,7 +347,8 @@ final class ArtworkStore: ObservableObject {
         guard let data = try? Data(contentsOf: focusFile(key)),
               let decoded = try? JSONDecoder().decode(ArtworkFocus.self, from: data),
               decoded.x.isFinite, decoded.y.isFinite else {
-            focusCache[key] = nil
+            // Optional 値辞書で subscript = nil はキー削除になるため updateValue(nil, forKey:) でネガティブキャッシュする（P1-24）。
+            focusCache.updateValue(nil, forKey: key)
             return nil
         }
         let clamped = ArtworkFocus(x: min(0.95, max(0.05, decoded.x)), y: min(0.95, max(0.05, decoded.y)))

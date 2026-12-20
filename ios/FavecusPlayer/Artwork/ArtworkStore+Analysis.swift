@@ -392,19 +392,30 @@ extension ArtworkStore {
         let config = configuration
         let target = coverFile(key)
         let folder = covers
+        let startEpoch = cacheEpoch
         let task = Task { @MainActor [weak self] in
-            let saved = await Task.detached(priority: .utility) { () -> Bool in
-                guard let data = await Self.download(request, configuration: config, limit: Self.limit),
-                      let image = UIImage(data: data) else { return false }
-                return Self.writeJPEG(image, side: Self.maxSavedSide, to: target, directory: folder)
-            }.value
+            let worker = Task.detached(priority: .utility) { () -> UIImage? in
+                guard let data = await Self.download(request, configuration: config, limit: Self.limit) else { return nil }
+                return UIImage(data: data)
+            }
+            let image = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
             guard let self else { return }
+            defer { self.inFlight.removeValue(forKey: key) }
+            // clearAll() や clearArtwork() が走った後に旧画像をディスクへ書き戻さない（P1-24）。
+            guard !Task.isCancelled, self.cacheEpoch == startEpoch, let image else { return }
+            let saved = await Task.detached(priority: .utility) {
+                Self.writeJPEG(image, side: Self.maxSavedSide, to: target, directory: folder)
+            }.value
+            guard !Task.isCancelled, self.cacheEpoch == startEpoch else { return }
             if saved {
                 self.invalidateMemoryCache(for: key)
                 self.existingImageKeys.insert(key)
                 self.revision += 1
             }
-            self.inFlight.removeValue(forKey: key)
         }
         inFlight[key] = task
         await task.value

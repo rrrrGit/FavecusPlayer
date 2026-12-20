@@ -196,7 +196,7 @@ final class AppEnvironment: ObservableObject {
             if let downloadService { importer?.downloadImporter = { zip, records, entries in await downloadService.importDownloaded(from: zip, records: records, entries: entries) } }
             observer = ServicesObserver(downloads: downloadService, artwork: artworkStore)
             let favoritesStore = FavoritesStore(directory: appDataDirectory, core: core, aliasesProvider: aliasesProvider)
-            let engine = PlaybackEngine(core: core, store: store, backend: AVPlayerBackend(), provider: downloadService, favorites: favoritesStore, makeSystem: { SystemAudio(controls: $0) })
+            let engine = PlaybackEngine(core: core, store: store, backend: AVPlayerBackend(), provider: downloadService, favorites: favoritesStore, defaults: .standard, makeSystem: { SystemAudio(controls: $0) })
             let artworkLookup = downloadService
             engine.artworkProvider = { entry in artworkStore.image(for: artworkLookup?.entryKeys[entry.id]) }
             downloadService?.inUseFileNames = { [weak engine] in engine?.activeDownloadFileNames ?? [] }
@@ -204,6 +204,9 @@ final class AppEnvironment: ObservableObject {
             // 再生回数の台帳（同期が無効でも数える）。数え方・重みの規則は共通JS
             let playCounts = PlayCountStore(core: core, directory: appDataDirectory, aliasesProvider: aliasesProvider)
             engine.counts = playCounts
+            playCounts.onShuffleSynced = { [weak engine] enabled in
+                engine?.applySyncedShuffle(enabled)
+            }
             // 再生履歴：回数を数えたときに足す（Bilibili曲・削除時刻は同期する）
             let history = PlayHistoryStore(core: core, directory: appDataDirectory, aliasesProvider: aliasesProvider)
             engine.history = history

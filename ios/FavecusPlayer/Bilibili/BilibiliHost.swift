@@ -25,7 +25,9 @@ final class BiliCore: @unchecked Sendable {
                         let value = try await host.request(method: method, url: url, json: json)
                         queue.async { _ = resolve?.call(withArguments: [value]) }
                     } catch {
-                        let message = ErrorText.safe(error)
+                        let ns = error as NSError
+                        let retryable = (error as? URLError).map { $0.code != .cancelled } ?? (ns.domain == NSURLErrorDomain && ns.code != NSURLErrorCancelled)
+                        let message = (retryable ? "RETRYABLE:" : "") + ErrorText.safe(error)
                         queue.async { _ = reject?.call(withArguments: [message]) }
                     }
                 }

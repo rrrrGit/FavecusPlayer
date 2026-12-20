@@ -29,7 +29,8 @@ final class DownloadService: ObservableObject, MediaProvider {
     let directory: URL      // 保存したメディア（バックアップ対象外・初回ロック解除までの保護）
     let cacheDirectory: URL // オンライン再生用の一時ファイル（容量を超えたら古いものから消す）
     private var chain: Task<Void, Never>?
-    private var running: [String: Task<Void, Never>] = [:]
+    private struct RunningEntry { let token: UUID; let task: Task<Void, Never> }
+    private var running: [String: RunningEntry] = [:]
     private var finishing: Set<String> = []       // 仕上げ中のジョブID（重ねて仕上げない）
     private var cancelRequested: Set<String> = [] // 仕上げ中に取り消された記録ID
     private var reconciling = false
@@ -330,10 +331,12 @@ final class DownloadService: ObservableObject, MediaProvider {
             guard let self, !self.removingAll, !Task.isCancelled, let key = await self.cachedOrResolvedKey(for: entry) else { return }
             guard !self.removingAll else { return }
             if self.covered(key: key, kind: kind) { return }
+            let recordId = "\(key)|\(kind)"
+            let token = UUID()
             let task = Task { await self.begin(key: key, kind: kind, url: url, title: entry.title, height: height) }
-            self.running["\(key)|\(kind)"] = task
+            self.running[recordId] = RunningEntry(token: token, task: task)
             await task.value
-            self.running["\(key)|\(kind)"] = nil
+            if self.running[recordId]?.token == token { self.running[recordId] = nil }
         }
         chain = task
     }
@@ -385,15 +388,16 @@ final class DownloadService: ObservableObject, MediaProvider {
     func scheduleAutoDownload(resetPause: Bool = false, clearAttempted: Bool = false, delayNanoseconds: UInt64 = 1_500_000_000) {
         if resetPause { autoDownloadPaused = false }
         if clearAttempted { autoDownloadAttempted.removeAll() }
-        guard !autoDownloadPaused, autoDownloads != nil else { return }
+        guard started, !autoDownloadPaused, autoDownloads != nil else { return }
         autoDownloadTask?.cancel()
         autoDownloadTask = Task { [weak self] in
             if delayNanoseconds > 0 {
                 try? await Task.sleep(nanoseconds: delayNanoseconds)
             }
-            guard let self, !Task.isCancelled, !self.autoDownloadPaused else { return }
+            guard let self, self.started, !Task.isCancelled, !self.autoDownloadPaused else { return }
             guard self.batch == nil, self.running.isEmpty, self.transfers.jobs().isEmpty else { return }
-            if UserDefaults.standard.bool(forKey: "downloadWiFiOnly"), self.wifiMonitor.hasKnownStatus, !self.wifiMonitor.isOnWiFi {
+            // Wi-Fi 専用設定時は、回線状態が未確定のうちはモバイル回線で誤開始せず確定を待つ（P1-22）。
+            if UserDefaults.standard.bool(forKey: "downloadWiFiOnly"), (!self.wifiMonitor.hasKnownStatus || !self.wifiMonitor.isOnWiFi) {
                 return
             }
             guard let store = self.autoDownloads, let doc = self.autoDownloadDocumentProvider?() else { return }
@@ -428,8 +432,8 @@ final class DownloadService: ObservableObject, MediaProvider {
                 }
             }
         }
-        for (id, task) in running where id.hasSuffix("|\(batchKind)") {
-            task.cancel()
+        for (id, entry) in running where id.hasSuffix("|\(batchKind)") {
+            entry.task.cancel()
         }
         for job in transfers.jobs() where job.kind == batchKind {
             cancel(key: job.key, kind: job.kind)
@@ -439,7 +443,7 @@ final class DownloadService: ObservableObject, MediaProvider {
     /// 取り消す。準備中は処理を止め、取得中は通信を止めて作業を消し、仕上げ中は、区切りで止める。
     func cancel(key: String, kind: String = "audio") {
         let id = "\(key)|\(kind)"
-        running[id]?.cancel()
+        running[id]?.task.cancel()
         guard let job = transfers.jobs().first(where: { $0.key == key && $0.kind == kind }) else {
             // 通信もジョブもないのに「保存中」のまま残った記録は、取り消しで解消できる
             if running[id] == nil, let record = record(key: key, kind: kind), record.state.inProgress {
@@ -457,7 +461,17 @@ final class DownloadService: ObservableObject, MediaProvider {
     /// 保存を削除する（この記録が持つファイルだけ。他の記録が参照するファイルは消さない）。曲そのものは消えない。
     func remove(key: String, kind: String = "audio") async {
         guard let record = record(key: key, kind: kind), !record.state.inProgress else { return }
-        if let name = record.fileName, !(await catalog.isReferenced(fileName: name, except: record.id)) { try? FileManager.default.removeItem(at: directory.appendingPathComponent(name)) }
+        if let name = record.fileName, !(await catalog.isReferenced(fileName: name, except: record.id)) {
+            let file = directory.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: file.path) {
+                do {
+                    try FileManager.default.removeItem(at: file)
+                } catch {
+                    message = "保存ファイルを削除できませんでした：\(ErrorText.safe(error))"
+                    return
+                }
+            }
+        }
         try? await catalog.remove(key: key, kind: kind)
         await publish()
     }
@@ -521,11 +535,22 @@ final class DownloadService: ObservableObject, MediaProvider {
         return saved
     }
 
+    /// 容量不足や書込権限エラーなど、続けても全曲失敗する端末ストレージ障害かどうか（P1-21）。
+    private static func isFatalStorageError(_ error: Error) -> Bool {
+        if let dl = error as? DownloadError, case .message(let text) = dl, text.contains("空き容量") { return true }
+        let ns = error as NSError
+        if ns.domain == NSCocoaErrorDomain && (ns.code == NSFileWriteOutOfSpaceError || ns.code == NSFileWriteNoPermissionError) { return true }
+        if ns.domain == NSPOSIXErrorDomain && [Int(ENOSPC), Int(EACCES), Int(EPERM), Int(EROFS)].contains(ns.code) { return true }
+        return false
+    }
+
     /// 配信先解決（API）の失敗が待機再試行の対象かどうか。認証切れ・レート制限・リスク制御・保護動画・キャンセルは再試行しない。
     private static func shouldRetryResolve(_ error: Error) -> Bool {
         if error is CancellationError || (error as? DownloadError)?.isCancelled == true { return false }
+        if isFatalStorageError(error) { return false }
         if let bili = error as? BilibiliError {
             if bili.stopBatch { return false }
+            if bili.retryable { return true }
             if let status = bili.httpStatus { return status == 403 || status >= 500 }
             return false
         }
@@ -599,8 +624,8 @@ final class DownloadService: ObservableObject, MediaProvider {
         } catch {
             if let job { await transfers.cancel(job.id); transfers.remove(job.id) }
             progress[id] = nil
-            // ログインが必要・リスク制御・混雑・配信先の拒否は、続けて次の曲を要求せず、まとめての保存を止める
-            if (error as? BilibiliError)?.stopBatch == true || (error as? DownloadError)?.isRefusal == true {
+            // ログインが必要・リスク制御・混雑・配信先の拒否・容量不足/権限エラーは、続けて次の曲を要求せず、まとめての保存を止める
+            if (error as? BilibiliError)?.stopBatch == true || (error as? DownloadError)?.isRefusal == true || Self.isFatalStorageError(error) {
                 batchStopped = true
                 message = "まとめての保存を止めました：\(Self.describe(error))"
             }
@@ -662,12 +687,21 @@ final class DownloadService: ObservableObject, MediaProvider {
         waiting.quality = job.quality
         waiting.message = "再試行待機中（\(nextAttempt)/\(maxRetries)回目）"
         await update(waiting)
-        finishing.remove(job.id)
 
         let recordId = job.recordId
+        if cancelRequested.remove(recordId) != nil {
+            var cancelled = DeviceMediaRecord(key: job.key, kind: job.kind, state: .cancelled)
+            cancelled.quality = job.quality
+            cancelled.message = "取り消しました。"
+            await update(cancelled)
+            finishing.remove(job.id)
+            return
+        }
         let delay = retryDelayNanoseconds
+        let token = UUID()
         let task = Task { [weak self] in
             guard let self else { return }
+            defer { if self.running[recordId]?.token == token { self.running[recordId] = nil } }
             do {
                 if delay > 0 { try await Task.sleep(nanoseconds: delay) }
                 try Task.checkCancellation()
@@ -676,17 +710,13 @@ final class DownloadService: ObservableObject, MediaProvider {
                 cancelled.quality = job.quality
                 cancelled.message = "取り消しました。"
                 await self.update(cancelled)
-                self.running[recordId] = nil
                 return
             }
-            guard !self.removingAll else {
-                self.running[recordId] = nil
-                return
-            }
+            guard !self.removingAll else { return }
             await self.begin(key: job.key, kind: job.kind, url: sourceURL, title: job.title, height: job.requestedHeight, attempt: nextAttempt, reuseAudio: job.layout == "dash-local")
-            self.running[recordId] = nil
         }
-        running[recordId] = task
+        running[recordId] = RunningEntry(token: token, task: task)
+        finishing.remove(job.id)
     }
 
     /// 失敗・取り消し：通信を止め、作業を消し、記録を更新する。
@@ -736,7 +766,11 @@ final class DownloadService: ObservableObject, MediaProvider {
                     transfers.remove(job.id)
                     jobRecords.removeValue(forKey: job.id)
                     progress[id] = nil
-                    await begin(key: job.key, kind: "video", url: url, title: job.title, height: job.requestedHeight, attempt: job.retryCount, reuseAudio: false)
+                    let token = UUID()
+                    let fallback = Task { await self.begin(key: job.key, kind: "video", url: url, title: job.title, height: job.requestedHeight, attempt: job.retryCount, reuseAudio: false) }
+                    running[id] = RunningEntry(token: token, task: fallback)
+                    await fallback.value
+                    if running[id]?.token == token { running[id] = nil }
                     return
                 }
             } else if job.kind == "video", job.layout == "dash", files.count == 2 {

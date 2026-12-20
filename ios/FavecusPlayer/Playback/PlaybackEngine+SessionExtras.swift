@@ -30,9 +30,10 @@ extension PlaybackEngine {
         let duration = self.duration, rate = self.speed
         let beginTask = countsBeginTask
         let endedTask: Task<Void, Never>? = counts.map { counts in
-            // 短い曲は、終わりまで聞いたときに数える（PlayBegin の完了を待ってから observe し、次の曲へ移る前に完了させる）
-            Task {
+            // 短い曲は、終わりまで聞いたときに数える（PlayBegin の完了を待ってから observe し、世代ガードで別曲混入を防ぐ）
+            Task { [weak self] in
                 await beginTask?.value
+                guard let self, mine == self.generation, session == self.loadedSession, session == self.playSession else { return }
                 await counts.observe(position: duration, duration: duration, paused: false, ended: true, playbackRate: rate)
             }
         }
@@ -174,10 +175,13 @@ extension PlaybackEngine {
             playTime.observe(position: position, paused: !isPlaying, rate: speed)
         }
         if let counts, current != nil, !isPreparing {
+            let mine = generation
+            let session = loadedSession
             let position = self.position, duration = self.duration, paused = !isPlaying, rate = self.speed
             let beginTask = self.countsBeginTask
-            Task {
+            Task { [weak self] in
                 await beginTask?.value
+                guard let self, mine == self.generation, session == self.loadedSession, session == self.playSession else { return }
                 await counts.observe(position: position, duration: duration, paused: paused, playbackRate: rate)
             }
         }

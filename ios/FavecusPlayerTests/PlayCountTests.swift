@@ -188,4 +188,55 @@ final class PlayCountTests: XCTestCase {
         let keys = await hist.keys(limit: 10)
         XCTAssertEqual(keys, [song], "履歴の av キーも正規化される")
     }
+
+    func testTransferKeyPreservesCountsAndHistoryTimestamp() async throws {
+        let store = try makeStore()
+        let newSong = "bili:BV1bbbbbbbbb:p1"
+        await store.increment(key: song)
+        await store.increment(key: song)
+        let moved = await store.transferKey(from: song, to: newSong)
+        XCTAssertEqual(moved, 2, "URL差し替えで旧キーの現在世代再生回数が新キーへ引き継がれる")
+        let countNew = await store.count(for: newSong)
+        XCTAssertEqual(countNew, 2)
+
+        let core = try SharedCore(bundle: Bundle(for: SharedCore.self))
+        let hist = PlayHistoryStore(core: core, directory: directory)
+        await hist.add(key: song)
+        try await Task.sleep(nanoseconds: 20_000_000)
+        let newerSong = "bili:BV1ccccccccc:p1"
+        await hist.add(key: newerSong)
+        let transferred = await hist.transferKey(from: song, to: newSong)
+        XCTAssertTrue(transferred)
+        let order = await hist.keys(limit: 10)
+        XCTAssertEqual(order.first, newerSong, "URL差し替えの履歴引き継ぎは現在時刻で上書きせず元の再生時刻順を保つ")
+        XCTAssertTrue(order.contains(newSong))
+    }
+
+    func testShufflePreferencePersistsAndSyncsBidirectionally() async throws {
+        let store = try makeStore()
+        var syncedValues: [Bool] = []
+        store.onShuffleSynced = { syncedValues.append($0) }
+
+        store.setShuffleEnabled(true)
+        XCTAssertTrue(store.shuffleEnabled)
+        XCTAssertGreaterThan(store.shuffleAt, 0)
+
+        let readText = try XCTUnwrap(await store.syncRead())
+        let readObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(readText.utf8)) as? [String: Any])
+        let prefs = try XCTUnwrap(readObj["prefs"] as? [String: Any])
+        XCTAssertEqual(prefs["shuffle"] as? Bool, true)
+        XCTAssertEqual(prefs["shuffleAt"] as? Double, store.shuffleAt)
+
+        // 他端末の新しいシャッフル OFF を受信するとローカル設定へ反映しコールバックが発火する
+        let newerAt = store.shuffleAt + 5000
+        let incoming: [String: Any] = [
+            "rows": [],
+            "cursor": 0,
+            "prefs": ["weighted": true, "at": 0, "shuffle": false, "shuffleAt": newerAt]
+        ]
+        let incomingData = try JSONSerialization.data(withJSONObject: incoming)
+        await store.syncApply(String(decoding: incomingData, as: UTF8.self))
+        XCTAssertFalse(store.shuffleEnabled)
+        XCTAssertEqual(syncedValues, [false])
+    }
 }

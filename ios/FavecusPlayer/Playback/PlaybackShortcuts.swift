@@ -137,16 +137,14 @@ struct PlayPlaylistIntent: AppIntent {
         await env.prepareForShortcut()
         guard let player = env.player else { throw PlaybackShortcutError.unavailable }
         guard let doc = env.store.document, doc.playlist(playlist.id) != nil else { throw PlaybackShortcutError.playlistNotFound }
+        let beforeSession = player.playSession
         if shuffle {
             await player.play(entryId: nil, scope: playlist.id)
         } else {
-            guard let firstId = PlaybackShortcutLogic.firstPlayableEntryId(in: playlist.id, document: doc, canPlay: { player.canPlay($0) }) else {
-                throw PlaybackShortcutError.empty
-            }
             player.setShuffle(false)
-            await player.play(entryId: firstId, scope: playlist.id)
+            await player.play(entryId: nil, scope: playlist.id, fromStart: true)
         }
-        guard player.current != nil else { throw PlaybackShortcutError.empty }
+        guard player.current != nil, player.playSession != beforeSession else { throw PlaybackShortcutError.empty }
         return .result()
     }
 }
@@ -165,17 +163,14 @@ struct PlayAllSongsIntent: AppIntent {
         let env = AppEnvironment.shared
         await env.prepareForShortcut()
         guard let player = env.player else { throw PlaybackShortcutError.unavailable }
+        let beforeSession = player.playSession
         if shuffle {
             await player.play(entryId: nil, scope: "*")
         } else {
-            guard let doc = env.store.document,
-                  let first = doc.playlists.filter({ $0.includeInAll != false }).flatMap(\.entries).first(where: { player.canPlay($0) }) else {
-                throw PlaybackShortcutError.empty
-            }
             player.setShuffle(false)
-            await player.play(entryId: first.id, scope: "*")
+            await player.play(entryId: nil, scope: "*", fromStart: true)
         }
-        guard player.current != nil else { throw PlaybackShortcutError.empty }
+        guard player.current != nil, player.playSession != beforeSession else { throw PlaybackShortcutError.empty }
         return .result()
     }
 }
@@ -201,6 +196,7 @@ struct PlayAutoListIntent: AppIntent {
         guard let result = await player.autoLists() else { throw PlaybackShortcutError.unavailable }
         let ids = result.items(autoKind).map(\.id)
         guard !ids.isEmpty else { throw PlaybackShortcutError.empty }
+        let beforeSession = player.playSession
         if shuffle {
             await player.play(entryId: nil, scope: autoKind.scope, entryIds: ids)
         } else {
@@ -210,7 +206,7 @@ struct PlayAutoListIntent: AppIntent {
             player.setShuffle(false)
             await player.play(entryId: firstId, scope: autoKind.scope, entryIds: ids)
         }
-        guard player.current != nil else { throw PlaybackShortcutError.empty }
+        guard player.current != nil, player.playSession != beforeSession else { throw PlaybackShortcutError.empty }
         return .result()
     }
 }
@@ -227,7 +223,11 @@ struct TogglePlaybackIntent: AppIntent {
         await env.prepareForShortcut()
         guard let player = env.player else { throw PlaybackShortcutError.unavailable }
         if player.current == nil { player.restoreLast() }
-        player.toggle()
+        if player.restoredPending {
+            await player.playRestored(fromStart: false)
+        } else {
+            player.toggle()
+        }
         return .result()
     }
 }

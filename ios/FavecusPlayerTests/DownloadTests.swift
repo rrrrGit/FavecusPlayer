@@ -927,4 +927,12 @@ final class DownloadRegressionTests: XCTestCase {
         XCTAssertNil(removedRecord)
         XCTAssertTrue(FileManager.default.fileExists(atPath: videoURL.path))
     }
+
+    func testContentRangeAllowsNonZeroOffsetOnlyForResumedTransfers() {
+        XCTAssertEqual(MediaHeaders.fullContentRangeTotal("bytes 0-99/100"), 100)
+        XCTAssertNil(MediaHeaders.fullContentRangeTotal("bytes 50-99/100"), "通常取得は offset 0 開始を必須とする")
+        XCTAssertEqual(MediaHeaders.contentRangeTotal("bytes 50-99/100", allowNonZeroStart: true), 100, "途中再開は 0 < start <= end == total - 1 を許可する")
+        XCTAssertNil(MediaHeaders.contentRangeTotal("bytes 50-98/100", allowNonZeroStart: true), "末尾不足は拒否する")
+        XCTAssertNil(MediaHeaders.contentRangeTotal("bytes 100-99/100", allowNonZeroStart: true))
+    }
 }

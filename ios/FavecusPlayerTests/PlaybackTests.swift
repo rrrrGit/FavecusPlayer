@@ -700,4 +700,46 @@ final class PlaybackTests: XCTestCase {
         let none = PlaybackShortcutLogic.firstPlayableEntryId(in: "p-root", document: doc) { _ in false }
         XCTAssertNil(none)
     }
+
+    func testShuffleAndRepeatPersistAcrossEngineRestartsAndSyncCallbackUpdatesEngine() async throws {
+        let suiteName = "favecus-shuffle-persist-\(UUID().uuidString)"
+        let customDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        let core = try SharedCore(bundle: Bundle(for: SharedCore.self))
+        let (store, _, _) = try await prepare()
+        let counts = PlayCountStore(core: core, directory: directory.appendingPathComponent("counts-shuffle", isDirectory: true), defaults: customDefaults)
+        let engine1 = PlaybackEngine(core: core, store: store, backend: FakeBackend(), defaults: customDefaults)
+        engine1.counts = counts
+        counts.onShuffleSynced = { [weak engine1] on in engine1?.applySyncedShuffle(on) }
+
+        engine1.setShuffle(true)
+        engine1.repeatMode = .all
+        XCTAssertTrue(counts.shuffleEnabled)
+
+        // 再起動相当の新しいエンジンがシャッフルとリピート状態を復元する
+        let engine2 = PlaybackEngine(core: core, store: store, backend: FakeBackend(), defaults: customDefaults)
+        XCTAssertTrue(engine2.shuffle, "再起動後もシャッフル状態が復元される")
+        XCTAssertEqual(engine2.repeatMode, .all, "再起動後もリピート状態が復元される")
+
+        // 他端末から同期受信した OFF がエンジンへ反映される
+        engine2.applySyncedShuffle(false)
+        XCTAssertFalse(engine2.shuffle)
+        XCTAssertFalse(customDefaults.bool(forKey: PlaybackEngine.shuffleDefaultsKey))
+    }
+
+    func testSleepTimerResetsFadeVolumeWhenRestartedMidFade() {
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        var lastFade: Double = 1.0
+        let timer = SleepTimer(now: { now })
+        timer.onFade = { lastFade = $0 }
+        XCTAssertTrue(timer.start(minutes: 15))
+        now = now.addingTimeInterval(15 * 60 - 4) // 残り4秒（フェード中）
+        timer.tick()
+        XCTAssertLessThan(lastFade, 0.7)
+        // フェード中に別の時間へ再設定すると音量が 1.0 へ戻る（P1-17）
+        XCTAssertTrue(timer.start(minutes: 30))
+        XCTAssertEqual(lastFade, 1.0, accuracy: 0.001)
+        timer.cancel()
+    }
 }
