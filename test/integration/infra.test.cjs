@@ -349,3 +349,46 @@ test('branding passes the script body with -Command so a restrictive execution p
   assert.match(source, /'-Command', command/);
   assert.doesNotMatch(source, /'-File'/);
 });
+
+test('P0-5/P1-1/P1-2: Store.RunExclusive resists sync throw deadlock, future version halts safely, and shuffleAt stamps', async t => {
+  const { Store } = require('../../src/core/library/store.cjs');
+  const { ParseFfmetadata } = require('../../src/core/media/media-tags.cjs');
+  const { ScanFolder } = require('../../src/core/transfer/folder-scan.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-step2-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const store = new Store(dir);
+  // 待機中タスクが同期例外を投げても後続 RunExclusive がデッドロックしない
+  let releaseFirst;
+  const first = store.RunExclusive(() => new Promise(resolve => { releaseFirst = resolve; }));
+  const second = store.RunExclusive(() => { throw new Error('sync boom'); });
+  const third = store.RunExclusive(async () => 'after-sync-throw');
+  releaseFirst('first-done');
+  assert.equal(await first, 'first-done');
+  await assert.rejects(second, /sync boom/);
+  assert.equal(await third, 'after-sync-throw');
+
+  // shuffle 変更で shuffleAt が打刻される
+  const beforeStamp = Date.now();
+  store.Apply({ type: 'settings', settings: { shuffle: true } });
+  assert.equal(store.data.settings.shuffle, true);
+  assert.ok(store.data.settings.shuffleAt >= beforeStamp);
+
+  // 将来版 version: 4 は破損上書きせず unsupportedVersion で停止する
+  const futureDir = path.join(dir, 'future');
+  fs.mkdirSync(futureDir, { recursive: true });
+  const futureFile = path.join(futureDir, 'library.json');
+  const futureRaw = JSON.stringify({ version: 4, playlists: [] });
+  fs.writeFileSync(futureFile, futureRaw, 'utf8');
+  assert.throws(() => new Store(futureDir), error => error.unsupportedVersion === true);
+  assert.equal(fs.readFileSync(futureFile, 'utf8'), futureRaw);
+  assert.equal(fs.readdirSync(futureDir).some(n => n.includes('.damaged-')), false);
+
+  // ParseFfmetadata の改行継続とエスケープ = の解釈
+  const tags = ParseFfmetadata(';FFMETADATA1\ntitle=Hello\\=World\\\nPart2\nartist=Tester\n');
+  assert.equal(tags.title, 'Hello=World Part2');
+  assert.equal(tags.artist, 'Tester');
+
+  // ScanFolder は空文字を拒否する
+  await assert.rejects(ScanFolder(''), /フォルダ/);
+});

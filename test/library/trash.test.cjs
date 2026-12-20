@@ -201,6 +201,12 @@ test('PC TrashStore persists across restarts, drops damaged/expired items, and c
   assert.deepEqual(again.Get(item.id).playlist.id, P(2));
   fs.writeFileSync(file, JSON.stringify({ version: 1, items: [item, { id: 'broken' }, null] }));
   assert.equal(new TrashStore(file, () => NOW).List().length, 1);
+  // 本体破損時は .bak から復旧し、破損原本を .damaged-* へ退避する
+  fs.writeFileSync(file, '{ not json');
+  assert.equal(new TrashStore(file, () => NOW).List().length, 1);
+  assert.ok(fs.readdirSync(dir).some(name => name.startsWith('trash.json.damaged-')));
+  // 本体・.bak とも破損・不在なら空へ安全にフォールバックする
+  fs.rmSync(`${file}.bak`, { force: true });
   fs.writeFileSync(file, '{ not json');
   assert.equal(new TrashStore(file, () => NOW).List().length, 0);
   fs.writeFileSync(file, JSON.stringify({ version: 1, items: [item] }));

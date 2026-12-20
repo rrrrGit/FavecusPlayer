@@ -43,7 +43,18 @@ async function ReadDownloads(zip) {
     const url = ParseBilibili(r.url).url, token = `${Key(url, r.kind)}.${r.kind === 'video' ? 'mp4' : 'm4a'}`, media = `downloads/media/${token}`;
     if (r.token !== token || seen.has(token) || r.media !== media || !Number.isSafeInteger(r.bytes) || r.bytes <= 0 || zip.entries.get(media)?.bytes !== r.bytes) throw new Error('保存済みデータの参照が正しくありません。');
     seen.add(token);
-    const aliases = Array.isArray(r.aliases) ? r.aliases.slice(0, 2).map(value => ParseBilibili(value)).filter(v => v.part === ParseBilibili(url).part).map(v => v.url) : [];
+    const mainVideo = ParseBilibili(url);
+    const rawAliases = Array.isArray(r.aliases) ? r.aliases.slice(0, 2).map(value => ParseBilibili(value)).filter(v => v.part === mainVideo.part) : [];
+    // 未検証ZIPによる異動画なりすましを防ぐため、別表記は「同一パートの av / BV ペア（各最大1件）」のみ許可する。
+    const aliases = [];
+    const seenKinds = new Set([mainVideo.videoId.startsWith('BV') ? 'bv' : 'av']);
+    for (const v of rawAliases) {
+      if (v.url === mainVideo.url) { if (!aliases.includes(v.url)) aliases.push(v.url); continue; }
+      const k = v.videoId.startsWith('BV') ? 'bv' : 'av';
+      if (seenKinds.has(k)) throw new Error('保存済みデータの別表記情報が正しくありません。');
+      seenKinds.add(k);
+      aliases.push(v.url);
+    }
     let cover = null;
     if (r.cover) {
       if (!['png', 'jpeg', 'jpg', 'webp'].some(ext => r.cover.file === `downloads/covers/${token}.${ext}`) || !Number.isSafeInteger(r.cover.bytes) || r.cover.bytes <= 0 || r.cover.bytes > 3 * 1024 * 1024 || zip.entries.get(r.cover.file)?.bytes !== r.cover.bytes) throw new Error('保存済みサムネイルの参照が正しくありません。');

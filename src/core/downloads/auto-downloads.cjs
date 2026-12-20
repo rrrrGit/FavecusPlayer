@@ -137,7 +137,7 @@ class AutoDownloadStore {
       const seen = seenPerGroup.get(groupKey);
       for (const entry of entries) {
         if (entry.type !== 'bilibili' || !entry.url) continue;
-        const attemptKey = `${entry.url}|${rule.kind}`;
+        const attemptKey = `${entry.url}|${rule.kind}|${rule.kind === 'video' ? rule.height : 0}`;
         if (seen.has(attemptKey) || attempted.has(attemptKey)) continue;
         // すでに保存済み（動画の場合は指定画質以上、または既存レコードが利用可能）ならスキップ
         const cached = offline.Find(entry, rule.kind, rule.kind !== 'audio');

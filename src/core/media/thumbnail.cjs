@@ -18,7 +18,11 @@ function ImageData(bytes) {
 async function RemoteImage(fetch, url, signal) {
   const timeout = AbortSignal.timeout(10000);
   const response = await fetch(ImageURL(url), { credentials: 'omit', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
-  if (!response.ok || !response.body || Number(response.headers.get('content-length')) > LIMIT) { await response.body?.cancel(); throw new Error('サムネイルを取得できません。'); }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw Object.assign(new Error(`サムネイルを取得できません（HTTP ${response.status}）。`), { httpStatus: response.status, stopBatch: [401, 412, 429].includes(response.status) });
+  }
+  if (!response.body || Number(response.headers.get('content-length')) > LIMIT) { await response.body?.cancel().catch(() => {}); throw new Error('サムネイルを取得できません。'); }
   const reader = response.body.getReader(), chunks = []; let size = 0;
   try {
     for (;;) {
@@ -32,18 +36,24 @@ async function RemoteImage(fetch, url, signal) {
 function LocalImage(executable, file, seconds = 0, options = {}) {
   const maxSide = Number.isFinite(options?.maxSide) && options.maxSide > 0 ? Math.round(options.maxSide) : 1920;
   const format = options?.format === 'jpeg' ? 'jpeg' : 'png';
+  const signal = options?.signal || null;
   const outputArgs = format === 'jpeg'
     ? ['-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', '2', 'pipe:1']
     : ['-f', 'image2pipe', '-c:v', 'png', 'pipe:1'];
+  if (signal?.aborted) return Promise.reject(signal.reason || new Error('サムネイルの作成を中止しました。'));
+  const seekSec = Number.isFinite(seconds) && seconds > 0 ? (Number.isInteger(seconds) ? String(seconds) : seconds.toFixed(3)) : '';
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, ['-nostdin', '-v', 'error', ...(seconds > 0 ? ['-ss', String(Math.floor(seconds))] : []), '-protocol_whitelist', 'file,pipe', '-i', path.resolve(file), '-map', '0:v:0', '-frames:v', '1', '-vf', `scale=${maxSide}:${maxSide}:force_original_aspect_ratio=decrease`, ...outputArgs], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = spawn(executable, ['-nostdin', '-v', 'error', ...(seekSec ? ['-ss', seekSec] : []), '-protocol_whitelist', 'file,pipe', '-i', path.resolve(file), '-map', '0:v:0', '-frames:v', '1', '-vf', `scale=${maxSide}:${maxSide}:force_original_aspect_ratio=decrease`, ...outputArgs], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     let size = 0, settled = false; const chunks = [];
+    const onAbort = () => { try { child.kill(); } catch {} finish(signal.reason || new Error('サムネイルの作成を中止しました。')); };
     const finish = (error, data) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener?.('abort', onAbort);
       if (error) reject(error); else resolve(data);
     };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
     const timer = setTimeout(() => { try { child.kill(); } catch {} finish(new Error('サムネイルの作成が時間内に終わりませんでした。')); }, 12000);
     child.stdout.on('data', chunk => {
       if (settled) return;
@@ -55,6 +65,7 @@ function LocalImage(executable, file, seconds = 0, options = {}) {
       try { if (code !== 0) throw new Error('このファイルには取得できるサムネイルがありません。'); finish(null, ImageData(Buffer.concat(chunks))); }
       catch (error) { finish(error); }
     });
+    if (signal?.aborted) onAbort();
   });
 }
 function SmallImage(data, nativeImage) {

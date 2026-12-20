@@ -5,7 +5,7 @@ const { Readable, Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { spawn } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
-const { DownloadDiagnostic } = require('./download-errors.cjs');
+const { DownloadDiagnostic, IsStopBatchError } = require('./download-errors.cjs');
 const { MediaURL } = require('../bilibili/bilibili-download.cjs');
 const MAX_FILE_BYTES = 8 * 1024 ** 3;
 function FullContentRange(header) {
@@ -14,10 +14,11 @@ function FullContentRange(header) {
   const end = Number(match[1]), total = Number(match[2]);
   return Number.isSafeInteger(total) && total > 0 && end === total - 1 ? total : null;
 }
-async function DownloadStream(fetch, stream, file, referer, signal, progress, pause = delay) {
+async function DownloadStream(fetch, stream, file, referer, signal, progress, pause = delay, options = {}) {
   let lastError;
   const candidates = [...new Set(stream.urls)].slice(0, 3);
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const maxAttempts = Number.isInteger(options?.maxAttempts) && options.maxAttempts >= 1 ? options.maxAttempts : 2;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
   for (const candidate of candidates) {
     signal.throwIfAborted(); let url = MediaURL(candidate);
     try {
@@ -50,13 +51,13 @@ async function DownloadStream(fetch, stream, file, referer, signal, progress, pa
       finally { clearTimeout(timer); }
     } catch (error) {
       await fs.promises.rm(file, { force: true }).catch(() => {}); signal.throwIfAborted();
-      if (error.stopBatch || ['ENOSPC', 'EACCES', 'EPERM'].includes(error.code)) { error.stopBatch = true; throw error; }
+      if (IsStopBatchError(error, 'transfer')) { error.stopBatch = true; throw error; }
       lastError = error;
     }
   }
     const code = DownloadDiagnostic(lastError, 'transfer').code;
     if (!['FP-DOWNLOAD-CONNECTION', 'FP-DOWNLOAD-TIMEOUT', 'FP-DOWNLOAD-INCOMPLETE'].includes(code) && !(lastError?.httpStatus >= 500)) break;
-    if (attempt === 0) await pause(700, null, { signal });
+    if (attempt + 1 < maxAttempts) await pause(700, null, { signal });
   }
   throw lastError || new Error('動画データを取得できません。');
 }
@@ -87,7 +88,12 @@ async function Assemble(executable, plan, files, destination, signal) {
   else args.push('-map', '0:a:0', '-vn', '-c:a', 'copy', '-f', 'ipod');
   args.push('-map_metadata', '-1', '-movflags', '+faststart', '-n', destination);
   try {
-    if ((await FFmpeg(executable, args, signal)).code !== 0) throw new Error('保存形式へまとめられませんでした。未対応の形式か、不完全なデータです。');
+    const assembled = await FFmpeg(executable, args, signal);
+    if (assembled.code !== 0) {
+      if (/no space left on device/i.test(assembled.output)) throw Object.assign(new Error('空き容量が不足しています。'), { code: 'ENOSPC', stopBatch: true });
+      if (/permission denied|read-only file system/i.test(assembled.output)) throw Object.assign(new Error('保存先に書き込めません。'), { code: 'EACCES', stopBatch: true });
+      throw new Error('保存形式へまとめられませんでした。未対応の形式か、不完全なデータです。');
+    }
     const probe = await FFmpeg(executable, ['-protocol_whitelist', 'file,pipe', '-i', destination], signal), match = probe.output.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
     const duration = match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : 0;
     if (plan.kind === 'video' && (!/Stream #.*Audio:/i.test(probe.output) || !/Stream #.*Video:/i.test(probe.output))) throw new Error('動画と音声の両方を確認できません。');

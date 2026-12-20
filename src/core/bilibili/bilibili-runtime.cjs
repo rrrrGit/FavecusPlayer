@@ -7,16 +7,33 @@ const { ResolveWith, ApiData, ViewQuery, ImageURL, FrameTarget, ShotCell } = req
 const { ParseBilibili } = require('./urls.cjs');
 
 const Host = () => { const host = globalThis.__favecusHost; if (!host) throw new Error('通信の接続先（host）が用意されていません。'); return host; };
-const Fail = error => ({ error: String(error && error.message || error), ...(error && error.stopBatch ? { stopBatch: true } : {}), ...(error && error.httpStatus ? { httpStatus: error.httpStatus } : {}) });
+const Fail = error => ({
+  error: String(error && error.message || error),
+  ...(error && error.stopBatch ? { stopBatch: true } : {}),
+  ...(error && error.httpStatus ? { httpStatus: error.httpStatus } : {}),
+  ...(error && Number.isInteger(error.apiCode) ? { apiCode: error.apiCode } : {}),
+  ...(error && error.retryable ? { retryable: true } : {}),
+});
 const Encode = query => typeof query === 'string' ? query : Object.keys(query).map(key => `${encodeURIComponent(key)}=${encodeURIComponent(String(query[key]))}`).join('&');
 
 // api.bilibili.com への要求。応答のJSONを返す。HTTPの失敗は、停止して知らせる（401・412・429は、続けて試さない）。
 function Requester() {
   const host = Host();
   return async (endpoint, query) => {
-    const response = JSON.parse(await host.request('GET', `https://api.bilibili.com${endpoint}?${Encode(query)}`, JSON.stringify({ headers: { Referer: 'https://www.bilibili.com/' }, body: null })));
+    let raw;
+    try {
+      raw = await host.request('GET', `https://api.bilibili.com${endpoint}?${Encode(query)}`, JSON.stringify({ headers: { Referer: 'https://www.bilibili.com/' }, body: null }));
+    } catch (error) {
+      const msg = String(error && error.message || error);
+      const retryable = !!(error && error.retryable) || /^RETRYABLE:/i.test(msg);
+      throw Object.assign(new Error(msg.replace(/^RETRYABLE:\s*/i, '')), { retryable });
+    }
+    const response = JSON.parse(raw);
+    if (response.networkError) {
+      throw Object.assign(new Error(String(response.error || '通信に失敗しました。')), { retryable: response.retryable !== false });
+    }
     if (response.status < 200 || response.status >= 300) {
-      throw Object.assign(new Error(`Bilibiliから情報を取得できません（HTTP ${response.status}）。ログイン状態を確認し、時間を置いて再実行してください。`), { httpStatus: response.status, stopBatch: [401, 412, 429].includes(response.status) });
+      throw Object.assign(new Error(`Bilibiliから情報を取得できません（HTTP ${response.status}）。ログイン状態を確認し、時間を置いて再実行してください。`), { httpStatus: response.status, stopBatch: [401, 412, 429].includes(response.status), retryable: response.status === 403 || response.status >= 500 });
     }
     return response.json;
   };

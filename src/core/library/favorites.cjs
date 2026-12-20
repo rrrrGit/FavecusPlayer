@@ -7,7 +7,7 @@ const { CanonicalMediaKey } = require('./library-identity.cjs');
 const FavCore = require('./favorites-core.cjs');
 
 const { ValidKey, MAX_KEYS } = FavCore;
-const ValidFavoriteDoc = raw => !!raw && typeof raw === 'object' && !Array.isArray(raw) && (raw.version === 1 || Array.isArray(raw.keys));
+const ValidFavoriteDoc = raw => !!raw && typeof raw === 'object' && !Array.isArray(raw) && raw.version === 1 && (Array.isArray(raw.keys) || (!!raw.states && typeof raw.states === 'object' && !Array.isArray(raw.states)));
 
 class FavoriteStore {
   constructor(file, options = {}) {
@@ -64,7 +64,7 @@ class FavoriteStore {
     return { deviceId, cursor: this.doc.syncCursor || 0, rows };
   }
   SyncApply({ rows = [], cursor = 0 } = {}) {
-    const prevStates = { ...this.doc.states }, prevKeys = [...this.doc.keys], prevCursor = this.doc.syncCursor || 0;
+    const prevStates = Object.assign(Object.create(null), this.doc.states), prevKeys = [...this.doc.keys], prevCursor = this.doc.syncCursor || 0;
     const protectedKeys = new Set([...this.dirty, ...this.inFlight, ...this.touched]);
     const { changed, moved } = FavCore.Merge(this.doc, rows, cursor, this.now(), protectedKeys);
     if (changed || moved || this.migrated) {
@@ -79,7 +79,7 @@ class FavoriteStore {
     return changed;
   }
   MigrateAliases(aliases) {
-    const prevStates = { ...this.doc.states }, prevKeys = [...this.doc.keys];
+    const prevStates = Object.assign(Object.create(null), this.doc.states), prevKeys = [...this.doc.keys];
     const protectedKeys = new Set([...this.dirty, ...this.inFlight, ...this.touched]);
     const res = FavCore.MigrateAliases(this.doc, CanonicalMediaKey(aliases), protectedKeys);
     if (!res.changed) return false;

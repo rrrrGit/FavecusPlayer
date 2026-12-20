@@ -10,7 +10,13 @@ class TrashStore {
   constructor(file, now = () => new Date().toISOString()) {
     this.file = file; this.now = now; this.items = []; this.pruned = false;
     const data = ReadJsonProtected(file, ValidTrashDoc);
-    if (data?.version === 1 && Array.isArray(data.items)) this.items = Trash.Prune(data.items.filter(Trash.ValidItem), this.now());
+    if (data?.version === 1 && Array.isArray(data.items)) {
+      this.items = Trash.Prune(data.items.filter(Trash.ValidItem), this.now());
+      if (this.items.length < data.items.length) {
+        this.pruned = true;
+        this.Save();
+      }
+    }
   }
   Save() { return WriteJsonAtomic(this.file, { version: 1, items: this.items }, { backup: true }); }
   // 削除の保存に成功したあとに呼ぶ。形が正しくないものは、入れない。
@@ -23,7 +29,15 @@ class TrashStore {
   }
   // 期限切れで保管から外れたことがあるか（外れたら、保存済みメディアの整理を、呼び出し側が行う）。
   TakePruned() { const value = this.pruned; this.pruned = false; return value; }
-  List() { const before = this.items.length; this.items = Trash.Prune(this.items, this.now()); if (this.items.length < before) this.pruned = true; return this.items.map(item => Trash.Summary(item, this.now())); }
+  List() {
+    const before = this.items.length;
+    this.items = Trash.Prune(this.items, this.now());
+    if (this.items.length < before) {
+      this.pruned = true;
+      this.Save();
+    }
+    return this.items.map(item => Trash.Summary(item, this.now()));
+  }
   Get(id) { return this.items.find(item => item.id === id) || null; }
   Remove(id) {
     const prev = this.items, next = prev.filter(item => item.id !== id);

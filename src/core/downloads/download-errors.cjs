@@ -15,9 +15,10 @@ const Messages = {
   'FP-DOWNLOAD-LAYOUT': '保存フォルダーを整理できませんでした。元の保存データを保持しています。',
   'FP-DOWNLOAD-UNKNOWN': '保存を完了できませんでした。エラーコードと記録IDを確認してください。'
 };
+const STOP_BATCH_CODES = new Set(['FP-DOWNLOAD-NOSPACE', 'FP-DOWNLOAD-PERMISSION', 'FP-DOWNLOAD-AUTH', 'FP-DOWNLOAD-LIMIT']);
 function DownloadDiagnostic(error, phase = '') {
   const causes = []; for (let e = error; e && causes.length < 4 && !causes.includes(e); e = e.cause) causes.push(e);
-  const codes = causes.map(e => String(e.code || e.name || ''));
+  const codes = causes.flatMap(e => [e.code, e.name].filter(v => v !== undefined && v !== null && v !== '').map(String));
   const httpStatus = causes.find(e => Number.isInteger(e.httpStatus))?.httpStatus || null;
   const apiCode = causes.find(e => Number.isInteger(e.apiCode))?.apiCode ?? null;
   let code = causes.find(e => Messages[e.downloadCode])?.downloadCode;
@@ -35,4 +36,9 @@ function DownloadDiagnostic(error, phase = '') {
   // 署名付きURL・Cookie・生の例外文を診断ログへ持ち込まない。
   return { code, message: Messages[code], phase, httpStatus, apiCode, nativeCode: codes.find(c => /^[A-Z][A-Z0-9_]{1,50}$/.test(c)) || null };
 }
-module.exports = { DownloadDiagnostic, Messages };
+function IsStopBatchError(error, phase = '') {
+  if (!error) return false;
+  if (error.stopBatch) return true;
+  return STOP_BATCH_CODES.has(DownloadDiagnostic(error, phase).code);
+}
+module.exports = { DownloadDiagnostic, IsStopBatchError, Messages };

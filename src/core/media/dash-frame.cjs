@@ -42,14 +42,32 @@ async function FetchRange(fetch, urls, start, end, referer, signal, maxBytes = M
         url = MediaURL(new URL(location, url).href);
       }
       if (!response || (response.status !== 206 && response.status !== 200) || !response.body) {
-        await response?.body?.cancel();
-        throw Object.assign(new Error(`Range取得に失敗しました（HTTP ${response?.status || '不明'}）。`), { httpStatus: response?.status });
+        await response?.body?.cancel().catch(() => {});
+        const status = response?.status || null;
+        throw Object.assign(new Error(`Range取得に失敗しました（HTTP ${status || '不明'}）。`), { httpStatus: status, stopBatch: [401, 412, 429].includes(status) });
+      }
+      let expected206Len = null;
+      if (response.status === 206) {
+        const rangeHeader = response.headers.get('content-range');
+        if (rangeHeader) {
+          const match = /^\s*bytes\s+(\d+)-(\d+)\/(\d+|\*)\s*$/i.exec(rangeHeader);
+          if (!match) {
+            await response.body.cancel().catch(() => {});
+            throw new Error('Range応答のヘッダーが正しくありません。');
+          }
+          const rStart = Number(match[1]), rEnd = Number(match[2]);
+          if (rStart !== start || rEnd < rStart || rEnd > end) {
+            await response.body.cancel().catch(() => {});
+            throw new Error('要求したバイト範囲と異なる応答が返されました。');
+          }
+          expected206Len = rEnd - rStart + 1;
+        }
       }
       const advertised = Number(response.headers.get('content-length')) || 0;
       const limit = response.status === 200 ? Math.min(maxBytes, end + 1) : maxBytes;
-      if (advertised > limit) {
-        await response.body.cancel();
-        throw new Error('セグメント応答が上限を超えています。');
+      if (advertised > limit || (expected206Len !== null && advertised > 0 && advertised !== expected206Len)) {
+        await response.body.cancel().catch(() => {});
+        throw new Error('セグメント応答が上限または要求範囲と一致しません。');
       }
       const reader = response.body.getReader();
       const chunks = [];
@@ -67,11 +85,14 @@ async function FetchRange(fetch, urls, start, end, referer, signal, maxBytes = M
       if (response.status === 200) {
         if (buffer.length <= start) throw new Error('要求したバイト範囲が返されませんでした。');
         buffer = buffer.subarray(start, Math.min(buffer.length, end + 1));
+      } else if (expected206Len !== null && buffer.length !== expected206Len) {
+        throw new Error('要求したバイト範囲が途中で途切れました。');
       }
       if (!buffer.length) throw new Error('セグメントが空です。');
       return buffer;
     } catch (error) {
       if (signal?.aborted) throw signal.reason || error;
+      if (error && error.stopBatch) throw error;
       lastError = error;
     }
   }
@@ -117,7 +138,8 @@ function CreateDashFrameExtractor({ fetch, ffmpeg, stream, referer, signal, maxS
     const tmpFile = path.join(os.tmpdir(), `favecus-dash-thumb-${randomUUID()}.mp4`);
     try {
       await fs.promises.writeFile(tmpFile, clip, { flag: 'wx' });
-      return await LocalImage(ffmpeg, tmpFile, 0, { maxSide, format });
+      const seekOffset = Number.isFinite(seg.offsetInSegment) && seg.offsetInSegment > 0 ? seg.offsetInSegment : 0;
+      return await LocalImage(ffmpeg, tmpFile, seekOffset, { maxSide, format, signal });
     } finally {
       await fs.promises.rm(tmpFile, { force: true }).catch(() => {});
     }
@@ -173,11 +195,11 @@ async function ImproveDownloadedThumbnail({ fetch, ffmpeg, analyze, image, file,
         const extractor = dashExtractor || CreateDashFrameExtractor({ fetch, ffmpeg, stream: thumbnailVideo, referer, signal, maxSide: 1920, format: 'jpeg' });
         const hiRes = await extractor.ExtractAt(best.seconds);
         const hiInfo = hiRes ? analyze(hiRes) : null;
-        if (hiRes && hiInfo && !hiInfo.flat) {
+        if (hiRes && hiInfo && !hiInfo.flat && (!existing || existing.flat || hiInfo.score > existing.score + COVER_BONUS)) {
           return { image: hiRes, improved: true, source: 'dash-1080', seconds: best.seconds };
         }
       } catch (error) {
-        if (signal?.aborted) throw error;
+        if (signal?.aborted || error?.stopBatch) throw error;
       }
     }
     // 1080p Range 取得不可または元動画がすでに十分高画質なときは、ローカル動画の勝った 1 箇所を 1920px 上限で切り出す。
@@ -199,7 +221,7 @@ async function ImproveDownloadedThumbnail({ fetch, ffmpeg, analyze, image, file,
       signal?.throwIfAborted?.();
       let frame = null;
       try { frame = await extractor.ExtractAt(seconds); }
-      catch (error) { if (signal?.aborted) throw error; continue; }
+      catch (error) { if (signal?.aborted || error?.stopBatch) throw error; continue; }
       if (!frame) continue;
       const info = analyze(frame);
       if (!info || info.flat) continue;

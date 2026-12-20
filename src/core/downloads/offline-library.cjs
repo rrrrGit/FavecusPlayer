@@ -12,7 +12,7 @@ const { DownloadStream, Assemble } = require('./download-transfer.cjs');
 const { RemoteImage, ImageData, ImageURL } = require('../media/thumbnail.cjs');
 const { DownloadSelection, EstimateKey, EstimateDownloads, LiveEstimate, PlanBytes, AvailableBytes, JobTiming } = require('./download-estimate.cjs');
 const { SafeName, SharedFolder, TrackFile } = require('./offline-layout.cjs');
-const { DownloadDiagnostic } = require('./download-errors.cjs');
+const { DownloadDiagnostic, IsStopBatchError } = require('./download-errors.cjs');
 const { MigrateShared } = require('./offline-migration.cjs');
 const { OfflineCleanup, ValidateCleanup } = require('./offline-cleanup.cjs');
 const Token = /^[a-f0-9]{64}\.(mp4|m4a)$/;
@@ -21,11 +21,10 @@ const DEFAULT_RETRY_DELAY_MS = 5000;
 const Key = (url, kind) => createHash('sha256').update(DownloadIdentity(url, kind).key).digest('hex');
 // HTTP 403・5xx・一時通信障害のみ通常手順のまま待機再試行する。認証切れ・レート制限・空き容量/権限エラー・保護動画は再試行しない。
 function ShouldRetryDownload(error, stage = '') {
-  if (!error || error.stopBatch) return false;
-  if (['ENOSPC', 'EACCES', 'EPERM', 'EBUSY', 'EROFS', 'ENAMETOOLONG', 'EINVAL', 'ENOENT'].includes(error.code)) return false;
+  if (!error || IsStopBatchError(error, stage)) return false;
+  if (['ENAMETOOLONG', 'EINVAL', 'ENOENT'].includes(error.code)) return false;
   if (stage === 'write' || stage === 'format') return false;
   const details = DownloadDiagnostic(error, stage);
-  if (details.code === 'FP-DOWNLOAD-AUTH' || details.code === 'FP-DOWNLOAD-LIMIT') return false;
   if (details.httpStatus === 403 || (Number.isInteger(details.httpStatus) && details.httpStatus >= 500)) return true;
   return ['FP-DOWNLOAD-CONNECTION', 'FP-DOWNLOAD-TIMEOUT', 'FP-DOWNLOAD-INCOMPLETE'].includes(details.code);
 }
@@ -260,7 +259,7 @@ class OfflineLibrary {
       try {
         updated = await this.SaveCover(cached, cached.thumbnailURL || await this.cover(entry, signal), signal);
         signal.throwIfAborted(); this.CommitRecord(updated); await this.CleanupRecord(cached, updated);
-      } catch (error) { if (updated?.thumbnail && updated.thumbnail !== cached.thumbnail) await this.CleanupRecord({ file: updated.thumbnail.file }, null); if (signal.aborted) throw error; this.CoverWarning(entry, error); if (error.stopBatch || ['ENOSPC', 'EACCES', 'EPERM'].includes(error.code)) throw error; }
+      } catch (error) { if (updated?.thumbnail && updated.thumbnail !== cached.thumbnail) await this.CleanupRecord({ file: updated.thumbnail.file }, null); if (signal.aborted) throw error; this.CoverWarning(entry, error); if (IsStopBatchError(error, 'cover')) throw error; }
     }
     this.liveEstimate?.Finished(entry); this.job.skipped++;
   }
@@ -331,7 +330,7 @@ class OfflineLibrary {
             this.liveEstimate?.Failed(entry);
             this.job.failed++; this.job.finished++;
             const failure = this.Failure(entry, error, task.stage); if (this.job.failures.length < 200) this.job.failures.push(failure);
-            if (error.stopBatch || ['ENOSPC', 'EACCES', 'EPERM'].includes(error.code)) stop(error, failure);
+            if (IsStopBatchError(error, task.stage)) stop(error, failure);
           }
         } finally { this.active.delete(entry.url); this.Notify(true); }
         if (!signal.aborted && next < entries.length) await delay(250, null, { signal }).catch(() => {});
@@ -362,7 +361,10 @@ class OfflineLibrary {
       if (reuseAudio) releaseAudio = this.Pin(audio);
       const transfer = async (i, stream) => {
         const file = path.join(directory, `stream-${i}.bin`); files.push(file); let accounted = 0;
-        offset += await this.transfer(this.fetch, stream, file, plan.url, signal, (bytes, total) => { task.bytes = offset + bytes; this.job.downloadedBytes += Math.max(0, bytes - accounted); accounted = Math.max(accounted, bytes); task.totalBytes = i === plan.streams.length - 1 && total ? offset + total : 0; if (Date.now() - lastNotify > 250) { lastNotify = Date.now(); this.Notify(); } });
+        const onProgress = (bytes, total) => { task.bytes = offset + bytes; this.job.downloadedBytes += Math.max(0, bytes - accounted); accounted = Math.max(accounted, bytes); task.totalBytes = i === plan.streams.length - 1 && total ? offset + total : 0; if (Date.now() - lastNotify > 250) { lastNotify = Date.now(); this.Notify(); } };
+        offset += this.transfer === DownloadStream
+          ? await DownloadStream(this.fetch, stream, file, plan.url, signal, onProgress, undefined, { maxAttempts: this.maxRetries > 0 ? 1 : 2 })
+          : await this.transfer(this.fetch, stream, file, plan.url, signal, onProgress);
         this.job.downloadedBytes += Math.max(0, offset - task.bytes); task.bytes = offset;
       };
       for (const [i, stream] of plan.streams.entries()) {
@@ -375,7 +377,7 @@ class OfflineLibrary {
       try { duration = await this.assemble(this.ffmpeg, plan, files, output, signal); }
       catch (error) {
         signal.throwIfAborted();
-        if (!reuseAudio || ['ENOSPC', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+        if (!reuseAudio || IsStopBatchError(error, 'format')) throw error;
         releaseAudio?.(); releaseAudio = null;
         await fs.promises.rm(output, { force: true });
         files.pop();
@@ -440,7 +442,10 @@ class OfflineLibrary {
     } finally {
       releaseAudio?.();
       if (!committed) {
-        if (finalFile) await fs.promises.rm(finalFile, { force: true }).catch(() => {});
+        if (finalFile) {
+          await fs.promises.rm(finalFile, { force: true }).catch(() => {});
+          await fs.promises.rmdir(path.dirname(finalFile)).catch(() => {});
+        }
         if (coverFile) await this.CleanupRecord({ file: path.relative(this.directory, coverFile).split(path.sep).join('/') }, null);
       }
       await fs.promises.rm(directory, { recursive: true, force: true }).catch(() => {});

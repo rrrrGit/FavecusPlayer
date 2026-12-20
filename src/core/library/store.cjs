@@ -33,6 +33,7 @@ function ValidateSettings(input) {
   s.playlistSort = Tree.SortModes.includes(input?.playlistSort) ? input.playlistSort : 'manual';
   for (const key of ['weightedShuffle', 'volumeLeveling', 'trackChangeNotice', 'mediaKeysEnabled', 'discordThumbnail', 'discordVideoLink', 'discordEnabled', 'hideWhenPaused', 'shuffle', 'thumbnailMode', 'autoThumbnailEnabled', 'taskbarEmbed']) if (typeof input?.[key] === 'boolean') s[key] = input[key];
   if (Number.isSafeInteger(input?.weightedShuffleAt) && input.weightedShuffleAt >= 0) s.weightedShuffleAt = input.weightedShuffleAt;
+  if (Number.isSafeInteger(input?.shuffleAt) && input.shuffleAt >= 0) s.shuffleAt = input.shuffleAt;
   if (Number.isSafeInteger(input?.titleCleanupWordsUpdatedAt) && input.titleCleanupWordsUpdatedAt >= 0) s.titleCleanupWordsUpdatedAt = input.titleCleanupWordsUpdatedAt;
   if (Number.isFinite(input?.autoThumbnailMinutes)) s.autoThumbnailMinutes = Math.round(Math.max(1, Math.min(120, input.autoThumbnailMinutes)));
   if (Number.isFinite(input?.sidebarWidth)) s.sidebarWidth = Math.round(Math.max(170, Math.min(400, input.sidebarWidth)));
@@ -57,10 +58,13 @@ class Store {
     this.media = path.join(directory, 'media');
     fs.mkdirSync(this.media, { recursive: true });
     this.warning = '';
+    this.recoveredFromBackup = false;
+    this.allowBackupOverwrite = true;
     this._exclusiveCurrent = null;
     this.data = this.Read();
     this.Save();
     this.recovered = !!this.warning;
+    if (this.recoveredFromBackup) this.allowBackupOverwrite = true;
   }
   RunExclusive(fn) {
     let release;
@@ -75,7 +79,7 @@ class Store {
       try { return Promise.resolve(fn()).finally(done); }
       catch (error) { done(); return Promise.reject(error); }
     }
-    return prev.then(() => Promise.resolve(fn()).finally(done));
+    return prev.then(() => Promise.resolve().then(fn).finally(done));
   }
   Read() {
     for (const candidate of [this.file, `${this.file}.bak`]) {
@@ -90,7 +94,10 @@ class Store {
         if (settings.discordImageKey === 'focus_player_music') settings.discordImageKey = 'favecus_player_music';
         const cleanTitle = TitleCleaner(settings.titleCleanupWords);
         for (const p of playlists) for (const entry of p.entries) entry.title = cleanTitle(entry.title);
-        if (candidate.endsWith('.bak')) this.warning = '前回の保存を読み込めなかったため、バックアップを復元しました。';
+        if (candidate.endsWith('.bak')) {
+          this.warning = '前回の保存を読み込めなかったため、バックアップを復元しました。';
+          this.recoveredFromBackup = true;
+        }
         if (value.version < 3) {
           // 旧形式を丸ごと残してから移行する。古い動画URLや設定も復元可能。
           const backup = path.join(this.directory, `library.pre-0.5.0-${Date.now()}-${randomUUID().slice(0, 8)}.json`);
@@ -105,10 +112,17 @@ class Store {
         }
         return { version: 3, ...(Object.hasOwn(value, 'identityVersion') ? { identityVersion: value.identityVersion } : {}), ...(value.identityVersion === 2 ? { videoAliases: VideoAliases(value.videoAliases) } : {}), playlists, rootPlaylistIds: value.version === 3 ? value.rootPlaylistIds : playlists.map(p => p.id), activePlaylistId, settings };
       } catch (error) {
-        if (error.identityDataInvalid || error.playlistLimitExceeded) throw error;
+        if (error.unsupportedVersion || error.identityDataInvalid || error.playlistLimitExceeded) throw error;
         if (error.migrationBackupFailed) throw new Error('更新前のバックアップを保存できません。空き容量とデータフォルダーの書き込み権限を確認してください。保存データは変更していません。');
         this.warning = '保存ファイルを読み込めませんでした。元のファイルは damaged として残しています。';
-        try { fs.copyFileSync(candidate, `${candidate}.damaged-${Date.now()}`); } catch {}
+        this.allowBackupOverwrite = false;
+        try {
+          fs.copyFileSync(candidate, `${candidate}.damaged-${Date.now()}-${randomUUID().slice(0, 8)}`, fs.constants.COPYFILE_EXCL);
+        } catch {
+          if (candidate === this.file) {
+            throw new Error('保存データが破損していますが、破損前のバックアップを作成できません。空き容量と書き込み権限を確認してください。保存データは変更していません。');
+          }
+        }
       }
     }
     return Defaults();
@@ -125,7 +139,7 @@ class Store {
     try {
       fs.writeFileSync(temp, encoded, { mode: 0o600, flag: 'wx' });
       // 置換前の正常な内容を保持し、途中終了で本体・バックアップが空になることを防ぐ。
-      if (fs.existsSync(this.file) && (!this.warning || this.recovered)) {
+      if (fs.existsSync(this.file) && this.allowBackupOverwrite) {
         fs.copyFileSync(this.file, bakTemp);
         fs.renameSync(bakTemp, `${this.file}.bak`);
       }
@@ -257,6 +271,9 @@ class Store {
         if (Object.hasOwn(incoming, 'weightedShuffle') && !Object.hasOwn(incoming, 'weightedShuffleAt') && incoming.weightedShuffle !== this.data.settings.weightedShuffle) {
           stamped = { ...stamped, weightedShuffleAt: Date.now() };
         }
+        if (Object.hasOwn(incoming, 'shuffle') && !Object.hasOwn(incoming, 'shuffleAt') && incoming.shuffle !== this.data.settings.shuffle) {
+          stamped = { ...stamped, shuffleAt: Date.now() };
+        }
         if (Object.hasOwn(incoming, 'titleCleanupWords') && !fromSyncTitleWords) {
           stamped = { ...stamped, titleCleanupWordsUpdatedAt: Date.now() };
         }
@@ -300,7 +317,10 @@ class Store {
     const clamped = Math.min(duration, 604800), prev = target.duration;
     if (prev === clamped) return false;
     target.duration = clamped;
-    try { this.Save(); return true; } catch (error) { target.duration = prev; throw error; }
+    try { this.Save(); return true; } catch (error) {
+      if (prev === undefined) delete target.duration; else target.duration = prev;
+      throw error;
+    }
   }
   async AddFiles(destinationIds, files) {
     return this.RunExclusive(async () => {

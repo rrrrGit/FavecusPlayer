@@ -32,8 +32,15 @@ test('OutputDeviceStore saves atomically, restores, and resets on broken or unkn
   assert.equal(store.Set(''), '');
   assert.equal(new OutputDeviceStore(file).Get(), '');
   assert.equal(fs.existsSync(file + '.tmp'), false);
+  // 本体破損時は直前の .bak から復旧し、破損原本を .damaged-* へ退避する
+  fs.writeFileSync(file, '{ broken');
+  assert.equal(new OutputDeviceStore(file).Get(), 'ヘッドホン (USB)');
+  assert.ok(fs.readdirSync(path.dirname(file)).some(name => name.startsWith('output-device.json.damaged-')));
+  // 本体・.bak とも読めない場合は既定へ戻る
+  fs.rmSync(`${file}.bak`, { force: true });
   fs.writeFileSync(file, '{ broken');
   assert.equal(new OutputDeviceStore(file).Get(), '');
+  fs.rmSync(`${file}.bak`, { force: true });
   fs.writeFileSync(file, JSON.stringify({ version: 9, label: 'x' }));
   assert.equal(new OutputDeviceStore(file).Get(), '');
 });

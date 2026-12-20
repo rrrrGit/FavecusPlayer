@@ -55,7 +55,7 @@ async function ExpandShortBilibiliURLs(text, fetchImpl = globalThis.fetch) {
   const source = String(text || '');
   const matches = source.match(SHORT_URL_RE);
   if (!matches || !matches.length) return source;
-  const unique = [...new Set(matches.map(m => m.replace(TRAILING_PUNCT_RE, '')))];
+  const unique = [...new Set(matches.map(m => m.replace(TRAILING_PUNCT_RE, '')))].slice(0, 100);
   const resolvedMap = new Map();
   let cursor = 0;
   await Promise.all(Array.from({ length: Math.min(3, unique.length) }, async () => {
