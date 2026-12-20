@@ -34,11 +34,18 @@ function FindDriveRoot() {
   }
   return '';
 }
+function CurrentVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+    return String(pkg.version || '').trim();
+  } catch { return ''; }
+}
 function Destination(options) {
   if (options.dir) return path.resolve(options.dir);
   const root = FindDriveRoot();
   if (!root) throw new Error('Googleドライブの同期フォルダー（マイドライブ）が見つかりません。Google Drive for desktopにサインインして同期を有効にするか、--dir で保存先を指定してください。');
-  return path.join(root, 'FavecusPlayer', 'ios');
+  const version = CurrentVersion();
+  return version ? path.join(root, 'FavecusPlayer', 'ios', version) : path.join(root, 'FavecusPlayer', 'ios');
 }
 
 function Main() {
@@ -54,7 +61,9 @@ function Main() {
     if (!list.length) throw new Error(`ブランチ ${branch} に成功したiOS buildがありません。`);
     id = String(list[0].databaseId); sha = list[0].headSha;
   }
-  const name = `FavecusPlayer-${sha.slice(0, 7)}-run${id}.ipa`, target = path.join(dest, name);
+  const version = CurrentVersion();
+  const name = version ? `FavecusPlayer-${version}-${sha.slice(0, 7)}-run${id}.ipa` : `FavecusPlayer-${sha.slice(0, 7)}-run${id}.ipa`;
+  const target = path.join(dest, name);
   console.log(`run: ${id}\ncommit: ${sha}\n保存先: ${target}`);
   try { if (run('git', 'rev-parse', 'HEAD') !== sha) console.log('注意: このrunのコミットは、現在のHEADと異なります。'); } catch { /* gitがない場合は省略 */ }
   if (options.dryRun) return console.log('（--dry-run のため取得しません）');

@@ -239,7 +239,7 @@ test('PC Store keeps successful deletes, restores cleanly, and main/UI wire tras
   assert.match(main, /store\.Apply\(\{ type: 'restore', item \}\)/);
   assert.match(main, /referenceData: \(\) => WithTrashedEntries\(store\.SavedData\(\)\)/);
   assert.match(read('src/preloads/ui.cjs'), /trashRestore: invoke\('trash:restore'\)/);
-  assert.match(readApp(), /\['最近削除', TrashSettings\]/);
+  assert.match(readApp(), /\['trash',\s*'最近削除',\s*TrashSettings/);
 });
 
 test('親の鍵は共有の子孫にも及び、鍵のある子孫の一括削除は変更前に止める', () => {
@@ -361,4 +361,24 @@ test('P0-2/P1-14: ゴミ箱復元はURL差し替え後のmediaId衝突を再採�
     now: NOW,
   });
   ValidateLibrary(JSON.parse(applied.text));
+});
+
+test('TrashStore recovers previous items from .bak when main file is corrupted', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-trash-bak-'));
+  try {
+    const file = path.join(dir, 'trash.json');
+    const trash = new TrashStore(file, () => NOW);
+    const r1 = Delete(Library(), { type: 'remove', playlistId: P(2), entryId: E(2) });
+    const r2 = Delete(Library(), { type: 'remove', playlistId: P(2), entryId: E(3) });
+    trash.Add(r1.item);
+    trash.Add(r2.item);
+    assert.ok(fs.existsSync(`${file}.bak`), '2回目の保存で .bak が生成されている');
+
+    fs.writeFileSync(file, '{ corrupted json', 'utf8');
+    const recovered = new TrashStore(file, () => NOW);
+    assert.ok(recovered.List().length >= 1, '.bak から退避項目が復元される');
+    assert.ok(fs.readdirSync(dir).some(name => name.startsWith('trash.json.damaged-') || name.startsWith('trash.json.broken-')));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

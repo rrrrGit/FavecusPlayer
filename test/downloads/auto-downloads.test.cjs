@@ -88,6 +88,27 @@ test('AutoDownloadStore.NextPendingBatch skips saved tracks, attempted tracks, a
   }
 });
 
+test('AutoDownloadStore recovers previous rules from .bak when main file is corrupted', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-autodl-bak-'));
+  try {
+    const file = path.join(dir, 'auto-downloads.json');
+    const id1 = '00000001-0000-4000-8000-000000000001';
+    const id2 = '00000001-0000-4000-8000-000000000002';
+    const store = new AutoDownloadStore(file);
+    store.Set(id1, { kind: 'audio', includeChildren: false });
+    store.Set(id2, { kind: 'video', height: 720, includeChildren: true });
+    assert.ok(fs.existsSync(`${file}.bak`), '.bak が生成されている');
+
+    // 本体を破損させると .bak から復旧し破損ファイルが退避される
+    fs.writeFileSync(file, '{ broken', 'utf8');
+    const recovered = new AutoDownloadStore(file);
+    assert.equal(recovered.Get(id1)?.kind, 'audio');
+    assert.ok(fs.readdirSync(dir).some(name => name.startsWith('auto-downloads.json.broken-') || name.startsWith('auto-downloads.json.damaged-')));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('PC IPC, preload, and ListMenu wire auto-downloads', () => {
   const root = path.join(__dirname, '../..');
   const read = rel => fs.readFileSync(path.join(root, rel), 'utf8');

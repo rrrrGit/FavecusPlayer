@@ -12,7 +12,7 @@ const { Install, Hash } = require('../../scripts/install-core.cjs');
 
 const ROOT = path.join(__dirname, '../..');
 // v0.6.2 のタグは、READMEだけの最初のコミットで、ソースがない。ソースのある最古のタグは v0.6.6。それ以前の形（0.1.0〜0.4.x）は、test/integration/revision.test.cjs が、模擬の構成で確認している。
-const TAGS = ['v0.6.6', 'v0.6.7', 'v0.7.0', 'v0.7.1', 'v0.7.2'];
+const TAGS = ['v0.6.6', 'v0.6.7', 'v0.7.0', 'v0.7.1', 'v0.7.2', 'v0.7.3', 'v0.7.4', 'v0.7.5', 'v0.7.6', 'v0.7.7', 'v0.7.8', 'v0.7.9'];
 const deps = { runtimes: async () => {} }; // Electron・ffmpegの取得は、版が同じなら行われない（ここでは省く）
 
 function Temp(t) { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-update-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; }
@@ -58,7 +58,10 @@ for (const tag of TAGS) {
     const installed = await Install({ root: target, payload: old.payload, mode: 'setup', dependencies: deps });
     assert.equal(JSON.parse(fs.readFileSync(path.join(target, installed.app, 'package.json'), 'utf8')).version, old.version);
     // 2. 利用者のデータ：旧版のコードで作ったライブラリ（アプリのデータ）と、インストール先の保存済みメディア・個人のファイル
-    const { Store } = require(path.join(base, `payload-old-${tag}`, 'app', 'src', 'core', 'store.cjs'));
+    const oldAppDir = path.join(base, `payload-old-${tag}`, 'app');
+    const newStorePath = path.join(oldAppDir, 'src', 'core', 'library', 'store.cjs');
+    const oldStorePath = fs.existsSync(newStorePath) ? newStorePath : path.join(oldAppDir, 'src', 'core', 'store.cjs');
+    const { Store } = require(oldStorePath);
     const oldStore = new Store(userData);
     oldStore.Apply({ type: 'add', playlistId: oldStore.data.activePlaylistId, urls: 'https://www.bilibili.com/video/BV1aaaaaaaaa/\nhttps://www.bilibili.com/video/BV1bbbbbbbbb/?p=2' });
     oldStore.Save();

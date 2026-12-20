@@ -27,3 +27,37 @@ test('接続待ち中の停止で接続を始めない',async()=>{
     Socket:class{constructor(){opens++}},token:async()=>'token'});
   stop();await Promise.resolve();assert.equal(opens,0);
 });
+test('認証エラー時は無限再接続を停止してonAuthErrorを通知する',async()=>{
+  let authErrors=0, opens=0;
+  const authErr=Object.assign(new Error('expired'),{code:'auth'});
+  const stop=subscribe({
+    url:'https://test.supabase.co',anonKey:'public',userId,
+    Socket:class{constructor(){opens++}},
+    wake:()=>{},
+    onAuthError:()=>{authErrors++},
+    token:async()=>{throw authErr}
+  });
+  await new Promise(r=>setTimeout(r,20));
+  stop();
+  assert.equal(authErrors,1);
+  assert.equal(opens,0);
+});
+test('不正JSONや別トピック・未参加時の更新メッセージは無視しphx_error時は再接続へ移る',async()=>{
+  let ws;
+  const calls=[];
+  class Socket {
+    constructor(){ws=this}
+    send(body){this.last=JSON.parse(body)}
+    close(){this.closed=true}
+  }
+  const stop=subscribe({url:'https://test.supabase.co',anonKey:'public',userId,
+    Socket,wake:seq=>calls.push(seq),token:async()=>'t'});
+  await Promise.resolve();ws.onopen();
+  ws.onmessage({data:'{not-json'});
+  ws.onmessage({data:JSON.stringify({event:'postgres_changes',topic:'realtime:library',payload:{data:{table:'sync_meta',record:{user_id:userId,last_seq:9}}}})});
+  ws.onmessage({data:JSON.stringify({event:'postgres_changes',topic:'other',payload:{data:{table:'sync_meta',record:{user_id:userId,last_seq:9}}}})});
+  assert.deepEqual(calls,[]);
+  ws.onmessage({data:JSON.stringify({event:'phx_error',topic:'realtime:library',payload:{}})});
+  assert.equal(ws.closed,true);
+  stop();
+});

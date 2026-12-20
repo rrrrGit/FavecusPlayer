@@ -49,7 +49,7 @@ test('the bundler rejects non-relative and out-of-allowlist requires', () => {
     const source = fs.readFileSync(path.join(root, file), 'utf8');
     for (const match of source.matchAll(/\brequire\(\s*(['"])([^'"]+)\1\s*\)/g)) assert.ok(match[2].startsWith('.'), `${file}: ${match[2]}`);
   }
-  assert.ok(!Object.values(MODULES).some(file => /store\.cjs|main\.cjs|offline-|bilibili-download|playlist-icon\.cjs$/.test(file)));
+  assert.ok(!Object.values(MODULES).some(file => /store\.cjs|main\.cjs|offline-|bilibili-download/.test(file)));
 });
 
 // ---- URLのpolyfillとNode本来のURLとの差分 ----

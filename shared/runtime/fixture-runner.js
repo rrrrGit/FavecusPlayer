@@ -120,7 +120,8 @@ const CALLS = {
     }
     return { state, keys: playHistory.RecentKeys(state.items, 100), syncRows: playHistory.SyncRows(state) };
   },
-  DeviceMediaList: (records, aliases, available) => deviceMedia.DeviceMediaList({ records, videoAliases: aliases || [], isAvailable: record => (available || []).includes(record.token) })
+  DeviceMediaList: (records, aliases, available) => deviceMedia.DeviceMediaList({ records, videoAliases: aliases || [], isAvailable: record => (available || []).includes(record.token) }),
+  LedgerTransferKey: options => libraryApp.LedgerTransferKey(options)
 };
 
 // 端末同士の同期の筋書き（同期版のリポジトリで実行する）。JavaScriptCoreでNodeと同じ結果になることを確認するための共通テストデータ用。

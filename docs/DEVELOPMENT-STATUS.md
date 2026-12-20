@@ -116,6 +116,18 @@ Windowsで自動テスト765件成功、13件スキップ。購読の開始を�
 - 保守性整理とテスト改善：PC版 `main.cjs` に残っていたIPC登録を `ipc-player.cjs` / `ipc-system.cjs` へ分離し、`06-list-view.js` を `06-navigation-menus.js` と `07-list-view.js` へ分割、`style.css` をトークン等価検証つきで複数行整形。iPhone版の肥大化した4ファイルを機能別ファイル（`PlaylistDetailSheets.swift`, `ArtworkStore+Analysis.swift`, `DownloadService+MediaAndCache.swift`, `PlaybackEngine+SessionExtras.swift`）へ分離し、ファイル分割や改行で壊れやすかった正規表現テストを意味契約ベースへ改善。
 - 検証：共通JSバンドル生成、構文検査（227ファイル）、Node全テスト780件（767成功、環境依存13件スキップ、失敗0件）に成功。42640d6 の [iOSビルド](https://github.com/rrrrGit/FavecusPlayer/actions/runs/50565324605) でもシミュレーターXCTest・Windows取り込み検証・未署名IPA生成まで全工程の成功を確認。iPhone実機・Windows実画面・外部サービス実通信は未確認。
 
+## release/v0.8.0 全ファイル点検（P0〜P3）およびユーザー要望の一括修正（2026-12-20）
+
+- 共通コア・同期・シャッフル同期（`11c711d`）：`MergeView` の旧 `mediaId` 上書き・`Trash.Restore` の `mediaId` 衝突・`LedgerTransferKey` 公開漏れ・同期 `Pull` 中の削除曲復活・`Queue.Sync` の自動リスト/割り込み曲/履歴戻し破損・`prelude.js` 末尾サロゲート乖離を修正。PC⇔iPhone 間のシャッフル ON/OFF 同期（`sync_prefs.shuffle_enabled` / `shuffle_at`、旧スキーマ後方互換）を追加。
+- データ保護・ダウンロード・Bilibili（`ad8bfe2`）：`Store.RunExclusive` 同期例外デッドロック・`version > 3` 保護・`.bak`/`.damaged-*` 退避統一・`DownloadErrors` の `TimeoutError` 分類・二重リトライ整理・HTTP 401/412/429 即時停止・`auto-downloads` 競合回避・`dash-frame` Range 検証を追加。
+- PC メイン・IPC・ネイティブ（`563d6ce`）：`downloads:reveal` の `{ path }` 参照修正、再生中曲の `replace-url` 再読込追従、シャッフル同期配線、`session-end` フラッシュ・終了時 `ffmpeg` 停止、Preload ショートカットガード、Discord `opcode === 2` エラー保持、タスクバー狭幅ボタン径と音量パネルタイマーを修正。
+- PC UI 改善と設定画面整理（`cbeba94`）：最近使った追加先チップ・パンくずキー二重発火・削除 Undo トースト上書き・絵文字残存（`⏭`）・ポップオーバー排他/リサイズ退避・右クリック下端見切れ・縦長モーダルのヘッダ/フッタ固定・全ネイティブ `confirm()` のアプリ内モーダル化・設定トップの4カテゴリ整理（ライブ状態表示・`← 戻る` 破棄統一・同期フォーム折りたたみ）・1280px バッジ表示とツールバー1行化を実装。
+- iOS アラーム精査・全面修正（`2ba1a7a`）：OS 予約 UUID（`scheduledId`）の更新毎ローテーション、`stop`+`cancel`、`resync()` での `.blocked` 保護と不要・無効・方式違い・時刻不一致 OS 予約の一括整理、保存失敗時ロールバック、編集時の強制 `enabled = true` 撤廃、`AlarmDiagnosticsView`（「OS予約の確認・整理」）追加、`AlarmSoundMaker`/`AudioWaveform`/`AlarmRangeEditor` の並行性・SE レイアウト修正を実装。
+- iOS 再生・同期・ダウンロード・データ保護（`bb1da0f`）：シャッフル/リピート永続化とクラウド同期、`PlaybackEngine`/`Shortcuts`/`SleepTimer`/`VolumeLeveling` の競合修正、`AtomicJsonFile` の `.bak` バックアップ/保護読込、`LibraryStore.buildUndo`・履歴時刻引き継ぎ、背景 DL の途中再開 206 検証・`retryable` 伝播・Wi-Fi 確定待ち・`ArtworkStore` ネガティブキャッシュ/世代管理・`SyncCoordinator` 再接続/エコー抑止・ZIP 重複領域検査を実装。
+- iOS UI 整理と曲数表記・設定画面整理（`99ba514`）：ライブラリ・詳細・同階層ピッカーの曲数表記を子プレイリスト込みの純粋な `n曲` へ統一、設定タブを PC 版と同じ4カテゴリへ整理しライブ状態表示とテーマ化済み `AppDiagnosticsView`（アラーム診断導線付き）を実装。`FullPlayerView` 375pt 操作行修正・`compactHeader` の単一 `VideoSurface` 維持・`QueuePanel` 画像購読/直列編集/クリア確認、`PlaylistDetailView` の検索×複数選択誤削除防止・編集/選択排他・単一 sheet/dialog/alert 統合・子リスト4分割/階層移動/全体再生設定、`SongRow` 2行化と DL 進捗再描画分離、保存タブ検索/ページング/再生/削除確認、同期画面折りたたみ・ボタン別スピナー、一括追加中止対応を実装。
+- ビルド・CI・文書・テスト整備：`.github/workflows/ios.yml` の間接依存 18 ファイル追加、`preview.js` / `capture-pc-screenshots.cjs` モック補完、`audit-release.py` / `package-release.py` / `build-windows.py` / `fetch-ipa.cjs` / `Start.cmd` 補修、`BUILD.md` / `DISCORD.md` / `ERROR-CODES.md` / `GUIDE.md` / `DESIGN.md` 更新と HTML 再生成、`IMPROVEMENT-PLAN.md` の `docs/archive/` 移動、共通フィクスチャ 5 件追加（計 307 件）・`update-path.test.cjs` の `v0.6.6`〜`v0.7.9` 全タグ対応・`.bak` 復旧および Realtime 異常系テストを追加。
+- ローカル検証：共通 JS バンドル生成、構文検査（227 ファイル）、リリース監査（`audit-release.py`）、PC UI プレビュー撮影（24 画面・JS エラー 0 件）、Node 全テスト（803 件中 791 成功・環境依存 12 スキップ・失敗 0）を確認。iOS シミュレータービルド・XCTest は GitHub Actions `iOS build` で確認。未確認：Windows 実アプリ（Electron GUI / タスクバー実描画）、iPhone 実機（実画面 / AlarmKit / 通知 / PiP / AltStore）、Bilibili / Discord / Supabase 実通信。
+
 ## v0.7.9 残る確認
 
 - 同期する端末を両方更新し、大きな階層や共有リストで削除ロックの範囲変更、解除を実機で確認する。

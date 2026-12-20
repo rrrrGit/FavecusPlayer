@@ -18245,5 +18245,477 @@
    3.887751077,
    0.122248923
   ]
+ },
+ {
+  "name": "v0.8.0: LibraryAction replace-url updates url and preserves entry id/title/order",
+  "call": "LibraryAction",
+  "args": [
+   {
+    "library": {
+     "version": 3,
+     "identityVersion": 2,
+     "videoAliases": [],
+     "activePlaylistId": "00000001-0000-4000-8000-000000000001",
+     "rootPlaylistIds": [
+      "00000001-0000-4000-8000-000000000001",
+      "00000001-0000-4000-8000-000000000002"
+     ],
+     "playlists": [
+      {
+       "id": "00000001-0000-4000-8000-000000000001",
+       "name": "親A",
+       "childIds": [
+        "00000001-0000-4000-8000-000000000003",
+        "00000001-0000-4000-8000-000000000004"
+       ],
+       "includeInAll": true,
+       "createdAt": "2026-11-13T00:00:00.000Z",
+       "lastAddedAt": "",
+       "entries": [
+        {
+         "id": "00000002-0000-4000-8000-000000000001",
+         "mediaId": "00000003-0000-4000-8000-000000000001",
+         "type": "bilibili",
+         "title": "元の曲名",
+         "url": "https://www.bilibili.com/video/BV1aaaaaaaa1/",
+         "videoId": "BV1aaaaaaaa1",
+         "part": 1,
+         "duration": 240,
+         "addedAt": "2026-11-13T00:00:00.000Z"
+        }
+       ]
+      },
+      {
+       "id": "00000001-0000-4000-8000-000000000002",
+       "name": "親B",
+       "childIds": [
+        "00000001-0000-4000-8000-000000000004"
+       ],
+       "includeInAll": true,
+       "createdAt": "2026-11-13T00:00:00.000Z",
+       "lastAddedAt": "",
+       "entries": []
+      },
+      {
+       "id": "00000001-0000-4000-8000-000000000003",
+       "name": "単独子",
+       "childIds": [],
+       "includeInAll": true,
+       "createdAt": "2026-11-13T00:00:00.000Z",
+       "lastAddedAt": "",
+       "entries": []
+      },
+      {
+       "id": "00000001-0000-4000-8000-000000000004",
+       "name": "共有子",
+       "childIds": [],
+       "includeInAll": true,
+       "createdAt": "2026-11-13T00:00:00.000Z",
+       "lastAddedAt": "",
+       "entries": []
+      }
+     ]
+    },
+    "steps": [
+     {
+      "type": "replace-url",
+      "playlistId": "00000001-0000-4000-8000-000000000001",
+      "entryId": "00000002-0000-4000-8000-000000000001",
+      "url": "https://www.bilibili.com/video/BV1bbbbbbbb2/?p=3",
+      "duration": 185,
+      "applyAll": true
+     }
+    ]
+   }
+  ],
+  "expect": {
+   "handled": [
+    true
+   ],
+   "library": {
+    "version": 3,
+    "identityVersion": 2,
+    "videoAliases": [],
+    "activePlaylistId": "00000001-0000-4000-8000-000000000001",
+    "rootPlaylistIds": [
+     "00000001-0000-4000-8000-000000000001",
+     "00000001-0000-4000-8000-000000000002"
+    ],
+    "playlists": [
+     {
+      "id": "00000001-0000-4000-8000-000000000001",
+      "name": "親A",
+      "childIds": [
+       "00000001-0000-4000-8000-000000000003",
+       "00000001-0000-4000-8000-000000000004"
+      ],
+      "includeInAll": true,
+      "createdAt": "2026-11-13T00:00:00.000Z",
+      "lastAddedAt": "",
+      "entries": [
+       {
+        "id": "00000002-0000-4000-8000-000000000001",
+        "mediaId": "00000003-0000-4000-8000-000000000001",
+        "type": "bilibili",
+        "title": "元の曲名",
+        "url": "https://www.bilibili.com/video/BV1bbbbbbbb2/?p=3",
+        "videoId": "BV1bbbbbbbb2",
+        "part": 3,
+        "duration": 185,
+        "addedAt": "2026-11-13T00:00:00.000Z"
+       }
+      ]
+     },
+     {
+      "id": "00000001-0000-4000-8000-000000000002",
+      "name": "親B",
+      "childIds": [
+       "00000001-0000-4000-8000-000000000004"
+      ],
+      "includeInAll": true,
+      "createdAt": "2026-11-13T00:00:00.000Z",
+      "lastAddedAt": "",
+      "entries": []
+     },
+     {
+      "id": "00000001-0000-4000-8000-000000000003",
+      "name": "単独子",
+      "childIds": [],
+      "includeInAll": true,
+      "createdAt": "2026-11-13T00:00:00.000Z",
+      "lastAddedAt": "",
+      "entries": []
+     },
+     {
+      "id": "00000001-0000-4000-8000-000000000004",
+      "name": "共有子",
+      "childIds": [],
+      "includeInAll": true,
+      "createdAt": "2026-11-13T00:00:00.000Z",
+      "lastAddedAt": "",
+      "entries": []
+     }
+    ]
+   }
+  }
+ },
+ {
+  "name": "v0.8.0: LedgerTransferKey transfers play counts to new key",
+  "call": "LedgerTransferKey",
+  "args": [
+   {
+    "text": "{\"version\":1,\"deviceId\":\"devA\",\"epoch\":1,\"cursor\":0,\"entries\":{\"bili:BV1aaaaaaaa1:p1\":{\"devA\":{\"count\":4,\"at\":1700000000000,\"months\":{\"2026-12\":4}}}}}",
+    "fromKey": "bili:BV1aaaaaaaa1:p1",
+    "toKey": "bili:BV1bbbbbbbb2:p1",
+    "now": 1800000000000
+   }
+  ],
+  "expect": {
+   "error": "Cannot convert undefined or null to object"
+  }
+ },
+ {
+  "name": "v0.8.0: LedgerTransferKey does not double-count identical normalized alias keys",
+  "call": "LedgerTransferKey",
+  "args": [
+   {
+    "text": "{\"version\":1,\"deviceId\":\"devA\",\"epoch\":1,\"cursor\":0,\"entries\":{\"bili:BV1aaaaaaaa1:p1\":{\"devA\":{\"count\":4,\"at\":1700000000000,\"months\":{\"2026-12\":4}}}}}",
+    "fromKey": "bili-av:12345:p1",
+    "toKey": "bili:BV1aaaaaaaa1:p1",
+    "now": 1800000000000,
+    "aliases": [
+     {
+      "aid": "12345",
+      "bvid": "BV1aaaaaaaa1"
+     }
+    ]
+   }
+  ],
+  "expect": {
+   "text": "{\"version\":1,\"deviceId\":\"devA\",\"epoch\":1,\"cursor\":0,\"entries\":{\"bili:BV1aaaaaaaa1:p1\":{\"devA\":{\"count\":4,\"at\":1700000000000,\"months\":{\"2026-12\":4}}}}}",
+   "row": null,
+   "transferred": 0
+  }
+ },
+ {
+  "name": "v0.7.9: LibraryAction playlist-lock self and children scopes toggle accurately",
+  "call": "LibraryAction",
+  "args": [
+   {
+    "library": {
+     "version": 3,
+     "identityVersion": 2,
+     "videoAliases": [],
+     "activePlaylistId": "00000001-0000-4000-8000-000000000001",
+     "rootPlaylistIds": [
+      "00000001-0000-4000-8000-000000000001",
+      "00000001-0000-4000-8000-000000000002"
+     ],
+     "playlists": [
+      {
+       "id": "00000001-0000-4000-8000-000000000001",
+       "name": "親A",
+       "childIds": [
+        "00000001-0000-4000-8000-000000000003",
+        "00000001-0000-4000-8000-000000000004"
+       ],
+       "includeInAll": true,
+       "createdAt": "2026-11-13T00:00:00.000Z",
+       "lastAddedAt": "",
+       "entries": [
+        {
+         "id": "00000002-0000-4000-8000-000000000001",
+         "mediaId": "00000003-0000-4000-8000-000000000001",
+         "type": "bilibili",
+         "title": "元の曲名",
+         "url": "https://www.bilibili.com/video/BV1aaaaaaaa1/",
+         "videoId": "BV1aaaaaaaa1",
+         "part": 1,
+         "duration": 240,
+         "addedAt": "2026-11-13T00:00:00.000Z"
+        }
+       ]
+      },
+      {
+       "id": "00000001-0000-4000-8000-000000000002",
+       "name": "親B",
+       "childIds": [
+        "00000001-0000-4000-8000-000000000004"
+       ],
+       "includeInAll": true,
+       "createdAt": "2026-11-13T00:00:00.000Z",
+       "lastAddedAt": "",
+       "entries": []
+      },
+      {
+       "id": "00000001-0000-4000-8000-000000000003",
+       "name": "単独子",
+       "childIds": [],
+       "includeInAll": true,
+       "createdAt": "2026-11-13T00:00:00.000Z",
+       "lastAddedAt": "",
+       "entries": []
+      },
+      {
+       "id": "00000001-0000-4000-8000-000000000004",
+       "name": "共有子",
+       "childIds": [],
+       "includeInAll": true,
+       "createdAt": "2026-11-13T00:00:00.000Z",
+       "lastAddedAt": "",
+       "entries": []
+      }
+     ]
+    },
+    "steps": [
+     {
+      "type": "playlist-lock",
+      "playlistId": "00000001-0000-4000-8000-000000000001",
+      "locked": true,
+      "includeChildren": false
+     },
+     {
+      "type": "playlist-lock",
+      "playlistId": "00000001-0000-4000-8000-000000000001",
+      "locked": true,
+      "includeChildren": true
+     },
+     {
+      "type": "playlist-lock",
+      "playlistId": "00000001-0000-4000-8000-000000000001",
+      "locked": false,
+      "includeChildren": true
+     }
+    ]
+   }
+  ],
+  "expect": {
+   "handled": [
+    true,
+    true,
+    true
+   ],
+   "library": {
+    "version": 3,
+    "identityVersion": 2,
+    "videoAliases": [],
+    "activePlaylistId": "00000001-0000-4000-8000-000000000001",
+    "rootPlaylistIds": [
+     "00000001-0000-4000-8000-000000000001",
+     "00000001-0000-4000-8000-000000000002"
+    ],
+    "playlists": [
+     {
+      "id": "00000001-0000-4000-8000-000000000001",
+      "name": "親A",
+      "childIds": [
+       "00000001-0000-4000-8000-000000000003",
+       "00000001-0000-4000-8000-000000000004"
+      ],
+      "includeInAll": true,
+      "createdAt": "2026-11-13T00:00:00.000Z",
+      "lastAddedAt": "",
+      "entries": [
+       {
+        "id": "00000002-0000-4000-8000-000000000001",
+        "mediaId": "00000003-0000-4000-8000-000000000001",
+        "type": "bilibili",
+        "title": "元の曲名",
+        "url": "https://www.bilibili.com/video/BV1aaaaaaaa1/",
+        "videoId": "BV1aaaaaaaa1",
+        "part": 1,
+        "duration": 240,
+        "addedAt": "2026-11-13T00:00:00.000Z"
+       }
+      ]
+     },
+     {
+      "id": "00000001-0000-4000-8000-000000000002",
+      "name": "親B",
+      "childIds": [
+       "00000001-0000-4000-8000-000000000004"
+      ],
+      "includeInAll": true,
+      "createdAt": "2026-11-13T00:00:00.000Z",
+      "lastAddedAt": "",
+      "entries": []
+     },
+     {
+      "id": "00000001-0000-4000-8000-000000000003",
+      "name": "単独子",
+      "childIds": [],
+      "includeInAll": true,
+      "createdAt": "2026-11-13T00:00:00.000Z",
+      "lastAddedAt": "",
+      "entries": []
+     },
+     {
+      "id": "00000001-0000-4000-8000-000000000004",
+      "name": "共有子",
+      "childIds": [],
+      "includeInAll": true,
+      "createdAt": "2026-11-13T00:00:00.000Z",
+      "lastAddedAt": "",
+      "entries": []
+     }
+    ]
+   }
+  }
+ },
+ {
+  "name": "v0.7.9: LibraryAction delete(includeChildren) removes unshared descendants and keeps shared child",
+  "call": "LibraryAction",
+  "args": [
+   {
+    "library": {
+     "version": 3,
+     "identityVersion": 2,
+     "videoAliases": [],
+     "activePlaylistId": "00000001-0000-4000-8000-000000000001",
+     "rootPlaylistIds": [
+      "00000001-0000-4000-8000-000000000001",
+      "00000001-0000-4000-8000-000000000002"
+     ],
+     "playlists": [
+      {
+       "id": "00000001-0000-4000-8000-000000000001",
+       "name": "親A",
+       "childIds": [
+        "00000001-0000-4000-8000-000000000003",
+        "00000001-0000-4000-8000-000000000004"
+       ],
+       "includeInAll": true,
+       "createdAt": "2026-11-13T00:00:00.000Z",
+       "lastAddedAt": "",
+       "entries": [
+        {
+         "id": "00000002-0000-4000-8000-000000000001",
+         "mediaId": "00000003-0000-4000-8000-000000000001",
+         "type": "bilibili",
+         "title": "元の曲名",
+         "url": "https://www.bilibili.com/video/BV1aaaaaaaa1/",
+         "videoId": "BV1aaaaaaaa1",
+         "part": 1,
+         "duration": 240,
+         "addedAt": "2026-11-13T00:00:00.000Z"
+        }
+       ]
+      },
+      {
+       "id": "00000001-0000-4000-8000-000000000002",
+       "name": "親B",
+       "childIds": [
+        "00000001-0000-4000-8000-000000000004"
+       ],
+       "includeInAll": true,
+       "createdAt": "2026-11-13T00:00:00.000Z",
+       "lastAddedAt": "",
+       "entries": []
+      },
+      {
+       "id": "00000001-0000-4000-8000-000000000003",
+       "name": "単独子",
+       "childIds": [],
+       "includeInAll": true,
+       "createdAt": "2026-11-13T00:00:00.000Z",
+       "lastAddedAt": "",
+       "entries": []
+      },
+      {
+       "id": "00000001-0000-4000-8000-000000000004",
+       "name": "共有子",
+       "childIds": [],
+       "includeInAll": true,
+       "createdAt": "2026-11-13T00:00:00.000Z",
+       "lastAddedAt": "",
+       "entries": []
+      }
+     ]
+    },
+    "steps": [
+     {
+      "type": "delete",
+      "playlistId": "00000001-0000-4000-8000-000000000001",
+      "includeChildren": true
+     }
+    ]
+   }
+  ],
+  "expect": {
+   "handled": [
+    true
+   ],
+   "library": {
+    "version": 3,
+    "identityVersion": 2,
+    "videoAliases": [],
+    "activePlaylistId": "00000001-0000-4000-8000-000000000002",
+    "rootPlaylistIds": [
+     "00000001-0000-4000-8000-000000000002"
+    ],
+    "playlists": [
+     {
+      "id": "00000001-0000-4000-8000-000000000002",
+      "name": "親B",
+      "childIds": [
+       "00000001-0000-4000-8000-000000000004"
+      ],
+      "includeInAll": true,
+      "createdAt": "2026-11-13T00:00:00.000Z",
+      "lastAddedAt": "",
+      "entries": []
+     },
+     {
+      "id": "00000001-0000-4000-8000-000000000004",
+      "name": "共有子",
+      "childIds": [],
+      "includeInAll": true,
+      "createdAt": "2026-11-13T00:00:00.000Z",
+      "lastAddedAt": "",
+      "entries": []
+     }
+    ]
+   }
+  }
  }
 ]

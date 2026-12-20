@@ -48,19 +48,19 @@ enum AtomicJsonFile {
     /// 破損ファイルは別名へ退避し、可能なら .bak から復元する保護読み込み。一時I/Oエラーでは原本を動かさない。
     static func readProtected<T: Decodable>(_ type: T.Type, from url: URL, validate: ((T) -> Bool)? = nil, fileManager: FileManager = .default) -> T? {
         let bak = url.appendingPathExtension("bak")
-        let decode: (URL) -> (value: T?, permanentFailure: Bool) = { target in
-            guard fileManager.fileExists(atPath: target.path) else { return (nil, false) }
+        let decode: (URL) -> (value: T?, data: Data?, permanentFailure: Bool) = { target in
+            guard fileManager.fileExists(atPath: target.path) else { return (nil, nil, false) }
             do {
                 let data = try Data(contentsOf: target)
                 let decoded = try JSONDecoder().decode(type, from: data)
-                if let validate, !validate(decoded) { return (nil, true) }
-                return (decoded, false)
+                if let validate, !validate(decoded) { return (nil, nil, true) }
+                return (decoded, data, false)
             } catch let err as DecodingError {
                 _ = err
-                return (nil, true)
+                return (nil, nil, true)
             } catch {
                 // ファイル実体の読み取り自体が一時I/Oエラーなら退避・上書きしない
-                return (nil, false)
+                return (nil, nil, false)
             }
         }
         let main = decode(url)
@@ -75,7 +75,9 @@ enum AtomicJsonFile {
         }
         let fallback = decode(bak)
         if let recovered = fallback.value {
-            try? write(recovered, to: url, backup: false, fileManager: fileManager)
+            if let raw = fallback.data {
+                try? writeData(raw, to: url, backup: false, fileManager: fileManager)
+            }
             return recovered
         }
         return nil

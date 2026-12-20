@@ -116,7 +116,7 @@ test('common modules (validation, share, identity, search, queue, icon) run with
   assert.ok(plan);
   assert.equal(JSON.stringify(data), before);
   assert.equal(format.ValidateLibrary(output)[1].id, id(2));
-  assert.ok(!runtime.files().some(file => /store\.cjs|playlist-icon\.cjs$/.test(file)));
+  assert.ok(!runtime.files().some(file => /store\.cjs$/.test(file)));
   assert.throws(() => format.ValidateLibrary(data, true, () => 'invalid'), /識別番号/);
 
   const { Queue } = commonRuntime().load('core/playback/queue.cjs'), calls = [];
