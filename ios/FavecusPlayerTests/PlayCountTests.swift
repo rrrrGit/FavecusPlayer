@@ -221,7 +221,8 @@ final class PlayCountTests: XCTestCase {
         XCTAssertTrue(store.shuffleEnabled)
         XCTAssertGreaterThan(store.shuffleAt, 0)
 
-        let readText = try XCTUnwrap(await store.syncRead())
+        let rawReadText = await store.syncRead()
+        let readText = try XCTUnwrap(rawReadText)
         let readObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(readText.utf8)) as? [String: Any])
         let prefs = try XCTUnwrap(readObj["prefs"] as? [String: Any])
         XCTAssertEqual(prefs["shuffle"] as? Bool, true)
