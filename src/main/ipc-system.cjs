@@ -82,11 +82,12 @@ module.exports = function RegisterSystem(ctx) {
   Handle('list:stats', playlistId => {
     const context = ViewContext(), result = {};
     for (const entry of S.store.Entries(String(playlistId))) {
+      const savedKind = context.savedKind(entry);
       result[entry.id] = {
         count: context.count(entry),
         favorite: context.favorite(entry),
-        saved: context.saved(entry),
-        savedKind: context.savedKind(entry)
+        saved: entry.type === 'local' || !!savedKind,
+        savedKind
       };
     }
     return result;

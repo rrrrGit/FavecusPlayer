@@ -24,13 +24,14 @@ function ParseMeanVolume(text) {
   return match ? Number(match[1]) : null;
 }
 
-function Measure(executable, file, { timeoutMs = 120000, spawnFn = spawn } = {}) {
+function Measure(executable, file, { timeoutMs = 120000, spawnFn = spawn, onSpawn = null, onExit = null } = {}) {
   return new Promise(resolve => {
     let output = '', done = false;
-    const finish = value => { if (!done) { done = true; clearTimeout(timer); resolve(value); } };
     let child;
+    const finish = value => { if (!done) { done = true; clearTimeout(timer); if (child) onExit?.(child); resolve(value); } };
     try { child = spawnFn(executable, ['-nostdin', '-hide_banner', '-protocol_whitelist', 'file,pipe', '-i', path.resolve(file), '-vn', '-af', 'volumedetect', '-f', 'null', '-'], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] }); }
     catch { resolve(null); return; }
+    onSpawn?.(child);
     const timer = setTimeout(() => { try { child.kill(); } catch {} finish(null); }, timeoutMs);
     child.stderr?.on('data', chunk => { output += chunk; if (output.length > 200000) output = output.slice(-100000); });
     child.once('error', () => finish(null));
@@ -40,7 +41,7 @@ function Measure(executable, file, { timeoutMs = 120000, spawnFn = spawn } = {})
 
 class LoudnessStore {
   constructor(file, executable, options = {}) {
-    this.file = file; this.executable = executable; this.options = options; this.pending = new Map(); this.records = Object.create(null);
+    this.file = file; this.executable = executable; this.options = options; this.pending = new Map(); this.records = Object.create(null); this.activeChildren = new Set(); this.disposed = false;
     const data = ReadJson(file);
     if (data?.version === 1 && data.records && typeof data.records === 'object' && !Array.isArray(data.records)) {
       for (const [key, value] of Object.entries(data.records)) {
@@ -60,18 +61,27 @@ class LoudnessStore {
   }
   // 倍率。測ったことがあれば、すぐ返す。なければ測る（同じファイルの同時の測定は、1回にまとめる）。測れなければ 1。
   async GainFor(file) {
+    if (this.disposed) return 1;
     const identity = this.Identity(file);
     const cached = this.Cached(file, identity);
     if (cached !== null) return cached;
     if (!identity || !this.executable) return 1;
     if (!this.pending.has(identity)) {
-      this.pending.set(identity, this.Limited(() => Measure(this.executable, file, this.options)).then(meanDb => {
-        if (meanDb !== null) { this.records[identity] = { meanDb, at: Date.now() }; this.Prune(); this.Save(); }
+      this.pending.set(identity, this.Limited(() => {
+        if (this.disposed) return null;
+        return Measure(this.executable, file, { ...this.options, onSpawn: child => this.activeChildren.add(child), onExit: child => this.activeChildren.delete(child) });
+      }).then(meanDb => {
+        if (meanDb !== null && !this.disposed) { this.records[identity] = { meanDb, at: Date.now() }; this.Prune(); this.Save(); }
         return meanDb;
       }).finally(() => this.pending.delete(identity)));
     }
     const meanDb = await this.pending.get(identity);
     return meanDb === null ? 1 : Gain(meanDb);
+  }
+  Dispose() {
+    this.disposed = true;
+    for (const child of this.activeChildren) { try { child.kill(); } catch {} }
+    this.activeChildren.clear();
   }
   // 同時に動かす ffmpeg は2つまで（連続で曲送りしても、プロセスが増え続けない）。順番待ちは先着順。
   Limited(task) {

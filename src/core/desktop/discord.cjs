@@ -119,7 +119,7 @@ class DiscordPresence {
         this.timer = setTimeout(() => this.Connect(), 10000); this.timer.unref?.(); return;
       }
       const socket = net.createConnection(candidates[index++]); this.socket = socket;
-      const decoder = new FrameDecoder(); let connected = false;
+      const decoder = new FrameDecoder(); let connected = false, rejected = false;
       const timeout = setTimeout(() => socket.destroy(), 2500); timeout.unref?.();
       socket.on('connect', () => socket.write(EncodeFrame(0, { v: 1, client_id: this.clientId })));
       socket.on('data', chunk => {
@@ -127,7 +127,7 @@ class DiscordPresence {
         try {
           for (const frame of decoder.Push(chunk)) {
             if (frame.opcode === 3) socket.write(EncodeFrame(4, frame.data));
-            else if (frame.opcode === 2) { this.onStatus('error', 'Discordが接続を閉じました。Application IDを確認してください'); socket.destroy(); }
+            else if (frame.opcode === 2) { rejected = true; this.onStatus('error', 'Discordが接続を閉じました。Application IDを確認してください'); socket.destroy(); }
             else if (frame.data?.evt === 'READY') {
               clearTimeout(timeout); connected = true; this.ready = true; this.lastKey = undefined; this.lastActivity = undefined; this.lastSent = 0;
               this.onStatus('connected', 'Discordに接続しました'); this.Flush();
@@ -143,6 +143,7 @@ class DiscordPresence {
         clearTimeout(timeout);
         if (epoch !== this.epoch) return;
         this.ready = false; this.socket = null;
+        if (rejected) return;
         if (connected) {
           this.onStatus('waiting', 'Discordとの再接続を待っています');
           this.timer = setTimeout(() => this.Connect(), 10000); this.timer.unref?.();

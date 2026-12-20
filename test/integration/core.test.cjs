@@ -183,6 +183,23 @@ test('DiscordPresence sends a new track immediately after clear, suppresses tiny
   assert.ok(Date.now() - thumbStart < 3500, 'サムネイル更新は15秒待たず速やかに反映される');
 });
 
+test('P1-25: DiscordPresence keeps opcode=2 error status without overwriting with waiting on close', { timeout: 5000 }, async t => {
+  const socketPath = process.platform === 'win32' ? `\\\\.\\pipe\\favecus-test-err-${process.pid}-${Date.now()}` : path.join(Temp(t), 'discord-err.sock');
+  const server = net.createServer();
+  await new Promise(resolve => server.listen(socketPath, resolve));
+  t.after(() => server.close());
+  server.on('connection', socket => {
+    socket.once('data', () => socket.write(EncodeFrame(2, { code: 4000, message: 'Invalid Client ID' })));
+  });
+  const states = [];
+  const client = new DiscordPresence((code, text) => states.push({ code, text }), { paths: [socketPath] });
+  t.after(() => client.Stop());
+  client.Configure(true, '123456789012345678');
+  await new Promise(r => setTimeout(r, 150));
+  assert.equal(states.at(-1)?.code, 'error');
+  assert.match(states.at(-1)?.text || '', /Application ID/);
+});
+
 test('リンク切れURL差し替えで曲名・ID・並び順・複数所属・同期Diff・再生回数を引き継ぎ、重複先は拒否する', t => {
   const dir = Temp(t);
   const store = new Store(dir);

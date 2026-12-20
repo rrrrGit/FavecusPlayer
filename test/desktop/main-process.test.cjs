@@ -219,7 +219,8 @@ async function MainHarness(t, options = {}) {
   const session=new EventEmitter();session.setPermissionRequestHandler=()=>{};session.setPermissionCheckHandler=()=>{};
   session.preconnect = value => { connections.push(value); if (options.failPreconnect) throw new Error('offline'); };
   session.fetch = async url => options.fetch ? options.fetch(url) : new Response(JSON.stringify({ code: 0, data: new URL(url).pathname.endsWith('/nav') ? { isLogin: loggedIn, mid: 1234, uname: 'user' } : options.details || { title: '動画全体', pages: [{ page: 1, part: '第1曲' }, { page: 2, part: '第2曲' }] } }));
-  const electron={app,BrowserWindow:Window,WebContentsView:View,ipcMain,dialog:{showErrorBox:(_title,error)=>assert.fail(error),showOpenDialog:async()=>({canceled:!filePaths.length,filePaths}),showSaveDialog:async(_win,settings)=>{saveDialogs.push(settings);return options.saveDialog?options.saveDialog(settings):{canceled:!savePath,filePath:savePath};}},shell:{},session:{defaultSession:session,fromPartition:()=>session},protocol:{registerSchemesAsPrivileged(){},handle(name,handler){protocols.set(name,handler);}},nativeImage:{createFromDataURL:data=>({isEmpty:()=>false,getSize:()=>({width:1,height:1}),resize:()=>({toPNG:()=>Buffer.from(data.split(',')[1],'base64')})})},net:{},Menu:{setApplicationMenu(){}}};
+  const electron={app,BrowserWindow:Window,WebContentsView:View,ipcMain,dialog:{showErrorBox:(_title,error)=>assert.fail(error),showOpenDialog:async()=>({canceled:!filePaths.length,filePaths}),showSaveDialog:async(_win,settings)=>{saveDialogs.push(settings);return options.saveDialog?options.saveDialog(settings):{canceled:!savePath,filePath:savePath};}},shell:{showItemInFolder:p=>revealed.push(p)},session:{defaultSession:session,fromPartition:()=>session},protocol:{registerSchemesAsPrivileged(){},handle(name,handler){protocols.set(name,handler);}},nativeImage:{createFromDataURL:data=>({isEmpty:()=>false,getSize:()=>({width:1,height:1}),resize:()=>({toPNG:()=>Buffer.from(data.split(',')[1],'base64')})})},net:{},Menu:{setApplicationMenu(){}}};
+  const revealed=[];
   electron.net.fetch = options.netFetch;
   electron.crashReporter={start:settings=>{assert.equal(windows.length,0);assert.equal(views.length,0);crashStarts.push(settings);},addExtraParameter(){}};
   const storeModule = require('../../src/core/library/store.cjs'), offlineModule = require('../../src/core/downloads/offline-library.cjs');
@@ -233,7 +234,7 @@ async function MainHarness(t, options = {}) {
   const main=windows[0],event={sender:main.webContents,senderFrame:main.webContents.mainFrame};
   t.after(()=>app.emit('before-quit'));
   const invoke=async(channel,...args)=>{const result=await handlers.get(channel)(event,...args);if(!result.ok)throw new Error(result.error);return result.value;};
-  return {store:activeStore,offline:activeOffline,protocols,invoke,views,windows,messages,activities,previewCalls,connections,ipcMain,event,main,root,app,crashStarts,switches,paths,setLogin:value=>loggedIn=value,invokeFrom:async(wc,channel,...args)=>handlers.get(channel)({sender:wc,senderFrame:wc.mainFrame},...args),chooseFiles:files=>filePaths=files,saveDialogs,chooseSave:file=>savePath=file,advance(ms) { const until = now + ms; let next; while ((next = [...timers.entries()].sort((a,b) => a[1].at - b[1].at)[0]) && next[1].at <= until) { now = next[1].at; timers.delete(next[0]); next[1].fn(); } now = until; },finishThumbnail:async value=>{thumbnailDone(value);await new Promise(setImmediate);}};
+  return {store:activeStore,offline:activeOffline,protocols,invoke,views,windows,messages,activities,previewCalls,connections,ipcMain,event,main,root,app,crashStarts,switches,paths,revealed,setLogin:value=>loggedIn=value,invokeFrom:async(wc,channel,...args)=>handlers.get(channel)({sender:wc,senderFrame:wc.mainFrame},...args),chooseFiles:files=>filePaths=files,saveDialogs,chooseSave:file=>savePath=file,advance(ms) { const until = now + ms; let next; while ((next = [...timers.entries()].sort((a,b) => a[1].at - b[1].at)[0]) && next[1].at <= until) { now = next[1].at; timers.delete(next[0]); next[1].fn(); } now = until; },finishThumbnail:async value=>{thumbnailDone(value);await new Promise(setImmediate);}};
 }
 test('moving a playing track preserves its view, media position and the next-track queue', async t=>{
   const h=await MainHarness(t);let state=(await h.invoke('app:state')).state;const source=state.activePlaylistId;
@@ -903,4 +904,37 @@ test('オフライン保存済みBilibili曲でもDiscordサムネイル有効�
   h.ipcMain.emit('media:state', { sender: wc, senderFrame: wc.mainFrame }, { url: wc.getURL(), title: e.title, position: 5, duration: 120, paused: false });
   await FlushPlayer();
   assert.equal(h.activities.at(-1)?.assets?.large_image, 'https://i0.hdslb.com/bfs/archive/fresh-cover.jpg');
+});
+
+test('P0-7/P0-8: Bilibili保存曲のdownloads:revealが開き、再生中Bilibili曲のURL差し替えでビューが新URLへ再読込される', async t => {
+  const h = await MainHarness(t);
+  let s = (await h.invoke('app:state')).state, id = s.activePlaylistId;
+  s = await h.invoke('library:action', { type: 'add', playlistId: id, urls: 'https://www.bilibili.com/video/BV1xx411c7mD/' });
+  const e = s.playlists[0].entries[0];
+
+  // P0-7: オフライン保存済みBilibili曲の downloads:reveal が file.path を解決して showItemInFolder へ渡す
+  const directory = path.join(h.root, 'downloads-reveal');
+  fs.mkdirSync(directory);
+  const savedFile = path.join(directory, 'saved.mp4');
+  fs.writeFileSync(savedFile, 'media');
+  const token = require('../../src/core/downloads/offline-library.cjs').Key(e.url, 'video') + '.mp4';
+  fs.writeFileSync(path.join(directory, 'index.json'), JSON.stringify({
+    version: 1,
+    files: [{ token, kind: 'video', url: e.url, file: 'saved.mp4', bytes: 5, height: 720 }]
+  }));
+  h.chooseFiles([directory]);
+  await h.invoke('downloads:directory');
+  assert.equal(await h.invoke('downloads:reveal', id, e.id), true);
+  assert.equal(h.revealed.at(-1), savedFile);
+
+  // P0-8: オンライン再生中のBilibili曲をURL差し替えするとビューが新URLで再読込され media:state が受理される
+  await h.invoke('downloads:prefer', false);
+  await h.invoke('player:play', id, e.id);
+  const viewsBefore = h.views.length;
+  await h.invoke('library:replace-url', { playlistId: id, entryId: e.id, url: 'https://www.bilibili.com/video/BV1yy411c7mD/' });
+  assert.ok(h.views.length > viewsBefore, '再生中ビューが新URL用に再生成される');
+  const newView = h.views.at(-1);
+  assert.match(newView.webContents.getURL(), /BV1yy411c7mD/);
+  h.ipcMain.emit('media:state', { sender: newView.webContents, senderFrame: newView.webContents.mainFrame }, { url: 'https://www.bilibili.com/video/BV1yy411c7mD/', title: '新動画', position: 12, duration: 180, paused: false });
+  assert.equal((await h.invoke('app:state')).playback?.position, 12);
 });

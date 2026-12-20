@@ -36,7 +36,7 @@ const { MiniPlayer } = require('./core/desktop/mini-player.cjs');
 const { MediaResponse } = require('./core/storage/files.cjs');
 const { ConvertWma } = require('./core/transfer/audio-import.cjs');
 const { BilibiliAccount } = require('./core/bilibili/bilibili.cjs');
-const { Thumbnails, SmallImage, CoverImage, AnalyzeImage, FlatImage, ScoreImage, ImageData } = require('./core/media/thumbnail.cjs');
+const { Thumbnails, SmallImage, CoverImage, AnalyzeImage, FlatImage, ScoreImage } = require('./core/media/thumbnail.cjs');
 const { ImproveDownloadedThumbnail } = require('./core/media/dash-frame.cjs');
 const { SleepTimer } = require('./core/playback/sleep-timer.cjs');
 const { ResumeStore } = require('./core/playback/resume-point.cjs');
@@ -61,9 +61,6 @@ const { APP_ID, ConfigureTaskbar, PreviousInstallRoots } = require('./core/deskt
 protocol.registerSchemesAsPrivileged([{ scheme: 'favecus', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 app.setName('Favecus Player');
 const isSmoke = process.argv.includes('--smoke-test');
-const dataDirectory = isSmoke && process.env.FAVECUS_TEST_DIRECTORY ? process.env.FAVECUS_TEST_DIRECTORY : require('./core/storage/data-migration.cjs').PrepareDataDirectory(app.getPath('appData'));
-app.setPath('userData', dataDirectory);
-app.setPath('sessionData', dataDirectory);
 let win, store, presence, remoteView, mini, volumeSaveTimer, backgroundMode, sync, thumbar, trackNotice, autoDownloads, autoDownloadTimer = null, autoDownloadPaused = false;
 const autoDownloadAttempted = new Set();
 let viewVisible = false;
@@ -99,6 +96,7 @@ const Emit = (type, value) => {
     win.webContents.send('app:event', { type, value });
     if (store && ['state', 'current', 'current-update'].includes(type)) win.webContents.send('app:event', { type: 'queue', value: QueueState() });
   }
+  if (store && (type === 'state' || type === 'list-views') && !current) UpdateThumbar();
   mini?.Update();
 };
 // 自動リスト（よく聴く曲・最近追加した曲・未再生）。保存せず、その都度、共通の規則（core/library/auto-lists.cjs）で選ぶ。
@@ -160,6 +158,7 @@ async function StartShuffled(scope, entries) {
   const settings = { shuffle: true };
   if (store.data.settings.repeat === 'one') settings.repeat = 'off';
   const state = store.Apply({ type: 'settings', settings }); queue = nextQueue; Emit('state', state);
+  if (!previousSettings.shuffle) sync?.ScheduleExtras();
   const request = loadRequest;
   try { return await LoadEntry(selected.playlistId, first); }
   catch (error) {
@@ -198,6 +197,12 @@ async function LevelCurrent(request, file) {
     const gain = await loudness.GainFor(file);
     if (request === loadRequest && gain !== songGain) { songGain = gain; SetVolume(); }
   } catch { /* 測れなくても、再生は妨げない */ }
+}
+function RefreshLeveling() {
+  if (!current || !store || store.data.settings.volumeLeveling === false) return;
+  const saved = current.offline ? offline?.File(current.offline.token) : null;
+  const file = saved?.path || (current.entry?.type === 'local' ? path.join(store.media, current.entry.fileName) : null);
+  if (file) void LevelCurrent(loadRequest, file);
 }
 function QueueState() {
   if (!current?.playlistId) return null;
@@ -412,9 +417,9 @@ function ScheduleAutoDownload(reason = 'auto', delayMs = 1500, resetPause = fals
     autoDownloads.Prune(store.data.playlists.map(p => p.id));
     const batch = autoDownloads.NextPendingBatch(store, offline, autoDownloadAttempted);
     if (!batch || !batch.entries.length) return;
-    for (const key of batch.attemptKeys) autoDownloadAttempted.add(key);
     try {
       offline.Start(batch.entries, { kind: batch.kind, height: batch.height, playlistId: batch.playlistId, playlistName: `自動保存：${batch.playlistName}` });
+      for (const key of batch.attemptKeys) autoDownloadAttempted.add(key);
     } catch { /* 手動保存の直後や競合時は次トリガーへ委ねる */ }
   }, Math.max(100, delayMs));
   autoDownloadTimer.unref?.();
@@ -428,7 +433,7 @@ function HasPlayableEntry(scope) {
 }
 function UpdateThumbar() {
   if (!thumbar || !win || !store) return;
-  const active = store.Playlist(store.data.activePlaylistId);
+  const active = store.data.playlists.find(p => p.id === store.data.activePlaylistId) || null;
   thumbar.Update(win, { hasTrack: !!current, playing: !!current && playback?.paused === false, canPlay: !!current || !!(active && HasPlayableEntry(active.id)) });
 }
 let playedBeforeMove = false;
@@ -506,7 +511,16 @@ async function Accounts(force = true) {
 function OpenAccount(source, favorites = false) {
   if (source !== 'bilibili') throw new Error('サービスが正しくありません。');
   const old = accountWindows.get(source);
-  if (old && !old.isDestroyed()) { old.focus(); return; }
+  if (old && !old.isDestroyed()) {
+    if (favorites) {
+      void (async () => {
+        const p = await biliAccount.Profile();
+        const url = p.loggedIn ? `https://space.bilibili.com/${p.uid}/favlist` : 'https://passport.bilibili.com/login';
+        if (!old.isDestroyed() && !old.webContents.isDestroyed()) await old.webContents.loadURL(url);
+      })().catch(error => Notify(error.message));
+    }
+    old.focus(); return;
+  }
   const account = new BrowserWindow({ width: 1040, height: 800, parent: win, title: 'Bilibili · アカウント', autoHideMenuBar: true,
     webPreferences: { partition: `persist:favecus-${source}`, preload: path.join(__dirname, 'preloads/media.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true } });
   accountWindows.set(source, account);
@@ -787,6 +801,7 @@ async function AllPlay(shuffle) {
   if (shuffle) return ShufflePlay('*');
   const previousShuffle = store.data.settings.shuffle, request = loadRequest;
   const state = store.Apply({ type: 'settings', settings: { shuffle: false } }); Emit('state', state);
+  if (previousShuffle) sync?.ScheduleExtras();
   try { return await Play('*'); }
   catch (error) {
     if (loadRequest <= request + 1) {
@@ -879,7 +894,7 @@ function MakeContext() {
     Handle, LibraryAudit, LoadEntry, LoadThumbnail, LocalDuration,
     MEDIA_EXTENSIONS, MatchesCurrentURL, NormalizeMedia, Notify, OpenAccount,
     OpenHelp, ParseBilibili, Play, PlayableEntry, PlayerDiagnostic, QueueState,
-    ReadTags, RefreshVideo, Resources, ResumeOffer, ScanFolder,
+    ReadTags, RefreshLeveling, RefreshVideo, Resources, ResumeOffer, ScanFolder,
     ScheduleAutoDownload, ScopeEntries, SecureIPC, SendToPlayer, ShareMode,
     Shortcut, ShufflePlay, SmallImage, Step, StopPlayer, SyncPlayerExtras,
     SyncPlayingQueue, SyncShortcuts, ToggleVideoFullscreen, TrustedMediaEvent,
@@ -900,10 +915,26 @@ async function Start() {
     request: async (method, url, { headers, body }) => { const response = await net.fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30000) }); return { status: response.status, json: await response.json().catch(() => null) }; },
     // 再生回数・設定・お気に入り・再生履歴の同期（ライブラリの同期のあとに行う）
     extras: () => ({
-      Read: async () => playCounts.SyncRead({ weighted: store.data.settings.weightedShuffle !== false, at: store.data.settings.weightedShuffleAt || 0 }),
+      Read: async () => playCounts.SyncRead({
+        weighted: store.data.settings.weightedShuffle !== false,
+        at: store.data.settings.weightedShuffleAt || 0,
+        shuffle: !!store.data.settings.shuffle,
+        shuffleAt: store.data.settings.shuffleAt || 0,
+      }),
       Apply: async ({ rows, epoch, cursor, prefs }) => {
         const changed = playCounts.SyncApply({ rows, epoch, cursor });
-        if (prefs) Emit('state', sync.SuppressChanged(() => store.Apply({ type: 'settings', settings: { weightedShuffle: prefs.weighted, weightedShuffleAt: prefs.at } })));
+        if (prefs) {
+          const prevShuffle = !!store.data.settings.shuffle;
+          const nextSettings = { weightedShuffle: prefs.weighted, weightedShuffleAt: prefs.at };
+          if (typeof prefs.shuffle === 'boolean') {
+            nextSettings.shuffle = prefs.shuffle;
+            nextSettings.shuffleAt = Number.isSafeInteger(prefs.shuffleAt) ? prefs.shuffleAt : 0;
+          }
+          Emit('state', sync.SuppressChanged(() => store.Apply({ type: 'settings', settings: nextSettings })));
+          if (typeof prefs.shuffle === 'boolean' && prefs.shuffle !== prevShuffle && current?.playlistId) {
+            SyncPlayingQueue(false);
+          }
+        }
         if (changed > 0) { SyncPlayingQueue(); Emit('extras-updated', { counts: true }); }
       },
       Pushed: async () => playCounts.SyncPushed(),
@@ -1041,7 +1072,11 @@ async function Start() {
     event.preventDefault(); win.hide();
   });
   win.on('query-session-end', () => { sessionEnding = true; clearTimeout(sessionTimer); sessionTimer = setTimeout(() => { sessionEnding = false; }, 30000); sessionTimer.unref?.(); });
-  win.on('session-end', () => { clearTimeout(sessionTimer); sessionEnding = true; });
+  win.on('session-end', () => {
+    clearTimeout(sessionTimer); sessionEnding = true;
+    resumeStore?.Flush(); playTimeStore?.Flush();
+    if (volumeSaveTimer) { clearTimeout(volumeSaveTimer); volumeSaveTimer = null; try { store?.PersistVolume(); } catch {} }
+  });
   win.on('closed', () => { DisposeActiveServices(); StopPlayer(); win = null; app.quit(); });
   presence = new DiscordPresence((code, text) => Status('discord', code, text));
   mini = new MiniPlayer(win, MiniState, Command, ChangeVolume, Notify, { settings: () => store.data.settings, status: (code, text) => Status('taskbar', code, text) });
@@ -1093,11 +1128,23 @@ async function Start() {
 }
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  nativeDiagnostics = StartCrashDiagnostics({ app, crashReporter, installRoot: process.env.FAVECUS_INSTALL_ROOT, runId: process.env.FAVECUS_RUN_ID });
-  PlayerDiagnostic('diagnostics-start', { started: nativeDiagnostics.started, error: nativeDiagnostics.error, electron: process.versions.electron, chromium: process.versions.chrome, platform: process.platform, arch: process.arch });
-  app.on('second-instance', () => mini?.Restore());
-  app.commandLine.appendSwitch('disable-features', 'HardwareMediaKeyHandling'); // メディアキーは、アプリ（core/desktop/media-keys.cjs）で1回だけ受ける
-  app.whenReady().then(Start).catch(error => { PlayerDiagnostic('app-start', { message: String(error.message).slice(0, 240) }); dialog.showErrorBox('Favecus Playerを起動できません', `[FP-PLAYER-APP-START] ${error.message}`); app.quit(); });
+  let dataDirectoryError = null;
+  try {
+    const dataDirectory = isSmoke && process.env.FAVECUS_TEST_DIRECTORY ? process.env.FAVECUS_TEST_DIRECTORY : require('./core/storage/data-migration.cjs').PrepareDataDirectory(app.getPath('appData'));
+    app.setPath('userData', dataDirectory);
+    app.setPath('sessionData', dataDirectory);
+  } catch (error) {
+    dataDirectoryError = error;
+  }
+  if (dataDirectoryError) {
+    app.whenReady().then(() => { dialog.showErrorBox('Favecus Playerを起動できません', `[FP-PLAYER-APP-START] ${dataDirectoryError.message}`); app.quit(); });
+  } else {
+    nativeDiagnostics = StartCrashDiagnostics({ app, crashReporter, installRoot: process.env.FAVECUS_INSTALL_ROOT, runId: process.env.FAVECUS_RUN_ID });
+    PlayerDiagnostic('diagnostics-start', { started: nativeDiagnostics.started, error: nativeDiagnostics.error, electron: process.versions.electron, chromium: process.versions.chrome, platform: process.platform, arch: process.arch });
+    app.on('second-instance', () => mini?.Restore());
+    app.commandLine.appendSwitch('disable-features', 'HardwareMediaKeyHandling'); // メディアキーは、アプリ（core/desktop/media-keys.cjs）で1回だけ受ける
+    app.whenReady().then(Start).catch(error => { PlayerDiagnostic('app-start', { message: String(error.message).slice(0, 240) }); dialog.showErrorBox('Favecus Playerを起動できません', `[FP-PLAYER-APP-START] ${error.message}`); app.quit(); });
+  }
 }
 app.on('child-process-gone', (_event, details = {}) => PlayerDiagnostic('child-process-exited', { processType: details.type, exitReason: details.reason, exitCode: details.exitCode }));
 process.on?.('uncaughtExceptionMonitor', (error, origin) => PlayerDiagnostic('uncaught-exception', { origin, name: error.name, code: error.code, message: String(error.message).slice(0, 240), stack: String(error.stack || '').split('\n').slice(0, 8).join('\n').slice(0, 3000) }));
@@ -1113,6 +1160,7 @@ app.on('before-quit', () => {
   if (presenceTimer) { if (typeof clearInterval === 'function') clearInterval(presenceTimer); presenceTimer = null; }
   if (autoDownloadTimer) { clearTimeout(autoDownloadTimer); autoDownloadTimer = null; }
   mediaKeys?.Dispose(); mediaKeys = null;
+  loudness?.Dispose();
   resumeStore?.Flush(); playTimeStore?.Flush(); loadRequest++; sync?.Dispose(); offline?.CancelEstimate();
   if (volumeSaveTimer) { clearTimeout(volumeSaveTimer); volumeSaveTimer = null; try { store?.PersistVolume(); } catch {} }
   CloseView(); for (const view of retiredPlayers.keys()) DisposePlayer(view); offline?.cleanup.Dispose();

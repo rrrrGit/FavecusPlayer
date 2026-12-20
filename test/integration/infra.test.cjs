@@ -182,6 +182,13 @@ test('library:duration passes ctx.ffmpeg to LocalDuration and library:move-track
       media: path.join(root, 'media'),
       data: { playlists },
       Entry: (pid, eid) => playlists.find(p => p.id === pid).entries.find(e => e.id === eid),
+      SetEntryDuration: (pid, eid, value) => {
+        const target = playlists.find(p => p.id === pid)?.entries.find(e => e.id === eid);
+        if (!target) return false;
+        target.duration = value;
+        savedCount++;
+        return true;
+      },
       Save: () => { savedCount++; },
       TransferMany: () => {
         playlists[1].entries.push(movedEntry);

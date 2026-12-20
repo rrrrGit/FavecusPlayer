@@ -16,6 +16,9 @@ static void QuotedArgument(W *out,const W *value){Add(out,L"\"");Add(out,value);
 static void Join(W *out,const W *a,const W *b){Copy(out,a);Add(out,L"\\");Add(out,b);}
 static void Number(W *out,U64 n){W reverse[32];int count=0;do{reverse[count++]=(W)('0'+n%10);n/=10;}while(n);int i=0;while(count)out[i++]=reverse[--count];out[i]=0;}
 static int Equal(const W *a,const W *b){int i=0;while(a[i]&&a[i]==b[i])i++;return a[i]==b[i];}
+static W LowerAscii(W c){return (c>='A'&&c<='Z')?(W)(c+('a'-'A')):c;}
+static int EqualPath(const W *a,const W *b){int i=0;while(a[i]&&b[i]&&LowerAscii(a[i])==LowerAscii(b[i]))i++;return LowerAscii(a[i])==LowerAscii(b[i]);}
+static void StripLineEnd(W *s){int n=Len(s);while(n>0&&(s[n-1]=='\r'||s[n-1]=='\n'))s[--n]=0;}
 static int Exists(const W *path){return GetFileAttributesW(path)!=0xffffffff;}
 static void Pump(void){MSG m;while(PeekMessageW(&m,0,0,0,1)){TranslateMessage(&m);DispatchMessageW(&m);}}
 static void Status(const W *text){if(statusLabel){SetWindowTextW(statusLabel,text);UpdateWindow(window);}Pump();}
@@ -36,8 +39,8 @@ static int WritePayload(const W *file){H module=GetModuleHandleW(0),res=FindReso
 static int ChooseFolder(int patch){W display[CAP];BROWSEINFO bi={0};bi.owner=window;bi.display=display;bi.title=patch?L"更新するFavecus Playerの最上位フォルダーを選択してください":L"FavecusPlayerフォルダー、またはその保存先を選択してください。";bi.flags=0x41;H item=SHBrowseForFolderW(&bi);if(!item)return 0;int ok=SHGetPathFromIDListW(item,root);CoTaskMemFree(item);return ok;}
 static int SafeName(const W *name){if(Equal(name,L"app"))return 1;if(Len(name)<5||Len(name)>100)return 0;for(int i=0;name[i];i++)if(!((name[i]>='a'&&name[i]<='z')||(name[i]>='0'&&name[i]<='9')||name[i]=='-'||name[i]=='.'))return 0;for(int i=0;name[i+1];i++)if(name[i]=='.'&&name[i+1]=='.')return 0;return name[0]=='a'&&name[1]=='p'&&name[2]=='p'&&name[3]=='-';}
 static int Repair(void){W program[CAP];Join(program,root,L"runtime\\config\\Maintenance.exe");if(!Exists(program))Join(program,root,L"Maintenance.exe");if(Exists(program)){int code=Run(program,L"--repair",root,0);if(code==0)return 0;}Error(L"必要なファイルがありません。配布されたSetup.exeまたはPatch.exeを再実行してください。");return 1;}
-static void ResolveMaintenanceRoot(void){W parent[CAP],expected[CAP];Copy(parent,root);for(int n=0;n<2;n++)for(int i=Len(parent)-1;i>=0;i--)if(parent[i]=='\\'){parent[i]=0;break;}Join(expected,parent,L"runtime\\config\\Maintenance.exe");if(Equal(expected,exePath))Copy(root,parent);}
-static void StoreMaintenance(void){W file[CAP],legacy[CAP];Join(file,root,L"runtime\\config\\Maintenance.exe");Join(legacy,root,L"Maintenance.exe");if(!Equal(file,exePath)&&!CopyFileW(exePath,file,0)){Error(L"修復用EXEを保存できませんでした。旧ファイルを保持しています。");return;}if(!Equal(legacy,exePath))DeleteFileW(legacy);}
+static void ResolveMaintenanceRoot(void){W parent[CAP],expected[CAP];Copy(parent,root);for(int n=0;n<2;n++)for(int i=Len(parent)-1;i>=0;i--)if(parent[i]=='\\'){parent[i]=0;break;}Join(expected,parent,L"runtime\\config\\Maintenance.exe");if(EqualPath(expected,exePath))Copy(root,parent);}
+static void StoreMaintenance(void){W file[CAP],legacy[CAP];Join(file,root,L"runtime\\config\\Maintenance.exe");Join(legacy,root,L"Maintenance.exe");if(!EqualPath(file,exePath)&&!CopyFileW(exePath,file,0)){Error(L"修復用EXEを保存できませんでした。旧ファイルを保持しています。");return;}if(!EqualPath(legacy,exePath))DeleteFileW(legacy);}
 static void ErrorCode(W *out,I64 code){Copy(out,code<0?L"FP-LAUNCH-":L"FP-EXIT-");U32 value=code<0?runError:(U32)code;W hex[9];for(int i=0;i<8;i++)hex[i]=L"0123456789ABCDEF"[(value>>(28-4*i))&15];hex[8]=0;Add(out,hex);}
 static const W *ExitExplanation(I64 code){
   if(code==(I64)0x80000003)return L"\n詳細: 実行環境の内部チェックで停止しました。原因はネイティブ記録と同じ記録IDのログで確認できます。";
@@ -66,20 +69,20 @@ static int Launch(void){
 }
 static void Shortcut(void){W program[CAP],script[CAP];Join(program,root,L"FavecusPlayer.exe");Copy(script,L"$w=New-Object -ComObject WScript.Shell; $s=$w.CreateShortcut([IO.Path]::Combine([Environment]::GetFolderPath('Desktop'),'Favecus Player.lnk')); $s.TargetPath=");PSQuote(script,program);Add(script,L"; $s.WorkingDirectory=");PSQuote(script,root);Add(script,L"; $s.IconLocation=");PSQuote(script,program);Add(script,L"; $s.Save()");if(PowerShell(script)!=0)Error(L"ショートカットを作成できませんでした。アプリはインストール済みです。");}
 static int HasDesktopShortcut(void){W script[CAP],program[CAP];Join(program,root,L"FavecusPlayer.exe");Copy(script,L"$w=New-Object -ComObject WScript.Shell; $targets=@(");PSQuote(script,program);Add(script,L"); $m=");Join(program,root,L"runtime\\config\\favecus-player-install.json");PSQuote(script,program);Add(script,L"; if(Test-Path -LiteralPath $m){$j=Get-Content -Raw -LiteralPath $m|ConvertFrom-Json; foreach($r in (@($j.previousRoot)+@($j.previousRoots))){if($r){$targets+=[IO.Path]::Combine($r,'FavecusPlayer.exe');$targets+=[IO.Path]::Combine($r,'FocusPlayer.exe')}}}; $found=$false; $failed=$false; foreach($d in @([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('CommonDesktopDirectory'))){if($d){foreach($f in Get-ChildItem -LiteralPath $d -Filter '*.lnk' -ErrorAction SilentlyContinue){try{$s=$w.CreateShortcut($f.FullName);if($targets -contains $s.TargetPath){$found=$true;if($s.TargetPath -ne $targets[0]){$s.TargetPath=$targets[0];$s.WorkingDirectory=[IO.Path]::GetDirectoryName($targets[0]);$s.IconLocation=$targets[0];try{$s.Save()}catch{$failed=$true}}}}catch{}}}}; if($failed){exit 3}; if($found){exit 0}; exit 1");int result=PowerShell(script);if(result!=0&&result!=1)Error(L"既存ショートカットの確認・更新を完了できませんでした。FavecusPlayer.exeから起動できます。");return result!=1;}
-void Entry(void){InitAPI();CoInitializeEx(0,2);GetModuleFileNameW(0,exePath,CAP);Copy(root,exePath);for(int i=Len(root)-1;i>=0;i--)if(root[i]=='\\'){root[i]=0;break;}
+void Entry(void){InitAPI();CoInitializeEx(0,2);U32 modLen=GetModuleFileNameW(0,exePath,CAP);if(!modLen||modLen>=CAP){Error(L"実行ファイルのパスを取得できませんでした。");ExitProcess(1);}Copy(root,exePath);for(int i=Len(root)-1;i>=0;i--)if(root[i]=='\\'){root[i]=0;break;}
   ResolveMaintenanceRoot();
 #if MODE == 0
   ExitProcess((U32)Launch());
 #else
   MakeWindow();
   H lock=CreateMutexW(0,0,L"Local\\FavecusPlayerRunning");U32 lockError=GetLastError();if(lockError==183){Error(L"Favecus Playerを閉じてからセットアップ・更新を実行してください。×ボタンでは通知領域に残ります。通知領域のアイコンを右クリックして「終了」を選んでください。");if(lock)CloseHandle(lock);ExitProcess(1);}
-  H legacyLock=CreateMutexW(0,0,L"Local\\FocusPlayerRunning");U32 legacyError=GetLastError();if(legacyError==183){Error(L"旧版のアプリを閉じてから更新してください。");ExitProcess(1);}
-  H legacySetup=CreateMutexW(0,0,L"Local\\FocusPlayerSetupRunning");if(GetLastError()==183){Error(L"旧版のセットアップを終了してください。");ExitProcess(1);}
-  H setupLock=CreateMutexW(0,0,L"Local\\FavecusPlayerSetupRunning");U32 setupError=GetLastError();if(setupError==183){Error(L"別のセットアップが実行中です。");ExitProcess(1);}
-  int argc=0;W **argv=CommandLineToArgvW(GetCommandLineW(),&argc);W repairPath[CAP];Join(repairPath,root,L"Maintenance.exe");W configRepair[CAP];Join(configRepair,root,L"runtime\\config\\Maintenance.exe");int repair=Equal(exePath,repairPath)||Equal(exePath,configRepair)||(argc==2&&Equal(argv[1],L"--repair"));if(argv)LocalFree(argv);
+  H legacyLock=CreateMutexW(0,0,L"Local\\FocusPlayerRunning");U32 legacyError=GetLastError();if(legacyError==183){Error(L"旧版のアプリを閉じてから更新してください。");if(legacyLock)CloseHandle(legacyLock);if(lock)CloseHandle(lock);ExitProcess(1);}
+  H legacySetup=CreateMutexW(0,0,L"Local\\FocusPlayerSetupRunning");if(GetLastError()==183){Error(L"旧版のセットアップを終了してください。");if(legacySetup)CloseHandle(legacySetup);if(legacyLock)CloseHandle(legacyLock);if(lock)CloseHandle(lock);ExitProcess(1);}
+  H setupLock=CreateMutexW(0,0,L"Local\\FavecusPlayerSetupRunning");U32 setupError=GetLastError();if(setupError==183){Error(L"別のセットアップが実行中です。");if(setupLock)CloseHandle(setupLock);if(legacySetup)CloseHandle(legacySetup);if(legacyLock)CloseHandle(legacyLock);if(lock)CloseHandle(lock);ExitProcess(1);}
+  int argc=0;W **argv=CommandLineToArgvW(GetCommandLineW(),&argc);W repairPath[CAP];Join(repairPath,root,L"Maintenance.exe");W configRepair[CAP];Join(configRepair,root,L"runtime\\config\\Maintenance.exe");int repair=EqualPath(exePath,repairPath)||EqualPath(exePath,configRepair)||(argc==2&&Equal(argv[1],L"--repair"));if(argv)LocalFree(argv);
   if(!repair&&!ChooseFolder(MODE==2))ExitProcess(0);
   busy=1;Status(L"必要なファイルを準備しています…");
-  GetTempPathW(CAP,temp);W number[32];Number(number,GetCurrentProcessId());Add(temp,L"FavecusPlayer-Setup-");Add(temp,number);Add(temp,L"-");Number(number,GetTickCount64());Add(temp,number);if(!CreateDirectoryW(temp,0)){Error(L"一時フォルダーを作成できません。");ExitProcess(1);}
+  U32 tempLen=GetTempPathW(CAP,temp);if(!tempLen||tempLen>=CAP-80){Error(L"一時フォルダーのパスを取得できません。");ExitProcess(1);}W number[32];Number(number,GetCurrentProcessId());Add(temp,L"FavecusPlayer-Setup-");Add(temp,number);Add(temp,L"-");Number(number,GetTickCount64());Add(temp,number);if(!CreateDirectoryW(temp,0)){Error(L"一時フォルダーを作成できません。");ExitProcess(1);}
   W zip[CAP],payload[CAP],script[CAP],node[CAP],installer[CAP],args[CAP];Join(zip,temp,L"payload.zip");Join(payload,temp,L"payload");Join(logPath,temp,L"progress.log");
   if(!WritePayload(zip)){Error(L"セットアップファイルを展開できませんでした。");ExitProcess(1);}
   Copy(script,L"Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory(");PSQuote(script,zip);Add(script,L",");PSQuote(script,payload);Add(script,L")");
@@ -89,7 +92,7 @@ void Entry(void){InitAPI();CoInitializeEx(0,2);GetModuleFileNameW(0,exePath,CAP)
   if(!repair)Add(args,L" selected");
   Status(L"必要なファイルを取得しています。インターネット接続が必要です。");int code=Run(node,args,payload,1);
   busy=0;if(code!=0){W message[CAP];Copy(message,L"セットアップを完了できませんでした。詳細ログ:\n");Add(message,logPath);Error(message);W notepad[CAP];notepad[0]=0;U32 sysLen=GetSystemDirectoryW(notepad,CAP);if(sysLen>0&&sysLen<CAP-16){Add(notepad,L"\\notepad.exe");Copy(args,L"\"");Add(args,logPath);Add(args,L"\"");Run(notepad,args,0,0);}ExitProcess(1);}
-  W installedRoot[CAP],rootFile[CAP];Copy(rootFile,logPath);Add(rootFile,L".root");if(ReadText(rootFile,installedRoot))Copy(root,installedRoot);
+  W installedRoot[CAP],rootFile[CAP];Copy(rootFile,logPath);Add(rootFile,L".root");if(ReadText(rootFile,installedRoot)){StripLineEnd(installedRoot);if(installedRoot[0])Copy(root,installedRoot);}
   StoreMaintenance();
   W notice[CAP];Copy(rootFile,logPath);Add(rootFile,L".notice");if(ReadText(rootFile,notice))MessageBoxW(window,notice,L"Favecus Player",0x40);
   Status(L"セットアップが完了しました。");

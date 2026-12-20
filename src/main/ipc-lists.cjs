@@ -35,6 +35,6 @@ module.exports = function RegisterLists(ctx) {
     if (S.favorites) Emit('favorites', FavoriteIds());
     return S.trashStore.List();
   });
-  Handle('trash:delete', id => { S.trashStore.Remove(String(id)); S.offline?.ScheduleCleanup(); return S.trashStore.List(); }); // 完全に削除したあと、参照のなくなった保存済みメディアを整理する
-  Handle('trash:clear', () => { S.trashStore.Clear(); S.offline?.ScheduleCleanup(); return []; });
+  Handle('trash:delete', id => { if (!S.trashStore.Remove(String(id))) throw new Error('最近削除の更新を保存できませんでした。'); S.offline?.ScheduleCleanup(); return S.trashStore.List(); }); // 完全に削除したあと、参照のなくなった保存済みメディアを整理する
+  Handle('trash:clear', () => { if (!S.trashStore.Clear()) throw new Error('最近削除の削除を保存できませんでした。'); S.offline?.ScheduleCleanup(); return []; });
 };

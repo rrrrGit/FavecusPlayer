@@ -52,7 +52,7 @@ module.exports = function RegisterDownloads(ctx) {
       for (const k of order) {
         const record = S.offline.Find(entry, k, true);
         const file = record && S.offline.File(record.token);
-        if (file && fs.existsSync(file)) { target = file; break; }
+        if (file?.path && fs.existsSync(file.path)) { target = file.path; break; }
       }
     }
     if (!target) throw new Error('保存されたファイルが見つかりません。');

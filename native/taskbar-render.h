@@ -34,7 +34,7 @@ static void DrawBar(H dc) {
     if(!compact){SelectObject(dc,detailFont);SetTextColor(dc,COLOR(149,156,181));DrawTextW(dc,state.artist,-1,&detail,0x8824);}SelectObject(dc,oldFont);
     for(int button=1;button<=6;button++) {
         int cell=ButtonCell(),left=controlLeft+(button-1)*cell,cx=left+cell/2,cy=barHeight/2,sz=D(5);
-        int diameter=barHeight-D(8);if(diameter>D(32))diameter=D(32);if(sz>diameter/4)sz=diameter/4;
+        int diameter=barHeight-D(8);if(diameter>D(32))diameter=D(32);if(diameter>cell-D(2))diameter=cell-D(2);if(diameter<D(12))diameter=D(12);if(sz>diameter/4)sz=diameter/4;
         U32 color=Enabled(button)?COLOR(190,195,216):COLOR(92,97,116);
         if(button==2){FilledShape(dc,cx-diameter/2,cy-diameter/2,diameter,diameter,0,hover==button?COLOR(228,222,255):COLOR(215,206,249),COLOR(215,206,249),1);color=Enabled(button)?COLOR(40,33,54):COLOR(133,126,151);}
         else if(button==hover)FilledShape(dc,left,D(2),cell-1,barHeight-D(4),D(6),COLOR(48,51,69),COLOR(48,51,69),0);

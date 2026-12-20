@@ -164,10 +164,18 @@ ipcRenderer.on('media:command', (_event, command) => {
 
 let shortcutSettings = { enabled: false, bindings: {} };
 ipcRenderer.on('media:shortcuts', (_event, value) => { shortcutSettings = value || { enabled: false, bindings: {} }; });
+const MODIFIER_CODES = new Set(['ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight']);
 window.addEventListener('keydown', event => {
-  if (!event.isTrusted || event.isComposing || !shortcutSettings.enabled || event.target?.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"], [role="slider"]')) return;
+  if (!event.isTrusted || event.defaultPrevented || event.isComposing || !shortcutSettings.enabled) return;
+  if (!event.code || MODIFIER_CODES.has(event.code)) return;
+  if (event.target?.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"], [role="slider"]')) return;
+  if (!event.ctrlKey && !event.altKey && !event.metaKey && (event.code === 'Space' || event.code === 'Enter') && event.target?.closest?.('button, a, summary, [role="button"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]')) return;
   const stroke = [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', event.metaKey && 'Meta', event.code].filter(Boolean).join('+');
-  const action = Object.keys(shortcutSettings.bindings || {}).find(key => shortcutSettings.bindings[key] === stroke);
+  if (!stroke) return;
+  const action = Object.keys(shortcutSettings.bindings || {}).find(key => {
+    const binding = shortcutSettings.bindings[key];
+    return typeof binding === 'string' && binding.length > 0 && binding === stroke;
+  });
   if (!action) return;
   event.preventDefault(); event.stopImmediatePropagation();
   if (event.repeat && ['toggle', 'next', 'previous'].includes(action)) return;
