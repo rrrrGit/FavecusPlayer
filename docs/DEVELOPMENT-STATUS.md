@@ -64,6 +64,12 @@ Windowsで自動テスト765件成功、13件スキップ。購読の開始を�
 - 曲切替と同期・シャッフル・絞り込みの競合解消：`PlaybackEngine` に `transitionDepth` / `pendingResync` を導入して曲切替（`play` / `advance` / `playQueued` / `playQueuedHistory` / `load`）中の `resync()` / `onListViewChanged()` / `resyncShuffleQueue()` 割り込みによる停止やキュー上書きを防止。`PlaylistDetail` / `AutoListDetail` の通常再生開始は `play(..., setShuffle: false)` で原子的切替とし、絞り込み変化後の明示タップ曲・`restoredPending` からのキュー選択も安全に再生開始できるようにした。
 - 検証：`PlaybackTests.swift` に PiP 終了継続再生・背面レイヤー分離・事前一時停止尊重・動画直接ロード・曲切替中 `resync` 割り込み・絞り込み変化後タップ・`AVPlayerBackend` 保留シークの回帰テスト 7 件を追加。270ff44 の [iOSビルド](https://github.com/rrrrGit/FavecusPlayer/actions/runs/50641520506) はシミュレーター 248 件すべて成功し、未署名 IPA を作成した。iPhone 実機での PiP × ボタン終了・背面継続・実操作は未確認。
 
+## v0.8.0 配布準備（2026-12-21）
+
+- 版数・変更履歴・説明書を 0.8.0 へ揃えた。ローカルでは Node 全テスト 803 件（791 成功、環境依存 12 件スキップ、失敗 0 件）、構文検査 227 ファイル、資料梱包テスト 3 件、UI リソース監査に成功。
+- タスクバーのネイティブ検証で、マウスが外れたときの期待値が旧仕様の `-1` のままだったため、実装（`0`＝ボタン外）へ合わせ、押下状態の解除も検査するようにした。アプリ本体の処理は変更していない。
+- Windows 実機での導入・更新・再生、iPhone 実機、Bilibili・Discord・Supabase の実通信は未確認。
+
 <!-- /release -->
 
 ## 残る確認
