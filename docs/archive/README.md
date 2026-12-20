@@ -1,6 +1,7 @@
 # 過去の資料
 
 - [現在の開発状況](../DEVELOPMENT-STATUS.md)
+- [v0.7.9 の開発・検証記録](DEVELOPMENT-STATUS-079.md)
 - [v0.7.4〜v0.7.8 の開発・検証記録](DEVELOPMENT-STATUS-074-078.md)
 - [v0.7.0〜v0.7.4 の詳細記録](DEVELOPMENT-STATUS-ARCHIVE.md)
 - [旧設計](DESIGN-HISTORY.md) と [旧進捗](PROGRESS.md)
