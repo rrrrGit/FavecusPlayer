@@ -1,10 +1,11 @@
 'use strict';
 // Windows版の再生回数の保存。数え方・合計・世代（リセット）の規則は、iPhone版と共通の play-ledger.cjs。ここは、ファイルへの保存と、旧形式からの引き継ぎだけ。
 // 保存先：play-ledger.json（端末ごとの加算カウンタの台帳）。旧形式 play-counts.json（曲のURL → 回数）は、読むだけで変更・削除しない。引き継ぎは1回だけ。
-const fs = require('node:fs'), path = require('node:path');
-const { randomUUID, randomBytes } = require('node:crypto');
+const fs = require('node:fs');
+const { randomBytes } = require('node:crypto');
 const { ParseBilibili } = require('../bilibili/urls.cjs');
 const { LibrarySyncKey, CanonicalMediaKey } = require('../library/library-identity.cjs');
+const { ReadJsonProtected, WriteJsonAtomic } = require('../storage/json-file.cjs');
 const Ledger = require('./play-ledger.cjs');
 
 // 旧形式の曲のキー（Bilibiliの正規化URL、またはローカルのファイル名）。旧形式の読み込みと、テストで使う。
@@ -20,13 +21,21 @@ class PlayCounts {
     if (!this.ledger.legacyImported && options.legacyFile) this.ImportLegacy(options.legacyFile);
   }
   Load(file) {
+    if (!fs.existsSync(file) && !fs.existsSync(`${file}.bak`)) return null;
     try {
-      if (!fs.existsSync(file)) return null;
-      if (fs.statSync(file).size > 64 * 1024 * 1024) throw new Error('size');
-      const { ledger, dropped } = Ledger.Clean(JSON.parse(fs.readFileSync(file, 'utf8')));
+      let dropped = 0;
+      const raw = ReadJsonProtected(file, value => {
+        try {
+          const cleaned = Ledger.Clean(value);
+          dropped = cleaned.dropped;
+          return true;
+        } catch { return false; }
+      }, { maxBytes: 64 * 1024 * 1024, onWarn: msg => this.warn(msg) });
+      if (!raw) return null;
+      const { ledger } = Ledger.Clean(raw);
       if (dropped) this.warn(`再生回数の一部（${dropped}件）を読み込めませんでした。それ以外は引き継ぎました。`);
       return ledger;
-    } catch { try { fs.copyFileSync(file, `${file}.damaged-${Date.now()}`); } catch {} this.warn('再生回数を読み込めませんでした。元の記録を残し、回数を0から記録します。'); return null; }
+    } catch { this.warn('再生回数を読み込めませんでした。元の記録を残し、回数を0から記録します。'); return null; }
   }
   // 旧形式を、この端末の「legacy」の月へ引き継ぐ。読めない・形式が違うときは、何もしない（元のファイルはそのまま）。
   ImportLegacy(legacyFile) {
@@ -47,6 +56,7 @@ class PlayCounts {
     const list = this.aliases();
     const len = Array.isArray(list) ? list.length : 0;
     if (this._aliasCache && this._aliasCache.list === list && this._aliasCache.len === len) return this._aliasCache;
+    this.totals = null;
     this._aliasCache = { list, len, syncKey: LibrarySyncKey(list), canonical: CanonicalMediaKey(list) };
     return this._aliasCache;
   }
@@ -86,9 +96,9 @@ class PlayCounts {
     return changed;
   }
   Persist() {
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.${randomUUID()}.tmp`;
-    try { fs.writeFileSync(tmp, JSON.stringify(this.ledger), { flag: 'wx' }); fs.renameSync(tmp, this.file); } catch (error) { try { fs.rmSync(tmp, { force: true }); } catch {} throw error; }
+    if (!WriteJsonAtomic(this.file, this.ledger, { backup: true, mode: 0o600 })) {
+      throw new Error('再生回数を書き込めませんでした。');
+    }
   }
   // リセット：世代を1つ上げる（古い世代の行は、履歴として残る）。保存できなければ、元に戻して失敗を知らせる。
   Reset() {
@@ -106,16 +116,36 @@ class PlayCounts {
     return { deviceId: this.ledger.deviceId, epoch: this.ledger.epoch, cursor: this.ledger.syncCursor || 0, rows, prefs };
   }
   SyncApply({ rows = [], epoch, cursor }) {
+    const before = { epoch: this.ledger.epoch, syncCursor: this.ledger.syncCursor, rows: { ...this.ledger.rows } };
     const changed = Ledger.MergeRows(this.ledger, rows) + (epoch !== undefined && Ledger.MergeEpoch(this.ledger, epoch) ? 1 : 0);
     const moved = Number.isSafeInteger(cursor) && cursor > (this.ledger.syncCursor || 0);
     if (moved) this.ledger.syncCursor = cursor;
-    if (changed || moved) { this.totals = null; try { this.Persist(); } catch (error) { this.warn(`再生回数を保存できません: ${error.message}`); } }
+    if (changed || moved) {
+      this.totals = null;
+      try { this.Persist(); }
+      catch (error) {
+        this.ledger.epoch = before.epoch; this.ledger.syncCursor = before.syncCursor; this.ledger.rows = before.rows;
+        this.totals = null;
+        this.warn(`再生回数を保存できません: ${error.message}`);
+        return 0;
+      }
+    }
     return changed;
   }
   // 送れた行の印だけを消す（読み取りのあとにさらに変わった行は、次の同期でもう一度送る）
   SyncPushed() { for (const id of this.inFlight) if (!this.touched.has(id)) this.dirty.delete(id); this.inFlight = new Set(); this.touched = new Set(); this.pushedOnce = true; }
   // 接続初期化時：cursor と送信印を戻し、次の接続先で全行を送り直せるようにする。
-  ResetSync() { this.ledger.syncCursor = 0; this.pushedOnce = false; this.dirty.clear(); this.inFlight.clear(); this.touched.clear(); try { this.Persist(); } catch {} }
+  ResetSync() {
+    const beforeCursor = this.ledger.syncCursor;
+    this.ledger.syncCursor = 0;
+    try { this.Persist(); }
+    catch (error) {
+      this.ledger.syncCursor = beforeCursor;
+      this.warn(`再生回数の同期状態を初期化できません: ${error.message}`);
+      throw error;
+    }
+    this.pushedOnce = false; this.dirty.clear(); this.inFlight.clear(); this.touched.clear();
+  }
   // 同期へ送る行（Bilibiliの曲だけ）と世代。
   SyncState() { return { deviceId: this.ledger.deviceId, epoch: this.ledger.epoch, rows: Ledger.SyncRows(this.ledger) }; }
 }

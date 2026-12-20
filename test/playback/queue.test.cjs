@@ -518,3 +518,32 @@ test('QueueSyncはshuffleData省略時に直前の統計を維持し、nullで�
   const main = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/main.cjs'), 'utf8');
   assert.doesNotMatch(main, /new Queue\(null,\s*\(\)\s*=>\s*1/);
 });
+
+test('P0-6/P1-13: QueueSyncは自動リストのownScope継続とextra曲を維持し、ClearUpcoming後の履歴復帰でindex=-1にならない', () => {
+  const ids = n => fiveEntries[n - 1].id;
+  // P0-6(1): 自動リスト（entryIds指定）で再生中の曲が自動リストから外れても ownScope 継続で停止しない
+  App.QueueStart({ text: fiveLibraryText, scope: 'auto:unplayed', entryId: ids(1), shuffle: false, playable: fivePlayable, entryIds: [ids(1), ids(2)] });
+  const resAuto = App.QueueSync({ text: fiveLibraryText, scope: 'auto:unplayed', entryId: ids(1), ownScope: sixScope, shuffle: false, playable: fivePlayable, entryIds: [ids(2)] });
+  assert.equal(resAuto.stopped, false);
+  assert.equal(App.QueueList().current, ids(1));
+
+  // P0-6(2): 割り込み曲（extra）を再生中に QueueSync が走っても停止・破棄されない
+  App.QueueStart({ text: fiveLibraryText, scope: sixScope, entryId: ids(1), shuffle: false, playable: [ids(1), ids(2)], entryIds: [ids(1), ids(2)] });
+  assert.equal(App.QueueInsert({ entry: { ...fiveEntries[4], playlistId: sixScope }, where: 'next' }).ok, true);
+  assert.equal(App.QueueMove({ direction: 1, repeat: 'off' }).id, ids(5));
+  const resExtra = App.QueueSync({ text: fiveLibraryText, scope: sixScope, entryId: ids(5), ownScope: sixScope, shuffle: false, playable: fivePlayable, entryIds: [ids(1), ids(2)] });
+  assert.equal(resExtra.stopped, false);
+  assert.equal(App.QueueList().current, ids(5));
+
+  // P1-13: ClearUpcoming() -> JumpToHistory() -> シャッフル解除の Sync で index が -1 に壊れない
+  const q = new Queue(() => 0.3);
+  q.Start('p', ['a', 'b', 'c'].map(E), 'a', true);
+  q.Move(1, 'off');
+  const second = q.ids[q.index];
+  assert.equal(q.ClearUpcoming(), true);
+  assert.equal(q.JumpToHistory('a'), 'a');
+  q.Sync('p', ['a', 'b', 'c'].map(E), 'a', false);
+  assert.ok(q.index >= 0, 'Sync後も有効な index を維持する');
+  assert.equal(q.ids[q.index], 'a');
+  assert.notEqual(second, 'a');
+});

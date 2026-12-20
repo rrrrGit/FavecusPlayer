@@ -47,16 +47,23 @@ function Increasing(keys) { // keys: 文字列またはnull。nullを除いた�
 }
 function AssignKeys(ids, existing) {
   const keys = ids.map(id => existing(id) ?? null), kept = Increasing(keys), result = new Array(ids.length);
+  const spreadAll = () => {
+    const spread = Order.Spread(ids.length);
+    return ids.map((id, n) => ({ key: spread[n], changed: keys[n] !== spread[n] }));
+  };
   let i = 0;
   while (i < ids.length) {
     if (kept.has(i)) { result[i] = { key: keys[i], changed: false }; i++; continue; }
     let j = i; while (j < ids.length && !kept.has(j)) j++;
-    const low = i > 0 ? result[i - 1].key : '', high = j < ids.length ? keys[j] : null, spread = Order.Spread(j - i, low, high);
+    const low = i > 0 ? result[i - 1].key : '', high = j < ids.length ? keys[j] : null;
+    if (low.length > 96 || (high && high.length > 96)) return spreadAll();
+    let spread;
+    try { spread = Order.Spread(j - i, low, high); } catch { return spreadAll(); }
     for (let n = i; n < j; n++) result[n] = { key: spread[n - i], changed: keys[n] !== spread[n - i] };
     i = j;
   }
   // 同じ位置への挿入を繰り返してキーが長くなりすぎたら、全体を振り直す（検証の上限128文字に達する前に）。
-  if (result.some(item => item.key.length > 96)) { const spread = Order.Spread(ids.length); return ids.map((id, n) => ({ key: spread[n], changed: keys[n] !== spread[n] })); }
+  if (result.some(item => item.key.length > 96)) return spreadAll();
   return result;
 }
 
@@ -114,6 +121,8 @@ function Diff(previous, next, state, tick, derivedEdges = new Set()) {
     wanted.forEach((child, i) => {
       const id = S.EdgeId(parent, child), record = records[id], live = S.IsLive(record);
       if (live && !assigned[i].changed) return;
+      // 変更前から既に存在した辺が削除済みレコードだった場合は、他端末の削除を無変更の差分で復活させない。
+      if (record && !live && had.has(child)) return;
       if (!record) { const stamp = born(); out.push(Make(id, { order: assigned[i].key, born: stamp, deleted: false }, stamp)); }
       else change(id, live ? { order: assigned[i].key } : { order: assigned[i].key, deleted: false });
     });
@@ -136,7 +145,7 @@ function Diff(previous, next, state, tick, derivedEdges = new Set()) {
         const rec = records[S.TrackId(cur.id)];
         if (!S.IsLive(rec) || S.Value(rec, 'playlist') !== p.id) { fastUnchanged = false; break; }
         const ord = S.Value(rec, 'order');
-        if (!ord || (prevOrder && !Less(prevOrder, ord))) { fastUnchanged = false; break; }
+        if (!ord || (prevOrder && Less(prevOrder, ord) >= 0)) { fastUnchanged = false; break; }
         prevOrder = ord;
       }
     }
@@ -154,14 +163,16 @@ function Diff(previous, next, state, tick, derivedEdges = new Set()) {
       if (assigned[i].changed || old.playlist !== p.id) fields.order = assigned[i].key;
       if ((old.entry.title || '') !== (entry.title || '')) fields.title = entry.title || '';
       if (entry.type !== 'local' && (old.entry.url || '') !== (entry.url || '')) fields.url = entry.url;
-      if ((old.entry.duration || 0) !== (entry.duration || 0) && Number.isFinite(entry.duration) && entry.duration >= 0) fields.duration = Math.min(entry.duration, 604800);
-      if (record && !S.IsLive(record)) fields.deleted = false;
+      if ((old.entry.duration || 0) !== (entry.duration || 0)) {
+        fields.duration = Number.isFinite(entry.duration) && entry.duration >= 0 ? Math.min(entry.duration, 604800) : 0;
+      }
+      if (record && !S.IsLive(record) && Object.keys(fields).length) fields.deleted = false;
       if (Object.keys(fields).length) change(id, fields);
     });
   }
   // 確認済みのav/BV対応
   const before = new Map((previous.videoAliases || []).map(pair => [pair.aid, pair.bvid])), after = new Map((next.videoAliases || []).map(pair => [pair.aid, pair.bvid]));
-  for (const [aid, bvid] of after) { const id = S.AliasId(aid), record = records[id]; if (before.get(aid) !== bvid || (record && !S.IsLive(record))) { if (!record) { const stamp = born(); out.push(Make(id, { bvid, born: stamp, deleted: false }, stamp)); } else change(id, { bvid, deleted: false }); } }
+  for (const [aid, bvid] of after) { const id = S.AliasId(aid), record = records[id]; if (before.get(aid) !== bvid) { if (!record) { const stamp = born(); out.push(Make(id, { bvid, born: stamp, deleted: false }, stamp)); } else change(id, { bvid, deleted: false }); } }
   for (const aid of before.keys()) if (!after.has(aid) && records[S.AliasId(aid)] && S.IsLive(records[S.AliasId(aid)])) change(S.AliasId(aid), { deleted: true });
   return out;
 }

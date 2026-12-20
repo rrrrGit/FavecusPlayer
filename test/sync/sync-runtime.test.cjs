@@ -396,3 +396,62 @@ test('Windowsで単独ロック、iPhoneで子孫込みへ変更、Windowsで解
   check(false);
   for (const doc of [ios.library(), w.store.data]) assert.equal(tree.LockValue(doc.playlists.find(p => p.id === child)), false);
 });
+
+test('P0-1: URL差し替えとエイリアス同期受信後も ValidateLibrary が通り旧mediaId・旧durationが残らない', async () => {
+  const { ValidateLibrary } = require('../../src/core/library/library-data.cjs');
+  const server = FakeServer({ now: Date.now() }), w = WindowsDevice(server), ios = IosDevice(server);
+  await WindowsJoin(w); await Join(server, ios);
+  const pid = w.store.data.activePlaylistId;
+  w.store.Apply({ type: 'add', playlistId: pid, urls: 'https://www.bilibili.com/video/BV1aaaaaaaaa/' });
+  const eid = w.store.Playlist(pid).entries[0].id;
+  w.store.SetEntryDuration(pid, eid, 240);
+  assert.ok((await w.service.SyncNow()).ok);
+  assert.ok((await Runtime.Cycle()).ok);
+  const beforeMediaId = ios.library().playlists[0].entries[0].mediaId;
+  assert.equal(ios.library().playlists[0].entries[0].duration, 240);
+
+  // Windows側でURL差し替え（durationがクリアされ、新しいmediaIdが割り当てられる）
+  w.store.Apply({ type: 'replace-url', playlistId: pid, entryId: eid, url: 'https://www.bilibili.com/video/BV1bbbbbbbbb/' });
+  assert.ok((await w.service.SyncNow()).ok);
+  const iosRes = await Runtime.Cycle();
+  assert.equal(iosRes.ok, true, JSON.stringify(iosRes));
+  const iosDoc = ios.library();
+  ValidateLibrary(structuredClone(iosDoc));
+  const updated = iosDoc.playlists[0].entries[0];
+  assert.equal(updated.videoId, 'BV1bbbbbbbbb');
+  assert.notEqual(updated.mediaId, beforeMediaId);
+  assert.equal(updated.duration, undefined);
+});
+
+test('P0-4: Pull中の無関係なローカル編集で他端末が削除した曲が復活しない', async () => {
+  const server = FakeServer({ now: Date.now() }), w = WindowsDevice(server), ios = IosDevice(server);
+  const pid = w.store.data.activePlaylistId;
+  w.store.Apply({ type: 'add', playlistId: pid, urls: 'https://www.bilibili.com/video/BV1aaaaaaaaa/\nhttps://www.bilibili.com/video/BV1bbbbbbbbb/' });
+  await WindowsJoin(w); await Join(server, ios);
+  const targetId = w.store.Playlist(pid).entries[0].id;
+  // Windows側が1曲目を削除してサーバーへ送る
+  w.store.Apply({ type: 'remove', playlistId: pid, entryId: targetId });
+  assert.ok((await w.service.SyncNow()).ok);
+
+  // iPhone側が同期Pull中に無関係な新規プレイリストを作成する
+  const originalRequest = globalThis.__favecusHost.request;
+  let injected = false;
+  globalThis.__favecusHost.request = async (method, url, init) => {
+    const res = await originalRequest(method, url, init);
+    if (!injected && method === 'GET' && String(url).includes('sync_changes')) {
+      injected = true;
+      ios.edit({ type: 'create', name: 'Pull中の新規リスト', select: false });
+    }
+    return res;
+  };
+  const r = await Runtime.Cycle();
+  globalThis.__favecusHost.request = originalRequest;
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.ok(injected);
+  assert.ok(ios.names().includes('Pull中の新規リスト'));
+  const iosEntries = ios.library().playlists.find(p => p.id === pid).entries;
+  assert.deepEqual(iosEntries.map(e => e.videoId), ['BV1bbbbbbbbb'], '他端末が削除した曲が復活しない');
+  assert.ok((await Runtime.Cycle()).ok);
+  assert.ok((await w.service.SyncNow()).ok);
+  assert.deepEqual(w.store.Playlist(pid).entries.map(e => e.videoId), ['BV1bbbbbbbbb']);
+});

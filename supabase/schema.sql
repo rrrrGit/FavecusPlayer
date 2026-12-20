@@ -46,6 +46,9 @@ create or replace function public.sync_compact(p_ids text[], p_upto bigint) retu
 language plpgsql security definer set search_path = '' as $$
 declare removed bigint;
 begin
+  if auth.uid() is null or p_ids is null or p_upto is null then
+    return 0;
+  end if;
   perform pg_advisory_xact_lock(hashtextextended(auth.uid()::text, 7));
   -- p_upto：クライアントが読み取った末尾の連番。それより後に同じレコードへ届いた行がある場合は、そのレコードを消さない（読み取り後の追記を失わない）。
   delete from public.sync_changes c where c.user_id = auth.uid() and c.record_id = any(p_ids)
@@ -109,20 +112,26 @@ end $$;
 drop trigger if exists sync_counts_seq_trigger on public.sync_counts;
 create trigger sync_counts_seq_trigger before insert or update on public.sync_counts for each row execute function public.sync_counts_before();
 
--- 設定と世代（リセット）：利用者ごとに1行。世代は大きい方が勝ち、設定は新しい時刻（weighted_at、ミリ秒）が勝つ。
+-- 設定と世代（リセット）：利用者ごとに1行。世代は大きい方が勝ち、設定は新しい時刻（weighted_at / shuffle_at、ミリ秒）が勝つ。
 create table if not exists public.sync_prefs (
-  user_id         uuid primary key default auth.uid() references auth.users(id) on delete cascade,
-  epoch           int     not null default 0 check (epoch >= 0),
+  user_id          uuid primary key default auth.uid() references auth.users(id) on delete cascade,
+  epoch            int     not null default 0 check (epoch >= 0),
   weighted_shuffle boolean not null default true,
-  weighted_at     bigint  not null default 0 check (weighted_at >= 0)
+  weighted_at      bigint  not null default 0 check (weighted_at >= 0),
+  shuffle_enabled  boolean not null default false,
+  shuffle_at       bigint  not null default 0 check (shuffle_at >= 0)
 );
+alter table public.sync_prefs add column if not exists shuffle_enabled boolean not null default false;
+alter table public.sync_prefs add column if not exists shuffle_at bigint not null default 0 check (shuffle_at >= 0);
 create or replace function public.sync_prefs_before() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
   new.weighted_at := least(new.weighted_at, floor(extract(epoch from now()) * 1000)::bigint + 600000);
+  new.shuffle_at := least(new.shuffle_at, floor(extract(epoch from now()) * 1000)::bigint + 600000);
   if tg_op = 'UPDATE' then
     new.epoch := greatest(old.epoch, new.epoch);
     if new.weighted_at <= old.weighted_at then new.weighted_shuffle := old.weighted_shuffle; new.weighted_at := old.weighted_at; end if;
+    if new.shuffle_at <= old.shuffle_at then new.shuffle_enabled := old.shuffle_enabled; new.shuffle_at := old.shuffle_at; end if;
   end if;
   return new;
 end $$;
@@ -306,7 +315,7 @@ revoke execute on function public.sync_history_state_after() from public, anon, 
 -- ===== 自動消去単語（titleCleanupWords）の同期 =====
 create table if not exists public.sync_title_words (
   user_id    uuid   primary key default auth.uid() references auth.users(id) on delete cascade,
-  words      jsonb  not null default '[]'::jsonb check (jsonb_typeof(words) = 'array' and jsonb_array_length(words) <= 200 and pg_column_size(words) <= 32768),
+  words      jsonb  not null default '[]'::jsonb check (jsonb_typeof(words) = 'array' and jsonb_array_length(words) <= 200 and pg_column_size(words) <= 65536),
   updated_at bigint not null default 0 check (updated_at >= 0)
 );
 create or replace function public.sync_title_words_before() returns trigger

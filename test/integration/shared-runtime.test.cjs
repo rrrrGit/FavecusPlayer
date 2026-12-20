@@ -138,3 +138,31 @@ test('benchmark dataset of 999 lists and about 10000 entries validates in the EC
   assert.equal(result.lists, 999); assert.equal(result.validatedLists, 999); assert.equal(result.entries, 9990); assert.ok(result.searchTotal > 0);
   for (const key of ['validateMs', 'shareMs', 'searchIndexMs', 'searchPageMs', 'importMs']) assert.ok(result[key] < 60000, `${key}: ${result[key]}ms`);
 });
+
+test('P0-3/P1-15: FavecusCore exports every iOS-called function (including LedgerTransferKey) and handles trailing lone surrogates', () => {
+  const ctx = EcmaScriptOnly();
+  assert.equal(typeof vm.runInContext('FavecusCore.LedgerTransferKey', ctx), 'function');
+  // iOS Swift 側から call("...") で呼ぶ関数名がすべて FavecusCore に公開されていることを検証
+  const iosRoot = path.join(root, 'ios/FavecusPlayer');
+  const swiftFiles = [];
+  const walk = dir => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else if (ent.name.endsWith('.swift')) swiftFiles.push(full);
+    }
+  };
+  walk(iosRoot);
+  const called = new Set();
+  for (const file of swiftFiles) {
+    const src = fs.readFileSync(file, 'utf8');
+    for (const m of src.matchAll(/\bcall\s*\(\s*"([A-Z][A-Za-z0-9_]+)"/g)) called.add(m[1]);
+  }
+  assert.ok(called.has('LedgerTransferKey'), 'PlayCountStore.swift の LedgerTransferKey 呼出を検知');
+  for (const name of called) {
+    assert.equal(typeof vm.runInContext(`FavecusCore[${JSON.stringify(name)}]`, ctx), 'function', `FavecusCore.${name} が未公開です`);
+  }
+  // 末尾単独上位サロゲートが Node URL と同じく %EF%BF%BD になる
+  const lone = 'https://example.com/?q=\uD800';
+  assert.equal(new prelude.URL(lone).href, new URL(lone).href);
+});

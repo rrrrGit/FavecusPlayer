@@ -49,8 +49,9 @@ function TransferEntries(data, ctx, { playlistId, entryIds, destinationIds, mode
     return map;
   });
   const count = data.playlists.reduce((n, p) => n + p.entries.length, 0);
+  const uniqueEntryKeys = [...new Set(entryKeys)];
   let planned = 0;
-  for (const key of entryKeys) for (const map of targetMaps) if (!map.has(key)) planned++;
+  for (const key of uniqueEntryKeys) for (const map of targetMaps) if (!map.has(key)) planned++;
   if (count + planned - (mode === 'move' ? entries.length : 0) > MAX_ENTRIES) throw new Error('登録数の上限は10000件です。');
   let added = 0, skipped = 0; const moves = [];
   for (let i = 0; i < entries.length; i++) {
@@ -72,7 +73,7 @@ function TransferEntries(data, ctx, { playlistId, entryIds, destinationIds, mode
 function Apply(data, action, ctx) {
   if (!action || typeof action !== 'object' || !TYPES.has(action.type)) return false;
   // 最近削除からの復元（規則は trash.cjs）。全部成功か、例外（呼び出し側が操作前へ戻す）。
-  if (action.type === 'restore') { Trash.Restore(data, action.item); return true; }
+  if (action.type === 'restore') { Trash.Restore(data, action.item, ctx.createId); return true; }
   if (action.type === 'title-cleanup-words') {
     const words = ValidateTitleWords(action.words);
     data.settings = { ...(data.settings && typeof data.settings === 'object' ? data.settings : {}), titleCleanupWords: words };

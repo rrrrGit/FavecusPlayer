@@ -161,3 +161,32 @@ test('weightedShuffle preference stamps weightedShuffleAt on user change and pre
   store2.Apply({ type: 'settings', settings: { shuffle: true } });
   assert.deepEqual([store2.data.settings.weightedShuffle, store2.data.settings.weightedShuffleAt], [false, 12345]);
 });
+
+test('P1-17/P1-20: TransferKeyの正規化重複防止・エイリアス更新の自動無効化・SleepTimerフェード中再設定の音量復帰', t => {
+  const { SleepTimer } = require('../../src/core/playback/sleep-timer.cjs');
+  const root = Temp(t), file = path.join(root, 'play-ledger.json');
+  let aliases = [];
+  const counts = new PlayCounts(file, () => {}, { aliases: () => aliases });
+  let now = Date.UTC(2027, 0, 10, 12, 0, 0); counts.now = () => now;
+  const av = ParseBilibili('av1');
+  counts.Begin(av); for (let i = 0; i < 6; i++) { now += 1000; counts.Observe({ position: i, duration: 200, paused: false }); }
+  assert.equal(counts.Count(av), 1);
+  // InvalidateCache を呼ばずとも aliases 配列更新を検知して totals を自動無効化する
+  aliases = [{ aid: '1', bvid: 'BV1aaaaaaaaa' }];
+  assert.equal(counts.Count(songEntry), 1);
+  // 正規化後に同一キーとなる av -> BV の TransferKey は倍増させず 0 を返す
+  assert.equal(counts.TransferKey('bili-av:1:p1', SONG), 0);
+  assert.equal(counts.Count(songEntry), 1);
+
+  // SleepTimer: フェードアウト中に別タイマーへ再設定しても音量が 1 へ復帰する
+  const fades = [];
+  let tNow = 1000;
+  const timer = new SleepTimer({ now: () => tNow, timers: { set: () => 1, clear: () => {} }, onFade: f => fades.push(f), onExpire: () => {} });
+  timer.Start(15);
+  tNow = 1000 + 15 * 60 * 1000 - 4000;
+  timer.Tick();
+  assert.ok(fades.at(-1) < 1, 'フェード開始で音量が下がる');
+  timer.Start(30);
+  assert.equal(fades.at(-1), 1, '再設定時に音量が1へ戻る');
+  timer.Cancel();
+});

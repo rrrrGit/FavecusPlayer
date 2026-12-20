@@ -320,3 +320,39 @@ test('削除ロック拒否時に対象名と親由来を明示し、一括削�
   const bulk = Delete(Library(), { type: 'delete', playlistId: P(1), includeChildren: true });
   assert.equal(bulk.item.label, 'プレイリスト「リスト1」（子孫3件・計5曲）');
 });
+
+test('P0-2/P1-14: ゴミ箱復元はURL差し替え後のmediaId衝突を再採番し、DAG共有子リストの既存親子リンクを保持する', () => {
+  const data = Library();
+  // 共有子P(4)をP(1)にも直接繋いだ状態で、P(2)を削除→P(1)に別の子を追加してから復元しても、P(1)->P(4)が失われない
+  data.playlists.find(p => p.id === P(1)).childIds.push(P(4));
+  const { after, item } = Delete(data, { type: 'delete', playlistId: P(2) });
+  // P(1)を変更して復元時のelse分岐（変更済み親からの復元）を通す
+  after.playlists.find(p => p.id === P(1)).childIds.push(P(5));
+  const restored = restore(after, item);
+  assert.ok(restored.playlists.find(p => p.id === P(1)).childIds.includes(P(4)), '既存直接リンクP(1)->P(4)が保持される');
+  ValidateLibrary(clone(restored));
+
+  // URL差し替えで同じmediaIdが別曲に使われていても、ゴミ箱復元時に衝突回避して再採番されValidateLibraryを通る
+  const lib = Library();
+  const list1 = lib.playlists.find(p => p.id === P(1));
+  const originalEntry = clone(list1.entries[0]);
+  const delRes = Delete(lib, { type: 'remove', playlistId: P(1), entryId: originalEntry.id });
+  const list5 = delRes.after.playlists.find(p => p.id === P(5));
+  list5.entries.push({ ...entry(99), mediaId: originalEntry.mediaId });
+  let nextId = 800;
+  const restoredLib = clone(delRes.after);
+  Trash.Restore(restoredLib, delRes.item, () => id(9, nextId++));
+  ValidateLibrary(clone(restoredLib));
+  const restoredEntry = restoredLib.playlists.find(p => p.id === P(1)).entries.find(e => e.id === originalEntry.id);
+  assert.ok(restoredEntry);
+  assert.notEqual(restoredEntry.mediaId, originalEntry.mediaId, '衝突したmediaIdは再採番される');
+
+  // App.Apply 経由の復元でも PlanMediaIds 検証を通して整合性を保つ
+  const applied = App.Apply({
+    text: JSON.stringify(delRes.after),
+    action: { type: 'restore', item: delRes.item },
+    ids: [id(9, 901), id(9, 902), id(9, 903)],
+    now: NOW,
+  });
+  ValidateLibrary(JSON.parse(applied.text));
+});

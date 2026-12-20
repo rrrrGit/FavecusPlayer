@@ -86,6 +86,8 @@ class Queue {
       if (ids.includes(x)) continue;
       if (x === id) ids.unshift(x); else ids.push(x);
     }
+    const activeIds = this.cycles[this.cycleIndex].ids;
+    if (!activeIds.includes(id)) activeIds.unshift(id);
     this.extra = new Set(extras);
     this.available = available; this.shuffle = !!shuffle; this.index = this.ids.indexOf(id);
     const future = this.cycles[this.cycleIndex + 1];
@@ -237,8 +239,12 @@ class Queue {
     if (repeat === 'all') {
       let cycle = this.cycleIndex;
       while (upcoming.length < 3 && this.available.length) {
-        if (this.shuffle) { this.PrepareNextCycle(cycle); upcoming.push(...this.cycles[++cycle].ids); }
-        else upcoming.push(...this.available);
+        if (this.shuffle) {
+          this.PrepareNextCycle(cycle);
+          const nextIds = this.cycles[++cycle]?.ids || [];
+          if (!nextIds.length) break;
+          upcoming.push(...nextIds);
+        } else upcoming.push(...this.available);
       }
     }
     return { history: [...this.history], current, upcoming };

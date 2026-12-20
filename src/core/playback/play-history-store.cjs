@@ -73,12 +73,13 @@ class HistoryStore {
     this.inFlightCleared = false; this.touchedCleared = false; this.pushedOnce = true;
   }
   ResetSync() {
+    const prev = this.state;
     this.state = { ...this.state, syncCursor: 0, skipCursor: 0 };
+    if (!this.Save()) { this.state = prev; throw new Error('再生履歴の同期状態を初期化できませんでした。'); }
     this.dirty.clear(); this.dirtyCleared = false;
     this.inFlight.clear(); this.inFlightCleared = false;
     this.touched.clear(); this.touchedCleared = false;
-    this.pushedOnce = false;
-    this.Save();
+    this.pushedOnce = false; this.retrySkips = false;
   }
 }
 

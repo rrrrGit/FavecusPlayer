@@ -130,6 +130,7 @@ ${parts.join(',\n')}
     LedgerStats: function (json) { return runner().LedgerStats(json); },
     LedgerCounts: function (json) { return runner().LedgerCounts(json); },
     LedgerIncrement: function (json) { return runner().LedgerIncrement(json); },
+    LedgerTransferKey: function (json) { return runner().LedgerTransferKey(json); },
     LedgerReset: function (json) { return runner().LedgerReset(json); },
     LedgerMerge: function (json) { return runner().LedgerMerge(json); },
     LedgerSyncState: function (json) { return runner().LedgerSyncState(json); },

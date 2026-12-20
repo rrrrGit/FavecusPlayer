@@ -7,8 +7,10 @@
 //  - 同期中にローカルの編集があった場合は、同期前のbaseとの差分として取り込んでから反映する。
 //  - 既定のままの空のライブラリで始めるとき（初回の有効化）は、それを他端末へ送らず、共通の既定リストにしてから受信する（既定リストの重複を防ぐ）。
 //  - 同期の状態があるのに、ライブラリが既定のままの空の状態に見えるときは、削除を送らず停止する（消失・復旧の取り違えで全端末の曲を消さない）。
+const Clock = require('./sync-clock.cjs');
 const E = require('./sync-engine.cjs');
 const L = require('./sync-library.cjs');
+const S = require('./sync-state.cjs');
 
 const DAY = 24 * 60 * 60 * 1000;
 const DEFAULT_NAME = 'お気に入り';
@@ -65,10 +67,22 @@ class SyncSession {
   // ストアが変わった通知（同期中の変更の検出に使う）。
   Changed() { this.version++; }
   // ローカルの編集を、baseとの差分として取り込む。失敗（変換できない内容）では何も変えない。
+  // stateForDiff が渡された場合は Pull 前の state で差分を算出し、他端末の削除・移動を無変更の要素で復活させない。
   // 戻り値：読み取ったライブラリの照合用の値（token）。Applyが、読み取り後に編集が入っていないかの確認に使う。
-  async Reconcile(base = this.base) {
-    this.device.view = base.view; this.device.derivedEdges = new Set(base.derivedEdges);
+  async Reconcile(base = this.base, stateForDiff = null) {
     const library = await this.adapter.Library(), context = await this.adapter.Context();
+    if (stateForDiff) {
+      const now = this.now();
+      const tick = () => (this.device.clock = Clock.Tick(this.device.clock, now, this.device.id));
+      const changes = L.Diff(base.view, library, stateForDiff, tick, base.derivedEdges);
+      if (changes.length) {
+        this.device.state = S.Merge(this.device.state, changes).state;
+        this.device.outbox.push(...changes);
+      }
+      E.Refresh(this.device, context);
+      return library.token;
+    }
+    this.device.view = base.view; this.device.derivedEdges = new Set(base.derivedEdges);
     E.Edit(this.device, library, this.now(), context);
     return library.token;
   }
@@ -84,11 +98,11 @@ class SyncSession {
     } finally { this.applying = false; }
   }
   // 差分の取り込み→反映。取り込みと反映の間に編集が入ったとき（iPhone版は問い合わせが非同期）は、編集を取り消さず、やり直す。
-  async Converge(base) {
+  async Converge(base, stateForDiff = null) {
     for (let attempt = 0; ; attempt++) {
       const before = CloneDevice(this.device);
       const previousBase = this.base;
-      try { const token = await this.Reconcile(base); return await this.Apply(token); }
+      try { const token = await this.Reconcile(base, stateForDiff); return await this.Apply(token); }
       catch (error) {
         this.device = before; this.base = previousBase;
         if (attempt < 3 && error && error.code === 'changed') continue;
@@ -132,22 +146,39 @@ class SyncSession {
     let repository;
     try { repository = this.makeRepository(); } catch (error) { return { ok: false, error: error.message }; }
     const base = this.base, version = this.version;
-    const workingDevice = CloneDevice(this.device);
+    const previousDevice = this.device;
+    const prePullState = { records: { ...(previousDevice.state?.records || {}) } };
+    const workingDevice = CloneDevice(previousDevice);
     const result = await E.Sync(workingDevice, repository, this.now(), await this.adapter.Context());
     if (context.isAborted?.()) return { ok: false, aborted: true, error: '同期は中断されました。' };
     this.device = workingDevice;
     try {
-      // 同期中にローカルの編集があった：同期前のbaseとの差分として取り込んでから反映する。先にライブラリ、その後に同期の状態。
-      if (this.version !== version) await this.Converge(base);
+      // 同期中にローカルの編集があった：同期前のbase・Pull前stateとの差分として取り込んでから反映する。先にライブラリ、その後に同期の状態。
+      if (this.version !== version) await this.Converge(base, prePullState);
       else {
         try { await this.Apply(token); }
-        catch (error) { if (error?.code !== 'changed') throw error; await this.Converge(base); }
+        catch (error) { if (error?.code !== 'changed') throw error; await this.Converge(base, prePullState); }
       }
-      if (context.isAborted?.()) return { ok: false, aborted: true, error: '同期は中断されました。' };
+    } catch (error) {
+      this.device = previousDevice;
+      return { ok: false, error: `反映できません：${error.message}` };
+    }
+    try {
       if (result.ok) this.lastSyncAt = this.now();
-      if (result.ok && this.now() - this.lastCompactAt > DAY) { try { await repository.Compact(this.now()); this.lastCompactAt = this.now(); } catch { /* 整理は次回に回す */ } }
-      if (context.isAborted?.()) return { ok: false, aborted: true, error: '同期は中断されました。' };
+      // library.json への反映直後に同期状態も確定保存し、後続の中断や Compact 失敗で不整合を残さない。
       await this.persist(this);
+      if (context.isAborted?.()) return { ok: false, aborted: true, error: '同期は中断されました。' };
+      if (result.ok && this.now() - this.lastCompactAt > DAY) {
+        try {
+          const compactNow = this.now();
+          await repository.Compact(compactNow);
+          this.lastCompactAt = compactNow;
+          if (!this.device.outbox.length) {
+            this.device.state = S.Compact(this.device.state, compactNow, E.RETENTION_MS).state;
+          }
+          await this.persist(this);
+        } catch { /* 整理は次回に回す */ }
+      }
     } catch (error) { return { ok: false, error: `反映できません：${error.message}` }; }
     return result.ok ? { ok: true, resynced: !!result.resynced } : { ok: false, error: result.error };
   }

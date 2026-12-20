@@ -205,13 +205,37 @@ class SupabaseSyncRepository {
     return { rows, cursor: last };
   }
   async GetPrefs() {
-    const got = await this.Extra('GET', 'sync_prefs?select=epoch,weighted_shuffle,weighted_at');
+    let got, hasShuffle = true;
+    try {
+      got = await this.Extra('GET', 'sync_prefs?select=epoch,weighted_shuffle,weighted_at,shuffle_enabled,shuffle_at');
+    } catch (error) {
+      // 旧スキーマ（shuffle_enabled/shuffle_at カラム未追加）では従来の 3 カラムへフォールバックする。
+      if (!(error instanceof SyncError && error.code === 'bad' && /400/.test(error.message))) throw error;
+      hasShuffle = false;
+      got = await this.Extra('GET', 'sync_prefs?select=epoch,weighted_shuffle,weighted_at');
+    }
     if (!Array.isArray(got)) throw new SyncError('bad', FRIENDLY.bad);
     const row = got[0];
-    return row ? { epoch: Number(row.epoch) || 0, weighted: row.weighted_shuffle !== false, at: Number(row.weighted_at) || 0 } : null;
+    if (!row) return null;
+    const base = { epoch: Number(row.epoch) || 0, weighted: row.weighted_shuffle !== false, at: Number(row.weighted_at) || 0, hasShuffle };
+    if (hasShuffle && ('shuffle_enabled' in row || 'shuffle_at' in row)) {
+      base.shuffle = row.shuffle_enabled === true;
+      base.shuffleAt = Number(row.shuffle_at) || 0;
+    }
+    return base;
   }
-  async PutPrefs({ epoch, weighted, at }) {
-    await this.Extra('POST', 'sync_prefs?on_conflict=user_id', { body: [{ epoch, weighted_shuffle: weighted, weighted_at: at }], prefer: 'resolution=merge-duplicates,return=minimal' });
+  async PutPrefs({ epoch, weighted, at, shuffle, shuffleAt }) {
+    const legacy = { epoch, weighted_shuffle: weighted, weighted_at: at };
+    const withShuffle = typeof shuffle === 'boolean' && Number.isFinite(shuffleAt) && shuffleAt >= 0;
+    if (withShuffle) {
+      try {
+        await this.Extra('POST', 'sync_prefs?on_conflict=user_id', { body: [{ ...legacy, shuffle_enabled: shuffle, shuffle_at: Math.floor(shuffleAt) }], prefer: 'resolution=merge-duplicates,return=minimal' });
+        return;
+      } catch (error) {
+        if (!(error instanceof SyncError && error.code === 'bad' && /400/.test(error.message))) throw error;
+      }
+    }
+    await this.Extra('POST', 'sync_prefs?on_conflict=user_id', { body: [legacy], prefer: 'resolution=merge-duplicates,return=minimal' });
   }
   // お気に入り（v0.7.5）：送信前に曲キーで一意化・ソートして ON CONFLICT 重複エラーを防ぐ。
   async PushFavorites(deviceId, rows) {

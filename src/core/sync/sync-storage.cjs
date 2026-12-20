@@ -59,7 +59,7 @@ class SessionVault {
 function SetAside(directory) {
   const file = StateFile(directory);
   if (!fs.existsSync(file)) return '';
-  const target = path.join(directory, `state.replaced-${Date.now()}.json`);
+  const target = path.join(directory, `state.replaced-${Date.now()}-${randomUUID().slice(0, 8)}.json`);
   fs.renameSync(file, target); return target;
 }
 module.exports = { SetAside, STATE_VERSION, ReadState, WriteState, ReadConfig, WriteConfig, SessionVault, AtomicWrite };

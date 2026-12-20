@@ -19,11 +19,13 @@ class SleepTimer {
   }
   Start(minutes) {
     if (!MINUTES.includes(minutes)) throw new Error('おやすみタイマーの時間が正しくありません。');
+    const wasMinutes = this.mode === 'minutes';
     this.Reset(); this.mode = 'minutes'; this.minutes = minutes; this.deadline = this.now() + minutes * 60 * 1000;
+    if (wasMinutes) this.onFade(1);
     this.handle = this.timers.set(() => this.Tick(), TICK_MS); this.handle?.unref?.();
     this.onChange(this.State());
   }
-  StartEndOfSong() { this.Reset(); this.mode = 'song'; this.onChange(this.State()); }
+  StartEndOfSong() { const wasMinutes = this.mode === 'minutes'; this.Reset(); this.mode = 'song'; if (wasMinutes) this.onFade(1); this.onChange(this.State()); }
   Cancel() { const wasOn = this.mode !== 'off'; this.Reset(); if (wasOn) { this.onFade(1); this.onChange(this.State()); } }
   Reset() { if (this.handle) { this.timers.clear(this.handle); this.handle = null; } this.mode = 'off'; this.minutes = 0; this.deadline = 0; }
   Tick() {

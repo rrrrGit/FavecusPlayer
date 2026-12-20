@@ -5,7 +5,7 @@ const Actions = require('./library-actions.cjs');
 const Tree = require('../../ui/library-tree.js');
 const { ValidateLibrary, CleanText } = require('./library-data.cjs');
 const { TitleCleaner } = require('../media/title-cleanup.cjs');
-const { ValidateIdentityVersion, LibrarySyncKey, CanonicalMediaKey } = require('./library-identity.cjs');
+const { ValidateIdentityVersion, LibraryMediaKey, LibrarySyncKey, CanonicalMediaKey, PlanMediaIds } = require('./library-identity.cjs');
 const Transfer = require('../transfer/library-transfer.cjs');
 const { ShuffleWeights } = require('../playback/shuffle-weight.cjs');
 const { Queue } = require('../playback/queue.cjs');
@@ -74,6 +74,11 @@ function Apply(options) {
     }
     if (!Actions.Apply(library, options.action, ctx)) throw new Error('対応していない操作です。');
     Tree.ValidateGraph(library.playlists, library.rootPlaylistIds);
+    // 編集後も mediaId の一対一整合を検証し、矛盾したライブラリを保存させない。
+    if (library.playlists.some(p => p.entries.some(e => Object.hasOwn(e, 'mediaId')))) {
+      const assigned = PlanMediaIds(library.playlists, ctx.createId, LibraryMediaKey(library.videoAliases || []));
+      for (const [entry, mediaId] of assigned) if (!Object.hasOwn(entry, 'mediaId')) entry.mediaId = mediaId;
+    }
     if (!library.playlists.some(p => p.id === library.activePlaylistId)) library.activePlaylistId = library.rootPlaylistIds[0] || library.playlists[0].id;
     if (isReplaceUrl) {
       const syncKeyOf = LibrarySyncKey(library.videoAliases || []);
@@ -107,7 +112,7 @@ function TransferPrepare(options) {
 // 選んだリストを取り込む。options：{ text（現在のライブラリ）, plan, ids, parentId, available, idsのプールはnewIds, now }
 function TransferImport(options) {
   try {
-    const library = JSON.parse(options.text), ctx = Context({ ids: options.newIds, now: options.now });
+    const library = JSON.parse(options.text), ctx = Context({ ids: options.newIds, now: options.now }, library);
     const result = Transfer.Import({ library, plan: options.plan, ids: options.ids, parentId: options.parentId, available: options.available, skipIdentical: options.skipIdentical === true, createId: ctx.createId, cleanTitle: ctx.cleanTitle, now: ctx.now() });
     return { text: Pretty(result.library), imported: result.imported, skippedIdentical: result.skippedIdentical, missing: result.missing, omitted: result.omitted, files: result.files, skipped: result.skipped, activePlaylistId: result.library.activePlaylistId };
   } catch (error) { return { error: String(error && error.message || error) }; }
@@ -118,7 +123,7 @@ function TransferExport(options) {
   catch (error) { return { error: String(error && error.message || error) }; }
 }
 // ---- 再生順（Windows版と同じQueue。端末で再生できる曲だけを渡し、再生できない曲は順番に入れない）
-// 再生の道具（AVPlayerなど）は端末側。ここは「次に何を再生するか」だけを決める。シャッフルの重み（再生回数）はWindows版のみ（iPhone版は均等）。
+// 再生の道具（AVPlayerなど）は端末側。ここは「次に何を再生するか」だけを決める（重み付けシャッフルも共通規則）。
 function Rng(seed) { // テスト用の決定的な乱数（mulberry32）
   let state = seed >>> 0;
   return () => { state = (state + 0x6D2B79F5) >>> 0; let t = state; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -174,12 +179,21 @@ function MakeShuffleStats(data) {
   return entries => {
     if (!parsed) {
       const aliases = data.aliases || [];
-      parsed = {
-        keyOf: LibrarySyncKey(aliases),
-        totals: Ledger.Totals(JSON.parse(data.ledger), CanonicalMediaKey(aliases)),
-        history: JSON.parse(data.history || '{}'),
-        favorites: new Set(data.favorites || [])
-      };
+      const canonical = CanonicalMediaKey(aliases);
+      let totals = new Map();
+      if (data.ledger) {
+        try { totals = Ledger.Totals(JSON.parse(data.ledger), canonical); } catch { totals = new Map(); }
+      }
+      let history = {};
+      if (data.history) {
+        try { history = History.MigrateAliases(JSON.parse(data.history), canonical).state; } catch { history = {}; }
+      }
+      const favorites = new Set();
+      for (const rawKey of data.favorites || []) {
+        if (typeof rawKey !== 'string') continue;
+        favorites.add(canonical(rawKey) || rawKey);
+      }
+      parsed = { keyOf: LibrarySyncKey(aliases), totals, history, favorites };
     }
     const { keyOf, totals, history, favorites } = parsed;
     return entries.map(entry => {
@@ -217,8 +231,24 @@ function QueueSyncState(target, sync) {
   QueueWeights(target, sync);
   let entries = PlayableEntries(sync);
   if (entries.some(e => e.id === sync.entryId)) { target.Sync(sync.scope, entries, sync.entryId, sync.shuffle); return { entries, stopped: false }; }
+  // 「次に再生」「キューの最後に追加」で別リストから割り込んだ再生中の曲は、元のキューを壊さず同期を続ける。
+  if (sync.entryId && target.extra.has(sync.entryId)) {
+    const library = JSON.parse(sync.text), playable = new Set(sync.playable || []);
+    if (playable.has(sync.entryId)) {
+      let found = null;
+      for (const list of library.playlists || []) {
+        const hit = (list.entries || []).find(e => e.id === sync.entryId);
+        if (hit) { found = { ...hit, playlistId: list.id }; break; }
+      }
+      if (found) {
+        target.catalog.set(found.id, found);
+        const synced = target.Sync(sync.scope, entries, sync.entryId, sync.shuffle);
+        if (synced !== null) return { entries: [...entries, found], stopped: false };
+      }
+    }
+  }
   if (sync.scope !== '*' && sync.ownScope) {
-    const own = PlayableEntries({ ...sync, scope: sync.ownScope });
+    const own = PlayableEntries({ ...sync, scope: sync.ownScope, entryIds: undefined });
     if (own.some(e => e.id === sync.entryId)) { target.Start(sync.ownScope, own, sync.entryId, sync.shuffle); return { entries: own, stopped: false }; }
   }
   target.Clear();

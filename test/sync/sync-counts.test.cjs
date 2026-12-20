@@ -322,3 +322,35 @@ test('手動スキップは旧スキーマでも保持し、更新後はBilibili
   pc.hist.ResetSync();
   assert.equal(pc.hist.state.skipCursor, 0);
 });
+
+test('シャッフルON/OFFはLWWで端末間同期し、旧スキーマでもフォールバックして同期を継続する', async t => {
+  const server = FakeServer({ now: 100000 }), root = Temp(t);
+  const pc = Device(root, 'pc', server), phone = Device(root, 'phone', server);
+  pc.prefs = { weighted: true, at: 100, shuffle: true, shuffleAt: 500 };
+  phone.prefs = { weighted: true, at: 0, shuffle: false, shuffleAt: 0 };
+  assert.equal((await pc.sync()).ok, true);
+  assert.equal((await phone.sync()).ok, true);
+  assert.equal(phone.prefs.shuffle, true);
+  assert.equal(phone.prefs.shuffleAt, 500);
+
+  // 古い変更は上書きせず、新しい変更が勝つ
+  const late = Device(root, 'late', server);
+  late.prefs = { weighted: true, at: 0, shuffle: false, shuffleAt: 300 };
+  assert.equal((await late.sync()).ok, true);
+  assert.equal(late.prefs.shuffle, true);
+  assert.equal(late.prefs.shuffleAt, 500);
+
+  phone.prefs = { ...phone.prefs, shuffle: false, shuffleAt: 700 };
+  assert.equal((await phone.sync()).ok, true);
+  assert.equal((await pc.sync()).ok, true);
+  assert.equal(pc.prefs.shuffle, false);
+  assert.equal(pc.prefs.shuffleAt, 700);
+
+  // 旧スキーマ（shuffle_enabled列なし）でも 400 フォールバックで失敗しない
+  const legacyServer = FakeServer({ now: 100000 });
+  legacyServer.prefsHasShuffle = false;
+  const legacyPc = Device(root, 'legacy-pc', legacyServer);
+  legacyPc.prefs = { weighted: false, at: 200, shuffle: true, shuffleAt: 600 };
+  assert.equal((await legacyPc.sync()).ok, true);
+  assert.equal(legacyServer.prefs.weighted_shuffle, false);
+});

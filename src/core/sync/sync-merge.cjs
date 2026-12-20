@@ -41,7 +41,8 @@ function MergeView(current, view) {
     return { ...oldRest, ...v, lastAddedAt: old?.lastAddedAt || v.lastAddedAt, entries: v.entries.map(e => {
       const prior = byEntry.get(e.id);
       if (!prior) return e;
-      return { ...prior, ...e, ...(e.type === 'local' && prior.type === 'local' ? { fileName: prior.fileName } : {}), mediaId: prior.mediaId || e.mediaId };
+      const { duration: _priorDuration, ...priorRest } = prior;
+      return { ...priorRest, ...e, ...(e.type === 'local' && prior.type === 'local' ? { fileName: prior.fileName } : {}), mediaId: e.mediaId || prior.mediaId };
     }) };
   });
   const next = { videoAliases: view.videoAliases, rootPlaylistIds: view.rootPlaylistIds, playlists };
