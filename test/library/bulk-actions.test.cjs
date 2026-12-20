@@ -102,19 +102,27 @@ test('Windows Store TransferEntries is all-or-nothing and remove-many archives p
 });
 
 test('iPhone bulk action wiring allocates sufficient IDs, stores all trash items, and enforces 100-link limit', () => {
-  const read = file => fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
-  const store = read('ios/FavecusPlayer/Library/LibraryStore.swift');
-  const detail = read('ios/FavecusPlayer/Library/PlaylistDetailView.swift');
-  const bulk = read('ios/FavecusPlayer/Library/BulkViews.swift');
-  assert.match(store, /freshIds\(count: Self\.idsNeeded\(for: action\)\)/);
-  assert.match(store, /entries\.count \+ 4/);
-  assert.match(store, /ids\.count \* destinations\.count \+ 4/);
-  assert.match(store, /for kept in items \{ trash\.add\(json: kept\) \}/);
-  for (const type of ['entries-transfer', 'remove-many', '"title"']) assert.ok(detail.includes(type));
-  assert.match(detail, /struct TransferRequest/);
-  assert.match(detail, /songActions\(entry\)/);
-  assert.match(bulk, /struct PlaylistPickerSheet/);
-  assert.match(bulk, /maxLinks = 100/);
-  assert.match(bulk, /isRefusal == true \|\| error is URLError/);
-  assert.match(read('src/core/library/store.cjs'), /1回につき1〜100件/);
+  const { readSwift } = require('../support/source.cjs');
+  const librarySwift = readSwift('Library');
+  assert.match(librarySwift, /freshIds\s*\(\s*count:\s*Self\.idsNeeded\s*\(\s*for:\s*action\s*\)\s*\)/);
+  assert.match(librarySwift, /entries\.count\s*\+\s*4/);
+  assert.match(librarySwift, /ids\.count\s*\*\s*destinations\.count\s*\+\s*4/);
+  assert.match(librarySwift, /trashItems[\s\S]{0,160}trash\.add\s*\(\s*json:/);
+  for (const type of ['entries-transfer', 'remove-many', '"title"']) assert.ok(librarySwift.includes(type), `iOS Library wiring missing ${type}`);
+  assert.match(librarySwift, /\bstruct\s+TransferRequest\b/);
+  assert.match(librarySwift, /\bsongActions\s*\(/);
+  assert.match(librarySwift, /\bstruct\s+PlaylistPickerSheet\b/);
+  assert.match(librarySwift, /\bmaxLinks\s*=\s*100\b/);
+  assert.match(librarySwift, /isRefusal\s*==\s*true\s*\|\|\s*error\s+is\s+URLError/);
+
+  // 100件上限は Store.InputItems の実動作としても検証する
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-bulk-limit-'));
+  try {
+    const store = new Store(dir);
+    const pid = store.data.activePlaylistId;
+    const tooMany = Array.from({ length: 101 }, (_, i) => `https://www.bilibili.com/video/av${1000 + i}/`).join('\n');
+    assert.throws(() => store.Apply({ type: 'add', playlistId: pid, urls: tooMany }), /1回につき1〜100件/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

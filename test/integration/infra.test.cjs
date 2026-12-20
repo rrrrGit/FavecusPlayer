@@ -141,11 +141,12 @@ test('UI app scripts and main IPC modules follow loading order, protocol allowli
 
   const mainDir = path.join(root, 'src/main');
   const body = main.slice(main.indexOf('function MakeContext()'), main.indexOf('async function Start()')).split('\r\n').join('\n');
-  const provided = new Set([...body.matchAll(/get ([A-Za-z0-9_]+)\(\)/g)].map(m => m[1]));
-  const list = /\n    ([A-Za-z0-9_, ]+)\n  \};/.exec(body);
-  assert.ok(list);
-  for (const name of list[1].split(',')) provided.add(name.trim());
-  for (const m of main.matchAll(/\bctx\.([A-Za-z0-9_]+) = /g)) provided.add(m[1]);
+  const provided = new Set([...body.matchAll(/\b(?:get|set)\s+([A-Za-z0-9_]+)\s*\(/g)].map(m => m[1]));
+  const stripped = body.replace(/\b(?:get|set)\s+[A-Za-z0-9_]+\s*\([^)]*\)\s*\{[^}]*\},?/g, '');
+  const returnBlock = /return\s*\{([\s\S]*)\};/.exec(stripped);
+  assert.ok(returnBlock);
+  for (const m of returnBlock[1].matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) provided.add(m[1]);
+  for (const m of main.matchAll(/\bctx\.([A-Za-z0-9_]+)\s*=/g)) provided.add(m[1]);
 
   for (const file of fs.readdirSync(mainDir).filter(n => n.endsWith('.cjs'))) {
     assert.ok(main.includes(`require('./main/${file}')(ctx)`), `${file} が main.cjs から呼ばれていない`);
