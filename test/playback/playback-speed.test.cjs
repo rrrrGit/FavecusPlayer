@@ -44,7 +44,7 @@ test('playback speed is wired across preload, main IPC, media preload, and match
   assert.match(read('src/preloads/ui.cjs'), /speed: invoke\('player:speed'\)/);
   assert.match(main, /Handle\('player:speed'/);
   assert.match(main, /type: 'rate'/);
-  assert.match(main, /speed: speedStore \? speedStore\.Get\(\) : 1/);
+  assert.match(main, /speed: (?:S\.)?speedStore \? (?:S\.)?speedStore\.Get\(\) : 1/);
   assert.match(media, /command\.type === 'rate'/);
   for (const type of ['loadedmetadata', 'play', 'playing']) assert.ok(media.includes(`'${type}'`), type);
   assert.match(read('ios/FavecusPlayer/Playback/PlaybackSpeed.swift'), /\[0\.5, 0\.75, 1\.0, 1\.25, 1\.5, 1\.75, 2\.0\]/);

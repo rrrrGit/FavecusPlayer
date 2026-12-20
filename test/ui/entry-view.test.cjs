@@ -76,6 +76,9 @@ test('the per-list choice is saved atomically, restored, removed at the default,
   assert.deepEqual(new ListViewStore(file).All(), {});
   assert.throws(() => store.Set('', { sort: 'title' }), /正しくありません/);
   fs.writeFileSync(file, '{ broken');
+  assert.equal(new ListViewStore(file).Get('p1')?.sort, 'title', '本体破損時は直前の.bakから復旧する');
+  fs.rmSync(`${file}.bak`, { force: true });
+  fs.writeFileSync(file, '{ broken');
   assert.deepEqual(new ListViewStore(file).All(), {});
   assert.equal(fs.existsSync(file + '.tmp'), false);
 });
