@@ -58,7 +58,7 @@ python3 scripts/test-windows-startup.py dist/windows
 <pre><code class="language-sh">python3 scripts/test-windows-startup.py dist/windows
 </code></pre>
 <h2>バージョンの更新</h2>
-<p>各リリースの版は <code>package.json</code> で管理します。更新時は <code>package.json</code>、<code>package-lock.json</code> のルートと <code>packages[&quot;&quot;].version</code>、<code>src/ui/index.html</code> の初期表示、<code>ios/project.yml</code> の <code>MARKETING_VERSION</code>、<code>ios/FavecusPlayer/AppInfo.swift</code> の <code>stage</code>、<code>README.md</code>、<code>docs/GUIDE.md</code>・<code>docs/GUIDE.html</code>、<code>docs/CHANGELOG.md</code>、配布ファイル名を同じ番号にそろえます。EXEのバージョン情報は <code>package.json</code> から自動生成されます。</p>
+<p>各リリースの版は <code>package.json</code> で管理します。更新時は <code>package.json</code>、<code>package-lock.json</code> のルートと <code>packages[&quot;&quot;].version</code>、<code>src/ui/index.html</code> の初期表示、<code>ios/project.yml</code> の <code>MARKETING_VERSION</code>、<code>ios/FavecusPlayer/AppInfo.swift</code> の <code>stage</code>、<code>docs/GUIDE.md</code>・<code>docs/GUIDE.html</code>、<code>docs/DEVELOPMENT-STATUS.md</code> の公開区間（<code>&lt;!-- release:vX.Y.Z --&gt;</code>）、<code>docs/CHANGELOG.md</code>、配布ファイル名を同じ番号にそろえます（<code>README.md</code> には版数を書きません）。EXEのバージョン情報は <code>package.json</code> から自動生成されます。</p>
 <h2>説明書HTMLの再生成</h2>
 <p>GUIDE.md、BUILD.md、DISCORD.md、TASKBAR.mdを編集した場合は、Node.js用Markdownパーサーmarkedを利用できる開発環境で <code>node scripts/render-guides.cjs</code> を実行する。完成済みHTMLを同梱するため、通常のインストールや再生ではmarkedは不要。</p>
 <h2>タスクバー用ヘルパー</h2>
@@ -69,7 +69,10 @@ python3 scripts/test-windows-startup.py dist/windows
 </code></pre>
 <p>この検証は実装本体へ模擬Win32 APIを接続します。WindowsのExplorer、GDI描画、実際のパイプ継承やマウス操作は検証できません。詳細な対応範囲はTASKBAR.mdを参照してください。</p>
 <p>0.4.3以降の配布方式は固定appフォルダーを使う。ネイティブランチャーとインストーラーを同じ版で生成し、片側だけを配布しない。test-taskbar-native.pyは固定app／旧形式の起動先判定も実装本体で検証する。ソースZIPのStart.cmdは開発用で、通常利用者にはPatch／Setupを配布する。</p>
-<h2>0.4.7の確認範囲</h2>
+<h2>0.4.7の確認範囲（旧テスト名の履歴記録）</h2>
+<blockquote>
+<p>注：以下の <code>queue-045</code> / <code>ui-046</code> / <code>main-040</code> / <code>new-core-060</code> 等の名称は当時のテストファイル名であり、現在は <code>test/</code> 配下へ機能別に整理されています。</p>
+</blockquote>
 <p>自動テスト137件、失敗0・スキップ0。JavaScript56ファイルの構文を確認した。bilibili-browserはログイン・信頼したローカル画面だけのIPC・選択パート・古い取得結果の破棄、player-recoveryは20秒の期限・一時停止中の準備完了・古い復旧の破棄を検証する。queue-045は次曲予告と実際の再生順の一致・周の境目での追加も確認する。</p>
 <p>ui-046は実rendererを模擬DOMで動かし、通常再生でも曲を先頭へスクロールすること、手動スクロール・ドラッグ・検索・設定画面の優先、次曲表示、既存の追加・重複確認への引き継ぎを確認する。main-040の追加ケースは実クラスと模擬Electronを接続し、検索から追加するまでと再生画面の作り直しを検証する。media preloadの準備完了通知も確認した。</p>
 <p>既存の保存・持ち出し・タイトル整理・Discord・インストーラー・タスクバーの確認も通過している。これらはブラウザーやWindows実機の表示テストではない。映像停止の再現・解消、実Bilibili・Discordの確認は未実施。</p>
@@ -97,6 +100,6 @@ python3 scripts/test-windows-startup.py dist/windows
 <p>Step11で検証したソースをコミットし、変更のない作業ツリーから最終ビルドとPE/起動入口検査を行います。検証結果を揃えてから、更新用の梱包を実行します。</p>
 <pre><code class="language-sh">python3 scripts/package-release.py --windows /path/to/windows --verification /path/to/verification --output /path/to/output --profile patch --platform windows-x64
 </code></pre>
-<p>patchプロファイルは、更新用Patch、単独で読める使い方、現在版の変更内容、検証JSON、SHA256チェックサムと、それらをまとめたZIPを生成します。新規導入用SetupやソースZIPは含めません。従来の全出力は、既定のfullプロファイルで維持します。Git管理されたソースではコミット/ツリーSHAと版・変更履歴を同じ検証情報へ記録し、未コミット変更があれば停止します。Git情報のないソースZIPからも従来どおり梱包できますが、生成元SHAは「Git情報なし」となります。</p>
+<p>patchプロファイルは、更新用Patch、単独で読める使い方、現在版の変更内容、検証JSON、開発・検証資料ZIP（<code>Favecus-Player-&lt;版&gt;-Materials.zip</code>）、SHA256チェックサムと、それらをまとめたZIPを生成します。新規導入用SetupやソースZIPは含めません。従来の全出力は、既定のfullプロファイルで維持します。Git管理されたソースではコミット/ツリーSHAと版・変更履歴を同じ検証情報へ記録し、未コミット変更があれば停止します。Git情報のないソースZIPからも従来どおり梱包できますが、生成元SHAは「Git情報なし」となります。</p>
 <p>配布先は現在windows-x64のみです。版と変更履歴の読み取りを共通にし、将来の端末別生成もこの情報へ接続できる形にしています。スマホ版の配布物は生成しません。配布前にはZIP内の全ファイルと、別配布するPatchのハッシュが一致することを確認します。</p>
 </body></html>

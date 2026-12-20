@@ -120,7 +120,8 @@ const CALLS = {
     }
     return { state, keys: playHistory.RecentKeys(state.items, 100), syncRows: playHistory.SyncRows(state) };
   },
-  DeviceMediaList: (records, aliases, available) => deviceMedia.DeviceMediaList({ records, videoAliases: aliases || [], isAvailable: record => (available || []).includes(record.token) })
+  DeviceMediaList: (records, aliases, available) => deviceMedia.DeviceMediaList({ records, videoAliases: aliases || [], isAvailable: record => (available || []).includes(record.token) }),
+  LedgerTransferKey: options => libraryApp.LedgerTransferKey(options)
 };
 
 // 端末同士の同期の筋書き（同期版のリポジトリで実行する）。JavaScriptCoreでNodeと同じ結果になることを確認するための共通テストデータ用。
@@ -266,6 +267,7 @@ const AutoListSettingsNormalize = json => JSON.stringify(libraryApp.AutoListSett
 const LedgerStats = json => JSON.stringify(libraryApp.LedgerStats(JSON.parse(json)));
 const LedgerCounts = json => JSON.stringify(libraryApp.LedgerCounts(JSON.parse(json)));
 const LedgerIncrement = json => JSON.stringify(libraryApp.LedgerIncrement(JSON.parse(json)));
+const LedgerTransferKey = json => JSON.stringify(libraryApp.LedgerTransferKey(JSON.parse(json)));
 const LedgerReset = json => JSON.stringify(libraryApp.LedgerReset(JSON.parse(json)));
 const LedgerMerge = json => JSON.stringify(libraryApp.LedgerMerge(JSON.parse(json)));
 const LedgerSyncState = json => JSON.stringify(libraryApp.LedgerSyncState(JSON.parse(json)));
@@ -275,4 +277,4 @@ const PlayStop = json => JSON.stringify(libraryApp.PlayStop(JSON.parse(json)));
 const TransferPrepare = json => JSON.stringify(libraryApp.TransferPrepare(JSON.parse(json)));
 const TransferImport = json => JSON.stringify(libraryApp.TransferImport(JSON.parse(json)));
 const TransferExport = json => JSON.stringify(libraryApp.TransferExport(JSON.parse(json)));
-module.exports = { RunCases, Observe, Bench, MediaKeys, LibraryOpen, LibraryApply, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, ArrangeEntries, Search, SongPlaces, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop, SyncOpen, SyncEnable, SyncCycle, SyncUnblock, SyncChanged, SyncReset, SyncState, SyncValidate, SyncSendCode, SyncVerifyCode, BiliResolveAsync, BiliInfoAsync, BiliShotsAsync, BiliProfile, TransferPrepare, TransferImport, TransferExport };
+module.exports = { RunCases, Observe, Bench, MediaKeys, LibraryOpen, LibraryApply, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, ArrangeEntries, Search, SongPlaces, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerTransferKey, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop, SyncOpen, SyncEnable, SyncCycle, SyncUnblock, SyncChanged, SyncReset, SyncState, SyncValidate, SyncSendCode, SyncVerifyCode, BiliResolveAsync, BiliInfoAsync, BiliShotsAsync, BiliProfile, TransferPrepare, TransferImport, TransferExport };

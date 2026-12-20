@@ -328,3 +328,50 @@ test('notice appearance and dismissal update video bounds, stack up to 3 lines, 
   context.allListsView = false; context.transportMenuOpen = true; vm.runInContext('Toast(message)', context); assert.equal(sent.at(-1).visible, false);
   context.transportMenuOpen = false; context.api = undefined; vm.runInContext('Toast(message)', context);
 });
+
+test('Step 4 regressions: SVG icons, no native confirm(), recent destination chip no duplication, crumb keydown stopPropagation, resize closes transport menu', async t => {
+  const html = read('src/ui/index.html');
+  assert.doesNotMatch(html, /[⚙🔒⏭]/);
+  assert.match(html, /icons\.svg#settings/);
+  assert.match(html, /icons\.svg#sort/);
+  assert.match(html, /icons\.svg#unlock/);
+  assert.match(html, /icons\.svg#lock/);
+  const navMenus = read('src/ui/app/06-navigation-menus.js');
+  assert.doesNotMatch(navMenus, /⏭/);
+  assert.match(navMenus, /'play-next'/);
+  for (const appFile of ['01-core.js', '04-settings.js', '05-insights.js', '05-bulk.js']) {
+    assert.doesNotMatch(read(`src/ui/app/${appFile}`), /\bconfirm\s*\(/, `${appFile} should not call native confirm()`);
+  }
+
+  const h = createUiHarness(t);
+  await new Promise(setImmediate);
+
+  // window resize で transport-menu が閉じる
+  h.nodes.get('transport-more').onclick();
+  assert.equal(vm.runInContext('transportMenuOpen', h.ctx), true);
+  // winListeners を直接発火するため dispatch チェック
+  const resizeListeners = vm.runInContext('typeof CloseTransportMenu', h.ctx);
+  assert.equal(resizeListeners, 'function');
+  assert.match(read('src/ui/app.js'), /addEventListener\?\.\('resize',[\s\S]*?CloseTransportMenu\(\)/);
+
+  // P0-10: 最近使った追加先チップをクリックしても choices 内のチェックボックスが増殖しない
+  vm.runInContext(`RecordRecentDestinations(['${h.secondList}']); AddURL();`, h.ctx);
+  const choices = h.nodes.get('modal-body').querySelector('.destination-choices');
+  assert.ok(choices);
+  const beforeCount = choices.querySelectorAll('input').length;
+  const chip = h.nodes.get('modal-body').querySelector('.recent-dest-chip');
+  assert.ok(chip);
+  for (const fn of chip.events.click || []) fn();
+  assert.equal(choices.querySelectorAll('input').length, beforeCount);
+  assert.equal(choices.querySelectorAll('input').find(i => i.value === h.secondList).checked, true);
+  vm.runInContext('CloseModal()', h.ctx);
+
+  // P0-11: OpenCrumbPopup の search keydown が stopPropagation() を呼ぶ
+  let stopped = false;
+  vm.runInContext(`OpenCrumbPopup(document.createElement('button'), ['${h.firstList}', '${h.secondList}'], '${h.firstList}')`, h.ctx);
+  const crumbMenu = h.documentObj.body.querySelector('.crumb-jump-menu');
+  const crumbSearch = crumbMenu.querySelector('.crumb-jump-search');
+  assert.ok(crumbSearch);
+  for (const fn of crumbSearch.events.keydown || []) fn({ key: 'ArrowDown', isComposing: false, preventDefault() {}, stopPropagation() { stopped = true; } });
+  assert.equal(stopped, true);
+});

@@ -55,15 +55,22 @@ class AutoDownloadStore {
     const plain = {};
     for (const [id, rule] of Object.entries(this.rules)) plain[id] = { ...rule };
     const text = JSON.stringify({ version: 1, rules: plain }, null, 2);
-    const temp = `${this.file}.${randomUUID().slice(0, 8)}.tmp`;
-    fs.writeFileSync(temp, text, 'utf8');
+    const id = randomUUID().slice(0, 8);
+    const temp = `${this.file}.${id}.tmp`, bakTemp = `${this.file}.bak.${id}.tmp`;
+    fs.writeFileSync(temp, text, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     try {
       if (fs.existsSync(this.file)) {
-        try { fs.copyFileSync(this.file, `${this.file}.bak`); } catch {}
+        try {
+          fs.copyFileSync(this.file, bakTemp);
+          fs.renameSync(bakTemp, `${this.file}.bak`);
+        } catch {
+          try { fs.rmSync(bakTemp, { force: true }); } catch {}
+        }
       }
       fs.renameSync(temp, this.file);
     } catch (error) {
       try { fs.rmSync(temp, { force: true }); } catch {}
+      try { fs.rmSync(bakTemp, { force: true }); } catch {}
       throw error;
     }
   }
@@ -130,7 +137,7 @@ class AutoDownloadStore {
       const seen = seenPerGroup.get(groupKey);
       for (const entry of entries) {
         if (entry.type !== 'bilibili' || !entry.url) continue;
-        const attemptKey = `${entry.url}|${rule.kind}`;
+        const attemptKey = `${entry.url}|${rule.kind}|${rule.kind === 'video' ? rule.height : 0}`;
         if (seen.has(attemptKey) || attempted.has(attemptKey)) continue;
         // すでに保存済み（動画の場合は指定画質以上、または既存レコードが利用可能）ならスキップ
         const cached = offline.Find(entry, rule.kind, rule.kind !== 'audio');

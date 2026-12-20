@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// プレイリストの同期の画面：1. 接続先 → 2. サインイン（メールのコード）→ 3. 同期。
-/// 手順の前提を満たさないとき（例：サインイン前の「同期を有効にする」）は、押したときに理由を表示する。状態によって意味のないボタン（同期中の「今すぐ同期」など）だけ、薄くして押せなくする。
+/// プレイリストの同期の画面：設定完了後は日常操作の「同期」を上部に出し、接続先・サインイン設定は折りたたむ。
 /// 「コードを送る」「サインイン」の前に、入力した接続先が未保存なら、自動で保存する。
 struct SyncSheet: View {
     @ObservedObject var sync: SyncCoordinator
@@ -12,10 +11,13 @@ struct SyncSheet: View {
     @State private var code = ""
     @State private var message: String?
     @State private var failed = false
-    @State private var working = false
+    @State private var workingAction: String?
+    @State private var setupExpanded = true
     @State private var pending: Pending?
 
     private var status: SyncStatus { sync.status }
+    private var isSetupComplete: Bool { status.configured && status.signedIn }
+    private var isBusy: Bool { workingAction != nil }
 
     /// 確認してから行う操作（サーバーや端末の内容を置き換える・接続を消す）。
     private struct Pending: Identifiable {
@@ -47,47 +49,34 @@ struct SyncSheet: View {
                             Spacer(minLength: 0)
                             if failed { Button { Clipboard.copy(message) } label: { Image(systemName: "doc.on.doc") }.buttonStyle(.borderless).accessibilityLabel("エラーの内容をコピー") }
                         }
-                            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.panel))
+                        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.panel))
                     }
-                    card(number: "1", title: "接続先", done: status.configured) {
-                        field("Project URL（https://xxxx.supabase.co）") { TextField("", text: $url).keyboardType(.URL) }
-                        field(status.configured ? "anon（publishable）キー（保存済み。変えるときだけ入力）" : "anon（publishable）キー") { SecureField("", text: $key) }
-                        action("接続先を保存", style: .secondary, disabled: status.enabled) { try await saveConnection() }
-                        note("公開してよいキーだけを入力します。service_role・secretキーは使えません。")
-                    }
-                    card(number: "2", title: "サインイン（メールのワンタイムコード）", done: status.signedIn) {
-                        field("メールアドレス") { TextField("", text: $email).keyboardType(.emailAddress) }
-                        action("コードを送る", style: .secondary) {
-                            try await ensureConnection()
-                            try await sync.sendCode(email: email)
-                            report("コードをメールで送りました。届いた数字を、下の欄に入力してください。")
+
+                    if isSetupComplete {
+                        syncCard
+                        DisclosureGroup(isExpanded: $setupExpanded) {
+                            VStack(alignment: .leading, spacing: 14) {
+                                connectionCard
+                                signInCard
+                            }
+                            .padding(.top, 10)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "gearshape").foregroundStyle(Theme.accent)
+                                Text("接続先・サインイン設定（設定済み：\(status.email.isEmpty ? "サインイン中" : status.email)）")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(Theme.text)
+                                    .multilineTextAlignment(.leading)
+                            }
                         }
-                        field("届いたコード") { TextField("", text: $code).keyboardType(.numberPad) }
-                        action("サインイン", style: .primary) {
-                            try await ensureConnection()
-                            try await sync.verifyCode(email: email, code: code)
-                            report("サインインしました。次は、3. 同期の「同期を有効にする」を押します。")
-                        }
-                        if status.signedIn {
-                            action("サインアウト", style: .secondary, disabled: status.enabled) { ask("サインアウトしますか？", "このiPhoneのサインイン情報を消します。同期のデータは消えません。") { sync.signOut(); report("サインアウトしました。") } }
-                        }
-                    }
-                    card(number: "3", title: "同期", done: status.enabled) {
-                        action("同期を有効にする", style: .primary, disabled: status.enabled) {
-                            guard status.signedIn else { throw SyncFormError("先に、2. サインインを済ませてください。") }
-                            try await sync.enable()
-                            report("同期を有効にしました。")
-                        }
-                        action("今すぐ同期", style: .secondary, disabled: !status.enabled) { _ = await sync.syncNow() }
-                        action("同期を止める", style: .secondary, disabled: !status.enabled) { sync.disable(); report("同期を止めました。") }
-                        action("接続を初期化", style: .secondary, disabled: status.enabled) { ask("接続を初期化しますか？", "同期の状態（紐付け）を初期化します。保存した接続先・プレイリスト・サーバーのデータは消えません。") { sync.resetLink(); report("接続を初期化しました。") } }
-                        if status.canUnblock {
-                            action("サーバーの内容で復元", style: .primary) { ask("サーバーの内容で復元しますか？", "この端末のプレイリストを、サーバーの内容に置き換えます（置き換える前のバックアップを残します）。") { perform { try await sync.unblock(mode: "restore"); report("同期した内容で復元しました。") } } }
-                            action("この端末の内容を正とする", style: .secondary) { ask("この端末の内容を正としますか？", "サーバーと他の端末にある、この端末にない内容を削除します。") { perform { try await sync.unblock(mode: "keep"); report("同期しました。") } } }
-                            note("「この端末の内容を正とする」は、サーバーと他の端末にある、この端末にない内容を削除します。")
-                        }
-                        note("有効にする前に、現在の保存データのバックアップを残します。止めても、プレイリストや同期データは消えません。Supabaseの無料枠は、1週間ほど使われないと一時停止します（ダッシュボードで再開でき、データは残ります）。")
+                        .padding(14)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.panel))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line, lineWidth: 1))
+                    } else {
+                        connectionCard
+                        signInCard
+                        syncCard
                     }
                 }
                 .padding(16)
@@ -106,10 +95,83 @@ struct SyncSheet: View {
             .onAppear {
                 url = status.url
                 email = status.email
+                setupExpanded = !isSetupComplete
             }
         }
         .tint(Theme.accent)
         .preferredColorScheme(.dark)
+    }
+
+    // MARK: カード
+
+    private var connectionCard: some View {
+        card(number: "1", title: "接続先", done: status.configured) {
+            field("Project URL（https://xxxx.supabase.co）") { TextField("", text: $url).keyboardType(.URL) }
+            field(status.configured ? "anon（publishable）キー（保存済み。変えるときだけ入力）" : "anon（publishable）キー") { SecureField("", text: $key) }
+            action(id: "save-connection", "接続先を保存", style: .secondary, disabled: status.enabled) { try await saveConnection() }
+            note("公開してよいキーだけを入力します。service_role・secretキーは使えません。")
+        }
+    }
+
+    private var signInCard: some View {
+        card(number: "2", title: "サインイン（メールのワンタイムコード）", done: status.signedIn) {
+            field("メールアドレス") { TextField("", text: $email).keyboardType(.emailAddress) }
+            action(id: "send-code", "コードを送る", style: .secondary) {
+                try await ensureConnection()
+                try await sync.sendCode(email: email)
+                report("コードをメールで送りました。届いた数字を、下の欄に入力してください。")
+            }
+            field("届いたコード") { TextField("", text: $code).keyboardType(.numberPad) }
+            action(id: "verify-code", "サインイン", style: .primary) {
+                try await ensureConnection()
+                try await sync.verifyCode(email: email, code: code)
+                report("サインインしました。次は、同期の「同期を有効にする」を押します。")
+            }
+            if status.signedIn {
+                action(id: "sign-out", "サインアウト", style: .secondary, disabled: status.enabled) {
+                    ask("サインアウトしますか？", "このiPhoneのサインイン情報を消します。同期のデータは消えません。") {
+                        sync.signOut()
+                        setupExpanded = true
+                        report("サインアウトしました。")
+                    }
+                }
+            }
+        }
+    }
+
+    private var syncCard: some View {
+        card(number: "3", title: "同期", done: status.enabled) {
+            if status.enabled {
+                action(id: "sync-now", "今すぐ同期", style: .primary, disabled: status.state == .syncing) { _ = await sync.syncNow() }
+                action(id: "disable", "同期を止める", style: .secondary) { sync.disable(); report("同期を止めました。") }
+            } else {
+                action(id: "enable", "同期を有効にする", style: .primary) {
+                    guard status.signedIn else { throw SyncFormError("先に、2. サインインを済ませてください。") }
+                    try await sync.enable()
+                    report("同期を有効にしました。")
+                }
+                action(id: "reset-link", "接続を初期化", style: .secondary) {
+                    ask("接続を初期化しますか？", "同期の状態（紐付け）を初期化します。保存した接続先・プレイリスト・サーバーのデータは消えません。") {
+                        sync.resetLink()
+                        report("接続を初期化しました。")
+                    }
+                }
+            }
+            if status.canUnblock {
+                action(id: "unblock-restore", "サーバーの内容で復元", style: .primary) {
+                    ask("サーバーの内容で復元しますか？", "この端末のプレイリストを、サーバーの内容に置き換えます（置き換える前のバックアップを残します）。") {
+                        perform(id: "unblock-restore") { try await sync.unblock(mode: "restore"); report("同期した内容で復元しました。") }
+                    }
+                }
+                action(id: "unblock-keep", "この端末の内容を正とする", style: .secondary) {
+                    ask("この端末の内容を正としますか？", "サーバーと他の端末にある、この端末にない内容を削除します。") {
+                        perform(id: "unblock-keep") { try await sync.unblock(mode: "keep"); report("同期しました。") }
+                    }
+                }
+                note("「この端末の内容を正とする」は、サーバーと他の端末にある、この端末にない内容を削除します。")
+            }
+            note("有効にする前に、現在の保存データのバックアップを残します。止めても、プレイリストや同期データは消えません。Supabaseの無料枠は、1週間ほど使われないと一時停止します（ダッシュボードで再開でき、データは残ります）。")
+        }
     }
 
     // MARK: 部品
@@ -156,14 +218,22 @@ struct SyncSheet: View {
 
     private enum ActionStyle { case primary, secondary }
 
-    private func action(_ title: String, style: ActionStyle, disabled: Bool = false, _ run: @escaping () async throws -> Void) -> some View {
+    private func action(id: String, _ title: String, style: ActionStyle, disabled: Bool = false, _ run: @escaping () async throws -> Void) -> some View {
         Button {
-            perform(run)
+            perform(id: id, run)
         } label: {
-            HStack { Spacer(); if working { ProgressView().controlSize(.small) } else { Text(title) }; Spacer() }
+            HStack {
+                Spacer()
+                if workingAction == id {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text(title)
+                }
+                Spacer()
+            }
         }
         .buttonStyle(ActionButtonStyle(primary: style == .primary))
-        .disabled(working || disabled)
+        .disabled(isBusy || disabled)
     }
 
     private func note(_ text: String) -> some View {
@@ -197,12 +267,12 @@ struct SyncSheet: View {
 
     private func report(_ text: String) { message = text; failed = false }
 
-    private func perform(_ run: @escaping () async throws -> Void) {
-        working = true
+    private func perform(id: String, _ run: @escaping () async throws -> Void) {
+        workingAction = id
         message = nil
         Task {
             do { try await run() } catch { message = ErrorText.safe(error); failed = true }
-            working = false
+            workingAction = nil
         }
     }
 

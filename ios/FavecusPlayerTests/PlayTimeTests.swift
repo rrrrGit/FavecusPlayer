@@ -37,6 +37,12 @@ final class PlayTimeTests: XCTestCase {
         XCTAssertEqual(stats.byMonth.values.reduce(0, +), 39)
 
         let file = directory.appendingPathComponent("play-time.json")
+        let bak = file.appendingPathExtension("bak")
+        // 本体破損時に .bak が残っていれば直前の正常スナップショット（35秒）を自動復旧する
+        try Data("{ invalid".utf8).write(to: file)
+        XCTAssertEqual(PlayTimeStore(directory: directory).stats(months: 12, now: base).totalSeconds, 35)
+        // .bak もない状態で本体が破損していれば 0 として安全に起動する
+        try? FileManager.default.removeItem(at: bak)
         try Data("{ invalid".utf8).write(to: file)
         XCTAssertEqual(PlayTimeStore(directory: directory).stats(months: 12, now: base).totalSeconds, 0)
     }

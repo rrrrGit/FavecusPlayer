@@ -10,7 +10,8 @@ const collator = new Intl.Collator('ja', { numeric: true, sensitivity: 'base' })
 
 // 戻り値：{ files: [絶対パス], truncated: 上限で止めたか, skipped: 飛ばした項目の数（リンク・読めない場所） }
 async function ScanFolder(root, { limit = DEFAULT_LIMIT, maxDepth = DEFAULT_DEPTH, extensions = MEDIA_EXTENSIONS } = {}) {
-  const top = path.resolve(String(root || ''));
+  if (typeof root !== 'string' || !root.trim()) throw new Error('フォルダを選んでください。');
+  const top = path.resolve(root);
   const stat = await fs.promises.lstat(top).catch(() => null);
   if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) throw new Error('フォルダを選んでください。');
   const files = []; let skipped = 0, truncated = false;

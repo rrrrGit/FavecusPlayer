@@ -19,15 +19,24 @@ enum ClipboardLink {
 
     static func isShortLink(_ url: URL) -> Bool { url.host.map { shortHosts.contains($0.lowercased()) } ?? false }
 
-    /// 動画ページのURLか（www.bilibili.com / m.bilibili.com / bilibili.com の /video/）。
+    static func upgradeToHTTPS(_ url: URL) -> URL? {
+        guard let scheme = url.scheme?.lowercased() else { return nil }
+        if scheme == "https" { return url }
+        guard scheme == "http", var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        comps.scheme = "https"
+        return comps.url
+    }
+
+    /// 動画ページのURLか（www.bilibili.com / m.bilibili.com / bilibili.com の /video/）。http:// は https:// として扱う。
     static func isVideoPage(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased(), videoHosts.contains(host) else { return false }
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = url.host?.lowercased(), videoHosts.contains(host) else { return false }
         return url.path.hasPrefix("/video/")
     }
 
     /// 短縮リンクの転送先（最初の1回だけ）。短縮の宛先（b23.tv など）以外へは通信せず、転送先が動画ページでなければ nil。
     static func resolve(_ url: URL, session: URLSession? = nil) async -> URL? {
-        guard isShortLink(url), url.scheme?.lowercased() == "https" else { return nil }
+        guard isShortLink(url), let safeURL = upgradeToHTTPS(url) else { return nil }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
@@ -35,11 +44,11 @@ enum ClipboardLink {
         let capture = RedirectCapture()
         let used = session ?? URLSession(configuration: configuration)
         defer { if session == nil { used.invalidateAndCancel() } }
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: safeURL)
         request.httpShouldHandleCookies = false
         _ = try? await used.data(for: request, delegate: capture)
         guard let target = capture.first, isVideoPage(target) else { return nil }
-        return target
+        return upgradeToHTTPS(target) ?? target
     }
 
     /// 追加の欄へ入れる文字列：テキストの中のリンクを取り出し、短縮リンクなら動画ページへ置き換える。リンクがなければ、元のテキスト。

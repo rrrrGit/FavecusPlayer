@@ -8,6 +8,7 @@ const FREQUENT_MIN_CHOICES = Object.freeze([1, 2, 3, 5, 10]);
 const RECENT_DAYS_CHOICES = Object.freeze([0, 7, 30, 90, 365]); // 0＝期間を限らない
 
 const nearest = (choices, value, fallback) => {
+  if (value === null || value === undefined || typeof value === 'boolean' || (typeof value === 'string' && !value.trim())) return fallback;
   const number = Number(value);
   return Number.isFinite(number) ? choices.reduce((best, c) => (Math.abs(c - number) < Math.abs(best - number) ? c : best), choices[0]) : fallback;
 };

@@ -121,6 +121,7 @@ final class ExportCoordinator: ObservableObject {
     nonisolated static var exportDirectory: URL { FileManager.default.temporaryDirectory.appendingPathComponent("FavecusPlayer-export", isDirectory: true) }
 
     func run(mode: String, directory: URL = ExportCoordinator.exportDirectory) async {
+        guard phase != .working else { return }
         guard store.isReady else {
             phase = .failed("保存データを開けないため、出力できません。")
             return

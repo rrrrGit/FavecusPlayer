@@ -137,3 +137,162 @@ test('Discord frame exchange over mock transport handshakes, sends and clears', 
   const message=await sent; assert.equal(message.args.activity.details,'動画名');assert.equal(commands[0].data.client_id,'123456789012345678');
   client.SetActivity(null); const clear=await cleared;assert.equal(clear.args.activity,null);
 });
+test('DiscordPresence sends a new track immediately after clear, suppresses tiny timestamp jitter, and refreshes updated thumbnails quickly', {timeout:8000}, async t => {
+  const server=net.createServer(); await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  const socketPath={host:'127.0.0.1',port:server.address().port};
+  t.after(()=>server.close()); let connection;
+  const activities=[];
+  const waitForCount = n => new Promise((resolve, reject) => {
+    const start = Date.now();
+    const poll = () => {
+      if (activities.length >= n) return resolve();
+      if (Date.now() - start > 5000) return reject(new Error(`expected ${n} activities, got ${activities.length}`));
+      setTimeout(poll, 20);
+    };
+    poll();
+  });
+  server.on('connection',socket=>{
+    connection=socket; const decoder=new FrameDecoder();
+    socket.on('data',chunk=>{ for(const frame of decoder.Push(chunk)) {
+      if(frame.opcode===0) socket.write(EncodeFrame(1,{evt:'READY'}));
+      if(frame.data?.cmd==='SET_ACTIVITY') activities.push(frame.data.args.activity);
+    }});
+  });
+  const client=new DiscordPresence(()=>{}, {paths:[socketPath]}); t.after(()=>{client.Stop();connection?.destroy();});
+  const trackA = { type: 2, details: '曲A', state: 'Bilibili', assets: { large_image: 'https://i0.hdslb.com/old.jpg' }, timestamps: { start: 1000, end: 1200 } };
+  client.SetActivity(trackA); client.Configure(true,'123456789012345678');
+  await waitForCount(1);
+  // ±2秒以内のタイムスタンプ揺らぎでは不要な再送をしない
+  client.SetActivity({ ...trackA, timestamps: { start: 1001, end: 1201 } });
+  await new Promise(r => setTimeout(r, 80));
+  assert.equal(activities.length, 1);
+  // 曲切替（クリア→新曲）は15秒待たずに即座に反映される
+  const switchedAt = Date.now();
+  client.SetActivity(null);
+  await waitForCount(2);
+  const trackBNoThumb = { type: 2, details: '曲B', state: 'Bilibili', assets: { large_image: 'favecus_player_music' }, timestamps: { start: 1300, end: 1500 } };
+  client.SetActivity(trackBNoThumb);
+  await waitForCount(3);
+  assert.equal(activities[2].details, '曲B');
+  assert.ok(Date.now() - switchedAt < 1000, 'クリア直後の新曲は15秒待たず即座に送信される');
+  // 後から最新サムネイルURLが届いた場合も15秒待たず2秒前後で反映される
+  const thumbStart = Date.now();
+  client.SetActivity({ ...trackBNoThumb, assets: { large_image: 'https://i0.hdslb.com/new.jpg' } });
+  await waitForCount(4);
+  assert.equal(activities[3].assets.large_image, 'https://i0.hdslb.com/new.jpg');
+  assert.ok(Date.now() - thumbStart < 3500, 'サムネイル更新は15秒待たず速やかに反映される');
+});
+
+test('P1-25: DiscordPresence keeps opcode=2 error status without overwriting with waiting on close', { timeout: 5000 }, async t => {
+  const socketPath = process.platform === 'win32' ? `\\\\.\\pipe\\favecus-test-err-${process.pid}-${Date.now()}` : path.join(Temp(t), 'discord-err.sock');
+  const server = net.createServer();
+  await new Promise(resolve => server.listen(socketPath, resolve));
+  t.after(() => server.close());
+  server.on('connection', socket => {
+    socket.once('data', () => socket.write(EncodeFrame(2, { code: 4000, message: 'Invalid Client ID' })));
+  });
+  const states = [];
+  const client = new DiscordPresence((code, text) => states.push({ code, text }), { paths: [socketPath] });
+  t.after(() => client.Stop());
+  client.Configure(true, '123456789012345678');
+  await new Promise(r => setTimeout(r, 150));
+  assert.equal(states.at(-1)?.code, 'error');
+  assert.match(states.at(-1)?.text || '', /Application ID/);
+});
+
+test('リンク切れURL差し替えで曲名・ID・並び順・複数所属・同期Diff・再生回数を引き継ぎ、重複先は拒否する', t => {
+  const dir = Temp(t);
+  const store = new Store(dir);
+  const p1 = store.data.activePlaylistId;
+  store.Apply({ type: 'create', name: 'サブ' });
+  const p2 = store.data.activePlaylistId;
+  store.Apply({ type: 'add', playlistId: p1, urls: 'https://www.bilibili.com/video/BV1xx411c7mD/\nhttps://www.bilibili.com/video/BV1yy411c7mD/' });
+  store.Apply({ type: 'add', playlistId: p2, urls: 'https://www.bilibili.com/video/BV1xx411c7mD/' });
+  const orig1 = store.Playlist(p1).entries[0];
+  const orig2 = store.Playlist(p2).entries[0];
+  store.Apply({ type: 'title', playlistId: p1, entryId: orig1.id, title: '大切な曲名' });
+
+  // すでにリスト内にある動画への差し替えは拒否される
+  assert.throws(() => store.Apply({
+    type: 'replace-url', playlistId: p1, entryId: orig1.id,
+    url: 'https://www.bilibili.com/video/BV1yy411c7mD/', applyAll: true
+  }), /すでに登録されています/);
+
+  const beforeSnap = store.Snapshot();
+  const SyncLib = require('../../src/core/sync/sync-library.cjs');
+  const SyncState = require('../../src/core/sync/sync-state.cjs');
+  const Clock = require('../../src/core/sync/sync-clock.cjs');
+  let seq = 0;
+  const tick = () => Clock.Tick(Clock.GENESIS, 1700000000000 + (++seq) * 1000, 'dev1');
+  const syncState = { records: {} };
+  for (const rec of SyncLib.FromLibrary(beforeSnap, Clock.GENESIS)) syncState.records[rec.id] = rec;
+
+  // 新URLへ2リストまとめて差し替え
+  store.Apply({
+    type: 'replace-url', playlistId: p1, entryId: orig1.id,
+    url: 'https://www.bilibili.com/video/BV1zz411c7mD/?p=2', applyAll: true, duration: 245
+  });
+  const after1 = store.Playlist(p1).entries[0];
+  const after2 = store.Playlist(p2).entries[0];
+  assert.equal(after1.id, orig1.id, '登録曲IDと並び順を維持する');
+  assert.equal(after1.title, '大切な曲名', '編集済み曲名を維持する');
+  assert.equal(after1.videoId, 'BV1zz411c7mD');
+  assert.equal(after1.part, 2);
+  assert.equal(after1.duration, 245);
+  assert.equal(after2.id, orig2.id);
+  assert.equal(after2.videoId, 'BV1zz411c7mD');
+  assert.equal(after1.mediaId, after2.mediaId, '同一新動画は同一mediaIdを共有する');
+
+  // 同期Diffがurl更新レコードを生成する
+  const diffs = SyncLib.Diff(beforeSnap, store.Snapshot(), syncState, tick);
+  const trackDiff1 = diffs.find(r => r.id === SyncState.TrackId(orig1.id));
+  assert.ok(trackDiff1?.f?.url?.[0]?.includes('BV1zz411c7mD'), '同期Diffに新URLの変更が含まれる');
+
+  // PlayCounts.TransferKey で旧キーの再生回数が新キーへ引き継がれる
+  const { PlayCounts } = require('../../src/core/playback/play-counts.cjs');
+  const counts = new PlayCounts(path.join(dir, 'play-ledger.json'));
+  const Ledger = require('../../src/core/playback/play-ledger.cjs');
+  const oldKey = 'bili:BV1xx411c7mD:p1', newKey = 'bili:BV1zz411c7mD:p2';
+  Ledger.Increment(counts.ledger, oldKey, 1700000000000);
+  Ledger.Increment(counts.ledger, oldKey, 1700000060000);
+  counts.InvalidateCache();
+  assert.equal(counts.TransferKey(oldKey, newKey), 2);
+  assert.equal(Ledger.Count(counts.ledger, newKey), 2);
+
+  // iPhone版共通入口 LibraryApp.Apply の replace-url でも videoAliases を反映した oldKey / newKey / oldStillUsed を返す
+  const LibraryApp = require('../../src/core/library/library-app.cjs');
+  const aliasLib = {
+    version: 3, identityVersion: 2,
+    videoAliases: [{ aid: '170001', bvid: 'BV17x411w7KC' }, { aid: '240002', bvid: 'BV19x411w7KD' }],
+    activePlaylistId: p1, rootPlaylistIds: [p1, p2],
+    playlists: [
+      { id: p1, name: 'メイン', icon: '', childIds: [], createdAt: '2026-12-01T00:00:00.000Z', lastAddedAt: '', includeInAll: true,
+        entries: [{ id: orig1.id, mediaId: '00000000-0000-4000-8000-000000000901', title: '曲A', addedAt: '2026-12-01T00:00:00.000Z', type: 'bilibili', url: 'https://www.bilibili.com/video/av170001/', videoId: 'av170001', part: 1 }] },
+      { id: p2, name: 'サブ', icon: '', childIds: [], createdAt: '2026-12-01T00:00:00.000Z', lastAddedAt: '', includeInAll: true,
+        entries: [{ id: orig2.id, mediaId: '00000000-0000-4000-8000-000000000901', title: '曲A別表記', addedAt: '2026-12-01T00:00:00.000Z', type: 'bilibili', url: 'https://www.bilibili.com/video/BV17x411w7KC/', videoId: 'BV17x411w7KC', part: 1 }] }
+    ]
+  };
+  const singleRes = LibraryApp.Apply({
+    text: JSON.stringify(aliasLib),
+    ids: ['00000000-0000-4000-8000-000000000999'],
+    now: '2026-12-14T00:00:00.000Z',
+    action: { type: 'replace-url', playlistId: p1, entryId: orig1.id, url: 'https://www.bilibili.com/video/av240002/?p=3', applyAll: false, duration: 198 }
+  });
+  assert.equal(singleRes.error, undefined);
+  assert.deepEqual(singleRes.replaced, {
+    oldKey: 'bili:BV17x411w7KC:p1',
+    newKey: 'bili:BV19x411w7KD:p3',
+    oldStillUsed: true
+  });
+  const allRes = LibraryApp.Apply({
+    text: JSON.stringify(aliasLib),
+    ids: ['00000000-0000-4000-8000-000000000998'],
+    now: '2026-12-14T00:00:00.000Z',
+    action: { type: 'replace-url', playlistId: p1, entryId: orig1.id, url: 'https://www.bilibili.com/video/av240002/?p=3', applyAll: true }
+  });
+  assert.deepEqual(allRes.replaced, {
+    oldKey: 'bili:BV17x411w7KC:p1',
+    newKey: 'bili:BV19x411w7KD:p3',
+    oldStillUsed: false
+  });
+});

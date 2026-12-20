@@ -49,27 +49,28 @@ struct FullPlayerView: View {
             // 1. 通常プレイヤー画面（画面サイズ内へ収め、全画面・回転中は隠して横向き崩れを見せない）
             GeometryReader { geo in
                 let width = geo.size.width
+                let compactHeight = geo.size.height < 700
                 VStack(spacing: 0) {
                     topBar
                     if queueOpen {
                         compactHeader
                     } else {
-                        Spacer(minLength: 10)
-                        media(width: width)
+                        Spacer(minLength: compactHeight ? 6 : 10)
+                        media(width: width, maxHeight: compactHeight ? min(width * 0.6, geo.size.height * 0.34, CGFloat(240)) : min(width * 0.72, CGFloat(320)))
                         // 曲名・所在は、映像のすぐ下へ。操作（再生位置・ボタン）は、下へ寄せる
                         titleBlock
-                            .padding(.horizontal, 24)
-                            .padding(.top, 16)
-                        Spacer(minLength: 20)
+                            .padding(.horizontal, 20)
+                            .padding(.top, compactHeight ? 10 : 16)
+                        Spacer(minLength: compactHeight ? 10 : 20)
                     }
-                    VStack(spacing: 18) {
+                    VStack(spacing: compactHeight ? 12 : 18) {
                         PlayerSeekBar(progress: player.progress, entryId: player.current?.entryId) { value in
                             player.seek(to: value)
                         }
                         controls
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.top, queueOpen ? 12 : 0)
+                    .padding(.horizontal, 20)
+                    .padding(.top, queueOpen ? 10 : 0)
                     if queueOpen {
                         QueuePanel(player: player, services: services, close: { withAnimation(.easeInOut(duration: 0.3)) { queueOpen = false } })
                             .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -131,6 +132,7 @@ struct FullPlayerView: View {
             hint = nil // 切り替えたら、「動画を保存していません」の表示は消す
             if !on {
                 pip.stopIfActive()
+                player.isPictureInPictureActive = false
                 exitFullscreen()
             } // 動画でなくなったら（曲が変わった・失敗した）、PiP・最大化を閉じる
         }
@@ -139,6 +141,7 @@ struct FullPlayerView: View {
             transitionTask?.cancel()
             toggleNoteTask?.cancel()
             pip.stopIfActive()
+            player.isPictureInPictureActive = false
             if maximized || transitionBackdrop { OrientationLock.set(.portrait) }
         }
         .task(id: (player.current?.entryId ?? "") + "/" + (player.current?.playlistId ?? "")) { location = await player.location() }
@@ -168,7 +171,16 @@ struct FullPlayerView: View {
                 VideoSurface(
                     player: player.videoPlayer,
                     videoGravity: maximized && videoFillMode ? .resizeAspectFill : .resizeAspect,
-                    pipBridge: pip
+                    pipBridge: pip,
+                    onShouldContinueAfterPiP: { [weak player] in
+                        player?.canContinueAfterPiPStop == true
+                    },
+                    onPiPStopContinuation: { [weak player] in
+                        player?.continuePlaybackAfterPiPStop()
+                    },
+                    onPiPActiveChanged: { [weak player] active in
+                        player?.isPictureInPictureActive = active
+                    }
                 )
                 .allowsHitTesting(false)
 
@@ -272,13 +284,28 @@ struct FullPlayerView: View {
     }
 
     /// 再生キューを開いている間の、上の小さな曲の表示（画像・曲名・所在）。
+    /// 映像レイヤーは sharedVideoLayer の単一 VideoSurface を維持し、二重マウントによる PiP 阻害を防ぐ。
     private var compactHeader: some View {
-        HStack(spacing: 12) {
+        let thumb = player.current.flatMap { artwork.thumbnailImage(for: services.downloads?.entryKeys[$0.entryId]) } ?? image
+        return HStack(spacing: 12) {
             ZStack {
                 Color.black
-                if player.videoMode { VideoSurface(player: player.videoPlayer) }
-                else if let image { Image(uiImage: image).resizable().scaledToFit() }
+                if let thumb { Image(uiImage: thumb).resizable().scaledToFit() }
                 else { Image(systemName: "music.note").foregroundStyle(Color(hex: 0x50586F)) }
+                if player.videoMode {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            Image(systemName: "play.rectangle.fill")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(3)
+                                .background(RoundedRectangle(cornerRadius: 3).fill(Color.black.opacity(0.65)))
+                                .padding(3)
+                        }
+                    }
+                }
             }
             .frame(width: 96, height: 54).clipShape(RoundedRectangle(cornerRadius: 6))
             VStack(alignment: .leading, spacing: 2) {
@@ -287,7 +314,7 @@ struct FullPlayerView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 24).padding(.top, 8)
+        .padding(.horizontal, 20).padding(.top, 8)
         .transition(.opacity)
     }
 
@@ -357,7 +384,7 @@ struct FullPlayerView: View {
     }
 
     /// 黒い枠（サムネイルも動画も、枠の中に収める。上下・左右に黒い余白が出てよい）。
-    private func media(width: CGFloat) -> some View {
+    private func media(width: CGFloat, maxHeight: CGFloat) -> some View {
         ZStack {
             Color.black
             if player.videoMode {
@@ -369,7 +396,7 @@ struct FullPlayerView: View {
                 Image(systemName: "music.note").font(.system(size: 54)).foregroundStyle(Color(hex: 0x50586F))
             }
         }
-        .frame(width: width, height: min(width * 0.72, 320))
+        .frame(width: width, height: maxHeight)
         .clipped()
         .background(
             GeometryReader { proxy in
@@ -407,22 +434,28 @@ struct FullPlayerView: View {
     }
 
     private var controlRow: some View {
-        HStack(spacing: 28) {
+        HStack(spacing: 0) {
             Button { player.setShuffle(!player.shuffle); flash(player.shuffle ? "シャッフル：オン" : "シャッフル：オフ") } label: { toggleIcon("shuffle", on: player.shuffle) }
                 .accessibilityLabel(player.shuffle ? "シャッフル（オン）" : "シャッフル（オフ）")
+            Spacer(minLength: 4)
             Button { player.previous() } label: { Image(systemName: "backward.end.fill").font(.title).frame(width: 44, height: 44) }
                 .accessibilityLabel("前の曲")
+            Spacer(minLength: 4)
             Button { player.toggle() } label: {
-                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 30)).foregroundStyle(Theme.accentText)
-                    .frame(width: 72, height: 72).background(Circle().fill(Theme.mainControl))
+                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 28)).foregroundStyle(Theme.accentText)
+                    .frame(width: 68, height: 68).background(Circle().fill(Theme.mainControl))
             }
+            .accessibilityLabel(player.isPlaying ? "一時停止" : "再生")
+            Spacer(minLength: 4)
             Button { player.next() } label: { Image(systemName: "forward.end.fill").font(.title).frame(width: 44, height: 44) }
                 .accessibilityLabel("次の曲")
+            Spacer(minLength: 4)
             Button { cycleRepeat(); flash(player.repeatMode == .off ? "リピート：オフ" : player.repeatMode == .all ? "リピート：全曲" : "リピート：1曲") } label: {
                 toggleIcon(player.repeatMode == .one ? "repeat.1" : "repeat", on: player.repeatMode != .off)
             }
             .accessibilityLabel(player.repeatMode == .off ? "リピート（オフ）" : player.repeatMode == .all ? "リピート（全曲）" : "リピート（1曲）")
         }
+        .frame(maxWidth: 360)
         .font(.title3)
         .foregroundStyle(Theme.text)
         .buttonStyle(.plain)
@@ -443,6 +476,7 @@ struct CurrentSongMenu: View {
     @ObservedObject var downloads: DownloadService
     let canReveal: Bool
     let reveal: () -> Void
+    @State private var pendingRemoveKind: String?
 
     private var key: String? { downloads.entryKeys[entry.id] }
 
@@ -456,7 +490,7 @@ struct CurrentSongMenu: View {
                     if state?.inProgress == true {
                         Button(role: .destructive) { downloads.cancel(key: key, kind: kind) } label: { Label(label + "の保存を取り消す", systemImage: "xmark.circle") }
                     } else if state == .completed {
-                        Button(role: .destructive) { Task { await downloads.remove(key: key, kind: kind) } } label: { Label(label + "の保存を削除", systemImage: "trash") }
+                        Button(role: .destructive) { pendingRemoveKind = kind } label: { Label(label + "の保存を削除", systemImage: "trash") }
                     } else if !downloads.covered(key: key, kind: kind) {
                         Button { downloads.save(entry: entry, kind: kind) } label: {
                             Label(kind == "video" ? "動画を保存（" + String(DownloadService.preferredHeight) + "p）" : label + "を保存", systemImage: kind == "video" ? "film" : "arrow.down.circle")
@@ -474,18 +508,67 @@ struct CurrentSongMenu: View {
             }.foregroundStyle(Theme.text).contentShape(Rectangle())
         }
         .accessibilityLabel("曲のメニュー")
+        .confirmationDialog(
+            "この端末に保存した\(pendingRemoveKind == "video" ? "動画" : "音声")データを削除しますか？曲やプレイリストは消えません。",
+            isPresented: Binding(get: { pendingRemoveKind != nil }, set: { if !$0 { pendingRemoveKind = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let kind = pendingRemoveKind, let key {
+                Button("削除する", role: .destructive) {
+                    Task { await downloads.remove(key: key, kind: kind) }
+                    pendingRemoveKind = nil
+                }
+            }
+            Button("キャンセル", role: .cancel) { pendingRemoveKind = nil }
+        }
     }
 }
 
 /// 再生キュー：再生中の曲と、これから再生する曲。右端の「≡」をドラッグして並べ替え、曲を押すとその曲へ移る。下へ引く（または見出しを押す）と閉じる。
 struct QueuePanel: View {
     @ObservedObject var player: PlaybackEngine
+    @ObservedObject private var artwork: ArtworkStore
     let services: Services
     let close: () -> Void
     @State private var sorting = false
+    @State private var confirmClear = false
+    @State private var queueOpTask: Task<Void, Never>?
+
+    init(player: PlaybackEngine, services: Services, close: @escaping () -> Void) {
+        self.player = player
+        self.services = services
+        self.close = close
+        _artwork = ObservedObject(wrappedValue: services.artwork)
+    }
+
+    private func enqueueOp(_ op: @escaping @MainActor () async -> Void) {
+        let previous = queueOpTask
+        queueOpTask = Task { @MainActor in
+            await previous?.value
+            await op()
+        }
+    }
 
     private func thumbnail(_ id: String) -> some View {
-        ArtworkTile(image: services.artwork.image(for: services.downloads?.entryKeys[id]), side: 50)
+        _ = artwork.revision
+        return ArtworkTile(image: artwork.thumbnailImage(for: services.downloads?.entryKeys[id]), side: 50)
+    }
+
+    private var remainingSummary: String? {
+        guard !player.upcoming.isEmpty else { return nil }
+        var knownSeconds = 0.0
+        var unknownCount = 0
+        for entry in player.upcoming {
+            if let d = entry.duration, d.isFinite, d > 0 { knownSeconds += d }
+            else { unknownCount += 1 }
+        }
+        guard knownSeconds > 0 else { return "残り \(player.upcoming.count)曲" }
+        let total = Int(knownSeconds.rounded())
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        let formatted = h > 0 ? "\(h)時間\(m)分" : m > 0 ? String(format: "%d分%02d秒", m, s) : "\(s)秒"
+        return "残り \(player.upcoming.count)曲 · \(unknownCount > 0 ? "約" : "")\(formatted)"
     }
 
     var body: some View {
@@ -501,7 +584,12 @@ struct QueuePanel: View {
                 .accessibilityLabel("再生キューを閉じる")
                 HStack(spacing: 12) {
                     Button(action: close) {
-                        Text("再生キュー").font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.text)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("再生キュー").font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.text)
+                            if let summary = remainingSummary {
+                                Text(summary).font(.system(size: 11)).foregroundStyle(Theme.muted).monospacedDigit()
+                            }
+                        }
                     }
                     .buttonStyle(.plain)
                     Spacer()
@@ -509,8 +597,7 @@ struct QueuePanel: View {
                     Button(sorting ? "完了" : "並べ替え") { sorting.toggle() }
                         .font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.accent)
                         Button {
-                            player.upcoming = []
-                            Task { await player.clearQueue() }
+                            confirmClear = true
                         } label: {
                             Text("クリア")
                                 .font(.system(size: 13, weight: .medium))
@@ -523,12 +610,12 @@ struct QueuePanel: View {
                     }
                     Button(action: close) {
                         Image(systemName: "chevron.down").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.muted)
-                            .frame(width: 32, height: 32).contentShape(Rectangle())
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("再生キューを閉じる")
                 }
-                .padding(.horizontal, 24)
+                .padding(.horizontal, 20)
                 .padding(.bottom, 8)
             }
             .gesture(DragGesture(minimumDistance: 20).onEnded { value in
@@ -581,7 +668,7 @@ struct QueuePanel: View {
                             Button("キューから外す", role: .destructive) {
                                 guard let index = player.upcoming.firstIndex(where: { $0.id == entry.id }) else { return }
                                 player.upcoming.remove(at: index)
-                                Task { await player.removeQueued(at: index) }
+                                enqueueOp { await player.removeQueued(at: index) }
                             }
                         }
                     }
@@ -590,7 +677,7 @@ struct QueuePanel: View {
                         let to = destination > from ? destination - 1 : destination
                         guard from != to, player.upcoming.indices.contains(from), player.upcoming.indices.contains(to) else { return }
                         player.upcoming.move(fromOffsets: source, toOffset: destination)
-                        Task { await player.moveQueued(from: from, to: to) }
+                        enqueueOp { await player.moveQueued(from: from, to: to) }
                     }
                     if player.upcoming.isEmpty {
                         Text(player.repeatMode == .off ? "このあとの曲はありません" : "この周の最後です。このあと、最初から続きます").font(.system(size: 12)).foregroundStyle(Theme.muted)
@@ -617,6 +704,13 @@ struct QueuePanel: View {
                 }
             }
         }
+        .confirmationDialog("これからの再生キュー（\(player.upcoming.count)曲）をすべてクリアしますか？", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("クリアする", role: .destructive) {
+                player.upcoming = []
+                enqueueOp { await player.clearQueue() }
+            }
+            Button("キャンセル", role: .cancel) {}
+        }
     }
 }
 
@@ -638,7 +732,7 @@ private struct PlayerSeekBar: View {
                 Spacer()
                 Text(formatTime(progress.duration))
             }
-            .font(.system(size: 10)).foregroundStyle(Theme.muted)
+            .font(.system(size: 10)).monospacedDigit().foregroundStyle(Theme.muted)
         }
         .onChange(of: entryId) { _ in scrubbing = nil }
     }

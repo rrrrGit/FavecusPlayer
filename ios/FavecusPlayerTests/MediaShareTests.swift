@@ -81,4 +81,28 @@ final class MediaShareTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: oldDir.path), "期限超過の残留フォルダは削除される")
         XCTAssertTrue(FileManager.default.fileExists(atPath: freshDir.path), "新しい共有フォルダは残される")
     }
+
+    func testShareChoicePrepareRunsOffMainThreadAndHonorsCancellation() async throws {
+        let source = directory.appendingPathComponent("demo.mp4")
+        try Data("sample-video".utf8).write(to: source)
+        let tempBase = directory.appendingPathComponent("tmp-async", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempBase, withIntermediateDirectories: true)
+
+        let choice = ShareChoice(label: "動画", source: source)
+        let prepared = try await choice.prepare(title: "テスト曲", baseTempDirectory: tempBase)
+        XCTAssertEqual(prepared.fileURL.lastPathComponent, "テスト曲.mp4")
+        MediaShareFile.cleanup(prepared.cleanupDirectory)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: prepared.cleanupDirectory.path))
+
+        let cancelledTask = Task {
+            try await ShareChoice(label: "音声", source: source, extractAudio: true).prepare(title: "中断", baseTempDirectory: tempBase)
+        }
+        cancelledTask.cancel()
+        do {
+            _ = try await cancelledTask.value
+            XCTFail("キャンセルされた共有準備は失敗すべき")
+        } catch is CancellationError {
+            // 期待どおり
+        }
+    }
 }

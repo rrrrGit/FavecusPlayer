@@ -125,7 +125,7 @@ function ImportSelection(plan) {
   OpenModal('取り込むプレイリストを選択', '<p id="archive-content-summary" class="form-note"></p><p class="form-note">親を選ぶと子孫もまとめて取り込みます。子だけを選んでも元の祖先を構造として残します。未選択の祖先の曲や、無関係な兄弟は取り込みません。同名リストは別名で追加します。</p><div class="field"><span>取り込み先の親プレイリスト</span><div id="archive-parent"></div></div><label class="field">取り込むリストを検索<input id="archive-search" type="search" placeholder="プレイリスト名を検索"></label><div class="settings-actions"><button id="archive-select-all" type="button" class="button secondary">すべて選択</button><button id="archive-select-none" type="button" class="button secondary">選択を解除</button><button id="archive-import-all" type="button" class="button primary">すべて取り込む</button></div><p id="archive-selection-summary" class="form-note" role="status"></p><div id="archive-lists" class="archive-lists"></div>', () => commit(picker.get()), '選択したリストを取り込む');
   $('archive-content-summary').textContent = plan.mode === 'information' ? '情報のみ：動画・音声ファイルとDLサムネイルは含まれていません。ローカル曲は登録情報のみです。' : plan.mode === 'media' ? 'DLデータ付き：同梱された動画・音声・サムネイルとローカルファイルを復元します。' : '既存形式のプレイリストを取り込みます。';
   cancelModal = () => api.cancelImport(plan.id);
-  destination = window.FavecusParentPicker($('archive-parent'), state, { selected: null, label: '取り込み先の親を検索' });
+  destination = window.FavecusParentPicker($('archive-parent'), state, { selected: null, label: '取り込み先の親を検索', ...PickerThumbOptions($('archive-parent')) });
   const summary = () => {
     const value = tree.Selection(incoming, [...selected]);
     $('archive-selection-summary').textContent = `取り込み ${value.playlists.length}リスト · 曲を含む ${value.contentIds.length}リスト${value.ancestorIds.length ? ` · 構造のみ ${value.ancestorIds.length}リスト` : ''}`;

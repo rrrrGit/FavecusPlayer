@@ -173,7 +173,7 @@ def main():
         if excluded.intersection(rel.parts): return True
         if p.name == '.env' or p.name.startswith('.env.'): raise RuntimeError(f'Secret file found in source tree: {rel}')
         if p.suffix.lower() == '.ipa': return True
-        if len(rel.parts) >= 2 and rel.parts[0] == 'ios' and rel.parts[1] in {'build', 'Config'}: return True
+        if len(rel.parts) >= 2 and rel.parts[0] == 'ios' and (rel.parts[1] in {'build', 'Config', 'out', 'Payload'} or rel.parts[1].endswith('.xcodeproj')): return True
         if len(rel.parts) >= 2 and rel.parts[0] == 'shared' and rel.parts[1] == 'dist': return True
         return False
     files = sorted(p for p in ROOT.rglob('*') if p.is_file() and not is_excluded(p))

@@ -49,7 +49,11 @@ test('the favorite store keeps keys across a restart, rejects bad keys, and igno
   assert.equal(new FavoriteStore(file).Has('local:song.mp3'), false);
   for (const bad of ['', null, 'a b', 'x'.repeat(201), '../etc']) assert.throws(() => store.Set(bad, true), /お気に入りにできません/);
   assert.equal(ValidKey('bili:BV1aaaaaaaaa:p1'), true);
-  fs.writeFileSync(file, '{ not json'); assert.deepEqual(new FavoriteStore(file).List(), []);
+  fs.writeFileSync(file, '{ not json');
+  assert.deepEqual(new FavoriteStore(file).List().sort(), ['bili:BV1aaaaaaaaa:p1', 'local:song.mp3'], '本体破損時は直前の.bakから復旧する');
+  fs.rmSync(`${file}.bak`, { force: true });
+  fs.writeFileSync(file, '{ not json');
+  assert.deepEqual(new FavoriteStore(file).List(), []);
   fs.writeFileSync(file, JSON.stringify({ version: 1, keys: ['ok:1', 'bad key', 5, null] })); assert.deepEqual(new FavoriteStore(file).List(), ['ok:1']);
 });
 

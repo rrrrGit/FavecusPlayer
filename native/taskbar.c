@@ -7,7 +7,7 @@ static H bar, taskbar, popup, inputPipe, outputPipe, parentProcess, titleFont, d
 static TASKPACKET state={.magic=0x31425046,.size=1024,.opcode=1,.flags=1,.volume=100,.width=500};
 static int dpi=96, barWidth, barHeight, hover=0, previousVolume=100, closing=0, failed=0, hasState=0;
 static U64 outsideSince=0, missingSince=0;
-static int volumeDragging=0,pressedButton=0;
+static int volumeDragging=0,pressedButton=0,volumePinned=0;
 static TASKRECT lastBounds;
 static int ButtonCell(void);
 static int ControlsLeft(void);
@@ -41,7 +41,7 @@ static void Status(const char *code,U32 error) {
 }
 static void Command(const char *command) { char message[512]="{\"event\":\"command\",\"command\":\"";Append(message,command);Append(message,"\"}\n");Emit(message); }
 static int D(int n) { return ScaleInt(n,dpi); }
-static void HideVolume(void) { if(volumeDragging){volumeDragging=0;ReleaseCapture();}if(popup)ShowWindow(popup,0);outsideSince=0; }
+static void HideVolume(void) { if(volumeDragging){volumeDragging=0;ReleaseCapture();}volumePinned=0;if(popup)ShowWindow(popup,0);outsideSince=0; }
 static void Volume(int value) {
     state.volume=(U32)ClampInt(value,0,100);if(state.volume)previousVolume=(int)state.volume;
     if(popup)InvalidateRect(popup,0,0);
@@ -83,8 +83,9 @@ static I64 PopupProc(H h,U32 message,U64 w,I64 l) {
     if(message==0x6&&(w&0xffff)==0){HideVolume();return 0;}
     return DefWindowProcW(h,message,w,l);
 }
-static void OpenVolume(void) {
-    if(popup&&IsWindowVisible(popup))return;
+static void OpenVolume(int pinned) {
+    if(pinned)volumePinned=1;
+    if(popup&&IsWindowVisible(popup)){if(pinned)SetForegroundWindow(popup);return;}
     if(!popup){
         popup=CreateWindowExW(0x88,L"FavecusPlayerTaskbarVolume",L"Favecus Player 音量",0x80000000,0,0,D(235),D(55),0,0,GetModuleHandleW(0),0);
         if(!popup)return;
@@ -94,7 +95,7 @@ static void OpenVolume(void) {
     int w=D(235),h=D(55),x=ClampInt(r.right-w,monitor.monitor.left,monitor.monitor.right-w),y=r.top-h-D(4);
     if(y<monitor.monitor.top)y=r.bottom+D(4);
     y=ClampInt(y,monitor.monitor.top,monitor.monitor.bottom-h);
-    SetWindowPos(popup,(H)(I64)-1,x,y,w,h,0x10);ShowWindow(popup,4);InvalidateRect(popup,0,0);outsideSince=0;
+    SetWindowPos(popup,(H)(I64)-1,x,y,w,h,pinned?0:0x10);ShowWindow(popup,pinned?5:4);if(pinned)SetForegroundWindow(popup);InvalidateRect(popup,0,0);outsideSince=0;
 }
 static void MenuAt(int x,int y) {
     H menu=CreatePopupMenu();if(!menu)return;
@@ -102,7 +103,7 @@ static void MenuAt(int x,int y) {
     AppendMenuW(menu,Enabled(1)?0:1,3,L"前の曲");AppendMenuW(menu,Enabled(2)?0:1,4,(state.flags&1)?L"再生":L"一時停止");AppendMenuW(menu,Enabled(3)?0:1,5,L"次の曲");AppendMenuW(menu,Enabled(4)?0:1,6,L"停止");
     AppendMenuW(menu,0,7,L"音量を調整");SetForegroundWindow(bar);
     int selected=TrackPopupMenu(menu,0x182,x,y,0,bar,0);DestroyMenu(menu);
-    if(selected==1)Command("restore");else if(selected==2)Command("floating");else if(selected==3)Command("previous");else if(selected==4)Command("toggle");else if(selected==5)Command("next");else if(selected==6)Command("stop");else if(selected==7)OpenVolume();
+    if(selected==1)Command("restore");else if(selected==2)Command("floating");else if(selected==3)Command("previous");else if(selected==4)Command("toggle");else if(selected==5)Command("next");else if(selected==6)Command("stop");else if(selected==7)OpenVolume(1);
 }
 static I64 BarProc(H h,U32 message,U64 w,I64 l) {
     if(message==0xf){PAINTINFO paint;BeginPaint(h,&paint);EndPaint(h,&paint);frameDirty=1;return 0;}
@@ -110,8 +111,8 @@ static I64 BarProc(H h,U32 message,U64 w,I64 l) {
     if(message==0x21)return 3;
     if(message==0x10){Command("restore");return 0;}
     if(message==0x2){if(h==bar)bar=0;return 0;}
-    if(message==0x200){TASKTRACKMOUSE tracking={sizeof(tracking),2,h,0};if(TrackMouseEvent)TrackMouseEvent(&tracking);int button=ButtonAt((short)(l&0xffff),(short)((l>>16)&0xffff));if(button!=hover){hover=button;frameDirty=1;}if(button==5)OpenVolume();return 0;}
-    if(message==0x2a3){hover=-1;frameDirty=1;return 0;}
+    if(message==0x200){TASKTRACKMOUSE tracking={sizeof(tracking),2,h,0};if(TrackMouseEvent)TrackMouseEvent(&tracking);int button=ButtonAt((short)(l&0xffff),(short)((l>>16)&0xffff));if(button!=hover){hover=button;frameDirty=1;}if(button==5)OpenVolume(0);return 0;}
+    if(message==0x2a3){hover=0;pressedButton=0;frameDirty=1;return 0;}
     if(message==0x201){pressedButton=ButtonAt((short)(l&0xffff),(short)((l>>16)&0xffff));return 0;}
     if(message==0x202){int b=ButtonAt((short)(l&0xffff),(short)((l>>16)&0xffff)),pressed=pressedButton;pressedButton=0;if(!b||b!=pressed||!Enabled(b))return 0;if(b==1)Command("previous");else if(b==2)Command("toggle");else if(b==3)Command("next");else if(b==4)Command("stop");else if(b==5)Volume(state.volume?0:previousVolume);else if(b==6)Command("restore");return 0;}
     if(message==0x205){POINT p;if(GetCursorPos(&p))MenuAt(p.x,p.y);return 0;}
@@ -201,11 +202,11 @@ static void ReadState(void) {
     }
 }
 static void PopupHover(void) {
-    if(!bar||!popup||!IsWindowVisible(popup)||volumeDragging)return;
+    if(!bar||!popup||!IsWindowVisible(popup)||volumeDragging||volumePinned)return;
     POINT cursor;TASKRECT p,b;if(!GetCursorPos(&cursor)||!GetWindowRect(popup,&p)||!GetWindowRect(bar,&b))return;
     int inside=cursor.x>=p.left&&cursor.x<p.right&&cursor.y>=p.top&&cursor.y<p.bottom;
     int volumeLeft=b.left+ControlsLeft()+4*ButtonCell(),volumeRight=volumeLeft+ButtonCell();
-    if(inside||(cursor.x>=volumeLeft-D(5)&&cursor.x<volumeRight+D(5)&&cursor.y>=b.top-D(10)&&cursor.y<b.bottom)){outsideSince=0;return;}
+    if(inside||(cursor.x>=volumeLeft-D(5)&&cursor.x<volumeRight+D(5)&&cursor.y>=b.top-D(10)&&cursor.y<b.bottom+D(10))){outsideSince=0;return;}
     if(!outsideSince)outsideSince=GetTickCount64();else if(GetTickCount64()-outsideSince>400)HideVolume();
 }
 void Entry(void) {

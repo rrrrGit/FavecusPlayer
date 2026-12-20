@@ -31,28 +31,36 @@ final class SleepTimer: ObservableObject {
         self.now = now
     }
 
+    deinit {
+        loop?.cancel()
+    }
+
     var isOn: Bool { mode != .off }
 
     /// 決められた時間だけ受け付ける。それ以外は、何もせず false。
     @discardableResult
     func start(minutes: Int) -> Bool {
         guard SleepTimerRules.minutes.contains(minutes) else { return false }
+        let wasOn = isOn
         reset()
+        if wasOn { onFade?(1) }
         mode = .minutes(minutes)
         deadline = now().addingTimeInterval(TimeInterval(minutes * 60))
         remaining = TimeInterval(minutes * 60)
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
-                guard !Task.isCancelled else { break }
-                self?.tick()
+                guard !Task.isCancelled, let self else { break }
+                self.tick()
             }
         }
         return true
     }
 
     func startEndOfSong() {
+        let wasOn = isOn
         reset()
+        if wasOn { onFade?(1) }
         mode = .endOfSong
     }
 

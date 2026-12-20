@@ -40,14 +40,14 @@ final class AutoListSettingsStore: ObservableObject {
 
     init(directory: URL? = nil) {
         fileURL = (directory ?? AtomicJsonFile.defaultDirectory()).appendingPathComponent("auto-list-settings.json")
-        if let document = AtomicJsonFile.readOptional(Document.self, from: fileURL), document.version == 1 {
+        if let document = AtomicJsonFile.readProtected(Document.self, from: fileURL, validate: { $0.version == 1 }) {
             settings = document.settings.normalized()
         }
     }
 
     func set(_ next: AutoListSettings) {
         settings = next.normalized()
-        try? AtomicJsonFile.write(Document(version: 1, settings: settings), to: fileURL)
+        try? AtomicJsonFile.write(Document(version: 1, settings: settings), to: fileURL, backup: true)
     }
 }
 
@@ -79,15 +79,27 @@ final class PlayHistoryStore: ObservableObject {
     }
 
     private func open() -> String {
-        if let data = try? Data(contentsOf: fileURL) {
-            if let stored = String(data: data, encoding: .utf8),
-               let opened = try? Self.object(core.call("HistoryOpen", Self.json(["text": stored]))),
-               let normalized = opened["text"] as? String {
-                return normalized
-            }
-            // 壊れて読めないファイルは、削除や上書きをせず別名へ退避してから作り直す
+        let fm = FileManager.default
+        let bak = fileURL.appendingPathExtension("bak")
+        let decode: (URL) -> (normalized: String?, exists: Bool) = { target in
+            guard fm.fileExists(atPath: target.path) else { return (nil, false) }
+            guard let data = try? Data(contentsOf: target),
+                  let stored = String(data: data, encoding: .utf8),
+                  let opened = try? Self.object(self.core.call("HistoryOpen", Self.json(["text": stored]))),
+                  let normalized = opened["text"] as? String else { return (nil, true) }
+            return (normalized, true)
+        }
+        let main = decode(fileURL)
+        if let normalized = main.normalized { return normalized }
+        if main.exists {
+            // 壊れて読めないファイル（非UTF-8含む）は、削除や上書きをせず別名へ退避する（P1-5）。
             let aside = fileURL.deletingLastPathComponent().appendingPathComponent("play-history.broken-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8)).json")
-            try? FileManager.default.moveItem(at: fileURL, to: aside)
+            try? fm.moveItem(at: fileURL, to: aside)
+        }
+        let backup = decode(bak)
+        if let recovered = backup.normalized {
+            _ = persist(recovered)
+            return recovered
         }
         let created = (try? Self.object(core.call("HistoryOpen", "{}"))) ?? [:]
         return (created["text"] as? String) ?? "{\"version\":1,\"items\":[],\"clearedAt\":0,\"syncCursor\":0}"
@@ -98,7 +110,7 @@ final class PlayHistoryStore: ObservableObject {
         let value = candidate ?? text
         guard !value.isEmpty else { return false }
         do {
-            try AtomicJsonFile.writeData(Data(value.utf8), to: fileURL)
+            try AtomicJsonFile.writeData(Data(value.utf8), to: fileURL, backup: true)
             return true
         } catch {
             return false
@@ -136,6 +148,51 @@ final class PlayHistoryStore: ObservableObject {
                 if inFlight.contains(key) { touched.insert(key) }
                 onChange?()
             }
+        }
+    }
+
+    /// URL 差し替え時に、旧キーの再生時刻・スキップ時刻を現在時刻へ上書きせず新キーへ引き継ぐ（PC 版 TransferKey と同じ仕様）。
+    @discardableResult
+    func transferKey(from oldKey: String, to newKey: String) async -> Bool {
+        guard !oldKey.isEmpty, !newKey.isEmpty, oldKey != newKey else { return false }
+        return await serialized { [self] () async -> Bool in
+            guard var doc = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] else { return false }
+            var changed = false
+            func migrateList(_ field: String) {
+                guard var list = doc[field] as? [[String: Any]] else { return }
+                let oldAt = list.compactMap { row -> Double? in
+                    guard row["key"] as? String == oldKey else { return nil }
+                    return (row["at"] as? NSNumber)?.doubleValue
+                }.max()
+                guard let oldAt, oldAt > 0 else { return }
+                let existingNewAt = list.compactMap { row -> Double? in
+                    guard row["key"] as? String == newKey else { return nil }
+                    return (row["at"] as? NSNumber)?.doubleValue
+                }.max() ?? 0
+                if oldAt > existingNewAt {
+                    list.removeAll { ($0["key"] as? String) == newKey }
+                    list.append(["key": newKey, "at": oldAt])
+                    list.sort { ((($0["at"] as? NSNumber)?.doubleValue) ?? 0) > ((($1["at"] as? NSNumber)?.doubleValue) ?? 0) }
+                    doc[field] = Array(list.prefix(500))
+                    changed = true
+                }
+            }
+            migrateList("items")
+            migrateList("skips")
+            guard changed else { return false }
+            let raw = Self.json(doc)
+            guard let reply = try? await core.callAsync("HistoryOpen", Self.json(["text": raw])),
+                  let opened = try? Self.object(reply),
+                  let next = opened["text"] as? String,
+                  persist(next) else { return false }
+            text = next
+            revision += 1
+            if newKey.hasPrefix("bili") {
+                dirty.insert(newKey)
+                if inFlight.contains(newKey) { touched.insert(newKey) }
+                onChange?()
+            }
+            return true
         }
     }
 
@@ -322,7 +379,7 @@ final class PlayTimeStore {
 
     init(directory: URL? = nil) {
         fileURL = (directory ?? AtomicJsonFile.defaultDirectory()).appendingPathComponent("play-time.json")
-        if let document = AtomicJsonFile.readOptional(Document.self, from: fileURL), document.version == 1 {
+        if let document = AtomicJsonFile.readProtected(Document.self, from: fileURL, validate: { $0.version == 1 }) {
             months = Self.clean(document.months)
         }
     }
@@ -385,7 +442,7 @@ final class PlayTimeStore {
     func flush(now: Date = Date()) {
         guard dirty else { return }
         do {
-            try AtomicJsonFile.write(Document(version: 1, months: months), to: fileURL)
+            try AtomicJsonFile.write(Document(version: 1, months: months), to: fileURL, backup: true)
             dirty = false
             lastFlush = now
         } catch {}

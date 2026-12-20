@@ -17,12 +17,13 @@ function AutoListSettings() {
       <label class="field">「最近追加した曲」の期間<select id="auto-days">${options(AUTO_DAYS_CHOICES, settings.recentDays, v => (v === 0 ? '期間を限らない' : `${v}日以内`))}</select></label>
       <div class="form-actions"><button id="auto-reset" class="button secondary" type="button">既定に戻す</button><button id="history-clear" class="button secondary danger" type="button">再生履歴を消す</button></div>`, async () => {
       const limits = {}; for (const select of $('modal-body').querySelectorAll('select[data-limit]')) limits[select.dataset.limit] = Number(select.value);
-      await api.autoListSettings({ limits, frequentMin: Number($('auto-min').value), recentDays: Number($('auto-days').value) });
-      if (openEpoch === modalEpoch) { Toast('自動リストの設定を保存しました。'); RenderAutoLists?.(); }
+      const saved = await api.autoListSettings({ limits, frequentMin: Number($('auto-min').value), recentDays: Number($('auto-days').value) });
+      if (typeof cachedAutoListSettings !== 'undefined' && saved) cachedAutoListSettings = saved;
+      if (openEpoch === modalEpoch) { Settings(); Toast('自動リストの設定を保存しました。'); RenderAutoLists?.(); return false; }
     }, '保存する', Settings);
     const openEpoch = modalEpoch;
     $('auto-reset').onclick = () => { for (const select of $('modal-body').querySelectorAll('select[data-limit]')) select.value = { frequent: 50, recent: 50, unplayed: 200, favorites: 200, history: 100 }[select.dataset.limit]; $('auto-min').value = 1; $('auto-days').value = 0; };
-    $('history-clear').onclick = () => Run(async () => { if (confirm('再生履歴（「最近聴いた曲」）を消します。再生回数は変わりません。')) { await api.clearHistory(); if (openEpoch === modalEpoch) { Toast('再生履歴を消しました。'); RefreshAutoLists?.(); } } });
+    $('history-clear').onclick = () => OpenModal('再生履歴を消す', '<p class="form-note">再生履歴（「最近聴いた曲」）を消します。再生回数は変わりません。</p>', async () => { await api.clearHistory(); Toast('再生履歴を消しました。'); RefreshAutoLists?.(); AutoListSettings(); return false; }, '消す', AutoListSettings);
   });
 }
 // 自動リストのカードを、設定の変更のあとに作り直す（ホームを開いているとき）。
@@ -102,7 +103,6 @@ function AuditSettings() {
       if (btn) btn.disabled = true;
       try {
         await Action({ type: 'remove', playlistId, entryId });
-        Toast('リストから外しました（最近削除に、30日間、保管します）。');
         await paint();
       } finally {
         removing = false;

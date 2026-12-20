@@ -3,7 +3,7 @@
 // main.cjs から分けたもの（動作は同じ）。状態（store・current など）は、ctx 経由で、その都度読む（S.store など）。
 module.exports = function RegisterLibrary(ctx) {
   const S = ctx;
-  const { fs, ScanFolder, ReadTags, AcceptPlayback, Configure, CoverImage, Emit, ExpandShortBilibiliURLs, FavoriteIds, Handle, LoadThumbnail, LocalDuration, MEDIA_EXTENSIONS, RefreshVideo, ScheduleAutoDownload, ShareMode, SmallImage, SyncPlayingQueue, SyncShortcuts, ViewBounds, dialog, nativeImage, path } = ctx;
+  const { fs, ScanFolder, ReadTags, AcceptPlayback, Configure, CoverImage, Emit, ExpandShortBilibiliURLs, FavoriteIds, Handle, LoadEntry, LoadThumbnail, LocalDuration, MEDIA_EXTENSIONS, RefreshLeveling, RefreshVideo, ScheduleAutoDownload, ShareMode, SmallImage, SyncPlayingQueue, SyncShortcuts, ViewBounds, dialog, nativeImage, path } = ctx;
   Handle('library:thumbnail', async (playlistId, entryId, scope = S.store.data.activePlaylistId, variant = 'small') => {
     const entry = structuredClone(S.store.Entry(playlistId, entryId)); variant = variant === 'cover' ? 'cover' : 'small';
     const saved = S.offline.Find(entry);
@@ -31,7 +31,8 @@ module.exports = function RegisterLibrary(ctx) {
       await Configure();
       ViewBounds(); SyncShortcuts();
       if (Object.hasOwn(action.settings || {}, 'thumbnailMode')) { void LoadThumbnail().catch(() => {}); if (!state.settings.thumbnailMode) RefreshVideo(); }
-      if (Object.hasOwn(action.settings || {}, 'titleCleanupWords')) S.sync?.ScheduleExtras();
+      if (Object.hasOwn(action.settings || {}, 'volumeLeveling') && state.settings.volumeLeveling !== false) RefreshLeveling?.();
+      if (['titleCleanupWords', 'weightedShuffle', 'shuffle'].some(key => Object.hasOwn(action.settings || {}, key))) S.sync?.ScheduleExtras();
       S.backgroundMode?.Refresh();
     }
     Emit('state', state);
@@ -87,6 +88,60 @@ module.exports = function RegisterLibrary(ctx) {
     if (moved) SyncMovedCurrent(moved.destinations[0]);
     PublishLibraryUpdate(result.state); return result;
   });
+  Handle('library:replace-url', async ({ playlistId, entryId, url, applyAll = true } = {}) => {
+    const rawURL = String(url || '').trim();
+    if (!rawURL) throw new Error('差し替え先のURLを入力してください。');
+    const expanded = await ExpandShortBilibiliURLs(rawURL);
+    const beforeEntry = structuredClone(S.store.Entry(playlistId, entryId));
+    if (beforeEntry.type !== 'bilibili') throw new Error('ローカル曲のURLは差し替えできません。');
+    const oldKey = S.playCounts?.KeyOf(beforeEntry) || '';
+    const keyOf = S.store.IdentityKey();
+    const oldIdentity = keyOf(beforeEntry);
+    const beforeMatchCount = applyAll
+      ? S.store.data.playlists.reduce((n, p) => n + p.entries.filter(e => e.type === 'bilibili' && keyOf(e) === oldIdentity).length, 0)
+      : 1;
+    let duration = null;
+    try {
+      const resolved = await S.biliAccount?.Resolve?.(expanded);
+      if (resolved?.video?.duration > 0) duration = resolved.video.duration;
+    } catch { /* タイトル/長さ取得に失敗しても、URL構文が有効なら差し替えを続行する */ }
+    const state = S.store.Apply({ type: 'replace-url', playlistId, entryId, url: expanded, applyAll: applyAll !== false, ...(duration ? { duration } : {}) });
+    const updatedEntry = S.store.Entry(playlistId, entryId);
+    const newKey = S.playCounts?.KeyOf(updatedEntry) || '';
+    let transferredCounts = 0, transferredFavorite = false;
+    if (oldKey && newKey && oldKey !== newKey) {
+      transferredCounts = S.playCounts?.TransferKey(oldKey, newKey) || 0;
+      const oldStillUsed = S.store.data.playlists.some(p => p.entries.some(e => e.type === 'bilibili' && S.playCounts?.KeyOf(e) === oldKey));
+      if (S.favorites?.Has(oldKey)) {
+        try {
+          S.favorites.Set(newKey, true);
+          if (!oldStillUsed) S.favorites.Set(oldKey, false);
+          transferredFavorite = true;
+        } catch { /* お気に入り引き継ぎ失敗は差し替えを妨げない */ }
+      }
+      if (S.historyStore) {
+        const oldHist = (S.historyStore.items || []).find(item => item.key === oldKey);
+        if (oldHist) {
+          try { S.historyStore.Add(newKey, oldHist.at || Date.now(), false); } catch { /* 履歴引き継ぎ失敗は差し替えを妨げない */ }
+        }
+      }
+    }
+    if (S.current?.playlistId && S.current?.entryId) {
+      const liveCurrent = S.store.data.playlists.find(p => p.id === S.current.playlistId)?.entries.find(e => e.id === S.current.entryId);
+      if (liveCurrent && liveCurrent.url !== S.current.entry?.url) {
+        const wasBilibili = S.current.source === 'bilibili';
+        S.current.entry = structuredClone(liveCurrent);
+        Emit('current-update', S.current);
+        if (wasBilibili && typeof LoadEntry === 'function') {
+          try { await LoadEntry(S.current.playlistId, S.current.entryId, S.current.pageMode, { forceNew: true, preserveCount: true }); }
+          catch { /* 差し替え自体は確定済み。再読込失敗時はユーザー操作で再試行可能 */ }
+        }
+      }
+    }
+    PublishLibraryUpdate(state);
+    Emit('extras-updated', { counts: transferredCounts > 0, favorites: transferredFavorite });
+    return { state, replacedCount: beforeMatchCount, oldKey, newKey, transferredCounts, transferredFavorite };
+  });
   let exporting = false;
   Handle('library:export', async (options = {}) => {
     const mode = ShareMode(options), information = mode === 'information';
@@ -108,12 +163,7 @@ module.exports = function RegisterLibrary(ctx) {
   Handle('library:duration', async (playlistId, entryId) => {
     const entry = S.store.Entry(playlistId, entryId); if (entry.duration) return entry.duration;
     const value = S.offline.Find(entry)?.duration || (entry.type === 'bilibili' ? (await S.biliAccount.Resolve(entry.url)).video?.duration : await LocalDuration(S.ffmpeg, path.join(S.store.media, entry.fileName)));
-    const actual = S.store.data.playlists.find(p => p.id === playlistId)?.entries.find(e => e.id === entryId);
-    if (actual && value > 0) {
-      const prev = actual.duration;
-      actual.duration = value;
-      try { S.store.Save(); } catch (error) { actual.duration = prev; throw error; }
-    }
+    if (value > 0) S.store.SetEntryDuration(playlistId, entryId, value);
     return value || null;
   });
 };

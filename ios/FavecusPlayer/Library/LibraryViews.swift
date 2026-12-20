@@ -16,6 +16,30 @@ struct LibraryRootView: View {
     var onLibraryLoaded: () async -> Void = {}
     var onDocumentChanged: () async -> Void = {}
 
+    private enum ActiveModal: Identifiable, Equatable {
+        case diagnostics
+        case alarmDemo(AlarmDemoMode)
+        case insightsDemo(String)
+        case bilibili
+        case sync
+        case export
+        case importZip
+        case sharedAdd(SharedAddRequest)
+
+        var id: String {
+            switch self {
+            case .diagnostics: return "diagnostics"
+            case .alarmDemo(let mode): return "alarmDemo-\(mode.rawValue)"
+            case .insightsDemo(let mode): return "insightsDemo-\(mode)"
+            case .bilibili: return "bilibili"
+            case .sync: return "sync"
+            case .export: return "export"
+            case .importZip: return "importZip"
+            case .sharedAdd(let req): return "sharedAdd-\(req.id.uuidString)"
+            }
+        }
+    }
+
     @State private var tab = 0
     @State private var path = NavigationPath()
     @State private var showPlayer = false
@@ -23,18 +47,10 @@ struct LibraryRootView: View {
     @State private var pendingReveal: RevealTarget?
     @State private var reveal: RevealTarget?
     @State private var showPicker = false
-    @State private var showImport = false
+    @State private var activeModal: ActiveModal?
     @State private var pendingImport = false
-    @State private var sharedAddRequest: SharedAddRequest?
     @State private var pendingSharedAdd: SharedAddRequest?
     @State private var waitingForModalDismissal = false
-    @State private var showExport = false
-    @State private var showSync = false
-    @State private var alarmDemo: AlarmDemoMode?
-    /// 画面確認用：stats / auto / audit の画面を、そのまま開く。
-    @State private var insightsDemo: String?
-    @State private var showBilibili = false
-    @State private var showDiagnostics = false
     @State private var initialLoadDone = false
     @State private var lastHandledText = ""
 
@@ -58,12 +74,24 @@ struct LibraryRootView: View {
                     AlarmTab(store: store, services: services, showPlayer: $showPlayer)
                         .tabItem { Label("アラーム", systemImage: "alarm.fill") }
                         .tag(2)
-                    SettingsTab(store: store, hasImporter: importer != nil, hasExporter: exporter != nil, hasSync: sync != nil, hasBilibili: bilibili != nil,
-                                services: services, showPlayer: $showPlayer,
-                                openPicker: { showPicker = true }, openExport: { showExport = true }, openSync: { showSync = true },
-                                openBilibili: { showBilibili = true }, openDiagnostics: { showDiagnostics = true })
-                        .tabItem { Label("設定", systemImage: "gearshape.fill") }
-                        .tag(3)
+                    SettingsTab(
+                        store: store,
+                        hasImporter: importer != nil,
+                        hasExporter: exporter != nil,
+                        hasSync: sync != nil,
+                        hasBilibili: bilibili != nil,
+                        services: services,
+                        sync: sync,
+                        bilibili: bilibili,
+                        showPlayer: $showPlayer,
+                        openPicker: { showPicker = true },
+                        openExport: { activeModal = .export },
+                        openSync: { activeModal = .sync },
+                        openBilibili: { activeModal = .bilibili },
+                        openDiagnostics: { activeModal = .diagnostics }
+                    )
+                    .tabItem { Label("設定", systemImage: "gearshape.fill") }
+                    .tag(3)
                 }
             }
         }
@@ -92,9 +120,9 @@ struct LibraryRootView: View {
                 for id in raw.split(separator: ",") { path.append(String(id)) }
             }
             if defaults.object(forKey: "FavecusDemoTab") != nil { tab = defaults.integer(forKey: "FavecusDemoTab") }
-            if defaults.bool(forKey: "FavecusDemoSync") { showSync = true }
-            if let raw = defaults.string(forKey: "FavecusDemoAlarm") { alarmDemo = AlarmDemoMode(rawValue: raw) }
-            if let raw = defaults.string(forKey: "FavecusDemoInsights") { insightsDemo = raw }
+            if defaults.bool(forKey: "FavecusDemoSync") { activeModal = .sync }
+            if let raw = defaults.string(forKey: "FavecusDemoAlarm"), let mode = AlarmDemoMode(rawValue: raw) { activeModal = .alarmDemo(mode) }
+            if let raw = defaults.string(forKey: "FavecusDemoInsights") { activeModal = .insightsDemo(raw) }
             if defaults.bool(forKey: "FavecusDemoMini") { player?.showDemo(title: "朝のピアノ", position: 62, duration: 257) }
             if defaults.bool(forKey: "FavecusDemoPlayer") {
                 // 所在の表示を確かめるため、模擬ライブラリの深い階層のリスト（作業用BGM ＞ 集中 ＞ 試験前）を持つ曲として表示する
@@ -116,16 +144,8 @@ struct LibraryRootView: View {
         .onChange(of: store.state) { state in
             if state == .ready { presentPendingModal() }
         }
-        .sheet(isPresented: $showDiagnostics, onDismiss: finishModalDismissal) { PlaceholderView() }
-        .sheet(item: $alarmDemo, onDismiss: finishModalDismissal) { AlarmDemoView(mode: $0, store: store, downloads: downloads) }
-        .sheet(isPresented: Binding(get: { insightsDemo != nil }, set: { if !$0 { insightsDemo = nil } }), onDismiss: finishModalDismissal) {
-            NavigationStack {
-                switch insightsDemo {
-                case "auto": if let autoSettings = player?.autoSettings { AutoListSettingsView(store: autoSettings, player: player) }
-                case "audit": AuditView(store: store, player: player)
-                default: StatsView(player: player)
-                }
-            }
+        .sheet(item: $activeModal, onDismiss: finishModalDismissal) { modal in
+            modalContent(modal)
         }
         .fileImporter(isPresented: $showPicker, allowedContentTypes: [.zip]) { result in
             guard let importer else { return }
@@ -150,29 +170,6 @@ struct LibraryRootView: View {
             importer.begin(url: url)
             requestImportPresentation()
         }
-        .sheet(isPresented: $showBilibili, onDismiss: finishModalDismissal) {
-            if let bilibili { BilibiliSheet(account: bilibili, isPresented: $showBilibili) }
-        }
-        .sheet(isPresented: $showSync, onDismiss: finishModalDismissal) {
-            if let sync { SyncSheet(sync: sync, isPresented: $showSync) }
-        }
-        .sheet(isPresented: $showExport, onDismiss: finishModalDismissal) {
-            if let exporter { ExportSheet(coordinator: exporter, isPresented: $showExport) }
-        }
-        .sheet(isPresented: $showImport, onDismiss: finishModalDismissal) {
-            if let importer { ImportSheet(coordinator: importer, isPresented: $showImport) }
-        }
-        .sheet(item: $sharedAddRequest, onDismiss: finishModalDismissal) { request in
-            AddSongSheet(
-                store: store,
-                downloads: downloads,
-                playlistId: "",
-                playlistName: "",
-                isPresented: Binding(get: { sharedAddRequest != nil }, set: { if !$0 { sharedAddRequest = nil } }),
-                initialText: request.rawText,
-                allowPlaylistSelection: true
-            )
-        }
         .onReceive(NotificationCenter.default.publisher(for: .openFullPlayer)) { _ in showPlayer = true } // 再生ボタンを押したとき、再生画面を大きく開く
         .fullScreenCover(isPresented: $showPlayer, onDismiss: { applyReveal(); finishModalDismissal() }) {
             if let player {
@@ -184,11 +181,60 @@ struct LibraryRootView: View {
                 .tint(Theme.accent).preferredColorScheme(.dark)
             }
         }
+        .overlay(alignment: .bottom) {
+            UndoBannerContainer(
+                store: store,
+                player: player,
+                avoidFloatingButton: tab == 0 && !path.isEmpty
+            )
+        }
         .alert("お知らせ", isPresented: Binding(get: { store.notice != nil }, set: { if !$0 { store.notice = nil } })) {
             Button("コピー") { Clipboard.copy(store.notice ?? ""); store.notice = nil }
             Button("閉じる", role: .cancel) { store.notice = nil }
         } message: {
             Text(store.notice ?? "")
+        }
+    }
+
+    private var modalDismissBinding: Binding<Bool> {
+        Binding(get: { activeModal != nil }, set: { if !$0 { activeModal = nil } })
+    }
+
+    @ViewBuilder
+    private func modalContent(_ modal: ActiveModal) -> some View {
+        switch modal {
+        case .diagnostics:
+            AppDiagnosticsView(store: store, services: services, sync: sync, alarms: AppEnvironment.shared.alarms)
+        case .alarmDemo(let mode):
+            AlarmDemoView(mode: mode, store: store, downloads: downloads)
+        case .insightsDemo(let mode):
+            NavigationStack {
+                switch mode {
+                case "auto": if let autoSettings = player?.autoSettings { AutoListSettingsView(store: autoSettings, player: player) }
+                case "audit": AuditView(store: store, player: player)
+                default: StatsView(player: player)
+                }
+            }
+            .tint(Theme.accent)
+            .preferredColorScheme(.dark)
+        case .bilibili:
+            if let bilibili { BilibiliSheet(account: bilibili, isPresented: modalDismissBinding) }
+        case .sync:
+            if let sync { SyncSheet(sync: sync, isPresented: modalDismissBinding) }
+        case .export:
+            if let exporter { ExportSheet(coordinator: exporter, isPresented: modalDismissBinding) }
+        case .importZip:
+            if let importer { ImportSheet(coordinator: importer, isPresented: modalDismissBinding) }
+        case .sharedAdd(let request):
+            AddSongSheet(
+                store: store,
+                downloads: downloads,
+                playlistId: "",
+                playlistName: "",
+                isPresented: modalDismissBinding,
+                initialText: request.rawText,
+                allowPlaylistSelection: true
+            )
         }
     }
 }
@@ -207,7 +253,7 @@ private struct SharedAddRequest: Identifiable, Equatable {
 
 extension LibraryRootView {
     private func requestImportPresentation() {
-        guard !showImport else { return }
+        if case .importZip = activeModal { return }
         pendingImport = true
         pendingSharedAdd = nil
         dismissOtherModals(keepImport: true, keepSharedAdd: false)
@@ -221,20 +267,18 @@ extension LibraryRootView {
 
     private func dismissOtherModals(keepImport: Bool, keepSharedAdd: Bool) {
         // シートのアニメーションが終わるまで、次の表示はonDismissに任せる。
-        let dismissingImport = !keepImport && showImport
-        let dismissingSharedAdd = !keepSharedAdd && sharedAddRequest != nil
-        let dismissingSheet = showSync || showBilibili || showExport || showDiagnostics || alarmDemo != nil || insightsDemo != nil || showPlayer || dismissingImport || dismissingSharedAdd
+        let shouldDismissActive: Bool
+        switch activeModal {
+        case .none: shouldDismissActive = false
+        case .importZip: shouldDismissActive = !keepImport
+        case .sharedAdd: shouldDismissActive = !keepSharedAdd
+        default: shouldDismissActive = true
+        }
+        let dismissingSheet = shouldDismissActive || showPlayer
         waitingForModalDismissal = waitingForModalDismissal || dismissingSheet
-        showSync = false
-        showBilibili = false
-        showExport = false
-        showDiagnostics = false
-        alarmDemo = nil
-        insightsDemo = nil
+        if shouldDismissActive { activeModal = nil }
         showPlayer = false
         showPicker = false
-        if dismissingImport { showImport = false }
-        if dismissingSharedAdd { sharedAddRequest = nil }
         if !dismissingSheet {
             Task { @MainActor in
                 await Task.yield()
@@ -244,15 +288,15 @@ extension LibraryRootView {
     }
 
     private func presentPendingModal() {
-        guard !waitingForModalDismissal, !showPicker, !showPlayer, !showSync, !showBilibili, !showExport, !showDiagnostics, !showImport, sharedAddRequest == nil, alarmDemo == nil, insightsDemo == nil else { return }
+        guard !waitingForModalDismissal, !showPicker, !showPlayer, activeModal == nil else { return }
         if pendingImport {
             pendingImport = false
-            showImport = true
+            activeModal = .importZip
             return
         }
         if let request = pendingSharedAdd, store.state == .ready {
             pendingSharedAdd = nil
-            sharedAddRequest = request
+            activeModal = .sharedAdd(request)
         }
     }
 
@@ -267,6 +311,76 @@ extension LibraryRootView {
         tab = 0
         path = NavigationPath(target.chain)
         reveal = target
+    }
+}
+
+/// Undoバナー：player.current の有無を購読してミニプレイヤーと右下浮遊ボタン（＋）を避けて表示する。
+private struct UndoBannerContainer: View {
+    @ObservedObject var store: LibraryStore
+    let player: PlaybackEngine?
+    let avoidFloatingButton: Bool
+
+    var body: some View {
+        if let player {
+            UndoBannerWithPlayer(store: store, player: player, avoidFloatingButton: avoidFloatingButton)
+        } else {
+            UndoBannerView(store: store, hasMiniPlayer: false, avoidFloatingButton: avoidFloatingButton)
+        }
+    }
+}
+
+private struct UndoBannerWithPlayer: View {
+    @ObservedObject var store: LibraryStore
+    @ObservedObject var player: PlaybackEngine
+    let avoidFloatingButton: Bool
+
+    var body: some View {
+        UndoBannerView(store: store, hasMiniPlayer: player.current != nil, avoidFloatingButton: avoidFloatingButton)
+    }
+}
+
+private struct UndoBannerView: View {
+    @ObservedObject var store: LibraryStore
+    let hasMiniPlayer: Bool
+    let avoidFloatingButton: Bool
+
+    var body: some View {
+        Group {
+            if let banner = store.undoBanner {
+                HStack(spacing: 10) {
+                    Text(banner.message)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button("元に戻す") { store.performUndo(banner) }
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color(hex: 0x2E2647)))
+                        .buttonStyle(.plain)
+                    Button { store.dismissUndoBanner() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("閉じる")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(hex: 0x222536)))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.accent.opacity(0.45), lineWidth: 1))
+                .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
+                .padding(.horizontal, 14)
+                .padding(.bottom, (hasMiniPlayer ? 116 : 62) + (avoidFloatingButton ? 68 : 0))
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: store.undoBanner?.id)
     }
 }
 
@@ -313,4 +427,3 @@ extension View {
         }
     }
 }
-

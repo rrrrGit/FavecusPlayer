@@ -10,7 +10,7 @@ const { LibraryMediaKey, PlanMediaIds } = require('./library-identity.cjs');
 const { ParseBilibili } = require('../bilibili/urls.cjs');
 const Trash = require('./trash.cjs');
 
-const TYPES = new Set(['create', 'select', 'rename', 'playlist-properties', 'playlist-lock', 'delete', 'playlist-move', 'playlist-attach', 'playlist-reorder', 'remove', 'title', 'move', 'reorder', 'add-video', 'restore', 'remove-many', 'entries-transfer', 'title-cleanup-words']);
+const TYPES = new Set(['create', 'select', 'rename', 'playlist-properties', 'playlist-lock', 'delete', 'playlist-move', 'playlist-attach', 'playlist-reorder', 'remove', 'title', 'move', 'reorder', 'add-video', 'replace-url', 'restore', 'remove-many', 'entries-transfer', 'title-cleanup-words']);
 
 function Playlist(data, id) {
   const result = data.playlists.find(p => p.id === id);
@@ -49,8 +49,9 @@ function TransferEntries(data, ctx, { playlistId, entryIds, destinationIds, mode
     return map;
   });
   const count = data.playlists.reduce((n, p) => n + p.entries.length, 0);
+  const uniqueEntryKeys = [...new Set(entryKeys)];
   let planned = 0;
-  for (const key of entryKeys) for (const map of targetMaps) if (!map.has(key)) planned++;
+  for (const key of uniqueEntryKeys) for (const map of targetMaps) if (!map.has(key)) planned++;
   if (count + planned - (mode === 'move' ? entries.length : 0) > MAX_ENTRIES) throw new Error('登録数の上限は10000件です。');
   let added = 0, skipped = 0; const moves = [];
   for (let i = 0; i < entries.length; i++) {
@@ -72,7 +73,7 @@ function TransferEntries(data, ctx, { playlistId, entryIds, destinationIds, mode
 function Apply(data, action, ctx) {
   if (!action || typeof action !== 'object' || !TYPES.has(action.type)) return false;
   // 最近削除からの復元（規則は trash.cjs）。全部成功か、例外（呼び出し側が操作前へ戻す）。
-  if (action.type === 'restore') { Trash.Restore(data, action.item); return true; }
+  if (action.type === 'restore') { Trash.Restore(data, action.item, ctx.createId); return true; }
   if (action.type === 'title-cleanup-words') {
     const words = ValidateTitleWords(action.words);
     data.settings = { ...(data.settings && typeof data.settings === 'object' ? data.settings : {}), titleCleanupWords: words };
@@ -126,7 +127,15 @@ function Apply(data, action, ctx) {
       const shared = new Set(Tree.RawWalk(remaining, data.rootPlaylistIds.filter(id => id !== p.id)).map(list => list.id));
       for (const list of Tree.RawWalk(data, [p.id])) if (!shared.has(list.id)) removing.add(list.id);
     }
-    if (data.playlists.some(list => removing.has(list.id) && (list.locked || inherited.has(list.id)))) throw new Error('削除対象のリストまたは親がロックされています。先にロックを解除してください。');
+    const lockedLists = data.playlists.filter(list => removing.has(list.id) && (list.locked || inherited.has(list.id)));
+    if (lockedLists.length) {
+      const ownLocked = lockedLists.filter(list => list.locked);
+      if (!ownLocked.length) throw new Error(`「${p.name}」は親リストからロックされています。先に親のロックを解除してください。`);
+      if (ownLocked.length === 1 && ownLocked[0].id === p.id) throw new Error(`「${p.name}」はロックされています。先にロックを解除してください。`);
+      const shown = ownLocked.slice(0, 3).map(list => `「${list.name}」`).join('・');
+      const rest = ownLocked.length - Math.min(ownLocked.length, 3);
+      throw new Error(`${shown}${rest > 0 ? `ほか${rest}件` : ''}がロックされているため削除できません。先にロックを解除してください。`);
+    }
     if (removing.size === data.playlists.length) throw new Error('最後の再生リストは削除できません。');
     const parent = Tree.Parent(data, p.id);
     data.playlists = data.playlists.filter(x => !removing.has(x.id));
@@ -176,6 +185,52 @@ function Apply(data, action, ctx) {
       added.mediaId = assignedMediaId;
     } else {
       for (const [entry, mediaId] of PlanMediaIds(data.playlists, ctx.createId, keyOf)) if (!Object.hasOwn(entry, 'mediaId')) entry.mediaId = mediaId;
+    }
+  } else if (action.type === 'replace-url') {
+    // リンク切れ等でBilibili動画のURLのみを差し替える。曲名・登録曲ID・並び順・所属リストを維持し、mediaIdの一対一制約も保つ。
+    const target = Entry(data, p.id, action.entryId);
+    if (target.type !== 'bilibili') throw new Error('ローカル曲のURLは差し替えできません。');
+    const parsed = ParseBilibili(action.url), keyOf = LibraryMediaKey(data.videoAliases || []);
+    const oldKey = keyOf(target), newKey = keyOf(parsed);
+    if (oldKey === newKey) throw new Error('現在と同じ動画・パートです。別のURLを指定してください。');
+    const applyAll = action.applyAll !== false;
+    const targets = [];
+    for (const q of data.playlists) {
+      for (const e of q.entries) {
+        if (applyAll ? (e.type === 'bilibili' && keyOf(e) === oldKey) : (q.id === p.id && e.id === target.id)) {
+          targets.push({ playlist: q, entry: e });
+        }
+      }
+    }
+    const targetSet = new Set(targets.map(t => t.entry));
+    for (const { playlist } of targets) {
+      if (playlist.entries.some(e => !targetSet.has(e) && e.type === 'bilibili' && keyOf(e) === newKey)) {
+        throw new Error(`「${playlist.name}」には差し替え先の動画がすでに登録されています。`);
+      }
+    }
+    let existingNewMediaId = null, oldRemains = false;
+    const usedMediaIds = new Set();
+    for (const q of data.playlists) for (const e of q.entries) {
+      if (e.mediaId) usedMediaIds.add(e.mediaId);
+      if (!targetSet.has(e)) {
+        const k = keyOf(e);
+        if (!existingNewMediaId && k === newKey && e.mediaId) existingNewMediaId = e.mediaId;
+        if (k === oldKey) oldRemains = true;
+      }
+    }
+    let nextMediaId = existingNewMediaId;
+    if (!nextMediaId) {
+      if (!oldRemains && target.mediaId) nextMediaId = target.mediaId;
+      else { do { nextMediaId = ctx.createId(); } while (usedMediaIds.has(nextMediaId)); }
+    }
+    const nextDuration = Number.isFinite(action.duration) && action.duration > 0 ? Math.min(action.duration, 604800) : null;
+    for (const { entry } of targets) {
+      entry.url = parsed.url;
+      entry.videoId = parsed.videoId;
+      entry.part = parsed.part;
+      if (nextMediaId) entry.mediaId = nextMediaId;
+      if (nextDuration !== null) entry.duration = nextDuration;
+      else delete entry.duration;
     }
   } else if (action.type === 'reorder') {
     const index = p.entries.findIndex(e => e.id === action.entryId);

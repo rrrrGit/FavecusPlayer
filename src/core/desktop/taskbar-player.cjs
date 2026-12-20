@@ -113,7 +113,7 @@ class TaskbarPlayer {
   Stop(error = new Error('埋め込み表示を閉じました。')) {
     const c = this.connection; if (!c) return;
     this.connection = null; c.intentional = true; clearTimeout(c.timer); if (!c.ready) c.reject(error);
-    if (!c.child.stdin.destroyed) c.child.stdin.end(Packet(this.state(), this.settings(), true));
+    try { if (!c.child.stdin.destroyed) c.child.stdin.end(Packet(this.state(), this.settings(), true)); } catch {}
     c.killTimer = setTimeout(() => { if (c.child.exitCode === null && !c.child.killed) c.child.kill(); }, 2000); c.killTimer.unref?.();
   }
 }

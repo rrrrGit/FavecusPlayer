@@ -9,6 +9,7 @@
     function render() {
       const scrollTop = container.scrollTop;
       capture(); for (const id of selected) if (options.disabled?.(id)) selected.delete(id);
+      options.onBeforeRender?.();
       container.replaceChildren(); visible = []; arrows = new Map();
       const query = options.query?.trim() || '';
       const entryCountCache = new Map();
@@ -81,6 +82,11 @@
         }
         const name = button(p.name, 'tree-name', () => options.onSelect?.(id)); name.title = p.name;
         if (options.checkboxes) { name.disabled = row.querySelector('input').disabled; name.onclick = () => { const input = row.querySelector('input'); if (input.disabled) return; input.checked = !input.checked; input.onchange(); }; }
+        if (options.decorateThumb) {
+          const thumb = node('img', 'picker-thumb'); thumb.src = 'music.png'; thumb.alt = ''; thumb.draggable = false;
+          options.decorateThumb(thumb, id);
+          row.append(thumb);
+        }
         row.append(name);
         if (name.disabled) row.append(node('span', 'selection-unavailable', '選択不可'));
         row.append(node('span', 'count', options.count ? options.count(p) : entryCountOf(id)));

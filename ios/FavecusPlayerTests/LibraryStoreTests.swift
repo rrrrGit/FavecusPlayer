@@ -12,6 +12,8 @@ final class LibraryStoreTests: XCTestCase {
         let c = PlaylistItem(id: "c", name: "C", childIds: [], entries: [entry])
         let doc = LibraryDocument(rootPlaylistIds: ["r"], playlists: [root, a, b, c])
         XCTAssertEqual(doc.descendantCount("r"), 2)
+        XCTAssertEqual(doc.totalSongCount("r"), 2)
+        XCTAssertEqual(doc.totalSongCount("b"), 2)
         XCTAssertEqual(doc.path(to: "c"), ["r", "b", "c"])
         XCTAssertEqual(doc.branch("r", order: "count-asc").map(\.id), ["r", "a", "c", "b"])
         XCTAssertEqual(doc.branch("r").map(\.id), ["r", "b", "c", "a"])
@@ -248,5 +250,36 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(places?.map(\.playlistId), ["p1", "p2"])
         XCTAssertEqual(places?.last?.chain, ["p1", "p2"])
         XCTAssertEqual(shortPlacePath(places?.last?.path ?? ""), "親 ＞ 子")
+    }
+
+    func testReplaceURLReturnsCanonicalSyncKeysAndPreservesMetadata() async throws {
+        let store = try makeStore()
+        await store.load()
+        let p1 = try XCTUnwrap(store.document?.playlists.first?.id)
+        store.perform(["type": "create", "name": "別リスト"])
+        await store.waitUntilIdle()
+        let p2 = try XCTUnwrap(store.document?.playlists.first { $0.name == "別リスト" }?.id)
+        store.perform(["type": "add-video", "playlistId": p1, "url": "https://www.bilibili.com/video/BV1xx411c7mD/", "title": "保持する曲名", "duration": 120.0])
+        store.perform(["type": "add-video", "playlistId": p2, "url": "https://www.bilibili.com/video/BV1xx411c7mD/", "title": "他リストの同一曲"])
+        await store.waitUntilIdle()
+        let entryId = try XCTUnwrap(store.document?.playlist(p1)?.entries.first?.id)
+
+        let single = await store.replaceURL(
+            playlistId: p1,
+            entryId: entryId,
+            url: "https://www.bilibili.com/video/BV1zz411c7mD/?p=2",
+            applyAll: false,
+            duration: 245.0
+        )
+        XCTAssertEqual(single, LibraryStore.ReplaceURLResult(
+            oldKey: "bili:BV1xx411c7mD:p1",
+            newKey: "bili:BV1zz411c7mD:p2",
+            oldStillUsed: true
+        ))
+        let updated = try XCTUnwrap(store.document?.playlist(p1)?.entries.first)
+        XCTAssertEqual(updated.id, entryId)
+        XCTAssertEqual(updated.title, "保持する曲名")
+        XCTAssertEqual(updated.duration, 245.0)
+        XCTAssertEqual(updated.part, 2)
     }
 }

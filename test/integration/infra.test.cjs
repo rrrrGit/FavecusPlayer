@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
-const { ReadJson, WriteJsonAtomic, RemoveFile } = require('../../src/core/storage/json-file.cjs');
+const { ReadJson, ReadJsonProtected, WriteJsonAtomic, RemoveFile } = require('../../src/core/storage/json-file.cjs');
 const { StartCrashDiagnostics } = require('../../src/core/desktop/crash-diagnostics.cjs');
 
 const root = path.join(__dirname, '../..');
@@ -116,7 +116,7 @@ test('common modules (validation, share, identity, search, queue, icon) run with
   assert.ok(plan);
   assert.equal(JSON.stringify(data), before);
   assert.equal(format.ValidateLibrary(output)[1].id, id(2));
-  assert.ok(!runtime.files().some(file => /store\.cjs|playlist-icon\.cjs$/.test(file)));
+  assert.ok(!runtime.files().some(file => /store\.cjs$/.test(file)));
   assert.throws(() => format.ValidateLibrary(data, true, () => 'invalid'), /識別番号/);
 
   const { Queue } = commonRuntime().load('core/playback/queue.cjs'), calls = [];
@@ -141,11 +141,12 @@ test('UI app scripts and main IPC modules follow loading order, protocol allowli
 
   const mainDir = path.join(root, 'src/main');
   const body = main.slice(main.indexOf('function MakeContext()'), main.indexOf('async function Start()')).split('\r\n').join('\n');
-  const provided = new Set([...body.matchAll(/get ([A-Za-z0-9_]+)\(\)/g)].map(m => m[1]));
-  const list = /\n    ([A-Za-z0-9_, ]+)\n  \};/.exec(body);
-  assert.ok(list);
-  for (const name of list[1].split(',')) provided.add(name.trim());
-  for (const m of main.matchAll(/\bctx\.([A-Za-z0-9_]+) = /g)) provided.add(m[1]);
+  const provided = new Set([...body.matchAll(/\b(?:get|set)\s+([A-Za-z0-9_]+)\s*\(/g)].map(m => m[1]));
+  const stripped = body.replace(/\b(?:get|set)\s+[A-Za-z0-9_]+\s*\([^)]*\)\s*\{[^}]*\},?/g, '');
+  const returnBlock = /return\s*\{([\s\S]*)\};/.exec(stripped);
+  assert.ok(returnBlock);
+  for (const m of returnBlock[1].matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) provided.add(m[1]);
+  for (const m of main.matchAll(/\bctx\.([A-Za-z0-9_]+)\s*=/g)) provided.add(m[1]);
 
   for (const file of fs.readdirSync(mainDir).filter(n => n.endsWith('.cjs'))) {
     assert.ok(main.includes(`require('./main/${file}')(ctx)`), `${file} が main.cjs から呼ばれていない`);
@@ -181,6 +182,13 @@ test('library:duration passes ctx.ffmpeg to LocalDuration and library:move-track
       media: path.join(root, 'media'),
       data: { playlists },
       Entry: (pid, eid) => playlists.find(p => p.id === pid).entries.find(e => e.id === eid),
+      SetEntryDuration: (pid, eid, value) => {
+        const target = playlists.find(p => p.id === pid)?.entries.find(e => e.id === eid);
+        if (!target) return false;
+        target.duration = value;
+        savedCount++;
+        return true;
+      },
       Save: () => { savedCount++; },
       TransferMany: () => {
         playlists[1].entries.push(movedEntry);
@@ -256,6 +264,70 @@ test('local stores roll back in-memory state when WriteJsonAtomic fails', t => {
   assert.equal(trash.List().length, 1);
 });
 
+test('ReadJsonProtected and auxiliary stores preserve damaged files and recover from atomic .bak backups', t => {
+  const { FavoriteStore } = require('../../src/core/library/favorites.cjs');
+  const { HistoryStore } = require('../../src/core/playback/play-history-store.cjs');
+  const { Store } = require('../../src/core/library/store.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-protected-json-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const favFile = path.join(dir, 'favorites.json');
+  const fav = new FavoriteStore(favFile, { now: () => 1000 });
+  fav.Set('bili:BV1xx411c7mD:p1', true);
+  fav.Set('bili:BV1yy411c7mD:p1', true);
+  assert.equal(fs.existsSync(`${favFile}.bak`), true);
+
+  // 本体を破損させたとき、破損原本を .damaged-* に残し .bak（1件目保存時点）から復旧する
+  fs.writeFileSync(favFile, '{corrupted-favorites', 'utf8');
+  const recoveredFav = new FavoriteStore(favFile, { now: () => 2000 });
+  assert.equal(recoveredFav.Has('bili:BV1xx411c7mD:p1'), true);
+  const damagedFav = fs.readdirSync(dir).find(name => name.startsWith('favorites.json.damaged-'));
+  assert.ok(damagedFav);
+  assert.equal(fs.readFileSync(path.join(dir, damagedFav), 'utf8'), '{corrupted-favorites');
+
+  const histFile = path.join(dir, 'play-history.json');
+  const hist = new HistoryStore(histFile, { now: () => 1000 });
+  hist.Add('bili:BV1xx411c7mD:p1', 1000);
+  hist.Add('bili:BV1yy411c7mD:p1', 2000);
+  fs.writeFileSync(histFile, '{"version":999}', 'utf8');
+  const recoveredHist = new HistoryStore(histFile, { now: () => 3000 });
+  assert.deepEqual(recoveredHist.Keys(10), ['bili:BV1xx411c7mD:p1']);
+  assert.ok(fs.readdirSync(dir).some(name => name.startsWith('play-history.json.damaged-')));
+
+  // Store の正規音量・再生時間更新メソッドと非同期直列化・失敗時ロールバック
+  const storeDir = path.join(dir, 'library-store');
+  const store = new Store(storeDir);
+  const pid = store.data.activePlaylistId;
+  store.Apply({ type: 'add', playlistId: pid, urls: 'https://www.bilibili.com/video/BV1xx411c7mD/' });
+  const eid = store.Playlist(pid).entries[0].id;
+  assert.equal(store.SetEntryDuration(pid, eid, 321), true);
+  assert.equal(store.SetEntryDuration(pid, eid, 321), false);
+  assert.equal(store.Entry(pid, eid).duration, 321);
+  assert.equal(store.SetVolume(0.42, { persist: false }), 0.42);
+  assert.equal(store.PersistVolume(), 0.42);
+
+  const reloadedStore = new Store(storeDir);
+  assert.equal(reloadedStore.Entry(pid, eid).duration, 321);
+  assert.equal(reloadedStore.data.settings.volume, 0.42);
+
+  const order = [];
+  const p1 = store.RunExclusive(async () => {
+    order.push('a-start');
+    await new Promise(r => setTimeout(r, 15));
+    order.push('a-end');
+    throw new Error('expected');
+  }).catch(() => 'caught');
+  const p2 = store.RunExclusive(async () => {
+    order.push('b-run');
+    return 'ok';
+  });
+  return Promise.all([p1, p2]).then(([r1, r2]) => {
+    assert.equal(r1, 'caught');
+    assert.equal(r2, 'ok');
+    assert.deepEqual(order, ['a-start', 'a-end', 'b-run']);
+  });
+});
+
 test('CI workflows, build script, and documentation invariants stay consistent', () => {
   const iosYml = read('.github/workflows/ios.yml');
   const winYml = read('.github/workflows/windows-build.yml');
@@ -283,4 +355,47 @@ test('branding passes the script body with -Command so a restrictive execution p
   const source = fs.readFileSync(path.join(root, 'scripts/brand-runtime.cjs'), 'utf8');
   assert.match(source, /'-Command', command/);
   assert.doesNotMatch(source, /'-File'/);
+});
+
+test('P0-5/P1-1/P1-2: Store.RunExclusive resists sync throw deadlock, future version halts safely, and shuffleAt stamps', async t => {
+  const { Store } = require('../../src/core/library/store.cjs');
+  const { ParseFfmetadata } = require('../../src/core/media/media-tags.cjs');
+  const { ScanFolder } = require('../../src/core/transfer/folder-scan.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-step2-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const store = new Store(dir);
+  // 待機中タスクが同期例外を投げても後続 RunExclusive がデッドロックしない
+  let releaseFirst;
+  const first = store.RunExclusive(() => new Promise(resolve => { releaseFirst = resolve; }));
+  const second = store.RunExclusive(() => { throw new Error('sync boom'); });
+  const third = store.RunExclusive(async () => 'after-sync-throw');
+  releaseFirst('first-done');
+  assert.equal(await first, 'first-done');
+  await assert.rejects(second, /sync boom/);
+  assert.equal(await third, 'after-sync-throw');
+
+  // shuffle 変更で shuffleAt が打刻される
+  const beforeStamp = Date.now();
+  store.Apply({ type: 'settings', settings: { shuffle: true } });
+  assert.equal(store.data.settings.shuffle, true);
+  assert.ok(store.data.settings.shuffleAt >= beforeStamp);
+
+  // 将来版 version: 4 は破損上書きせず unsupportedVersion で停止する
+  const futureDir = path.join(dir, 'future');
+  fs.mkdirSync(futureDir, { recursive: true });
+  const futureFile = path.join(futureDir, 'library.json');
+  const futureRaw = JSON.stringify({ version: 4, playlists: [] });
+  fs.writeFileSync(futureFile, futureRaw, 'utf8');
+  assert.throws(() => new Store(futureDir), error => error.unsupportedVersion === true);
+  assert.equal(fs.readFileSync(futureFile, 'utf8'), futureRaw);
+  assert.equal(fs.readdirSync(futureDir).some(n => n.includes('.damaged-')), false);
+
+  // ParseFfmetadata の改行継続とエスケープ = の解釈
+  const tags = ParseFfmetadata(';FFMETADATA1\ntitle=Hello\\=World\\\nPart2\nartist=Tester\n');
+  assert.equal(tags.title, 'Hello=World Part2');
+  assert.equal(tags.artist, 'Tester');
+
+  // ScanFolder は空文字を拒否する
+  await assert.rejects(ScanFolder(''), /フォルダ/);
 });

@@ -10,7 +10,10 @@ extension PlaybackEngine {
 
     /// 再生キューの表示を、共通JSの再生順（再生済み履歴＋これからの予定）に合わせる。
     func refreshQueue() async {
+        let mine = generation
+        guard current != nil else { return }
         guard let text = try? await core.callAsync("QueueList", "{}"),
+              mine == generation, current != nil,
               let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any], object["error"] == nil,
               let ids = object["upcoming"] as? [String] else { return }
         let historyIds = object["history"] as? [String] ?? []
@@ -18,17 +21,40 @@ extension PlaybackEngine {
         upcoming = ids.compactMap { entry($0) }
     }
 
-    /// シャッフルの切り替え（利用者の操作）。再生キューも、すぐに組み直す。
+    /// シャッフルの切り替え（利用者の操作）。端末内保存・同期反映のうえ、再生キューもすぐに組み直す。
     func setShuffle(_ on: Bool) {
+        let changed = shuffle != on
+        shuffle = on
+        playbackDefaults?.set(on, forKey: Self.shuffleDefaultsKey)
+        if changed {
+            counts?.setShuffleEnabled(on)
+        }
+        guard changed else { return }
+        resyncShuffleQueue(expected: on)
+    }
+
+    /// 他端末から同期受信したシャッフル状態を反映する（同期ループを避けるため counts.setShuffleEnabled は呼ばない）。
+    func applySyncedShuffle(_ on: Bool) {
+        playbackDefaults?.set(on, forKey: Self.shuffleDefaultsKey)
         guard shuffle != on else { return }
         shuffle = on
+        resyncShuffleQueue(expected: on)
+    }
+
+    private func resyncShuffleQueue(expected on: Bool) {
+        guard transitionDepth == 0 else {
+            pendingResync = true
+            return
+        }
         let mine = generation
         queueSyncSerial += 1
         let serial = queueSyncSerial
-        guard syncRequest() != nil else { return }
+        guard playScope != nil, current != nil else { return }
         Task {
-            guard self.shuffle == on, mine == self.generation, serial == self.queueSyncSerial, let request = syncRequest() else { return }
-            _ = await queue("QueueSync", request)
+            guard self.transitionDepth == 0 else { self.pendingResync = true; return }
+            guard self.shuffle == on, mine == self.generation, serial == self.queueSyncSerial, let prepared = syncRequestWithShuffle() else { return }
+            _ = await queue("QueueSync", prepared.request, shuffleSignature: prepared.signature)
+            guard self.transitionDepth == 0 else { self.pendingResync = true; return }
             guard self.shuffle == on, mine == self.generation, serial == self.queueSyncSerial else { return }
             await refreshQueue()
         }
@@ -78,6 +104,9 @@ extension PlaybackEngine {
     /// 再生キューの曲を選んだ：その曲へ移る。
     func playQueued(_ id: String) async {
         guard let canPlayEntry = entry(id), canPlay(canPlayEntry) else { return }
+        beginTransition()
+        defer { endTransition() }
+        if restoredPending { await prepareRestoredQueue() }
         failureStreak = 0
         generation += 1
         let mine = generation
@@ -89,6 +118,9 @@ extension PlaybackEngine {
     /// 再生キューの再生済み履歴から曲を選んだ：その曲へさかのぼって移る。
     func playQueuedHistory(_ id: String) async {
         guard let canPlayEntry = entry(id), canPlay(canPlayEntry) else { return }
+        beginTransition()
+        defer { endTransition() }
+        if restoredPending { await prepareRestoredQueue() }
         failureStreak = 0
         generation += 1
         let mine = generation

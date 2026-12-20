@@ -23,7 +23,7 @@ Bot TokenやClient Secretの入力は不要です。Web版のDiscordだけでは
 5. Favecus Playerの **Rich Presenceの画像名** も **favecus_player_music** にします。独自の名前を使う場合は、両方を一致させます。
 6. 保存後、曲を再生して接続状態を確認します。
 
-General InformationのApp Iconと、アクティビティの画像登録は別です。画像が出ない場合はApplication IDとAsset Keyの一致を確認してください。画像登録の反映には時間がかかる場合があります。再生状態の送信は間隔をまとめるため、設定反映まで最大約15秒待つ場合があります。
+General InformationのApp Iconと、アクティビティの画像登録は別です。画像が出ない場合はApplication IDとAsset Keyの一致を確認してください。画像登録の反映には時間がかかる場合があります。再生状態の送信は曲・サムネイルの変更時は約1.5秒、再生位置の補正は最大5秒間隔で行います。
 
 ## 楽曲画像の大きさとリンク
 

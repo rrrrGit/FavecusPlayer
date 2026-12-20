@@ -14,18 +14,6 @@
   const FAIL = () => new TypeError('Invalid URL');
   const HEX = '0123456789ABCDEF';
 
-  function CodePoints(text) {
-    const result = [];
-    for (let i = 0; i < text.length; i++) {
-      const c = text.charCodeAt(i);
-      if (c >= 0xD800 && c <= 0xDBFF && i + 1 < text.length) {
-        const d = text.charCodeAt(i + 1);
-        if (d >= 0xDC00 && d <= 0xDFFF) { result.push(0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00)); i++; continue; }
-      }
-      result.push(c >= 0xD800 && c <= 0xDFFF ? 0xFFFD : c);
-    }
-    return result;
-  }
   function Utf8(cp) {
     if (cp < 0x80) return [cp];
     if (cp < 0x800) return [0xC0 | (cp >> 6), 0x80 | (cp & 63)];
@@ -48,8 +36,8 @@
         out += shouldEncode(c) ? Pct(c) : text[i];
       } else {
         let cp = c;
-        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < text.length) {
-          const next = text.charCodeAt(i + 1);
+        if (c >= 0xD800 && c <= 0xDBFF) {
+          const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
           if (next >= 0xDC00 && next <= 0xDFFF) { cp = 0x10000 + ((c - 0xD800) << 10) + (next - 0xDC00); i++; }
           else cp = 0xFFFD;
         } else if (c >= 0xDC00 && c <= 0xDFFF) cp = 0xFFFD;
@@ -78,8 +66,8 @@
       }
       if (c < 0x80) { bytes.push(c); continue; }
       let cp = c;
-      if (c >= 0xD800 && c <= 0xDBFF && i + 1 < text.length) {
-        const next = text.charCodeAt(i + 1);
+      if (c >= 0xD800 && c <= 0xDBFF) {
+        const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
         if (next >= 0xDC00 && next <= 0xDFFF) { cp = 0x10000 + ((c - 0xD800) << 10) + (next - 0xDC00); i++; }
         else cp = 0xFFFD;
       } else if (c >= 0xDC00 && c <= 0xDFFF) cp = 0xFFFD;

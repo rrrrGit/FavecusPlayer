@@ -12,38 +12,43 @@ final class DownloadService: ObservableObject, MediaProvider {
     @Published private(set) var progress: [String: Double] = [:]
     @Published var message: String?
     /// 曲ID → 同期用メディアキー（Bilibiliの曲）。一覧の表示（保存の状態・サムネイル）で使う。
-    @Published private(set) var entryKeys: [String: String] = [:]
+    @Published var entryKeys: [String: String] = [:]
     /// サムネイルの取得（配信先を取得できたときに1回だけ）。
     var artwork: ArtworkStore?
+    /// 再生中など現在使用しているファイル名（旧音声の自動整理から保護する）。
+    var inUseFileNames: (() -> Set<String>)?
+    private var deferredRetireKeys: Set<String> = []
+    private var retireDeferredTask: Task<Void, Never>?
 
     private let catalog: DownloadCatalog
-    private let bilibili: BilibiliService
-    private let downloader: MediaDownloader
+    let bilibili: BilibiliService
+    let downloader: MediaDownloader
     private let transfers: BackgroundTransfers
-    private let core: SharedCore
+    let core: SharedCore
     private let aliasesProvider: (() -> [[String: String]])?
     let directory: URL      // 保存したメディア（バックアップ対象外・初回ロック解除までの保護）
     let cacheDirectory: URL // オンライン再生用の一時ファイル（容量を超えたら古いものから消す）
     private var chain: Task<Void, Never>?
-    private var running: [String: Task<Void, Never>] = [:]
+    private struct RunningEntry { let token: UUID; let task: Task<Void, Never> }
+    private var running: [String: RunningEntry] = [:]
     private var finishing: Set<String> = []       // 仕上げ中のジョブID（重ねて仕上げない）
     private var cancelRequested: Set<String> = [] // 仕上げ中に取り消された記録ID
     private var reconciling = false
     private var removingAll = false
-    private var started = false                  // 記録を読み込み終えるまで、取得の結果を処理しない（読み込み前に仕上げて、記録を失わないため）
+    var started = false                  // 記録を読み込み終えるまで、取得の結果を処理しない（読み込み前に仕上げて、記録を失わないため）
     var isStarted: Bool { started }
-    private var artworkPostChain: Task<Void, Never>?
+    var artworkPostChain: Task<Void, Never>?
     private var jobRecords: [String: String] = [:] // ジョブID → 記録ID（進み具合の表示用）
-    private var fetching: [String: Task<URL, Error>] = [:]
+    var fetching: [String: Task<URL, Error>] = [:]
     private var batchTask: Task<Void, Never>?
-    private var localFrameTask: Task<Void, Never>?
-    private var framesTask: Task<Void, Never>?
-    private var frameFailures: [String: Date] = [:]
+    var localFrameTask: Task<Void, Never>?
+    var framesTask: Task<Void, Never>?
+    var frameFailures: [String: Date] = [:]
     private var batchID = 0
-    private var refreshKeysGeneration = 0
+    var refreshKeysGeneration = 0
     private var batchTargets: [EntryItem] = []
     private var batchKind = "audio"
-    private var batchStopped = false
+    var batchStopped = false
     /// サムネイル一括更新の進捗状態（画面を閉じても継続し、再表示で進捗・中止操作を引き継ぐ）。
     struct ArtworkRefreshState: Equatable {
         var isRunning: Bool
@@ -55,8 +60,8 @@ final class DownloadService: ObservableObject, MediaProvider {
         var statusMessage: String?
     }
 
-    @Published private(set) var artworkRefresh: ArtworkRefreshState?
-    private var artworkRefreshTask: Task<Void, Never>?
+    @Published var artworkRefresh: ArtworkRefreshState?
+    var artworkRefreshTask: Task<Void, Never>?
     var artworkRefreshIntervalNanoseconds: UInt64 = 800_000_000
     /// プレイリスト単位の保存の進み具合（保存を始めた曲数／全体）。実行していなければnil。
     @Published private(set) var batch: (done: Int, total: Int)?
@@ -67,8 +72,8 @@ final class DownloadService: ObservableObject, MediaProvider {
     private var autoDownloadTask: Task<Void, Never>?
     private var autoDownloadDocumentProvider: (() -> LibraryDocument?)?
     private let wifiMonitor = WiFiStatusMonitor()
-    private var served: [URL] = []                // 直近に再生へ渡した一時ファイル（容量の整理で消さない）
-    private static let cacheLimit: Int64 = 500 * 1024 * 1024
+    var served: [URL] = []                // 直近に再生へ渡した一時ファイル（容量の整理で消さない）
+    static let cacheLimit: Int64 = 500 * 1024 * 1024
     static let defaultMaxRetries = 4
     static let defaultRetryDelayNanoseconds: UInt64 = 5_000_000_000
     private let maxRetries: Int
@@ -276,7 +281,7 @@ final class DownloadService: ObservableObject, MediaProvider {
 
     // MARK: 参照
 
-    private func currentAliases() -> [[String: String]] { aliasesProvider?() ?? [] }
+    func currentAliases() -> [[String: String]] { aliasesProvider?() ?? [] }
 
     /// 曲の同期用メディアキー（共通JS）。取得できない曲はnil。
     func key(for entry: EntryItem) async -> String? {
@@ -293,348 +298,6 @@ final class DownloadService: ObservableObject, MediaProvider {
         return await key(for: entry)
     }
 
-    /// 曲を追加するときの動画情報（曲名・長さ）。
-    func videoInfo(url: String) async throws -> VideoInfo { try await bilibili.info(url: url) }
-
-    /// 追加した動画のサムネイル（動画の特定の場面）を用意する。失敗しても曲の追加には影響しない。
-    func fetchThumbnail(forVideoURL url: String, thumbnailURL: String?) async {
-        guard let key = await key(for: EntryItem(id: "", title: "", type: "bilibili", fileName: nil, url: url)) else { return }
-        await ensureFrame(key: key, url: url, coverURL: thumbnailURL)
-    }
-
-    /// 曲のサムネイルを用意する（表紙優先・PC版と統一）。
-    /// ・未ダウンロード／音声のみ保存：高画質の表紙（pic）を取得（低解像度 videoshot 通信は行わない）。
-    /// ・ダウンロード済み動画あり（条件A）：表紙が単色・暗転・未取得のときだけ動画ファイルから最良フレームを採用し、スマートクロップ焦点を算出。
-    /// 戻り値：制限（ログイン要・混雑など）が出て、続けて要求してはいけないとき true。
-    @discardableResult
-    func ensureFrame(key: String, url: String, coverURL: String?) async -> Bool {
-        guard let artwork else { return false }
-        let savedVideo = savedFile(key: key, kind: "video")
-        if savedVideo == nil, artwork.hasCover(for: key) { return false }
-        if savedVideo != nil, (artwork.hasCover(for: key) || artwork.hasVideoFrame(for: key)), artwork.hasFocus(for: key) { return false }
-        // 取得に失敗した動画は、60秒のあいだ同じ要求を繰り返さない
-        if let failedAt = frameFailures[key], Date().timeIntervalSince(failedAt) < 60 { return false }
-        var resolvedCover = coverURL
-        if !artwork.hasCover(for: key), resolvedCover == nil {
-            do {
-                resolvedCover = try await bilibili.info(url: url).thumbnailURL
-            } catch {
-                if (error as? BilibiliError)?.stopBatch == true { return true }
-            }
-        }
-        if let file = savedVideo {
-            await artwork.prepareForDownloadedVideo(file: file, key: key, coverURL: resolvedCover)
-        } else {
-            await artwork.fetch(key: key, urlString: resolvedCover)
-        }
-        if !artwork.hasImage(for: key) { frameFailures[key] = Date() }
-        return false
-    }
-
-    /// このリストの曲のサムネイルを、順に取得する（1秒ずつ間隔をあけ、制限が出たら止める。利用者が押したときだけ）。
-    func ensureFrames(entries: [EntryItem]) async {
-        guard let artwork, framesTask == nil, artworkRefreshTask == nil else { return } // 実行中は、重ねて始めない
-        framesTask = Task {}
-        defer { framesTask = nil }
-        for entry in entries where entry.type == "bilibili" {
-            guard let url = entry.url, let key = entryKeys[entry.id] else { continue }
-            let savedVideo = savedFile(key: key, kind: "video")
-            if savedVideo == nil, artwork.hasCover(for: key) { continue }
-            if savedVideo != nil, (artwork.hasCover(for: key) || artwork.hasVideoFrame(for: key)), artwork.hasFocus(for: key) { continue }
-            if await ensureFrame(key: key, url: url, coverURL: nil) {
-                message = "サムネイルの取得を止めました：Bilibiliから制限の応答がありました。時間を置いてください。"
-                return
-            }
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-        }
-    }
-
-    /// ライブラリ全曲のサムネイルを更新する。
-    /// clearExisting == true のときは、旧低画質画像（frames/ を含む）と既存キャッシュをすべて削除してから全曲を最新画質（最大1920px）で再取得・再生成する。
-    /// clearExisting == false のときは、既存の新規サムネイルを保ったまま未取得分だけを補完する。
-    func rebuildAllArtwork(entries: [EntryItem], mediaDirectory: URL, clearExisting: Bool, scope: Set<String>? = nil) {
-        guard let artwork, artworkRefreshTask == nil, framesTask == nil else { return }
-        localFrameTask?.cancel()
-        localFrameTask = nil
-        artworkRefresh = ArtworkRefreshState(
-            isRunning: true,
-            done: 0,
-            total: 0,
-            updated: 0,
-            failed: 0,
-            currentTitle: clearExisting ? "古いサムネイルを削除しています…" : "対象を確認しています…",
-            statusMessage: nil
-        )
-        artworkRefreshTask = Task { [weak self] in
-            guard let self else { return }
-            defer { self.artworkRefreshTask = nil }
-            if clearExisting && scope == nil {
-                self.artworkPostChain?.cancel()
-                await self.artworkPostChain?.value
-                _ = artwork.clearAll()
-            }
-            self.frameFailures.removeAll()
-            let computedKeys = await self.refreshKeys(entries: entries)
-            guard !Task.isCancelled else {
-                self.artworkRefresh = ArtworkRefreshState(
-                    isRunning: false,
-                    done: 0,
-                    total: 0,
-                    updated: 0,
-                    failed: 0,
-                    currentTitle: "",
-                    statusMessage: "サムネイルの更新を中止しました。"
-                )
-                return
-            }
-
-            // 同一動画・同一ローカルファイルは重複処理しない
-            var seenKeys = Set<String>()
-            var targets: [(key: String, entry: EntryItem)] = []
-            for entry in entries {
-                if let scope, !scope.contains(entry.id) { continue }
-                if entry.type == "bilibili", entry.url != nil, let key = computedKeys[entry.id], seenKeys.insert(key).inserted {
-                    if !clearExisting {
-                        let savedVideo = self.savedFile(key: key, kind: "video")
-                        if savedVideo == nil, artwork.hasCover(for: key) { continue }
-                        if savedVideo != nil, (artwork.hasCover(for: key) || artwork.hasVideoFrame(for: key)), artwork.hasFocus(for: key) { continue }
-                    }
-                    targets.append((key, entry))
-                } else if entry.type == "local", let name = entry.fileName {
-                    let key = "local:" + name
-                    guard seenKeys.insert(key).inserted else { continue }
-                    let file = mediaDirectory.appendingPathComponent(name)
-                    guard FileManager.default.fileExists(atPath: file.path) else { continue }
-                    if !clearExisting, (artwork.hasVideoFrame(for: key) && artwork.hasFocus(for: key)) || artwork.knownWithoutFrame(key) { continue }
-                    targets.append((key, entry))
-                }
-            }
-
-            guard !targets.isEmpty else {
-                self.artworkRefresh = ArtworkRefreshState(
-                    isRunning: false,
-                    done: 0,
-                    total: 0,
-                    updated: 0,
-                    failed: 0,
-                    currentTitle: "",
-                    statusMessage: clearExisting
-                        ? "古いサムネイルを削除しました。更新対象の曲はありません。"
-                        : "すべての曲のサムネイルが取得済みです。"
-                )
-                return
-            }
-
-            var done = 0
-            var updated = 0
-            var failed = 0
-            var stoppedByLimit = false
-            let total = targets.count
-            self.artworkRefresh = ArtworkRefreshState(isRunning: true, done: 0, total: total, updated: 0, failed: 0, currentTitle: "", statusMessage: nil)
-
-            for item in targets {
-                if Task.isCancelled { break }
-                if clearExisting && scope != nil { await artwork.clearArtwork(for: item.key) }
-                if Task.isCancelled { break }
-                let title = item.entry.title.isEmpty ? "（無題）" : item.entry.title
-                self.artworkRefresh = ArtworkRefreshState(isRunning: true, done: done, total: total, updated: updated, failed: failed, currentTitle: title, statusMessage: nil)
-
-                if item.entry.type == "local", let name = item.entry.fileName {
-                    let file = mediaDirectory.appendingPathComponent(name)
-                    if await artwork.makeFrame(fromFile: file, key: item.key, force: clearExisting) {
-                        updated += 1
-                    } else if !artwork.knownWithoutFrame(item.key) {
-                        failed += 1
-                    }
-                    done += 1
-                    if done < total, !Task.isCancelled {
-                        try? await Task.sleep(nanoseconds: 50_000_000)
-                    }
-                } else if let url = item.entry.url {
-                    let savedVideo = self.savedFile(key: item.key, kind: "video")
-                    var resolvedCover: String?
-                    var requestedAPI = false
-                    if !artwork.hasCover(for: item.key) {
-                        requestedAPI = true
-                        do {
-                            resolvedCover = try await self.bilibili.info(url: url).thumbnailURL
-                        } catch {
-                            if (error as? BilibiliError)?.stopBatch == true {
-                                stoppedByLimit = true
-                                break
-                            }
-                        }
-                    }
-                    if Task.isCancelled { break }
-                    if let file = savedVideo {
-                        await artwork.prepareForDownloadedVideo(file: file, key: item.key, coverURL: resolvedCover)
-                    } else {
-                        await artwork.fetch(key: item.key, urlString: resolvedCover)
-                    }
-                    if artwork.hasCover(for: item.key) || artwork.hasVideoFrame(for: item.key) {
-                        updated += 1
-                    } else {
-                        failed += 1
-                    }
-                    done += 1
-                    if requestedAPI, done < total, !Task.isCancelled, self.artworkRefreshIntervalNanoseconds > 0 {
-                        try? await Task.sleep(nanoseconds: self.artworkRefreshIntervalNanoseconds)
-                    }
-                }
-            }
-
-            let status: String
-            if Task.isCancelled {
-                status = "サムネイルの更新を中止しました（\(updated)件更新済み）。「未取得のサムネイルのみ取得」から続きを再開できます。"
-            } else if stoppedByLimit {
-                status = "Bilibiliから制限の応答があったため停止しました（\(updated)件更新済み）。時間を置いて「未取得のサムネイルのみ取得」から続きを再開してください。"
-            } else if failed > 0 {
-                status = "サムネイルの更新が完了しました（\(updated)件更新・\(failed)件未取得）。"
-            } else {
-                status = "サムネイルの更新が完了しました（\(updated)件更新）。"
-            }
-            self.artworkRefresh = ArtworkRefreshState(
-                isRunning: false,
-                done: done,
-                total: total,
-                updated: updated,
-                failed: failed,
-                currentTitle: "",
-                statusMessage: status
-            )
-        }
-    }
-
-    /// 実行中の全曲サムネイル更新を中止する（それまでに更新された画像は残る）。
-    func cancelArtworkRefresh() {
-        artworkRefreshTask?.cancel()
-    }
-
-    /// ローカルの動画ファイルのサムネイル（目標の場面）を、順に作る。映像のないファイル（音声だけ）は、調べ直さない。
-    func ensureLocalFrames(entries: [EntryItem], mediaDirectory: URL) {
-        guard let artwork else { return }
-        localFrameTask?.cancel()
-        let targets = entries.filter { $0.type == "local" && $0.fileName != nil }
-        guard !targets.isEmpty else { return }
-        localFrameTask = Task {
-            for entry in targets {
-                if Task.isCancelled { break }
-                guard let name = entry.fileName else { continue }
-                let key = "local:" + name
-                let file = mediaDirectory.appendingPathComponent(name)
-                if (artwork.hasVideoFrame(for: key) && artwork.hasFocus(for: key)) || artwork.knownWithoutFrame(key) || !FileManager.default.fileExists(atPath: file.path) { continue }
-                _ = await artwork.makeFrame(fromFile: file, key: key)
-                try? await Task.sleep(nanoseconds: 100_000_000)
-            }
-        }
-    }
-
-    /// 保存済みの動画ファイル（再生画面の「動画」表示）。
-    func savedVideoFile(for entry: EntryItem) async -> URL? {
-        guard let key = await key(for: entry) else { return nil }
-        return savedFile(key: key, kind: "video")
-    }
-
-    func cachedSyncKey(for entry: EntryItem) -> String? {
-        entry.type == "bilibili" ? entryKeys[entry.id] : nil
-    }
-
-    /// 曲の同期用メディアキー（再生回数の台帳のキー）。MediaProvider。
-    func syncKeys(for entries: [EntryItem]) async -> [String?] {
-        let keys = await mediaKeys(forURLs: entries.map { $0.url ?? "" })
-        return zip(entries, keys).map { entry, key in entry.type == "bilibili" && entry.url != nil ? key : nil }
-    }
-
-    /// 動画のURLの一覧に対する同期用メディアキー（共通JS）。求められないURLはnil。
-    func mediaKeys(forURLs urls: [String]) async -> [String?] {
-        guard !urls.isEmpty else { return [] }
-        do {
-            let request = String(decoding: try JSONSerialization.data(withJSONObject: ["entries": urls.map { ["url": $0] }, "aliases": currentAliases()]), as: UTF8.self)
-            guard let response = try JSONSerialization.jsonObject(with: Data(try await core.callAsync("MediaKeys", request).utf8)) as? [String: Any], let keys = response["keys"] as? [Any], keys.count == urls.count else { return urls.map { _ in nil } }
-            return keys.map { $0 as? String }
-        } catch { return urls.map { _ in nil } }
-    }
-
-    /// ZIPに同梱された保存済みの動画・音声を取り込む：ライブラリにある曲（取り込んだ曲・すでにあって保存のない曲）の分だけ。
-    /// 端末内へ取り出して再生できるか確かめ、保存先へ移してから、記録（完了）を保存する。読み取れないものは取り込まず、数えて知らせる。
-    func importDownloaded(from zipURL: URL, records: [ImportDownload], entries: [EntryItem]) async -> (imported: Int, failed: Int) {
-        guard started else { return (0, records.count) }
-        // 取り込み中に .onChange(of: store.document) の別 refreshKeys が世代を進めても、ここで計算したキー自体を直接照合に使う。
-        let computed = await refreshKeys(entries: entries)
-        let wanted = Set(computed.values)
-        var allURLs: [String] = []
-        var candidateIndices: [[Int]] = []
-        for record in records {
-            var indices: [Int] = []
-            var seenURL = Set<String>()
-            for candidate in [record.url] + record.aliases where !candidate.isEmpty && seenURL.insert(candidate).inserted {
-                indices.append(allURLs.count)
-                allURLs.append(candidate)
-            }
-            candidateIndices.append(indices)
-        }
-        let resolvedKeys = await mediaKeys(forURLs: allURLs)
-        var imported = 0, failed = 0
-        let archive: ZipArchive
-        do {
-            archive = try await Task.detached { try ZipArchive(source: try FileSource(url: zipURL)) }.value
-        } catch {
-            return (0, records.count)
-        }
-        nonisolated(unsafe) let sharedArchive = archive
-        for (record, indices) in zip(records, candidateIndices) {
-            guard let key = indices.compactMap({ resolvedKeys[$0] }).first(where: { wanted.contains($0) }) else { continue }
-            if covered(key: key, kind: record.kind) { continue }
-            let staging = directory.appendingPathComponent(".dl-import-" + UUID().uuidString, isDirectory: true)
-            defer { try? FileManager.default.removeItem(at: staging) }
-            do {
-                try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
-                try Self.ensureSpace(for: record.bytes, at: directory)
-                let name = UUID().uuidString.lowercased() + (record.kind == "video" ? ".mp4" : ".m4a")
-                let staged = staging.appendingPathComponent(name)
-                let media = record.media
-                try await Task.detached {
-                    try sharedArchive.extract(media, to: staged)
-                }.value
-                let duration = try await MediaProcessor.validate(file: staged, needsVideo: record.kind == "video", expectedDuration: record.duration)
-                // 取り出している間に、同じ曲の保存が始まった・終わった場合は、重ねて記録しない
-                if covered(key: key, kind: record.kind) { continue }
-                let destination = directory.appendingPathComponent(name)
-                try FileManager.default.moveItem(at: staged, to: destination)
-                var saved = DeviceMediaRecord(key: key, kind: record.kind, state: .completed)
-                saved.fileName = name
-                saved.quality = record.height
-                saved.duration = duration
-                saved.bytes = record.bytes
-                if record.kind == "video", let artwork {
-                    let length = record.duration
-                    enqueueArtworkPost { await artwork.prepareForDownloadedVideo(file: destination, key: key, duration: length) }
-                }
-                if await save(saved) { imported += 1 } else { try? FileManager.default.removeItem(at: destination); failed += 1 }
-            } catch { failed += 1 }
-        }
-        return (imported, failed)
-    }
-
-    /// 一覧の曲のキーを、共通JSで1回にまとめて求める。
-    @discardableResult
-    func refreshKeys(entries: [EntryItem]) async -> [String: String] {
-        refreshKeysGeneration += 1
-        let mine = refreshKeysGeneration
-        // ローカルのファイルの曲：サムネイル用のキー（ファイル名）。Bilibiliの曲は、共通JSのメディアキー
-        var locals: [String: String] = [:]
-        for entry in entries where entry.type == "local" { if let name = entry.fileName { locals[entry.id] = "local:" + name } }
-        let targets = entries.filter { $0.type == "bilibili" && $0.url != nil }
-        guard !targets.isEmpty else { if entryKeys != locals { entryKeys = locals }; return locals }
-        do {
-            let request = String(decoding: try JSONSerialization.data(withJSONObject: ["entries": targets.map { ["url": $0.url ?? ""] }, "aliases": currentAliases()]), as: UTF8.self)
-            guard let response = try JSONSerialization.jsonObject(with: Data(try await core.callAsync("MediaKeys", request).utf8)) as? [String: Any], let keys = response["keys"] as? [Any], keys.count == targets.count else { return entryKeys }
-            var result = locals
-            for (entry, key) in zip(targets, keys) { if let key = key as? String { result[entry.id] = key } }
-            if mine == refreshKeysGeneration, result != entryKeys { entryKeys = result }
-            return result
-        } catch { return entryKeys }
-    }
 
     func record(key: String, kind: String = "audio") -> DeviceMediaRecord? { records["\(key)|\(kind)"] }
 
@@ -668,10 +331,12 @@ final class DownloadService: ObservableObject, MediaProvider {
             guard let self, !self.removingAll, !Task.isCancelled, let key = await self.cachedOrResolvedKey(for: entry) else { return }
             guard !self.removingAll else { return }
             if self.covered(key: key, kind: kind) { return }
+            let recordId = "\(key)|\(kind)"
+            let token = UUID()
             let task = Task { await self.begin(key: key, kind: kind, url: url, title: entry.title, height: height) }
-            self.running["\(key)|\(kind)"] = task
+            self.running[recordId] = RunningEntry(token: token, task: task)
             await task.value
-            self.running["\(key)|\(kind)"] = nil
+            if self.running[recordId]?.token == token { self.running[recordId] = nil }
         }
         chain = task
     }
@@ -723,15 +388,16 @@ final class DownloadService: ObservableObject, MediaProvider {
     func scheduleAutoDownload(resetPause: Bool = false, clearAttempted: Bool = false, delayNanoseconds: UInt64 = 1_500_000_000) {
         if resetPause { autoDownloadPaused = false }
         if clearAttempted { autoDownloadAttempted.removeAll() }
-        guard !autoDownloadPaused, autoDownloads != nil else { return }
+        guard started, !autoDownloadPaused, autoDownloads != nil else { return }
         autoDownloadTask?.cancel()
         autoDownloadTask = Task { [weak self] in
             if delayNanoseconds > 0 {
                 try? await Task.sleep(nanoseconds: delayNanoseconds)
             }
-            guard let self, !Task.isCancelled, !self.autoDownloadPaused else { return }
+            guard let self, self.started, !Task.isCancelled, !self.autoDownloadPaused else { return }
             guard self.batch == nil, self.running.isEmpty, self.transfers.jobs().isEmpty else { return }
-            if UserDefaults.standard.bool(forKey: "downloadWiFiOnly"), self.wifiMonitor.hasKnownStatus, !self.wifiMonitor.isOnWiFi {
+            // Wi-Fi 専用設定時は、回線状態が未確定のうちはモバイル回線で誤開始せず確定を待つ（P1-22）。
+            if UserDefaults.standard.bool(forKey: "downloadWiFiOnly"), (!self.wifiMonitor.hasKnownStatus || !self.wifiMonitor.isOnWiFi) {
                 return
             }
             guard let store = self.autoDownloads, let doc = self.autoDownloadDocumentProvider?() else { return }
@@ -766,8 +432,8 @@ final class DownloadService: ObservableObject, MediaProvider {
                 }
             }
         }
-        for (id, task) in running where id.hasSuffix("|\(batchKind)") {
-            task.cancel()
+        for (id, entry) in running where id.hasSuffix("|\(batchKind)") {
+            entry.task.cancel()
         }
         for job in transfers.jobs() where job.kind == batchKind {
             cancel(key: job.key, kind: job.kind)
@@ -777,7 +443,7 @@ final class DownloadService: ObservableObject, MediaProvider {
     /// 取り消す。準備中は処理を止め、取得中は通信を止めて作業を消し、仕上げ中は、区切りで止める。
     func cancel(key: String, kind: String = "audio") {
         let id = "\(key)|\(kind)"
-        running[id]?.cancel()
+        running[id]?.task.cancel()
         guard let job = transfers.jobs().first(where: { $0.key == key && $0.kind == kind }) else {
             // 通信もジョブもないのに「保存中」のまま残った記録は、取り消しで解消できる
             if running[id] == nil, let record = record(key: key, kind: kind), record.state.inProgress {
@@ -795,7 +461,17 @@ final class DownloadService: ObservableObject, MediaProvider {
     /// 保存を削除する（この記録が持つファイルだけ。他の記録が参照するファイルは消さない）。曲そのものは消えない。
     func remove(key: String, kind: String = "audio") async {
         guard let record = record(key: key, kind: kind), !record.state.inProgress else { return }
-        if let name = record.fileName, !(await catalog.isReferenced(fileName: name, except: record.id)) { try? FileManager.default.removeItem(at: directory.appendingPathComponent(name)) }
+        if let name = record.fileName, !(await catalog.isReferenced(fileName: name, except: record.id)) {
+            let file = directory.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: file.path) {
+                do {
+                    try FileManager.default.removeItem(at: file)
+                } catch {
+                    message = "保存ファイルを削除できませんでした：\(ErrorText.safe(error))"
+                    return
+                }
+            }
+        }
         try? await catalog.remove(key: key, kind: kind)
         await publish()
     }
@@ -804,17 +480,54 @@ final class DownloadService: ObservableObject, MediaProvider {
         _ = await save(record)
     }
 
-    private func save(_ record: DeviceMediaRecord) async -> Bool {
+    private func attemptRetireAudio(after video: DeviceMediaRecord) async {
+        let inUse = inUseFileNames?() ?? []
+        do {
+            let done = try await catalog.retireAudio(after: video, excludingInUse: inUse)
+            if done { deferredRetireKeys.remove(video.key) }
+            else { deferredRetireKeys.insert(video.key) }
+        } catch {
+            deferredRetireKeys.insert(video.key)
+        }
+    }
+
+    /// 再生終了・曲切替のタイミングで、使用中だったため延期した旧音声を安全に整理する。
+    func retireDeferredAudio() {
+        guard started, !deferredRetireKeys.isEmpty else { return }
+        retireDeferredTask?.cancel()
+        retireDeferredTask = Task { [weak self] in
+            await self?.retireDeferredAudioNow()
+        }
+    }
+
+    func retireDeferredAudioNow() async {
+        guard started, !deferredRetireKeys.isEmpty else { return }
+        let keys = Array(deferredRetireKeys)
+        var retired = false
+        for key in keys {
+            guard !Task.isCancelled else { return }
+            guard let video = await catalog.record(key: key, kind: "video"), video.state == .completed else {
+                deferredRetireKeys.remove(key)
+                continue
+            }
+            let before = await catalog.record(key: key, kind: "audio")
+            await attemptRetireAudio(after: video)
+            if before != nil, await catalog.record(key: key, kind: "audio") == nil { retired = true }
+        }
+        if retired { await publish() }
+    }
+
+    func save(_ record: DeviceMediaRecord) async -> Bool {
         var saved = true
         do {
             try await catalog.upsert(record)
             if record.state == .completed {
                 if record.kind == "video" {
-                    try? await catalog.retireAudio(after: record)
+                    await attemptRetireAudio(after: record)
                 } else if let video = await catalog.record(key: record.key, kind: "video"), video.state == .completed,
                           let file = savedFile(key: record.key, kind: "video"),
                           (try? await MediaProcessor.validate(file: file, needsVideo: true, expectedDuration: video.duration)) != nil {
-                    try? await catalog.retireAudio(after: video)
+                    await attemptRetireAudio(after: video)
                 }
             }
         } catch { saved = false; message = "保存の記録を書き込めません：\(ErrorText.safe(error))" }
@@ -822,11 +535,22 @@ final class DownloadService: ObservableObject, MediaProvider {
         return saved
     }
 
+    /// 容量不足や書込権限エラーなど、続けても全曲失敗する端末ストレージ障害かどうか（P1-21）。
+    private static func isFatalStorageError(_ error: Error) -> Bool {
+        if let dl = error as? DownloadError, case .message(let text) = dl, text.contains("空き容量") { return true }
+        let ns = error as NSError
+        if ns.domain == NSCocoaErrorDomain && (ns.code == NSFileWriteOutOfSpaceError || ns.code == NSFileWriteNoPermissionError) { return true }
+        if ns.domain == NSPOSIXErrorDomain && [Int(ENOSPC), Int(EACCES), Int(EPERM), Int(EROFS)].contains(ns.code) { return true }
+        return false
+    }
+
     /// 配信先解決（API）の失敗が待機再試行の対象かどうか。認証切れ・レート制限・リスク制御・保護動画・キャンセルは再試行しない。
     private static func shouldRetryResolve(_ error: Error) -> Bool {
         if error is CancellationError || (error as? DownloadError)?.isCancelled == true { return false }
+        if isFatalStorageError(error) { return false }
         if let bili = error as? BilibiliError {
             if bili.stopBatch { return false }
+            if bili.retryable { return true }
             if let status = bili.httpStatus { return status == 403 || status >= 500 }
             return false
         }
@@ -900,8 +624,8 @@ final class DownloadService: ObservableObject, MediaProvider {
         } catch {
             if let job { await transfers.cancel(job.id); transfers.remove(job.id) }
             progress[id] = nil
-            // ログインが必要・リスク制御・混雑・配信先の拒否は、続けて次の曲を要求せず、まとめての保存を止める
-            if (error as? BilibiliError)?.stopBatch == true || (error as? DownloadError)?.isRefusal == true {
+            // ログインが必要・リスク制御・混雑・配信先の拒否・容量不足/権限エラーは、続けて次の曲を要求せず、まとめての保存を止める
+            if (error as? BilibiliError)?.stopBatch == true || (error as? DownloadError)?.isRefusal == true || Self.isFatalStorageError(error) {
                 batchStopped = true
                 message = "まとめての保存を止めました：\(Self.describe(error))"
             }
@@ -963,12 +687,21 @@ final class DownloadService: ObservableObject, MediaProvider {
         waiting.quality = job.quality
         waiting.message = "再試行待機中（\(nextAttempt)/\(maxRetries)回目）"
         await update(waiting)
-        finishing.remove(job.id)
 
         let recordId = job.recordId
+        if cancelRequested.remove(recordId) != nil {
+            var cancelled = DeviceMediaRecord(key: job.key, kind: job.kind, state: .cancelled)
+            cancelled.quality = job.quality
+            cancelled.message = "取り消しました。"
+            await update(cancelled)
+            finishing.remove(job.id)
+            return
+        }
         let delay = retryDelayNanoseconds
+        let token = UUID()
         let task = Task { [weak self] in
             guard let self else { return }
+            defer { if self.running[recordId]?.token == token { self.running[recordId] = nil } }
             do {
                 if delay > 0 { try await Task.sleep(nanoseconds: delay) }
                 try Task.checkCancellation()
@@ -977,17 +710,13 @@ final class DownloadService: ObservableObject, MediaProvider {
                 cancelled.quality = job.quality
                 cancelled.message = "取り消しました。"
                 await self.update(cancelled)
-                self.running[recordId] = nil
                 return
             }
-            guard !self.removingAll else {
-                self.running[recordId] = nil
-                return
-            }
+            guard !self.removingAll else { return }
             await self.begin(key: job.key, kind: job.kind, url: sourceURL, title: job.title, height: job.requestedHeight, attempt: nextAttempt, reuseAudio: job.layout == "dash-local")
-            self.running[recordId] = nil
         }
-        running[recordId] = task
+        running[recordId] = RunningEntry(token: token, task: task)
+        finishing.remove(job.id)
     }
 
     /// 失敗・取り消し：通信を止め、作業を消し、記録を更新する。
@@ -1037,7 +766,11 @@ final class DownloadService: ObservableObject, MediaProvider {
                     transfers.remove(job.id)
                     jobRecords.removeValue(forKey: job.id)
                     progress[id] = nil
-                    await begin(key: job.key, kind: "video", url: url, title: job.title, height: job.requestedHeight, attempt: job.retryCount, reuseAudio: false)
+                    let token = UUID()
+                    let fallback = Task { await self.begin(key: job.key, kind: "video", url: url, title: job.title, height: job.requestedHeight, attempt: job.retryCount, reuseAudio: false) }
+                    running[id] = RunningEntry(token: token, task: fallback)
+                    await fallback.value
+                    if running[id]?.token == token { running[id] = nil }
                     return
                 }
             } else if job.kind == "video", job.layout == "dash", files.count == 2 {
@@ -1118,82 +851,4 @@ final class DownloadService: ObservableObject, MediaProvider {
         if available < bytes + bytes / 5 + 100 * 1024 * 1024 { throw DownloadError.message("空き容量が足りません。不要なデータを消してから、もう一度お試しください。") }
     }
 
-    // MARK: オンライン再生
-
-    /// 再生に使う音声ファイル。保存済みならそれ、なければ一時ファイルへ取得する（オンライン再生）。同じ曲の取得が重なったら、1つにまとめる。取得できなければ、理由つきで失敗する（再試行や回避はしない）。
-    /// 音声を保存していなくても、動画を保存済みなら、その音声を使う（動画だけを保存した曲が、オフラインで再生できないのを防ぐ）。
-    func playableFile(for entry: EntryItem) async throws -> URL {
-        guard let key = await key(for: entry), let url = entry.url else { throw DownloadError.message("この曲の情報を確認できません。") }
-        if let saved = savedFile(key: key) ?? savedFile(key: key, kind: "video") { return saved }
-        if let existing = fetching[key] { return try await existing.value }
-        let task = Task { try await self.fetchOnline(key: key, url: url) }
-        fetching[key] = task
-        defer { fetching[key] = nil }
-        let file = try await task.value
-        served = Array((served.filter { $0 != file } + [file]).suffix(3))
-        return file
-    }
-
-    private func fetchOnline(key: String, url: String) async throws -> URL {
-        try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
-        let name = key.replacingOccurrences(of: ":", with: "_") + ".m4a"
-        let cached = cacheDirectory.appendingPathComponent(name)
-        if FileManager.default.fileExists(atPath: cached.path), (try? await MediaProcessor.validate(file: cached, needsVideo: false, expectedDuration: 0)) != nil {
-            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: cached.path)
-            return cached
-        }
-        let staging = cacheDirectory.appendingPathComponent(".dl-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: staging) }
-        let media = try await bilibili.resolve(url: url, kind: "audio")
-        Task { if await self.ensureFrame(key: key, url: url, coverURL: media.thumbnailURL) { self.batchStopped = true } }
-        try Self.ensureSpace(for: Int64(media.streams.reduce(0) { $0 + $1.size }), at: cacheDirectory)
-        let files = try await downloader.download(streams: media.streams, into: staging) { _ in }
-        guard let first = files.first else { throw DownloadError.message("配信先から取得できません。") }
-        let output = staging.appendingPathComponent(name)
-        _ = try await MediaProcessor.finalizeAudio(input: first, output: output, expectedDuration: media.duration)
-        // 再生中のファイルを置き換えない：再生に渡している最中の名前とぶつかる場合は別名へ移して壊れたキャッシュを返さない
-        var destination = cached
-        if FileManager.default.fileExists(atPath: cached.path) {
-            if served.contains(cached) {
-                destination = cacheDirectory.appendingPathComponent(key.replacingOccurrences(of: ":", with: "_") + "-\(UUID().uuidString.prefix(8)).m4a")
-            } else {
-                try? FileManager.default.removeItem(at: cached)
-            }
-        }
-        try FileManager.default.moveItem(at: output, to: destination)
-        trimCache(keeping: [destination] + served)
-        return destination
-    }
-
-    /// 大量ダウンロード完了時に 1920px サムネイル抽出タスクが並列爆発しないよう直列化する。
-    private func enqueueArtworkPost(_ work: @escaping @MainActor () async -> Void) {
-        let previous = artworkPostChain
-        artworkPostChain = Task {
-            await previous?.value
-            await work()
-        }
-    }
-
-    /// 一時ファイルが上限を超えたら、古いものから消す（いま取得したもの・直近に再生へ渡したものは消さない。自分のキャッシュだけ）。
-    private func trimCache(keeping: [URL]) {
-        let cacheDir = cacheDirectory
-        let keep = Set(keeping)
-        let limit = Self.cacheLimit
-        Task.detached(priority: .utility) {
-            let manager = FileManager.default
-            guard let names = try? manager.contentsOfDirectory(atPath: cacheDir.path) else { return }
-            var items: [(url: URL, date: Date, size: Int64)] = names.filter { !$0.hasPrefix(".") }.compactMap { name in
-                let url = cacheDir.appendingPathComponent(name)
-                guard let attributes = try? manager.attributesOfItem(atPath: url.path) else { return nil }
-                return (url, (attributes[.modificationDate] as? Date) ?? .distantPast, (attributes[.size] as? NSNumber)?.int64Value ?? 0)
-            }
-            items.sort { $0.date < $1.date }
-            var total = items.reduce(0) { $0 + $1.size }
-            for item in items where total > limit && !keep.contains(item.url) {
-                try? manager.removeItem(at: item.url)
-                total -= item.size
-            }
-        }
-    }
 }

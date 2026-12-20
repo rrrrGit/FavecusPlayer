@@ -1,10 +1,25 @@
 'use strict';
 // 画面（app.js）を、読み込み順に分けたもの：曲・リストの追加、既存の曲、リストの操作メニュー。全体は、classic script として順に読み込む（index.html）。
+const RECENT_DESTINATIONS_KEY = 'favecus-recent-destinations';
+let recentDestinations = (() => {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(RECENT_DESTINATIONS_KEY) : null;
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter(id => typeof id === 'string').slice(0, 5) : [];
+  } catch { return []; }
+})();
+function RecordRecentDestinations(ids) {
+  if (!Array.isArray(ids) || !ids.length) return;
+  const next = [...ids.filter(id => typeof id === 'string'), ...recentDestinations];
+  recentDestinations = [...new Set(next)].slice(0, 5);
+  try { if (typeof localStorage !== 'undefined') localStorage.setItem(RECENT_DESTINATIONS_KEY, JSON.stringify(recentDestinations)); } catch { /* 永続化不可環境ではメモリ保持のみ */ }
+}
 function AddDestinations({ exclude = [], initialIds = null } = {}) {
   const excluded = () => typeof exclude === 'function' ? exclude() : exclude;
   const activeId = List().id, selected = new Set(initialIds || (excluded().includes(activeId) ? [] : [activeId])), box = Element('fieldset', 'add-destinations');
   box.append(Element('legend', '', '追加先のプレイリスト（複数選択可）'));
-  const choices = Element('div', 'destination-choices'), expanded = new Set(), revealed = new Set(); let picker;
+  const recentBox = Element('div', 'recent-destinations hidden'), choices = Element('div', 'destination-choices'), expanded = new Set(), revealed = new Set(); let picker;
+  const recentThumbs = PickerThumbOptions(recentBox), choiceThumbs = PickerThumbOptions(choices);
   for (const id of selected) tree.ExpandTo(state, id, expanded);
   const search = Element('input', 'destination-search'), trackSearch = Element('input', 'destination-track-search'), results = Element('div', 'destination-results');
   search.type = trackSearch.type = 'search'; search.placeholder = '追加先のプレイリスト名を検索'; trackSearch.placeholder = '選択した追加先の曲を検索（子も含む）';
@@ -15,13 +30,40 @@ function AddDestinations({ exclude = [], initialIds = null } = {}) {
     results.append(Element('p', 'form-note', `${matches.length}件${matches.length > 100 ? '（先頭100件を表示）' : ''}${!ids.length ? ' · 追加先にチェックしてください' : ''}`));
     for (const { p, e } of matches.slice(0, 100)) { const row = Element('p', 'destination-result'); row.append(Element('strong', '', EntryTitle(e)), Element('small', '', tree.Path(state, p.id).map(p => p.name).join('/'))); results.append(row); }
   };
+  const renderRecent = () => {
+    recentThumbs.onBeforeRender();
+    recentBox.replaceChildren();
+    const byId = new Map(state.playlists.map(p => [p.id, p]));
+    const items = recentDestinations.filter(id => byId.has(id) && !excluded().includes(id));
+    recentBox.classList.toggle('hidden', !items.length);
+    if (!items.length) return;
+    recentBox.append(Element('span', 'recent-dest-label', '最近使った追加先'));
+    const list = Element('div', 'recent-dest-list');
+    for (const id of items) {
+      const p = byId.get(id), isOn = selected.has(id);
+      const chip = Button('', 'recent-dest-chip' + (isOn ? ' selected' : ''), () => {
+        picker?.get();
+        if (selected.has(id)) selected.delete(id); else { selected.add(id); tree.ExpandTo(state, id, expanded); }
+        render();
+      }, `${p.name}を${isOn ? '解除' : '選択'}`);
+      chip.dataset.playlistId = id;
+      chip.setAttribute('aria-pressed', String(isOn));
+      const thumb = Element('img', 'picker-thumb'); thumb.src = 'music.png'; thumb.alt = ''; thumb.draggable = false;
+      recentThumbs.decorateThumb(thumb, id);
+      chip.append(thumb, Element('span', 'recent-dest-name', p.name));
+      list.append(chip);
+    }
+    recentBox.append(list);
+  };
   const render = () => {
     for (const id of excluded()) if (!revealed.has(id)) { tree.ExpandTo(state, id, expanded); revealed.add(id); }
-    picker = window.FavecusTreeView(choices, state, { checkboxes: true, expanded, selected, query: search.value, disabled: id => excluded().includes(id), onChange: inspect }); inspect();
+    choices.replaceChildren();
+    picker = window.FavecusTreeView(choices, state, { checkboxes: true, expanded, selected, query: search.value, disabled: id => excluded().includes(id), ...choiceThumbs, onChange: () => { renderRecent(); inspect(); } });
+    renderRecent(); inspect();
   };
   search.oninput = () => { picker?.get(); render(); }; trackSearch.oninput = inspect;
   const create = Button('＋ 新規プレイリストを作成', 'button secondary destination-create', () => CreateNestedPlaylist(id => { picker.get(); selected.add(id); tree.ExpandTo(state, id, expanded); render(); }));
-  box.append(search, choices, create, Element('small', 'form-note', 'チェックしたリストだけに追加します。追加元は表示したまま選択不可にします。検索で隠れた選択も保持します。'), trackSearch, results);
+  box.append(recentBox, search, choices, create, Element('small', 'form-note', 'チェックしたリストだけに追加します。追加元は表示したまま選択不可にします。検索で隠れた選択も保持します。'), trackSearch, results);
   $('modal-body').append(box); render();
   const get = () => {
     const ids = picker.get().filter(id => !excluded().includes(id));
@@ -40,8 +82,9 @@ function CreateNestedPlaylist(onCreated, excludeId = null) {
   const submit = Element('button', 'button primary', '作成する'); submit.type = 'submit'; footer.append(cancel, submit);
   form.append(Element('h2', '', '新規プレイリストを作成'), nameLabel, parents, notice, footer);
   dialog.append(form); document.body.append(dialog);
-  const picker = window.FavecusParentPicker(parents, state, { excludeId });
-  const close = () => { dialog.close(); dialog.remove(); };
+  const nestedThumbs = PickerThumbOptions(parents);
+  const picker = window.FavecusParentPicker(parents, state, { excludeId, ...nestedThumbs });
+  const close = () => { nestedThumbs.onBeforeRender(); dialog.close(); dialog.remove(); };
   cancel.onclick = close; dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
   form.onsubmit = async event => {
     event.preventDefault(); if (submit.disabled) return; submit.disabled = true;
@@ -64,6 +107,7 @@ async function ReviewAddition(plan, epoch, onComplete) {
       const result = await api.commitAdd(plan.id, allowedIds);
       if (reviewEpoch === modalEpoch) {
         state = result.state; Render();
+        if (plan.destinationIds) RecordRecentDestinations(plan.destinationIds);
         onComplete?.(result);
         Toast(`${result.added}曲を追加しました。${result.skipped ? `重複候補${result.skipped}件は追加しませんでした。` : ''}${plan.warnings.join(' ')}`);
       }
@@ -104,11 +148,11 @@ async function AddSelected(action, destinationIds, onComplete) {
   const epoch = modalEpoch;
   Toast('追加する曲の名前と重複を確認しています…');
   const plan = await api.prepareAdd({ ...action, destinationIds });
-  return ReviewAddition(plan, epoch, onComplete);
+  return ReviewAddition(plan ? { ...plan, destinationIds } : plan, epoch, onComplete);
 }
 function AddURL(prefill = {}) {
   let destinations, resolved = null, readInput = '', request = 0;
-  OpenModal('URLから追加', `<label class="field">Bilibiliの共有文・動画URL・再生リストURL<textarea id="url-input" maxlength="8192" placeholder="https://www.bilibili.com/video/BV…/" required></textarea><small>「読み込み」で単体動画・再生リストを判定します。短縮URLは通常の動画URLへ置き換えてください。単体動画のURLは1行1件で最大100件まで読み込めます。</small></label>
+  OpenModal('URLから追加', `<label class="field">Bilibiliの共有文・動画URL・再生リストURL<textarea id="url-input" maxlength="8192" placeholder="https://www.bilibili.com/video/BV…/" required></textarea><small>「読み込み」で単体動画・再生リストを判定します。短縮URL（b23.tv等）も自動で展開します。単体動画のURLは1行1件で最大100件まで読み込めます。</small></label>
     <button id="url-load" type="button" class="button secondary">読み込み</button><p id="url-analysis" class="status-detail" role="status">URLを入力して読み込んでください。</p>
     <div id="url-single" class="hidden"><label class="field">表示する名前（任意）<input id="url-title" maxlength="180"></label><button id="url-get-title" type="button" class="button secondary">動画タイトルを取得</button></div>
     <div id="url-related" class="settings-actions hidden"></div>`, async () => {
@@ -157,11 +201,11 @@ function AddURL(prefill = {}) {
 // フォルダから追加：フォルダの中の動画・音楽（サブフォルダも。最大2000件）を、埋め込みのタグ（曲名・アーティスト）つきで、まとめて追加する。
 function AddLocalFolder() {
   let destinations;
-  OpenModal('フォルダから追加', '<p class="form-note">追加先を選んでから、フォルダを選びます。フォルダの中の動画・音楽ファイル（サブフォルダも。最大2000件）を、PC内に1回だけ取り込みます（元のファイルは変えません）。ファイルに曲名・アーティストの曲名のタグがあれば、曲名に使います。</p>', async () => {
+  OpenModal('フォルダから追加', '<p class="form-note">追加先を選んでから、フォルダを選びます。フォルダの中の動画・音楽ファイル（サブフォルダも。最大2000件）を、PC内に1回だけ取り込みます（元のファイルは変えません）。ファイルに曲名・アーティストのタグがあれば、曲名に使います。</p>', async () => {
     const epoch = modalEpoch, ids = destinations();
     Toast('フォルダの中のファイルを調べています…');
     const plan = await api.prepareFolder(ids);
-    return ReviewAddition(plan, epoch);
+    return ReviewAddition(plan ? { ...plan, destinationIds: ids } : plan, epoch);
   }, 'フォルダを選んで追加');
   destinations = AddDestinations();
 }
@@ -170,7 +214,7 @@ function AddLocalFiles() {
   OpenModal('ファイルを追加', '<p class="form-note">追加先を選んでから、動画・音楽ファイルを選択します。ファイルはPC内に1回だけ取り込み、チェックしたリストで共通のファイルを使います。</p>', async () => {
     const epoch = modalEpoch, ids = destinations();
     const plan = await api.prepareFiles(ids);
-    return ReviewAddition(plan, epoch);
+    return ReviewAddition(plan ? { ...plan, destinationIds: ids } : plan, epoch);
   }, 'ファイルを選んで追加');
   destinations = AddDestinations();
   $('modal-body').append(Button('フォルダごと追加…（サブフォルダも・タグを読む）', 'button secondary', () => { CloseModal(); AddLocalFolder(); }));
@@ -184,7 +228,15 @@ function ExistingTracks() {
     <div id="existing-tracks" class="favorite-list"></div><button id="existing-move" type="button" class="button secondary">既存のプレイリストから移動</button>`, () => AddSelected({ type: 'add-existing', entries: [...selected.values()] }, destinations()), '選択した曲を追加');
   $('modal-actions').append($('existing-move'));
   destinations = AddDestinations({ exclude: () => [...new Set([sourcePicker?.get(), ...[...selected.values()].map(e => e.playlistId)].filter(Boolean))] });
-  $('existing-move').onclick = () => PerformModal(async () => { const result = await api.moveTracks({ entries: [...selected.values()], destinationIds: destinations() }); state = result.state; Render(); Toast(`${result.moved}曲を移動しました。`); }, true);
+  $('existing-move').onclick = () => PerformModal(async () => {
+    const destinationIds = destinations(), entries = [...selected.values()];
+    const beforeDestIds = SnapshotPlaylistEntryIds(destinationIds);
+    const placements = new Map(entries.map(e => [`${e.playlistId}:${e.entryId}`, EntryPlacement(e.playlistId, e.entryId)]));
+    const result = await api.moveTracks({ entries, destinationIds });
+    RecordRecentDestinations(destinationIds); state = result.state; Render();
+    const moves = (result.mappings || []).map(m => ({ ...m, ...(placements.get(`${m.playlistId}:${m.entryId}`) || {}) }));
+    Toast(`${result.moved}曲を移動しました。`, { undo: BuildMoveUndo(beforeDestIds, moves) });
+  }, true);
   let visible = [];
   const updateCount = () => { destinations.refresh(); $('existing-count').textContent = `${selected.size}曲を選択中`; $('modal-submit').disabled = !selected.size; if ($('existing-move')) $('existing-move').disabled = !selected.size; };
   const render = () => {
@@ -202,7 +254,7 @@ function ExistingTracks() {
     $('existing-tracks').replaceChildren(...nodes);
     updateCount();
   };
-  sourcePicker = window.FavecusParentPicker($('existing-source'), state, { selected: state.playlists.find(p => p.id !== List().id && p.entries.length)?.id || null, rootLabel: 'ライブラリ全体', label: '追加元のプレイリストを検索', onChange: render });
+  sourcePicker = window.FavecusParentPicker($('existing-source'), state, { selected: state.playlists.find(p => p.id !== List().id && p.entries.length)?.id || null, rootLabel: 'ライブラリ全体', label: '追加元のプレイリストを検索', ...PickerThumbOptions($('existing-source')), onChange: render });
   $('existing-filter').oninput = render;
   $('existing-all').onclick = () => { for (const { key, ref } of visible) selected.set(key, ref); render(); };
   $('existing-none').onclick = () => { selected.clear(); render(); }; render();
@@ -211,7 +263,7 @@ function NewList(parentId = null) {
   let picker;
   OpenModal('新しいプレイリスト', '<label class="field">名前<input id="name-input" maxlength="60" required></label><div class="field"><span>親プレイリスト</span><div id="new-parent"></div></div>', async () => {
     await Action({ type: 'create', name: $('name-input').value, parentId: picker.get() }); tree.ExpandTo(state, state.activePlaylistId, expandedLists); allListsView = false; Render();
-  }, '作成する'); picker = window.FavecusParentPicker($('new-parent'), state, { selected: parentId }); $('name-input').focus();
+  }, '作成する'); picker = window.FavecusParentPicker($('new-parent'), state, { selected: parentId, ...PickerThumbOptions($('new-parent')) }); $('name-input').focus();
 }
 let existingPopup = null;
 function CloseExistingPopup(restoreFocus = false) {
@@ -222,23 +274,39 @@ function CloseExistingPopup(restoreFocus = false) {
 }
 function ExistingMenu() {
   if (existingPopup) { CloseExistingPopup(true); return; }
+  if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup();
+  if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu();
+  CloseTransportMenu();
+  window.FavecusHome?.CloseMenu?.($('home'));
   existingPopup = Element('div', 'existing-popup'); existingPopup.setAttribute('role', 'menu');
-  existingPopup.append(Button('既存のプレイリストから楽曲を追加', 'popup-item', () => { CloseExistingPopup(); ExistingTracks(); }), Button('プレイリスト単位で取り込む', 'popup-item', () => { CloseExistingPopup(); AttachPlaylists(); }));
+  const first = Button('既存のプレイリストから楽曲を追加', 'popup-item', () => { CloseExistingPopup(); ExistingTracks(); });
+  const second = Button('プレイリスト単位で取り込む', 'popup-item', () => { CloseExistingPopup(); AttachPlaylists(); });
+  first.setAttribute('role', 'menuitem'); second.setAttribute('role', 'menuitem');
+  existingPopup.append(first, second);
+  existingPopup.addEventListener('keydown', event => {
+    const items = [first, second];
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const idx = items.indexOf(document.activeElement);
+      items[(idx + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus();
+    }
+  });
   $('add-existing').parentElement.append(existingPopup); const bounds = $('add-existing').getBoundingClientRect();
   existingPopup.style.top = `${bounds.bottom + 6}px`; existingPopup.style.left = `${Math.max(8, Math.min(bounds.left, window.innerWidth - 300))}px`;
   if (typeof SendBounds === 'function') SendBounds();
+  first.focus?.({ preventScroll: true });
 }
 function AttachPlaylists() {
   const parent = List(), expanded = new Set(); tree.ExpandTo(state, parent.id, expanded); let picker;
   OpenModal('プレイリスト単位で取り込む', '<p class="form-note">参照として子に登録します。同じリストの曲を編集すると、参照している場所にも反映されます。自分自身や循環につながるリストは選択不可です。矢印で子を開けます。</p><div id="attach-lists" class="destination-choices"></div><label class="check-row"><input id="attach-remove" type="checkbox">取り込み元のプレイリストを削除する（この親へ移動）</label>', async () => {
     await Action({ type: 'playlist-attach', playlistId: parent.id, ids: picker.get(), removeOriginal: $('attach-remove').checked });
   }, '取り込む');
-  picker = window.FavecusTreeView($('attach-lists'), state, { checkboxes: true, expanded, disabled: id => !tree.CanParent(state, id, parent.id) });
+  picker = window.FavecusTreeView($('attach-lists'), state, { checkboxes: true, expanded, disabled: id => !tree.CanParent(state, id, parent.id), ...PickerThumbOptions($('attach-lists')) });
 }
 function MovePlaylist(id) {
   let picker;
   OpenModal('プレイリストを移動', '<div class="field"><span>新しい親プレイリスト</span><div id="move-parent"></div></div><p class="form-note">「最上位（親なし）」を選ぶと独立したリストに戻します。移動すると以前の親・最上位からの参照は外れます。自分自身と子孫は表示したまま選択不可にします。</p><button id="move-new-parent" type="button" class="button secondary">新しい親プレイリストを作成する</button>', () => Action({ type: 'playlist-move', playlistId: id, parentId: picker.get() }), '移動する');
-  picker = window.FavecusParentPicker($('move-parent'), state, { excludeId: id });
+  picker = window.FavecusParentPicker($('move-parent'), state, { excludeId: id, ...PickerThumbOptions($('move-parent')) });
   $('move-new-parent').onclick = () => CreateNestedPlaylist(async parentId => { await Action({ type: 'playlist-move', playlistId: id, parentId }); CloseModal(); }, id);
 }
 function DropPlaylist(item, targetId, mode, parentId) {
@@ -279,27 +347,38 @@ function PlaylistLockDialog(p, back = null) {
 }
 function ListMenu() {
   const p = List();
+  let autoDlLoaded = false;
   OpenModal('プレイリストを編集', '<label class="field">名前<input id="name-input" maxlength="60" required></label><label class="check-row"><input id="include-in-all" type="checkbox">全体再生・全体シャッフルに含める</label><p class="form-note">オフにするとこのリストと配下を全体再生から外します。個別に選んだリストは再生できます。</p><section class="settings-block"><h3>自動オフライン保存（このPCのみ）</h3><label class="field">自動保存の形式<select id="auto-dl-mode"><option value="off">オフ</option><option value="audio">音声を自動保存（m4a）</option><option value="video:360">動画を自動保存（360p）</option><option value="video:720">動画を自動保存（720p）</option><option value="video:1080">動画を自動保存（1080p）</option></select></label><label class="check-row"><input id="auto-dl-children" type="checkbox">子のプレイリストも自動保存に含める</label><p class="form-note">起動時・曲追加時・同期時に未保存のBilibili曲だけを自動で保存します。オフにしても保存済みファイルは消えません。</p></section><div id="list-delete-area"></div>', async () => {
     const mode = $('auto-dl-mode')?.value || 'off';
     const includeChildren = $('auto-dl-children')?.checked === true;
     const rule = mode === 'off' ? null : mode === 'audio' ? { kind: 'audio', height: 720, includeChildren } : { kind: 'video', height: Number(mode.split(':')[1]) || 720, includeChildren };
     await Action({ type: 'playlist-properties', playlistId: p.id, name: $('name-input').value, includeInAll: $('include-in-all').checked });
-    if (api.autoDownloadsSet) await api.autoDownloadsSet(p.id, rule);
+    if (autoDlLoaded && api.autoDownloadsSet) await api.autoDownloadsSet(p.id, rule);
   });
   $('name-input').value = p.name;
   $('include-in-all').checked = p.includeInAll !== false;
-  const syncAutoInputs = () => { if ($('auto-dl-children')) $('auto-dl-children').disabled = ($('auto-dl-mode')?.value || 'off') === 'off'; };
+  const syncAutoInputs = () => { if ($('auto-dl-children')) $('auto-dl-children').disabled = !autoDlLoaded || ($('auto-dl-mode')?.value || 'off') === 'off'; };
   if ($('auto-dl-mode')) {
-    $('auto-dl-mode').onchange = syncAutoInputs;
-    syncAutoInputs();
-    const epoch = modalEpoch;
-    api.autoDownloadsGet?.().then(rules => {
-      if (epoch !== modalEpoch || !$('modal').open || !$('auto-dl-mode')) return;
-      const rule = rules?.[p.id];
-      $('auto-dl-mode').value = !rule ? 'off' : rule.kind === 'video' ? `video:${rule.height || 720}` : 'audio';
-      $('auto-dl-children').checked = rule?.includeChildren === true;
+    if (api.autoDownloadsGet) {
+      $('auto-dl-mode').disabled = true;
       syncAutoInputs();
-    }).catch(() => {});
+      const epoch = modalEpoch;
+      api.autoDownloadsGet().then(rules => {
+        if (epoch !== modalEpoch || !$('modal').open || !$('auto-dl-mode')) return;
+        const rule = rules?.[p.id];
+        $('auto-dl-mode').value = !rule ? 'off' : rule.kind === 'video' ? `video:${rule.height || 720}` : 'audio';
+        $('auto-dl-children').checked = rule?.includeChildren === true;
+        autoDlLoaded = true;
+        $('auto-dl-mode').disabled = false;
+        syncAutoInputs();
+      }).catch(() => {
+        if (epoch === modalEpoch && $('auto-dl-mode')) { autoDlLoaded = true; $('auto-dl-mode').disabled = false; syncAutoInputs(); }
+      });
+    } else {
+      autoDlLoaded = true;
+      syncAutoInputs();
+    }
+    $('auto-dl-mode').onchange = syncAutoInputs;
   }
   $('list-delete-area').append(Button('プレイリストを移動', 'button secondary', () => MovePlaylist(p.id)));
   $('list-delete-area').append(Button('このプレイリストの動画・音声を保存', 'button secondary', DownloadsDialog));
@@ -307,7 +386,7 @@ function ListMenu() {
   $('list-delete-area').append(Button('削除ロックの設定', 'button secondary', () => PlaylistLockDialog(p, ListMenu)));
   if (state.playlists.length > 1 && !p.locked && !inherited) $('list-delete-area').append(Button('このプレイリストを削除', 'button secondary danger', () => {
     CloseModal();
-    OpenModal('プレイリストを削除', '<p class="form-note" id="delete-note"></p><label class="check-row"><input type="checkbox" id="delete-children">子孫もまとめて削除（他の親にも属する子は残す）</label>', async () => { await Action({ type: 'delete', playlistId: p.id, includeChildren: $('delete-children').checked }); Toast('プレイリストを削除しました。取り込んだ動画ファイルはPCに残ります。'); }, '削除する');
+    OpenModal('プレイリストを削除', '<p class="form-note" id="delete-note"></p><label class="check-row"><input type="checkbox" id="delete-children">子孫もまとめて削除（他の親にも属する子は残す）</label>', async () => { await Action({ type: 'delete', playlistId: p.id, includeChildren: $('delete-children').checked }); }, '削除する');
     $('delete-children').parentElement.hidden = !p.childIds?.length;
     $('delete-note').textContent = `「${p.name}」を削除します。登録した一覧が失われます。`;
   }));

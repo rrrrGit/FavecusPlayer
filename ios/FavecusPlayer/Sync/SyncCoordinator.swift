@@ -57,9 +57,14 @@ final class SyncCoordinator: ObservableObject {
     private var pendingReset: Task<Void, Never>?
     private var debounce: Task<Void, Never>?
     private nonisolated(unsafe) var foreground: NSObjectProtocol?
+    private nonisolated(unsafe) var inactive: NSObjectProtocol?
+    private var notifications: Task<Void, Never>?
+    private var lastKnownSeq: Int64 = 0
     var onResetExtras: (() -> Void)?
 
     deinit {
+        notifications?.cancel()
+        if let inactive { NotificationCenter.default.removeObserver(inactive) }
         if let foreground { NotificationCenter.default.removeObserver(foreground) }
     }
 
@@ -108,6 +113,10 @@ final class SyncCoordinator: ObservableObject {
         if let conflicts = summary["conflicts"] as? Int { next.conflicts = conflicts }
         if let last = summary["lastSyncAt"] as? Double { next.lastSyncAt = last }
         status = next
+        if !config.enabled || !blockedReason.isEmpty || !signedInCache {
+            notifications?.cancel()
+            notifications = nil
+        }
     }
 
     func configure(url: String, anonKey: String) async throws {
@@ -141,6 +150,9 @@ final class SyncCoordinator: ObservableObject {
         try host.setSession(String(decoding: data, as: UTF8.self))
         signedInCache = true
         opened = false // アカウントが変わり得るので、同期のJSを開き直す
+        notifications?.cancel()
+        notifications = nil
+        lastKnownSeq = 0
         config.email = email.trimmingCharacters(in: .whitespacesAndNewlines)
         try writeConfig()
         publish(state: status.state, message: status.message)
@@ -167,6 +179,12 @@ final class SyncCoordinator: ObservableObject {
         store.onChange = { [weak self] bySync in self?.storeChanged(bySync: bySync) }
         #if canImport(UIKit)
         if foreground == nil {
+            inactive = NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.notifications?.cancel()
+                    self?.notifications = nil
+                }
+            }
             foreground = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in
                     self?.request()
@@ -343,6 +361,85 @@ final class SyncCoordinator: ObservableObject {
     }
 
 
+    // 同期に成功した本人のセッションだけを使用する。通知の内容を直接書き込まない。
+    private func startNotifications() {
+        #if canImport(UIKit)
+        guard notifications == nil, UIApplication.shared.applicationState == .active,
+              config.enabled, blockedReason.isEmpty,
+              config.url.range(of: #"^https://[a-z0-9-]+\.supabase\.co$"#, options: .regularExpression) != nil,
+              var endpoint = URLComponents(string: config.url) else { return }
+        endpoint.scheme = "wss"
+        endpoint.path = "/realtime/v1/websocket"
+        endpoint.queryItems = [URLQueryItem(name: "apikey", value: config.anonKey), URLQueryItem(name: "vsn", value: "1.0.0")]
+        guard let url = endpoint.url, let user = session()?.userId else { return }
+        notifications = Task { [weak self] in
+            defer { self?.notifications = nil }
+            var delay: UInt64 = 3
+            while !Task.isCancelled, UIApplication.shared.applicationState == .active {
+                guard let current = self?.session(), current.userId == user,
+                      let token = current.json["accessToken"] as? String else { return }
+                do {
+                    try await Self.listen(url: url, user: user, token: token) { [weak self] seq in
+                        guard let self, !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
+                        if let seq, seq > 0, seq <= self.lastKnownSeq { return }
+                        delay = 3
+                        self.scheduleDebouncedSync()
+                    }
+                } catch { /* 再接続後に通常の同期で補う */ }
+                guard !Task.isCancelled else { return }
+                try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+                guard !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
+                delay = min(120, delay * 2)
+                // 期限切れの認証も通常の同期で更新する。
+                _ = await self?.syncNow()
+            }
+        }
+        #endif
+    }
+
+    private static func listen(url: URL, user: String, token: String, wake: (Int64?) -> Void) async throws {
+        let socket = URLSession.shared.webSocketTask(with: url)
+        let topic = "realtime:library"
+        let watch = ["event": "*", "schema": "public", "table": "sync_meta", "filter": "user_id=eq." + user]
+        let config: [String: Any] = ["postgres_changes": [watch], "broadcast": ["ack": false, "self": false], "presence": ["enabled": false]]
+        let join: [String: Any] = ["topic": topic, "event": "phx_join", "ref": "1",
+                                   "payload": ["config": config, "access_token": token] as [String: Any]]
+        let data = try JSONSerialization.data(withJSONObject: join)
+        socket.resume()
+        defer { socket.cancel(with: .goingAway, reason: nil) }
+        try await withTaskCancellationHandler(operation: {
+            try await socket.send(.string(String(decoding: data, as: UTF8.self)))
+            var pending = true
+            let pulse = Task { @MainActor in
+                while !Task.isCancelled {
+                    try await Task.sleep(nanoseconds: 22_000_000_000)
+                    if pending { socket.cancel(); return }
+                    pending = true
+                    do { try await socket.send(.string(#"{"topic":"phoenix","ref":"2","event":"heartbeat","payload":{}}"#)) }
+                    catch { socket.cancel(); return }
+                }
+            }
+            defer { pulse.cancel() }
+            while !Task.isCancelled {
+                guard case let .string(text) = try await socket.receive(),
+                      let message = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+                      let payload = message["payload"] as? [String: Any],
+                      let event = message["event"] as? String else { continue }
+                if event == "phx_error" || event == "phx_close" || payload["status"] as? String == "error" { return }
+                if event == "phx_reply", payload["status"] as? String == "ok" {
+                    pending = false
+                    if message["ref"] as? String == "1" { wake(nil) }
+                }
+                if event == "postgres_changes", message["topic"] as? String == topic,
+                   let change = payload["data"] as? [String: Any], change["table"] as? String == "sync_meta",
+                   let record = change["record"] as? [String: Any], record["user_id"] as? String == user {
+                    let seq = (record["last_seq"] as? NSNumber)?.int64Value
+                    wake(seq)
+                }
+            }
+        }, onCancel: { socket.cancel() })
+    }
+
     private func cycle() async -> Bool {
         guard config.enabled, blockedReason.isEmpty else { return false }
         guard await open() else { return false }
@@ -356,6 +453,8 @@ final class SyncCoordinator: ObservableObject {
             let result = try await call("SyncCycle", ["origin": ["url": config.url, "userId": current.userId]])
             guard config.enabled, opened else { return false }
             if result["mismatch"] as? Bool == true {
+                notifications?.cancel()
+                notifications = nil
                 publish(state: .error, message: (result["error"] as? String) ?? "接続先またはアカウントが異なります。", summary: result)
                 return false
             }
@@ -369,7 +468,13 @@ final class SyncCoordinator: ObservableObject {
                 extrasNotice = (extras["ok"] as? Bool == false) ? (extras["error"] as? String ?? "") : ""
             }
             if result["ok"] as? Bool == true {
+                if let stateText = host.readState(),
+                   let obj = try? JSONSerialization.jsonObject(with: Data(stateText.utf8)) as? [String: Any],
+                   let cursor = (obj["cursor"] as? NSNumber)?.int64Value, cursor > lastKnownSeq {
+                    lastKnownSeq = cursor
+                }
                 publish(state: .idle, summary: result)
+                startNotifications()
                 return true
             }
             publish(state: .error, message: (result["error"] as? String) ?? "同期に失敗しました。", summary: result)

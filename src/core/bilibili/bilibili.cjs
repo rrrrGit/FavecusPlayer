@@ -30,7 +30,10 @@ class BilibiliAccount {
     const url = new URL(`https://api.bilibili.com${endpoint}`);
     for (const [key, value] of Object.entries(query)) url.searchParams.set(key, String(value));
     const response = await this.fetch(url.href, { credentials: 'include', signal: AbortSignal.timeout(12000), headers: { Referer: 'https://www.bilibili.com/' } });
-    if (!response.ok) throw new Error(`Bilibiliに接続できません（HTTP ${response.status}）。ログイン状態を確認し、時間を置いて再取得してください。`);
+    if (!response.ok) {
+      await response.body?.cancel?.().catch(() => {});
+      throw Object.assign(new Error(`Bilibiliに接続できません（HTTP ${response.status}）。ログイン状態を確認し、時間を置いて再取得してください。`), { httpStatus: response.status, stopBatch: [401, 412, 429].includes(response.status) });
+    }
     const value = await response.json();
     if (value.code === -101) return null;
     if (value.code !== 0) throw new Error(`Bilibili: ${CleanText(value.message || '情報を取得できません', 120)}`);
@@ -81,8 +84,14 @@ class BilibiliAccount {
     if (lines.length > 1) {
       if (lines.length > 100) throw new Error('一度に読み込めるURLは100件までです。');
       if (lines.some(line => CollectionURL(line))) throw new Error('再生リストURLは1件ずつ読み込んでください。');
-      const videos = new Array(lines.length); let cursor = 0;
-      await Promise.all(Array.from({ length: Math.min(3, lines.length) }, async () => { while (cursor < lines.length) { const index = cursor++; videos[index] = (await this.Resolve(lines[index])).video; } }));
+      const videos = new Array(lines.length); let cursor = 0, failed = null;
+      await Promise.all(Array.from({ length: Math.min(3, lines.length) }, async () => {
+        while (!failed && cursor < lines.length) {
+          const index = cursor++;
+          try { videos[index] = (await this.Resolve(lines[index])).video; }
+          catch (error) { failed ||= error; throw error; }
+        }
+      }));
       return { kind: 'videos', videos, sources: [] };
     }
     const direct = CollectionURL(input);

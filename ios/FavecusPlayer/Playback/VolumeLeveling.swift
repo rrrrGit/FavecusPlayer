@@ -44,7 +44,7 @@ enum VolumeLeveling {
             bufferCount += 1
             if bufferCount % 64 == 0 { await Task.yield() }
         }
-        guard count > 0 else { return nil }
+        guard count > 0, reader.status != .failed, reader.status != .cancelled else { return nil }
         let meanSquare = sumSquares / Double(count)
         return meanSquare > 0 ? 10 * log10(meanSquare) : -120
     }

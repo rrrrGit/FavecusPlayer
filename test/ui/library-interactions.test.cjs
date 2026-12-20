@@ -670,7 +670,7 @@ test('060 source-list name edits and filtering preserve checked hidden songs dur
 });
 test('060 timeline expands future and played names as read-only rows and manual scrolling prevents refocus',async t=>{
  const h=await Harness(t);let plays=0;h.api.play=()=>plays++;h.play(0);const timeline={history:[{title:'前に再生した曲'}],current:{title:'現在の曲'},upcoming:[{title:'次の1曲'},{title:'次の2曲'},{title:'次の3曲'},{title:'次の4曲'}]};h.emit('queue',{playlistId:h.id,next:{index:2,title:'次の1曲'},timeline});h.node('up-next-toggle').onclick();const box=h.node('queue-timeline');
- assert.equal(h.node('up-next-toggle').getAttribute('aria-expanded'),'true');assert.equal(box.querySelectorAll('.timeline-future').length,4);assert.equal(box.querySelectorAll('button').length,0);assert.match(box.textContent,/前に再生した曲/);assert.equal(plays,0);assert.match(fs.readFileSync(path.join(__dirname,'../../src/ui/style.css'),'utf8'),/queue-timeline\{height:156px/);
+ assert.equal(h.node('up-next-toggle').getAttribute('aria-expanded'),'true');assert.equal(box.querySelectorAll('.timeline-future').length,4);assert.equal(box.querySelectorAll('button').length,0);assert.match(box.textContent,/前に再生した曲/);assert.equal(plays,0);assert.match(fs.readFileSync(path.join(__dirname,'../../src/ui/style.css'),'utf8'),/\.queue-timeline\s*\{[^}]*\bheight:\s*156px\b/);
  box.scrollTop=52;box.events.wheel();h.emit('queue',{playlistId:h.id,timeline});assert.equal(box.scrollTop,52);h.node('up-next-toggle').onclick();assert.equal(box.classList.contains('hidden'),true);
 });
 test('060 dropping a song onto a playlist waits for copy or move confirmation and cancellation changes nothing',async t=>{
@@ -987,4 +987,362 @@ test('見出しの鍵を再度押して単独・子孫込みを解除する', as
   assert.equal(lock.classList.contains('enabled'), false);
   h.run('allListsView = true; Render()');
   assert.ok(lock.classList.contains('hidden'));
+});
+
+test('子リスト行のロック表示に絵文字を使わずSVGバッジを使う', async t => {
+  const h = await Harness(t), ids = ParentTree(h);
+  const select = id => h.run("Action({type:'select',playlistId:'" + id + "'})");
+  await select(ids.a);
+  await h.run(`Action({type:'playlist-lock',playlistId:'${ids.a}',locked:true,includeChildren:false})`);
+  await select(ids.parent);
+  const childRows = h.node('entries').querySelectorAll('.playlist-entry');
+  const rowA = childRows.find(r => r.dataset.playlistId === ids.a);
+  const rowB = childRows.find(r => r.dataset.playlistId === ids.b);
+  assert.ok(rowA);
+  assert.equal(rowA.textContent.includes('🔒'), false);
+  assert.ok(rowA.querySelector('.playlist-lock-badge'));
+  assert.ok(rowA.querySelector('.playlist-entry-cover'));
+  assert.equal(rowB.querySelector('.playlist-lock-badge'), undefined);
+});
+
+test('同じ階層への遷移ポップオーバーがサムネイルとSVG鍵付きで開き、動画退避・遷移・自動クローズを行う', async t => {
+  const h = await Harness(t), ids = ParentTree(h);
+  const sharedUrl = h.store.Playlist(h.id).entries[0].url;
+  h.store.Apply({ type: 'add', playlistId: ids.a, urls: sharedUrl, title: '共有曲' });
+  h.store.Apply({ type: 'add', playlistId: ids.b, urls: sharedUrl, title: '共有曲' });
+  h.emit('state', h.store.Snapshot());
+  const select = id => h.run("Action({type:'select',playlistId:'" + id + "'})");
+  await select(ids.b);
+  await h.run(`Action({type:'playlist-lock',playlistId:'${ids.b}',locked:true,includeChildren:false})`);
+  await select(ids.a);
+  h.play(0);
+
+  const jump = h.node('breadcrumb').querySelector('.crumb-jump');
+  assert.ok(jump);
+  assert.equal(jump.tagName, 'button');
+  assert.equal(jump.getAttribute('aria-expanded'), 'false');
+
+  await jump.events.click();
+  const menu = h.document.body.querySelector('.crumb-jump-menu');
+  assert.ok(menu);
+  assert.equal(jump.getAttribute('aria-expanded'), 'true');
+  assert.equal(h.bounds.at(-1).visible, false, 'ポップオーバー表示中はネイティブ動画領域を退避する');
+
+  const items = menu.querySelectorAll('.crumb-jump-item');
+  assert.equal(items.length, 2);
+  assert.ok(items.every(item => item.querySelector('.crumb-jump-thumb')?.tagName === 'img'));
+  const itemA = items.find(i => i.dataset.playlistId === ids.a);
+  const itemB = items.find(i => i.dataset.playlistId === ids.b);
+  assert.equal(itemA.classList.contains('current'), true);
+  assert.ok(itemB.querySelector('.playlist-lock-badge'));
+  assert.equal(itemB.textContent.includes('🔒'), false);
+
+  // window blur で自動クローズする
+  h.windowEvent('blur');
+  assert.equal(h.document.body.querySelector('.crumb-jump-menu'), undefined);
+
+  // 再び開いて別リストへ遷移する
+  await h.node('breadcrumb').querySelector('.crumb-jump').events.click();
+  const reopened = h.document.body.querySelector('.crumb-jump-menu');
+  const target = reopened.querySelectorAll('.crumb-jump-item').find(i => i.dataset.playlistId === ids.b);
+  await target.events.click();
+  await new Promise(setImmediate);
+  assert.equal(h.store.data.activePlaylistId, ids.b);
+  assert.equal(h.document.body.querySelector('.crumb-jump-menu'), undefined);
+
+  // 「この曲があるリスト」モーダルにもサムネイルとSVG鍵バッジが付く
+  const placeBadge = h.node('entries').querySelectorAll('.entry').map(r => r.querySelector('.entry-places')).find(Boolean);
+  assert.ok(placeBadge);
+  await placeBadge.events.click();
+  const placeRows = h.node('modal-body').querySelectorAll('.place-row');
+  assert.ok(placeRows.length >= 2);
+  assert.ok(placeRows.every(r => {
+    const thumb = r.querySelector('.place-thumb');
+    return thumb?.tagName === 'img' || (thumb?.classList.contains('cover-collage') && thumb.querySelectorAll('img').length === 4);
+  }));
+  assert.ok(placeRows.some(r => r.querySelector('.playlist-lock-badge')));
+});
+
+test('同じ階層への遷移ポップオーバーでかな・カナ・大小文字区別なしの検索と上下キー・Enter移動ができる', async t => {
+  const h = await Harness(t), ids = ParentTree(h);
+  const s = h.store;
+  s.Apply({ type: 'create', name: 'Purple Software', parentId: ids.parent });
+  const purple = s.data.activePlaylistId;
+  s.Apply({ type: 'select', playlistId: ids.a });
+  h.emit('state', s.Snapshot());
+
+  await h.node('breadcrumb').querySelector('.crumb-jump').events.click();
+  const menu = h.document.body.querySelector('.crumb-jump-menu');
+  const search = menu.querySelector('.crumb-jump-search');
+  assert.ok(search);
+  assert.equal(h.document.activeElement, search);
+
+  // ひらがな入力「さくらの刻」でカタカナ混在名「サクラノ刻」に一致する
+  search.value = 'さくらの刻';
+  search.events.input({ isComposing: false });
+  assert.deepEqual(menu.querySelectorAll('.crumb-jump-item').map(i => i.dataset.playlistId), [ids.b]);
+
+  // 英字小文字「purple」で「Purple Software」に一致し、Enterで移動できる
+  search.value = 'purple';
+  search.events.input({ isComposing: false });
+  assert.deepEqual(menu.querySelectorAll('.crumb-jump-item').map(i => i.dataset.playlistId), [purple]);
+  search.events.keydown({ key: 'Enter', isComposing: false, preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(s.data.activePlaylistId, purple);
+  assert.equal(h.document.body.querySelector('.crumb-jump-menu'), undefined);
+
+  // クリア後に ArrowDown + Enter で次のリストへ遷移できる
+  await h.node('breadcrumb').querySelector('.crumb-jump').events.click();
+  const menu2 = h.document.body.querySelector('.crumb-jump-menu');
+  const search2 = menu2.querySelector('.crumb-jump-search');
+  const ordered = menu2.querySelectorAll('.crumb-jump-item').map(i => i.dataset.playlistId);
+  const expectedNext = ordered[(ordered.indexOf(purple) + 1) % ordered.length];
+  search2.events.keydown({ key: 'ArrowDown', isComposing: false, preventDefault() {} });
+  search2.events.keydown({ key: 'Enter', isComposing: false, preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(s.data.activePlaylistId, expectedNext);
+});
+
+test('再生バーの曲名・経路クリックで別リストやホームから再生中の曲へ移動し一時ハイライトする', async t => {
+  const h = await Harness(t), ids = ParentTree(h);
+  const s = h.store;
+  const entry = s.Playlist(h.id).entries[3];
+  h.play(3);
+  h.emit('playback', { title: entry.title, paused: false, position: 12, duration: 180 });
+  assert.equal(h.node('now-title').classList.contains('jumpable'), true);
+
+  // 別リスト閲覧中に再生バーをクリックすると再生中の曲のリストへ移動しハイライトされる
+  await h.run(`Action({type:'select',playlistId:'${ids.b}'})`);
+  assert.equal(s.data.activePlaylistId, ids.b);
+  await h.node('now-title').onclick();
+  assert.equal(s.data.activePlaylistId, h.id);
+  assert.equal(h.run('allListsView'), false);
+  const row = h.node('entries').querySelectorAll('.entry').find(r => r.dataset.entryId === entry.id);
+  assert.ok(row);
+  assert.equal(row.classList.contains('reveal-flash'), true);
+  h.tick(1900);
+  assert.equal(row.classList.contains('reveal-flash'), false);
+
+  // ホーム表示中でも経路クリックで復帰する
+  h.node('all-lists').onclick();
+  assert.equal(h.run('allListsView'), true);
+  await h.node('now-artist').onclick();
+  assert.equal(h.run('allListsView'), false);
+  assert.equal(s.data.activePlaylistId, h.id);
+});
+
+test('曲行の右クリックメニューから次に再生・キュー末尾追加ができ、動画退避と自動クローズが働く', async t => {
+  const h = await Harness(t);
+  const entry = h.store.Playlist(h.id).entries[2];
+  const inserted = [];
+  h.api.queueInsert = async (playlistId, entryId, where) => { inserted.push({ playlistId, entryId, where }); return { ok: true }; };
+  h.play(0);
+
+  const row = h.node('entries').querySelectorAll('.entry').find(r => r.dataset.entryId === entry.id);
+  assert.ok(row);
+  row.events.contextmenu({ clientX: 200, clientY: 180, preventDefault() {} });
+  const menu = h.document.body.querySelector('.entry-context-menu');
+  assert.ok(menu);
+  assert.equal(h.bounds.at(-1).visible, false, '右クリックメニュー表示中はネイティブ動画領域を退避する');
+
+  const nextBtn = menu.querySelectorAll('.entry-context-item').find(b => b.textContent.includes('次に再生'));
+  assert.ok(nextBtn);
+  await nextBtn.events.click();
+  assert.deepEqual(inserted, [{ playlistId: h.id, entryId: entry.id, where: 'next' }]);
+  assert.equal(h.document.body.querySelector('.entry-context-menu'), undefined);
+
+  row.events.contextmenu({ clientX: 200, clientY: 180, preventDefault() {} });
+  const endBtn = h.document.body.querySelector('.entry-context-menu').querySelectorAll('.entry-context-item').find(b => b.textContent.includes('キューの最後に追加'));
+  await endBtn.events.click();
+  assert.deepEqual(inserted[1], { playlistId: h.id, entryId: entry.id, where: 'end' });
+
+  row.events.contextmenu({ clientX: 200, clientY: 180, preventDefault() {} });
+  h.windowEvent('blur');
+  assert.equal(h.document.body.querySelector('.entry-context-menu'), undefined);
+});
+
+test('再生キューにサムネイル・残り再生時間が表示され、ドラッグ並べ替えでqueueReorderを呼ぶ', async t => {
+  const h = await Harness(t);
+  const reorders = [];
+  h.api.queueReorder = async (from, to) => { reorders.push([from, to]); };
+  const entries = h.store.Playlist(h.id).entries;
+  entries[1].duration = 125;
+  entries[2].duration = 180;
+  h.play(0);
+  h.emit('queue', {
+    playlistId: h.id,
+    editableUpcoming: 2,
+    repeat: 'off',
+    next: { id: entries[1].id, playlistId: h.id, index: 2, title: entries[1].title },
+    timeline: {
+      history: [],
+      current: { id: entries[0].id, playlistId: h.id, title: entries[0].title, duration: 200 },
+      upcoming: [
+        { id: entries[1].id, playlistId: h.id, title: entries[1].title, duration: 125 },
+        { id: entries[2].id, playlistId: h.id, title: entries[2].title, duration: 180 }
+      ]
+    }
+  });
+  h.node('up-next-toggle').onclick();
+  const box = h.node('queue-timeline');
+  assert.match(box.querySelector('.timeline-toolbar').textContent, /これからの予定 2曲 · 残り5分05秒/);
+  const futures = box.querySelectorAll('.timeline-future');
+  assert.equal(futures.length, 2);
+  assert.ok(futures.every(r => r.querySelector('.timeline-thumb')?.tagName === 'img'));
+  assert.equal(futures[0].draggable, true);
+
+  futures[0].events.dragstart({ dataTransfer: { setData() {} } });
+  futures[1].events.dragover({ preventDefault() {} });
+  futures[1].events.drop({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.deepEqual(reorders, [[0, 1]]);
+});
+
+test('追加先・移動先・親選択ピッカーにサムネイルが付き、最近使った追加先から選択を切り替えられる', async t => {
+  const h = await Harness(t), ids = ParentTree(h);
+  // 親選択ピッカーにサムネイルが付く
+  h.node('new-list').onclick({ type: 'click' });
+  const parentRows = h.node('new-parent').querySelectorAll('.parent-row');
+  assert.ok(parentRows.length >= 2);
+  assert.ok(parentRows.every(r => r.querySelector('.picker-thumb')?.tagName === 'img'));
+  h.run('CloseModal()');
+
+  // URL追加で追加先にサムネイルが付き、追加完了後に最近使った追加先へ記録される
+  h.run(`RecordRecentDestinations(['${ids.b}', '${ids.other}'])`);
+  h.node('add-url').onclick();
+  const destRows = h.node('modal-body').querySelectorAll('.tree-row');
+  assert.ok(destRows.length >= 2);
+  assert.ok(destRows.every(r => r.querySelector('.picker-thumb')?.tagName === 'img'));
+  const chips = h.node('modal-body').querySelectorAll('.recent-dest-chip');
+  assert.deepEqual(chips.map(c => c.dataset.playlistId), [ids.b, ids.other]);
+  assert.ok(chips.every(c => c.querySelector('.picker-thumb')?.tagName === 'img'));
+  assert.equal(chips[0].getAttribute('aria-pressed'), 'false');
+
+  // 最近使った追加先チップを押すとチェックボックスと連動して選択状態になる
+  await chips[0].events.click();
+  const updatedChip = h.node('modal-body').querySelectorAll('.recent-dest-chip').find(c => c.dataset.playlistId === ids.b);
+  assert.equal(updatedChip.getAttribute('aria-pressed'), 'true');
+  const checkedValues = h.node('modal-body').querySelectorAll('input:checked').map(i => i.value);
+  assert.ok(checkedValues.includes(ids.b));
+  h.run('CloseModal()');
+});
+
+test('異なる4曲以上あるリストはホームカードと同階層ポップオーバーで自動4分割表示になる', async t => {
+  const h = await Harness(t), ids = ParentTree(h);
+  h.node('all-lists').onclick();
+  const homeCard = h.node('home').querySelectorAll('.home-card').find(n => n.dataset.playlistId === h.id);
+  assert.ok(homeCard.querySelector('.home-cover-collage'), '12曲ある親リストは4分割コラージュになる');
+  assert.equal(homeCard.querySelectorAll('.home-cover-tile').length, 4);
+  const otherCard = h.node('home').querySelectorAll('.home-card').find(n => n.dataset.playlistId === ids.other);
+  assert.equal(otherCard.querySelector('.home-cover-collage'), undefined, '4曲未満は1枚表示のまま');
+
+  // 同階層ポップオーバーでも4曲以上あるリストだけ4分割になる
+  const s = h.store;
+  s.Apply({ type: 'add', playlistId: ids.a, urls: ['av201', 'av202', 'av203', 'av204'].join('\n') });
+  h.emit('state', s.Snapshot());
+  await h.run(`OpenPlaylist('${ids.a}')`);
+  await h.node('breadcrumb').querySelector('.crumb-jump').events.click();
+  const menu = h.document.body.querySelector('.crumb-jump-menu');
+  const itemA = menu.querySelectorAll('.crumb-jump-item').find(i => i.dataset.playlistId === ids.a);
+  const itemB = menu.querySelectorAll('.crumb-jump-item').find(i => i.dataset.playlistId === ids.b);
+  assert.ok(itemA.querySelector('.cover-collage'));
+  assert.equal(itemA.querySelectorAll('.cover-collage-tile').length, 4);
+  assert.equal(itemB.querySelector('.cover-collage'), undefined);
+});
+
+test('名前変更・並び替え・階層変更・曲移動・削除の直後にトースト「元に戻す」が出て復元できる', async t => {
+  const h = await Harness(t), ids = ParentTree(h);
+  const s = h.store;
+  const entry0 = s.Playlist(h.id).entries[0];
+  const entry1 = s.Playlist(h.id).entries[1];
+
+  // 1) 曲名変更 → 元に戻す
+  const origTitle = entry0.title;
+  await h.run(`Action({type:'title',playlistId:'${h.id}',entryId:'${entry0.id}',title:'改名テスト'})`);
+  assert.equal(s.Entry(h.id, entry0.id).title, '改名テスト');
+  let undoBtn = h.node('toast').querySelector('.toast-undo');
+  assert.ok(undoBtn);
+  await undoBtn.events.click();
+  assert.equal(s.Entry(h.id, entry0.id).title, origTitle);
+
+  // 2) 曲の並び替え → 元に戻す
+  await h.run(`Action({type:'move',playlistId:'${h.id}',entryId:'${entry0.id}',direction:1})`);
+  assert.equal(s.Playlist(h.id).entries[1].id, entry0.id);
+  await h.node('toast').querySelector('.toast-undo').events.click();
+  assert.equal(s.Playlist(h.id).entries[0].id, entry0.id);
+  assert.equal(s.Playlist(h.id).entries[1].id, entry1.id);
+
+  // 3) プレイリストの階層変更 → 元に戻す
+  await h.run(`Action({type:'playlist-move',playlistId:'${ids.a}',parentId:null})`);
+  assert.equal(s.data.rootPlaylistIds.includes(ids.a), true);
+  await h.node('toast').querySelector('.toast-undo').events.click();
+  assert.equal(s.Playlist(ids.parent).childIds.includes(ids.a), true);
+
+  // 4) 曲の移動（TransferEntry）→ 元に戻す
+  h.api.transferEntry = async action => s.Transfer(action);
+  h.run(`TransferEntry('${h.id}', ${JSON.stringify({ ...s.Entry(h.id, entry0.id), playlistId: h.id })})`);
+  h.node('transfer-mode').value = 'move';
+  const boxOther = h.node('modal-body').querySelectorAll('input').find(i => i.value === ids.other);
+  boxOther.checked = true; boxOther.onchange();
+  await h.submit();
+  assert.equal(s.Playlist(h.id).entries.some(e => e.id === entry0.id), false);
+  assert.equal(s.Playlist(ids.other).entries.length, 1);
+  await h.node('toast').querySelector('.toast-undo').events.click();
+  assert.equal(s.Playlist(h.id).entries[0].url, entry0.url);
+  assert.equal(s.Playlist(ids.other).entries.length, 0);
+
+  // 5) 曲の削除 → trashRestore 経由の「元に戻す」
+  const trashItems = [];
+  const origAction = h.api.action;
+  h.api.trashList = async () => [...trashItems];
+  h.api.trashRestore = async id => {
+    const idx = trashItems.findIndex(x => x.id === id);
+    if (idx >= 0) {
+      const [restored] = trashItems.splice(idx, 1);
+      s.Playlist(restored.playlistId).entries.unshift(restored.entry);
+    }
+    return [...trashItems];
+  };
+  h.api.action = async action => {
+    if (action.type === 'remove') {
+      const removed = structuredClone(s.Entry(action.playlistId, action.entryId));
+      trashItems.push({ id: 'trash-1', playlistId: action.playlistId, entry: removed });
+    }
+    return origAction(action);
+  };
+  const target = s.Playlist(h.id).entries[0];
+  await h.run(`Action({type:'remove',playlistId:'${h.id}',entryId:'${target.id}'})`);
+  assert.equal(s.Playlist(h.id).entries.some(e => e.id === target.id), false);
+  await h.node('toast').querySelector('.toast-undo').events.click();
+  assert.equal(s.Playlist(h.id).entries.some(e => e.id === target.id), true);
+});
+
+test('右クリックメニューからリンク切れURL差し替えモーダルを開き、メタデータ維持で差し替えできる', async t => {
+  const h = await Harness(t), ids = ParentTree(h);
+  const s = h.store;
+  const entry = s.Playlist(h.id).entries[0];
+  s.Apply({ type: 'add', playlistId: ids.other, urls: entry.url });
+  h.emit('state', s.Snapshot());
+
+  const calls = [];
+  h.api.replaceEntryURL = async payload => {
+    calls.push(payload);
+    const state = s.Apply({ type: 'replace-url', playlistId: payload.playlistId, entryId: payload.entryId, url: payload.url, applyAll: payload.applyAll });
+    return { state, replacedCount: 2, transferredCounts: 5, transferredFavorite: true };
+  };
+
+  const row = h.node('entries').querySelectorAll('.entry').find(r => r.dataset.entryId === entry.id);
+  row.events.contextmenu({ clientX: 180, clientY: 160, preventDefault() {} });
+  const replaceItem = h.document.body.querySelector('.entry-context-menu').querySelectorAll('.entry-context-item').find(b => b.textContent.includes('URLを差し替え'));
+  assert.ok(replaceItem);
+  await replaceItem.events.click();
+  assert.equal(h.node('modal-title').textContent, 'リンク切れURLを差し替え');
+  assert.equal(h.node('replace-url-all').checked, true);
+  h.node('replace-url-input').value = 'https://www.bilibili.com/video/BV1zz411c7mD/';
+  await h.submit();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].applyAll, true);
+  assert.equal(s.Entry(h.id, entry.id).videoId, 'BV1zz411c7mD');
+  assert.equal(s.Playlist(ids.other).entries[0].videoId, 'BV1zz411c7mD');
+  assert.match(h.node('toast').textContent, /2箇所のURLを差し替えました/);
 });

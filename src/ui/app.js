@@ -4,7 +4,7 @@ function HasView() { return HasPlayback(current); }
 function SendBounds() {
   if (!api?.bounds) return;
   const b = $('player-slot').getBoundingClientRect();
-  api.bounds({ x: b.x, y: b.y, width: b.width, height: b.height, modalOpen: !!$('modal').open, visible: !allListsView && HasView() && !state?.settings.thumbnailMode && !$('modal').open && !transportMenuOpen && !(typeof existingPopup !== 'undefined' && existingPopup) });
+  api.bounds({ x: b.x, y: b.y, width: b.width, height: b.height, modalOpen: !!$('modal').open, visible: !allListsView && HasView() && !state?.settings.thumbnailMode && !$('modal').open && !transportMenuOpen && !(typeof existingPopup !== 'undefined' && existingPopup) && !(typeof crumbPopup !== 'undefined' && crumbPopup) && !(typeof entryContextMenu !== 'undefined' && entryContextMenu) });
 }
 async function SelectDisplayMode(mode) {
   if (!['song', 'video'].includes(mode) || !state) return;
@@ -63,6 +63,13 @@ function UpdateTransport() {
   const path = internal ? PlayingPath() : '';
   $('now-artist').textContent = internal ? `${path}${!data ? ' · 読み込み中' : data.paused ? ' · 一時停止' : ''}` : canStart ? '▶ で最初の動画から再生' : '動画を選んで再生';
   SetTitle($('now-artist'), internal ? `${path}${data?.artist ? `\nアーティスト：${data.artist}` : ''}` : $('now-artist').textContent);
+  const canJump = !!(internal && current?.playlistId && current?.entryId);
+  for (const id of ['now-title', 'now-artist', 'now-icon']) {
+    const node = $(id); if (!node) continue;
+    node.classList.toggle('jumpable', canJump);
+    if (canJump) { node.setAttribute('role', 'button'); node.tabIndex = 0; }
+    else { node.removeAttribute('role'); node.removeAttribute('tabindex'); }
+  }
   const entry = internal ? CurrentTransportEntry() : null;
   $('now-saved').classList.toggle('hidden', !entry);
   if (entry) {
@@ -118,6 +125,7 @@ function BackgroundInteractive(enabled) {
   backgroundTitlesEnabled = enabled;
   searchArtwork?.SetEnabled(enabled && allListsView && homeSearchActive);
   homeArtwork?.SetEnabled(enabled && allListsView && !homeSearchActive);
+  timelineArtwork?.SetEnabled(enabled && !allListsView && timelineOpen);
   if (changed) {
     for (const node of document.querySelectorAll(enabled ? '[data-saved-title]' : '.sidebar [title], main [title], .transport [title]')) {
       if (enabled) { if (!node.hasAttribute('title')) node.title = node.dataset.savedTitle; delete node.dataset.savedTitle; }
@@ -136,11 +144,13 @@ if (typeof IntersectionObserver !== 'undefined') durationObserver = new Intersec
 }, { root: $('entries'), rootMargin: '60px' });
 document.addEventListener('pointerdown', event => {
   if (existingPopup && !existingPopup.contains(event.target) && event.target !== $('add-existing')) CloseExistingPopup();
+  if (typeof crumbPopup !== 'undefined' && crumbPopup && !crumbPopup.contains(event.target) && !crumbTrigger?.contains?.(event.target)) CloseCrumbPopup();
+  if (typeof entryContextMenu !== 'undefined' && entryContextMenu && !entryContextMenu.contains(event.target)) CloseEntryContextMenu();
   if (transportMenuOpen && !$('transport-menu')?.contains(event.target) && !$('transport-more')?.contains(event.target)) CloseTransportMenu();
 });
-document.addEventListener('keydown', event => { if (event.key === 'Escape') { queueDrag?.Cancel(); CloseExistingPopup(true); CloseTransportMenu(true); } });
-window.addEventListener?.('blur', () => { CloseExistingPopup(); CloseTransportMenu(); EndSeeking(); queueDrag?.Cancel(); queueFollower?.Release(); BackgroundInteractive(false); });
-window.addEventListener?.('resize', () => CloseExistingPopup());
+document.addEventListener('keydown', event => { if (event.key === 'Escape') { queueDrag?.Cancel(); CloseExistingPopup(true); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(true); if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu(true); CloseTransportMenu(true); } });
+window.addEventListener?.('blur', () => { CloseExistingPopup(); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(); if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu(); CloseTransportMenu(); window.FavecusHome?.CloseMenu?.($('home')); EndSeeking(); queueDrag?.Cancel(); queueFollower?.Release(); BackgroundInteractive(false); });
+window.addEventListener?.('resize', () => { CloseExistingPopup(); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(); if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu(); CloseTransportMenu(); window.FavecusHome?.CloseMenu?.($('home')); });
 window.addEventListener?.('focus', () => { if (!$('modal').open) BackgroundInteractive(true); });
 $('modal-form').addEventListener('submit', event => {
   event.preventDefault(); if (submitModal && !$('modal-submit').disabled) PerformModal(submitModal, true);
@@ -156,7 +166,7 @@ $('new-list').onclick = () => NewList(); $('list-menu').onclick = ListMenu;
 $('list-lock').onclick = () => PlaylistLockDialog(List());
 $('new-child-list').onclick = () => { const currentList = List(); if (currentList) NewList(currentList.id); };
 $('discord-status').onclick = Settings;
-$('up-next-toggle').onclick = () => { timelineOpen = !timelineOpen; timelineManual = false; RenderNext(); if (timelineOpen) RenderTimeline(true); };
+$('up-next-toggle').onclick = () => { timelineOpen = !timelineOpen; timelineManual = false; RenderNext(); if (timelineOpen) RenderTimeline(true); else timelineArtwork?.Reset(); };
 document.addEventListener('keydown', event => {
   const keys = window.FavecusKeys;
   if (!keys || event.isComposing || !foreground || $('modal').open || dragged || playlistDrag.value || event.defaultPrevented || event.isTrusted === false || keys.Editing(event.target)) return;
@@ -201,6 +211,11 @@ $('shuffle-play').onclick = () => PlaybackAction(() => api.shufflePlay(ViewScope
 $('play-all').onclick = () => PlaybackAction(() => api.play(ViewScope()));
 $('shuffle').onclick = () => Run(() => Action({ type: 'settings', settings: { shuffle: !state.settings.shuffle } }));
 $('resume-last').onclick = () => Run(() => api.resumeLast());
+for (const id of ['now-title', 'now-artist', 'now-icon']) {
+  const node = $(id); if (!node) continue;
+  node.onclick = () => { if (current?.playlistId && current?.entryId) return Run(JumpToPlayingTrack); };
+  node.addEventListener('keydown', event => { if ((event.key === 'Enter' || event.key === ' ') && current?.playlistId && current?.entryId) { event.preventDefault(); void Run(JumpToPlayingTrack); } });
+}
 $('favorite').onclick = () => Run(() => current?.playlistId ? SetFavorite(current.playlistId, current.entryId, !IsFavorite(current.entryId)) : undefined);
 $('view-open').onclick = () => ViewSettings();
 $('select-mode').onclick = () => SetSelectionMode(!selectionMode);

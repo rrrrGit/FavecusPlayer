@@ -17,9 +17,10 @@ enum ErrorText {
         return clean(ns.localizedDescription) + "（\(ns.domain) \(ns.code)）"
     }
 
-    /// 文字の中のURLを省略する。
+    /// 文字の中のURLおよび端末ローカルパスを省略する。
     static func clean(_ text: String) -> String {
-        text.replacingOccurrences(of: #"https?://[^\s,)"'}\]]+"#, with: "（URLは省略）", options: .regularExpression)
+        let withoutURLs = text.replacingOccurrences(of: #"https?://[^\s,)"'}\]]+"#, with: "（URLは省略）", options: .regularExpression)
+        return withoutURLs.replacingOccurrences(of: #"(?:/private)?/(?:var|Users)/[^\s,)"'}\]]+"#, with: "（パスは省略）", options: .regularExpression)
     }
 
     private static func label(_ code: URLError.Code) -> String {
@@ -53,14 +54,26 @@ enum MediaHeaders {
     static let range = "bytes=0-"
 
     static func fullContentRangeTotal(_ value: String?) -> Int64? {
+        contentRangeTotal(value, allowNonZeroStart: false)
+    }
+
+    /// HTTP 206 の `Content-Range: bytes <start>-<end>/<total>` を検証して全体サイズを返す。
+    /// `allowNonZeroStart == true` は `withResumeData` 途中再開時の範囲（`0 <= start <= end == total - 1`）を許可する（P0-13）。
+    static func contentRangeTotal(_ value: String?, allowNonZeroStart: Bool) -> Int64? {
         guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-              raw.lowercased().hasPrefix("bytes 0-") else { return nil }
-        let parts = raw.dropFirst("bytes 0-".count).split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count == 2,
-              let end = Int64(parts[0]),
-              let total = Int64(parts[1]),
-              total > 0,
+              raw.lowercased().hasPrefix("bytes ") else { return nil }
+        let body = raw.dropFirst("bytes ".count)
+        let slashParts = body.split(separator: "/", omittingEmptySubsequences: false)
+        guard slashParts.count == 2,
+              let total = Int64(slashParts[1]), total > 0 else { return nil }
+        let rangeParts = slashParts[0].split(separator: "-", omittingEmptySubsequences: false)
+        guard rangeParts.count == 2,
+              let start = Int64(rangeParts[0]),
+              let end = Int64(rangeParts[1]),
+              start >= 0,
+              start <= end,
               end == total - 1 else { return nil }
+        if !allowNonZeroStart && start != 0 { return nil }
         return total
     }
 }

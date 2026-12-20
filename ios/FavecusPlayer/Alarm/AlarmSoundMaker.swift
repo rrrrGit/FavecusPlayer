@@ -258,11 +258,12 @@ enum AlarmSoundMaker {
         guard writer.startWriting() else { throw AlarmError.sound("音声を書き出せません") }
         writer.startSession(atSourceTime: CMTime(seconds: from, preferredTimescale: 600))
         let completion = CompletionState { if writer.status == .writing { input.markAsFinished() } }
+        let queue = DispatchQueue(label: "favecus.alarm.sound")
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 completion.bind(continuation)
                 if completion.isFinished { return }
-                input.requestMediaDataWhenReady(on: DispatchQueue(label: "favecus.alarm.sound")) {
+                input.requestMediaDataWhenReady(on: queue) {
                     if completion.isFinished { return }
                     while input.isReadyForMoreMediaData {
                         guard !completion.isCancelled, !completion.isFinished, writer.status == .writing, reader.status == .reading || reader.status == .completed else {
@@ -287,13 +288,18 @@ enum AlarmSoundMaker {
             if !completion.isCancelled { await writer.finishWriting() }
         } onCancel: {
             completion.cancel()
-            reader.cancelReading()
-            writer.cancelWriting()
-            completion.complete()
+            // AVAssetReader / AVAssetWriter の操作を同じ直列キューに揃えて並行キャンセル競合を防ぐ（P1-19）。
+            queue.async {
+                reader.cancelReading()
+                writer.cancelWriting()
+                completion.complete()
+            }
         }
         if Task.isCancelled {
-            reader.cancelReading()
-            writer.cancelWriting()
+            queue.sync {
+                reader.cancelReading()
+                writer.cancelWriting()
+            }
             throw CancellationError()
         }
         guard reader.status == .completed, writer.status == .completed else { throw AlarmError.sound("音声の書き出しに失敗しました") }
@@ -302,5 +308,7 @@ enum AlarmSoundMaker {
         } else {
             try FileManager.default.moveItem(at: temp, to: output)
         }
+        // ロック画面中でもシステムがアラーム音源を確実に読める保護レベルを明示する。
+        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: output.path)
     }
 }

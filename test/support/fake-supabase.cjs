@@ -10,8 +10,8 @@ const CONFIG = X.SupabaseConfig({ url: 'https://abcdefgh.supabase.co', anonKey: 
 // 偽のSupabase。連番はコミット順（schema.sqlのトリガーと同じ）。再送（同じbatch/idx）は無視するが連番は消費する。
 function FakeServer(options = {}) {
   const s = { rows: [], lastSeq: 0, watermark: 0, requests: [], online: true, down: 0, ttl: 3600, now: options.now ?? T0, tokens: new Map(), codes: new Map(), refreshCount: 0, failNext401: 0,
-    // v0.7.1〜v0.7.5：再生回数・設定・お気に入り・再生履歴（schema.sql と同じ規則）
-    countsTable: true, counts: new Map(), countsSeq: 0, prefs: null,
+    // v0.7.1〜v0.8.0：再生回数・設定・お気に入り・再生履歴（schema.sql と同じ規則）
+    countsTable: true, counts: new Map(), countsSeq: 0, prefs: null, prefsHasShuffle: true,
     favoritesTable: true, favorites: new Map(), favoritesSeq: 0,
     skipTable: true, skips: new Map(), historyTable: true, history: new Map(), historySeq: 0, historyState: null,
     titleWordsTable: true, titleWords: null };
@@ -71,10 +71,23 @@ function FakeServer(options = {}) {
         const after = Number(u.searchParams.get('seq').replace('gt.', '')), limit = Number(u.searchParams.get('limit'));
         return { status: 200, json: [...s.counts.values()].filter(r => r.seq > after).sort((a, b) => a.seq - b.seq).slice(0, limit) };
       }
-      if (method === 'GET') return { status: 200, json: s.prefs ? [{ ...s.prefs }] : [] };
+      if (method === 'GET') {
+        const select = u.searchParams.get('select') || '';
+        if (!s.prefsHasShuffle && /shuffle_enabled|shuffle_at/.test(select)) return { status: 400, json: { code: '42703' } };
+        return { status: 200, json: s.prefs ? [{ ...s.prefs }] : [] };
+      }
       const row = body[0], old = s.prefs;
+      if (!s.prefsHasShuffle && ('shuffle_enabled' in row || 'shuffle_at' in row)) return { status: 400, json: { code: '42703' } };
       const weightedAt = Math.min(row.weighted_at, s.now + 600000);
-      s.prefs = !old ? { ...row, weighted_at: weightedAt } : { epoch: Math.max(old.epoch, row.epoch), ...(weightedAt > old.weighted_at ? { weighted_shuffle: row.weighted_shuffle, weighted_at: weightedAt } : { weighted_shuffle: old.weighted_shuffle, weighted_at: old.weighted_at }) };
+      const hasShuffle = 'shuffle_enabled' in row || 'shuffle_at' in row;
+      const shuffleAt = hasShuffle ? Math.min(Number(row.shuffle_at) || 0, s.now + 600000) : 0;
+      const oldShuffleAt = old ? (Number(old.shuffle_at) || 0) : 0;
+      const nextShuffle = hasShuffle
+        ? (old && shuffleAt <= oldShuffleAt ? { shuffle_enabled: old.shuffle_enabled === true, shuffle_at: oldShuffleAt } : { shuffle_enabled: row.shuffle_enabled === true, shuffle_at: shuffleAt })
+        : (old && 'shuffle_enabled' in old ? { shuffle_enabled: old.shuffle_enabled === true, shuffle_at: oldShuffleAt } : {});
+      s.prefs = !old
+        ? { epoch: row.epoch, weighted_shuffle: row.weighted_shuffle, weighted_at: weightedAt, ...nextShuffle }
+        : { epoch: Math.max(old.epoch, row.epoch), ...(weightedAt > old.weighted_at ? { weighted_shuffle: row.weighted_shuffle, weighted_at: weightedAt } : { weighted_shuffle: old.weighted_shuffle, weighted_at: old.weighted_at }), ...nextShuffle };
       return { status: 201, json: null };
     }
     if (path === '/rest/v1/sync_favorites') {

@@ -39,7 +39,13 @@ module.exports = function RegisterQueue(ctx) {
     if (!entry) return { ok: false };
     PlayableEntry(entry.playlistId, target); S.queue = next;
     const request = S.loadRequest;
-    try { const result = await LoadEntry(entry.playlistId, target); if (result?.cancelled) return { ok: false, cancelled: true }; }
+    try {
+      const result = await LoadEntry(entry.playlistId, target);
+      if (result?.cancelled) {
+        if (S.queue === next && (request === undefined || S.loadRequest <= request + 1)) { S.queue = prev; Emit('queue', QueueState()); }
+        return { ok: false, cancelled: true };
+      }
+    }
     catch (error) { if (S.queue === next && (request === undefined || S.loadRequest <= request + 1)) { S.queue = prev; Emit('queue', QueueState()); } throw error; }
     return { ok: true };
   });

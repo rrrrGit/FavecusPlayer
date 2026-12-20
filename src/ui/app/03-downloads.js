@@ -5,7 +5,7 @@ function UpdateDownloads(value = {}) {
   downloadInfo = { ...downloadInfo, ...value }; const job = downloadInfo.job, busy = ['running', 'cancelling'].includes(job?.status);
   if (value.available) {
     savedKinds = new Map(); for (const item of value.available) { const kinds = savedKinds.get(item.url) || new Set(); kinds.add(item.kind); savedKinds.set(item.url, kinds); }
-    if (typeof listViewStats !== 'undefined') listViewStats.clear();
+    if (typeof ClearListViewStats === 'function') ClearListViewStats(); else if (typeof listViewStats !== 'undefined') listViewStats.clear();
     for (const badge of $('entries').querySelectorAll('.entry-type')) if (badge.dataset.mediaUrl) PaintSavedBadge(badge, { type: 'bilibili', url: badge.dataset.mediaUrl });
     for (const [badge, entry] of homeSearchBadges) PaintSavedBadge(badge, entry);
     if ($('entry-download-state')) PaintSavedBadge($('entry-download-state'), { type: 'bilibili', url: $('entry-download-state').dataset.mediaUrl });
@@ -104,7 +104,7 @@ function DownloadsDialog(target = null, back = null) {
     catch (error) { if (valid() && nonce === revision) $('download-estimate').textContent = `見積もりを取得できませんでした。${error.message}`; }
     finally { if (valid() && nonce === revision) UpdateDownloads(); }
   };
-  downloadPicker = target ? { get: () => target.playlistId } : window.FavecusParentPicker($('download-list-picker'), state, { selected: downloadInfo.job?.status === 'running' ? downloadInfo.job.playlistId : list.id, allowRoot: false, label: '保存するプレイリストを検索', onChange: () => { void recalculate(); } });
+  downloadPicker = target ? { get: () => target.playlistId } : window.FavecusParentPicker($('download-list-picker'), state, { selected: downloadInfo.job?.status === 'running' ? downloadInfo.job.playlistId : list.id, allowRoot: false, label: '保存するプレイリストを検索', ...PickerThumbOptions($('download-list-picker')), onChange: () => { void recalculate(); } });
   $('download-kind').value = 'video'; $('download-height').value = '720'; if ($('download-children')) $('download-children').checked = true;
   refreshDownloadEstimate = recalculate;
   cancelModal = () => { revision++; downloadEstimate = null; downloadPicker = null; downloadSingle = null; refreshDownloadEstimate = null; return api.cancelDownloadEstimate(); };
@@ -159,7 +159,36 @@ function EntryMenu(entry, draft = undefined) {
     }
   }
   $('entry-actions').append(Button('別のリストへ移動・追加', 'button secondary', () => { CloseModal(); TransferEntry(p.id, entry); }));
+  if (entry.type === 'bilibili' && api?.replaceEntryURL) {
+    $('entry-actions').append(Button('リンク切れURLを差し替え', 'button secondary', () => { CloseModal(); ReplaceEntryURLDialog(p.id, entry); }));
+  }
   $('entry-actions').append(Button('リストから外す', 'button secondary danger', async () => { await Action({ type: 'remove', playlistId: p.id, entryId: entry.id }); CloseModal(); }));
+}
+function ReplaceEntryURLDialog(playlistId, entry) {
+  if (!entry || entry.type !== 'bilibili') return;
+  const found = typeof PlacesOf === 'function' ? PlacesOf(entry) : null;
+  const placeCount = found?.length || 1;
+  const multiHtml = placeCount > 1
+    ? `<label class="check-row"><input id="replace-url-all" type="checkbox" checked>同じ動画が入っている他のリスト（全${placeCount}箇所）もまとめて差し替える</label>`
+    : '';
+  OpenModal('リンク切れURLを差し替え', `
+    <p class="form-note">曲名・並び順・所属リスト・再生回数・お気に入りを引き継いだまま、Bilibili動画のURLだけを差し替えます。</p>
+    <p id="replace-url-current" class="status-detail"></p>
+    <label class="field">差し替え先の新URL（またはBV番号）<input id="replace-url-input" type="text" maxlength="500" placeholder="https://www.bilibili.com/video/BV…/" required></label>
+    ${multiHtml}`, async () => {
+    const newUrl = $('replace-url-input').value.trim();
+    if (!newUrl) throw new Error('差し替え先のURLを入力してください。');
+    const applyAll = placeCount > 1 ? !!$('replace-url-all')?.checked : true;
+    const result = await api.replaceEntryURL({ playlistId, entryId: entry.id, url: newUrl, applyAll });
+    if (result?.state) { state = result.state; Render(); }
+    const notes = [`${result?.replacedCount || 1}箇所のURLを差し替えました。`];
+    if (result?.transferredCounts > 0) notes.push(`再生回数${result.transferredCounts}回を引き継ぎ`);
+    if (result?.transferredFavorite) notes.push('お気に入りを引き継ぎ');
+    Toast(notes.join(' '));
+  }, '差し替える');
+  $('replace-url-current').textContent = `対象：${EntryTitle(entry)}\n現在のURL：${entry.url || entry.videoId || ''}`;
+  if ($('replace-url-all')) $('replace-url-all').checked = true;
+  $('replace-url-input').focus?.();
 }
 function DropTrackIntoPlaylist(item, targetId, placement = {}) {
   const entry = state.playlists.find(p => p.id === item.playlistId)?.entries.find(e => e.id === item.entryId), target = state.playlists.find(p => p.id === targetId);
@@ -172,8 +201,12 @@ function DropTrackIntoPlaylist(item, targetId, placement = {}) {
   const perform = async mode => {
     if (epoch !== modalEpoch) return false;
     if (mode === 'copy' && !anchor) return AddSelected({ type: 'add-existing', entries: [{ playlistId: item.playlistId, entryId: item.entryId }] }, [targetId]);
+    const beforeDestIds = SnapshotPlaylistEntryIds([targetId]);
+    const placement0 = mode === 'move' ? EntryPlacement(item.playlistId, item.entryId) : {};
     const result = await api.transferEntry({ ...item, destinationIds: [targetId], mode, ...(anchor ? { targetId: anchor.id, after: !!placement.after } : {}) });
-    state = result.state; Render(); Toast(mode === 'move' ? '楽曲を移動しました。' : result.skipped ? '追加先にある同じ楽曲を指定位置へ移動しました。' : '楽曲を追加しました。');
+    state = result.state; Render();
+    const undo = mode === 'move' ? BuildMoveUndo(beforeDestIds, [{ playlistId: item.playlistId, entryId: item.entryId, destinations: result.destinations, ...placement0 }]) : null;
+    Toast(mode === 'move' ? '楽曲を移動しました。' : result.skipped ? '追加先にある同じ楽曲を指定位置へ移動しました。' : '楽曲を追加しました。', undo ? { undo } : null);
   };
   $('drop-track-actions').append(Button('追加（元にも残す）', 'button primary', () => PerformModal(() => perform('copy'), true)), Button('移動', 'button secondary', () => PerformModal(() => perform('move'), true)));
   $('modal-cancel').textContent = 'キャンセル';
@@ -182,9 +215,13 @@ function TransferEntry(playlistId, entry) {
   OpenModal('別のリストへ移動・追加', '<p id="transfer-track" class="form-note"></p><label class="field">操作<select id="transfer-mode"><option value="copy">追加：元のリストにも残す</option><option value="move">移動：元のリストから外す</option></select></label><p class="form-note">移動・追加先は複数選べます。追加では重複候補を確認できます。移動では同じ動画やファイルがあるリストへ重複登録しません。</p>', async () => {
     const destinationIds = choose();
     if ($('transfer-mode').value === 'copy') return AddSelected({ type: 'add-existing', entries: [{ playlistId, entryId: entry.id }] }, destinationIds);
+    const beforeDestIds = SnapshotPlaylistEntryIds(destinationIds);
+    const placement0 = EntryPlacement(playlistId, entry.id);
     const result = await api.transferEntry({ playlistId, entryId: entry.id, destinationIds, mode: 'move' });
+    RecordRecentDestinations(destinationIds);
     state = result.state; Render();
-    Toast(`${result.moved ? '移動' : '追加'}しました。追加先 ${result.destinations.length}リスト${result.skipped ? `（登録済み ${result.skipped}リスト）` : ''}。`);
+    const undo = result.moved ? BuildMoveUndo(beforeDestIds, [{ playlistId, entryId: entry.id, destinations: result.destinations, ...placement0 }]) : null;
+    Toast(`${result.moved ? '移動' : '追加'}しました。追加先 ${result.destinations.length}リスト${result.skipped ? `（登録済み ${result.skipped}リスト）` : ''}。`, undo ? { undo } : null);
   }, '実行する');
   $('transfer-track').textContent = EntryTitle(entry);
   const choose = AddDestinations({ exclude: [playlistId] });

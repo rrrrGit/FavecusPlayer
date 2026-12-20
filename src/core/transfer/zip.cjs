@@ -47,7 +47,11 @@ async function WriteZip(destination, items, { forceZip64 = false } = {}) {
       const locator = Buffer.alloc(20); locator.writeUInt32LE(0x07064b50); locator.writeBigUInt64LE(BigInt(recordOffset), 8); locator.writeUInt32LE(1, 16); await put(locator);
     }
     const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50); end.writeUInt16LE(wideEnd ? 65535 : records.length, 8); end.writeUInt16LE(wideEnd ? 65535 : records.length, 10); end.writeUInt32LE(wideEnd ? U32 : directorySize, 12); end.writeUInt32LE(wideEnd ? U32 : start, 16); await put(end); await file.sync();
-  } catch (error) { await file.close(); await fs.promises.rm(destination, { force: true }); throw error; }
+  } catch (error) {
+    await file.close().catch(() => {});
+    await fs.promises.rm(destination, { force: true }).catch(() => {});
+    throw error;
+  }
   await file.close();
 }
 class ZipReader {

@@ -261,3 +261,27 @@ test('title cleanup words sync via SyncExtras with LWW and migrate initial words
   assert.equal(resMissing.ok, false);
   assert.equal(resMissing.missing, true);
 });
+
+test('Push and extra tables enforce schema-aligned deviceId constraints before network calls', async () => {
+  const server = FakeServer(), repo = await Repo(server);
+  const before = server.requests.length;
+  const change = { id: S.PlaylistId(pid(1)), f: { name: ['テスト', '000000000001-0000-devA'] } };
+  const countRow = [{ epoch: 0, month: '2026-12', key: 'bili:BV1aaaaaaaaa:p1', n: 1 }];
+  const favRow = [{ key: 'bili:BV1aaaaaaaaa:p1', fav: true, at: 1000 }];
+  const histRow = [{ key: 'bili:BV1aaaaaaaaa:p1', at: 1000 }];
+
+  for (const bad of ['', 'a'.repeat(65), 'dev:colon', 'dev space']) {
+    await assert.rejects(() => repo.Push(bad, [change]), e => e.code === 'bad');
+  }
+  for (const badExtra of ['', 'a'.repeat(65), 'dev:colon', 'd.1', 'dev space']) {
+    await assert.rejects(() => repo.PushCounts(badExtra, countRow), e => e.code === 'bad');
+    await assert.rejects(() => repo.PushFavorites(badExtra, favRow), e => e.code === 'bad');
+    await assert.rejects(() => repo.PushHistory(badExtra, histRow), e => e.code === 'bad');
+  }
+  assert.equal(server.requests.length, before, '不正なdeviceIdは通信前に拒否する');
+
+  await repo.Push('d.1', [change]);
+  await repo.PushFavorites('ios-1234abcd', favRow);
+  await repo.PushHistory('win-5678ef90', histRow);
+  assert.ok(server.requests.length > before);
+});

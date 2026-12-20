@@ -5,7 +5,7 @@ const Actions = require('./library-actions.cjs');
 const Tree = require('../../ui/library-tree.js');
 const { ValidateLibrary, CleanText } = require('./library-data.cjs');
 const { TitleCleaner } = require('../media/title-cleanup.cjs');
-const { ValidateIdentityVersion, LibrarySyncKey, CanonicalMediaKey } = require('./library-identity.cjs');
+const { ValidateIdentityVersion, LibraryMediaKey, LibrarySyncKey, CanonicalMediaKey, PlanMediaIds } = require('./library-identity.cjs');
 const Transfer = require('../transfer/library-transfer.cjs');
 const { ShuffleWeights } = require('../playback/shuffle-weight.cjs');
 const { Queue } = require('../playback/queue.cjs');
@@ -65,10 +65,28 @@ function Apply(options) {
   try {
     const library = JSON.parse(options.text), ctx = Context(options, library);
     const needsTrash = options.keepTrash === true && ['remove', 'remove-many', 'delete'].includes(options.action?.type);
-    const before = needsTrash ? JSON.parse(options.text) : null;
+    const before = needsTrash ? structuredClone(library) : null;
+    const isReplaceUrl = options.action?.type === 'replace-url';
+    let oldKey = null;
+    if (isReplaceUrl) {
+      const beforeTarget = library.playlists.find(p => p.id === options.action.playlistId)?.entries.find(e => e.id === options.action.entryId);
+      if (beforeTarget && beforeTarget.type === 'bilibili') oldKey = LibrarySyncKey(library.videoAliases || [])(beforeTarget);
+    }
     if (!Actions.Apply(library, options.action, ctx)) throw new Error('対応していない操作です。');
     Tree.ValidateGraph(library.playlists, library.rootPlaylistIds);
+    // 編集後も mediaId の一対一整合を検証し、矛盾したライブラリを保存させない。
+    if (library.playlists.some(p => p.entries.some(e => Object.hasOwn(e, 'mediaId')))) {
+      const assigned = PlanMediaIds(library.playlists, ctx.createId, LibraryMediaKey(library.videoAliases || []));
+      for (const [entry, mediaId] of assigned) if (!Object.hasOwn(entry, 'mediaId')) entry.mediaId = mediaId;
+    }
     if (!library.playlists.some(p => p.id === library.activePlaylistId)) library.activePlaylistId = library.rootPlaylistIds[0] || library.playlists[0].id;
+    if (isReplaceUrl) {
+      const syncKeyOf = LibrarySyncKey(library.videoAliases || []);
+      const afterTarget = library.playlists.find(p => p.id === options.action.playlistId)?.entries.find(e => e.id === options.action.entryId);
+      const newKey = afterTarget && afterTarget.type === 'bilibili' ? syncKeyOf(afterTarget) : null;
+      const oldStillUsed = Boolean(oldKey && library.playlists.some(p => p.entries.some(e => e.type === 'bilibili' && syncKeyOf(e) === oldKey)));
+      return { text: Pretty(library), replaced: { oldKey, newKey, oldStillUsed } };
+    }
     // 削除（プレイリスト・曲）は、最近削除へ保管する内容を添える（保管は、保存に成功したあとに、呼び出し側が行う）。JSON文字列で返す。
     const trashItems = needsTrash ? Trash.CaptureMany(before, library, options.action, ctx.now()) : [], trash = trashItems[0] || null; // keepTrash を渡した呼び出し（iPhone版）だけ。共通テストデータの出力は変えない
     // trash：1件目（従来の形）。trashItems：すべて（複数の曲を外したときは、曲ごと）。
@@ -94,7 +112,7 @@ function TransferPrepare(options) {
 // 選んだリストを取り込む。options：{ text（現在のライブラリ）, plan, ids, parentId, available, idsのプールはnewIds, now }
 function TransferImport(options) {
   try {
-    const library = JSON.parse(options.text), ctx = Context({ ids: options.newIds, now: options.now });
+    const library = JSON.parse(options.text), ctx = Context({ ids: options.newIds, now: options.now }, library);
     const result = Transfer.Import({ library, plan: options.plan, ids: options.ids, parentId: options.parentId, available: options.available, skipIdentical: options.skipIdentical === true, createId: ctx.createId, cleanTitle: ctx.cleanTitle, now: ctx.now() });
     return { text: Pretty(result.library), imported: result.imported, skippedIdentical: result.skippedIdentical, missing: result.missing, omitted: result.omitted, files: result.files, skipped: result.skipped, activePlaylistId: result.library.activePlaylistId };
   } catch (error) { return { error: String(error && error.message || error) }; }
@@ -105,7 +123,7 @@ function TransferExport(options) {
   catch (error) { return { error: String(error && error.message || error) }; }
 }
 // ---- 再生順（Windows版と同じQueue。端末で再生できる曲だけを渡し、再生できない曲は順番に入れない）
-// 再生の道具（AVPlayerなど）は端末側。ここは「次に何を再生するか」だけを決める。シャッフルの重み（再生回数）はWindows版のみ（iPhone版は均等）。
+// 再生の道具（AVPlayerなど）は端末側。ここは「次に何を再生するか」だけを決める（重み付けシャッフルも共通規則）。
 function Rng(seed) { // テスト用の決定的な乱数（mulberry32）
   let state = seed >>> 0;
   return () => { state = (state + 0x6D2B79F5) >>> 0; let t = state; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -154,25 +172,45 @@ function AutoLists(options) {
   catch (error) { return { error: String(error && error.message || error) }; }
 }
 const Found = (entries, id) => { const entry = entries.find(e => e.id === id); return { id: id || null, playlistId: entry ? entry.playlistId : null }; };
-// iPhone からは記録を渡す。対象となる曲やその順位はキューで新たに抽選する時点で決まる。
+// iPhone からは記録を渡す。抽選が実際に走る時点で1回だけ解析し、未変更の同期・移動では再利用する。
+function MakeShuffleStats(data) {
+  if (!data) return null;
+  let parsed = null;
+  return entries => {
+    if (!parsed) {
+      const aliases = data.aliases || [];
+      const canonical = CanonicalMediaKey(aliases);
+      let totals = new Map();
+      if (data.ledger) {
+        try { totals = Ledger.Totals(JSON.parse(data.ledger), canonical); } catch { totals = new Map(); }
+      }
+      let history = {};
+      if (data.history) {
+        try { history = History.MigrateAliases(JSON.parse(data.history), canonical).state; } catch { history = {}; }
+      }
+      const favorites = new Set();
+      for (const rawKey of data.favorites || []) {
+        if (typeof rawKey !== 'string') continue;
+        favorites.add(canonical(rawKey) || rawKey);
+      }
+      parsed = { keyOf: LibrarySyncKey(aliases), totals, history, favorites };
+    }
+    const { keyOf, totals, history, favorites } = parsed;
+    return entries.map(entry => {
+      let key = null;
+      if (entry.type === 'local') {
+        if (/^[A-Za-z0-9._-]{1,200}$/.test(entry.fileName || '')) key = 'local:' + entry.fileName;
+      } else if (entry.type === 'bilibili') {
+        try { key = keyOf(entry); } catch { /* 識別できない曲も候補には残す */ }
+      }
+      return { count: totals.get(key) || 0, favorite: favorites.has(key), playedAt: History.ShuffleTime(history, key) };
+    });
+  };
+}
 function QueueWeights(target, options) {
   if (options.shuffleData !== undefined) {
-    const data = options.shuffleData;
     target.weight = null;
-    target.shuffleStats = data ? entries => {
-      const keyOf = LibrarySyncKey(data.aliases || []);
-      const totals = Ledger.Totals(JSON.parse(data.ledger), CanonicalMediaKey(data.aliases || []));
-      const history = JSON.parse(data.history || '{}'), favorites = new Set(data.favorites || []);
-      return entries.map(entry => {
-        let key = null;
-        if (entry.type === 'local') {
-          if (/^[A-Za-z0-9._-]{1,200}$/.test(entry.fileName || '')) key = 'local:' + entry.fileName;
-        } else if (entry.type === 'bilibili') {
-          try { key = keyOf(entry); } catch { /* 識別できない曲も候補には残す */ }
-        }
-        return { count: totals.get(key) || 0, favorite: favorites.has(key), playedAt: History.ShuffleTime(history, key) };
-      });
-    } : null;
+    target.shuffleStats = MakeShuffleStats(options.shuffleData);
   } else if (options.weights !== undefined) {
     const weights = options.weights;
     target.shuffleStats = null;
@@ -193,8 +231,24 @@ function QueueSyncState(target, sync) {
   QueueWeights(target, sync);
   let entries = PlayableEntries(sync);
   if (entries.some(e => e.id === sync.entryId)) { target.Sync(sync.scope, entries, sync.entryId, sync.shuffle); return { entries, stopped: false }; }
+  // 「次に再生」「キューの最後に追加」で別リストから割り込んだ再生中の曲は、元のキューを壊さず同期を続ける。
+  if (sync.entryId && target.extra.has(sync.entryId)) {
+    const library = JSON.parse(sync.text), playable = new Set(sync.playable || []);
+    if (playable.has(sync.entryId)) {
+      let found = null;
+      for (const list of library.playlists || []) {
+        const hit = (list.entries || []).find(e => e.id === sync.entryId);
+        if (hit) { found = { ...hit, playlistId: list.id }; break; }
+      }
+      if (found) {
+        target.catalog.set(found.id, found);
+        const synced = target.Sync(sync.scope, entries, sync.entryId, sync.shuffle);
+        if (synced !== null) return { entries: [...entries, found], stopped: false };
+      }
+    }
+  }
   if (sync.scope !== '*' && sync.ownScope) {
-    const own = PlayableEntries({ ...sync, scope: sync.ownScope });
+    const own = PlayableEntries({ ...sync, scope: sync.ownScope, entryIds: undefined });
     if (own.some(e => e.id === sync.entryId)) { target.Start(sync.ownScope, own, sync.entryId, sync.shuffle); return { entries: own, stopped: false }; }
   }
   target.Clear();
@@ -420,6 +474,14 @@ function LedgerIncrement(options) {
   try { const ledger = JSON.parse(options.text), row = Ledger.Increment(ledger, options.key, options.now); return { text: JSON.stringify(ledger), row }; }
   catch (error) { return { error: String(error && error.message || error) }; }
 }
+function LedgerTransferKey(options) {
+  try {
+    const ledger = JSON.parse(options.text);
+    const canonical = options.aliases ? CanonicalMediaKey(options.aliases) : null;
+    const row = Ledger.TransferKey(ledger, options.fromKey, options.toKey, options.now, canonical);
+    return { text: JSON.stringify(ledger), row: row || null, transferred: row?.transferred || 0 };
+  } catch (error) { return { error: String(error && error.message || error) }; }
+}
 function LedgerReset(options) {
   try { const ledger = JSON.parse(options.text), epoch = Ledger.Reset(ledger); return { text: JSON.stringify(ledger), epoch }; }
   catch (error) { return { error: String(error && error.message || error) }; }
@@ -461,4 +523,4 @@ function MediaKeys(options) {
     return { keys: (options.entries || []).map(entry => { try { return keyOf({ type: 'bilibili', url: entry.url }); } catch { return null; } }) };
   } catch (error) { return { error: String(error && error.message || error) }; }
 }
-module.exports = { MediaKeys, Open, Apply, TransferPrepare, TransferImport, TransferExport, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, QueueRun, ArrangeEntries, Search, SongPlaces, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop };
+module.exports = { MediaKeys, Open, Apply, TransferPrepare, TransferImport, TransferExport, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, QueueRun, ArrangeEntries, Search, SongPlaces, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerTransferKey, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop };

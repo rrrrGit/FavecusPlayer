@@ -4,8 +4,8 @@
 // ・プレイリストは複数の親を持てるため、削除の前後の「親ごとの子の並び」を記録する。
 // ・復元は、全部成功か何もしない（呼び出し側が、失敗したときに元の状態へ戻す）。同じIDがすでにある場合などは、理由を出して復元しない。
 const Tree = require('../../ui/library-tree.js');
-const { MAX_ENTRIES, ValidatePlaylistCount } = require('./library-data.cjs');
-const { LibraryMediaKey } = require('./library-identity.cjs');
+const { MAX_PLAYLISTS, MAX_ENTRIES, ValidatePlaylistCount } = require('./library-data.cjs');
+const { LibraryMediaKey, MEDIA_ID } = require('./library-identity.cjs');
 
 const RETENTION_DAYS = 30;
 const MAX_ITEMS = 200;
@@ -37,7 +37,11 @@ function Capture(before, after, action, now) {
     const retained = new Set(after.playlists.map(p => p.id));
     const subtree = action.includeChildren === true ? before.playlists.flatMap((p, position) =>
       p.id !== list.id && !retained.has(p.id) ? [{ playlist: Clone(p), position }] : []) : null;
-    return { ...(subtree ? { subtree } : {}), id: `${now}-${list.id}`, kind: 'playlist', deletedAt: now, playlist: Clone(list), position: before.playlists.findIndex(p => p.id === list.id), changes, label: `プレイリスト「${list.name}」（${list.entries.length}曲）` };
+    const totalSongs = list.entries.length + (subtree ? subtree.reduce((sum, part) => sum + part.playlist.entries.length, 0) : 0);
+    const label = subtree && subtree.length
+      ? `プレイリスト「${list.name}」（子孫${subtree.length}件・計${totalSongs}曲）`
+      : `プレイリスト「${list.name}」（${list.entries.length}曲）`;
+    return { ...(subtree ? { subtree } : {}), id: `${now}-${list.id}`, kind: 'playlist', deletedAt: now, playlist: Clone(list), position: before.playlists.findIndex(p => p.id === list.id), changes, label };
   }
   return null;
 }
@@ -66,30 +70,61 @@ function ValidItem(item) {
     }
     const p = item.playlist;
     if (!p || typeof p.id !== 'string' || !UUID.test(p.id) || typeof p.name !== 'string' || !Array.isArray(p.entries) || p.entries.length > MAX_ENTRIES || !Array.isArray(p.childIds) || !p.childIds.every(id => typeof id === 'string' && UUID.test(id))) return false;
-    if (!Number.isInteger(item.position) || item.position < 0 || !p.entries.every(entryOk) || !Array.isArray(item.changes) || item.changes.length > 64) return false;
+    if (!Number.isInteger(item.position) || item.position < 0 || !p.entries.every(entryOk) || !Array.isArray(item.changes) || item.changes.length > MAX_PLAYLISTS + 1) return false;
     const ids = list => Array.isArray(list) && list.length <= 20000 && list.every(id => typeof id === 'string' && UUID.test(id));
     return item.changes.every(c => c && (c.parentId === null || (typeof c.parentId === 'string' && UUID.test(c.parentId))) && ids(c.before) && ids(c.after));
   } catch { return false; }
 }
 
 // 元に戻す。library をその場で書き換える（失敗したときは、例外を投げる。呼び出し側が、操作前の状態へ戻す）。
-function Restore(library, item) {
+function Restore(library, item, createId = null) {
   if (!ValidItem(item)) throw new Error('保管されたデータが正しくないため、元に戻せません。');
   const keyOf = LibraryMediaKey(library.videoAliases || []);
-  const mediaIds = new Map(), existingEntryIds = new Set(), playlistIds = new Set();
-  let totalEntries = 0;
+  const mediaIds = new Map(), usedMediaIds = new Set(), existingEntryIds = new Set(), playlistIds = new Set();
+  let totalEntries = 0, fallbackSeq = 0;
   for (const p of library.playlists) {
     playlistIds.add(p.id);
     for (const e of p.entries) {
       totalEntries++;
       existingEntryIds.add(e.id);
-      mediaIds.set(keyOf(e), e.mediaId);
+      if (e.mediaId) {
+        mediaIds.set(keyOf(e), e.mediaId);
+        usedMediaIds.add(e.mediaId);
+      }
     }
   }
+  const nextMediaId = seed => {
+    if (typeof createId === 'function') {
+      for (let i = 0; i < 64; i++) {
+        const candidate = createId();
+        if (typeof candidate === 'string' && MEDIA_ID.test(candidate) && !usedMediaIds.has(candidate)) return candidate;
+      }
+    }
+    // createId 未指定（旧 2 引数呼び出し）でも一意の UUID 形式を生成し、mediaId 衝突による起動不能を防ぐ。
+    for (;;) {
+      fallbackSeq++;
+      let h1 = 0x811c9dc5, h2 = 0x9e3779b9, h3 = 0x85ebca6b, h4 = 0xc2b2ae35;
+      const text = `${seed}|${fallbackSeq}|${usedMediaIds.size}`;
+      for (let i = 0; i < text.length; i++) {
+        const k = text.charCodeAt(i);
+        h1 = Math.imul(h1 ^ k, 16777619) >>> 0; h2 = Math.imul(h2 ^ k, 2246822519) >>> 0;
+        h3 = Math.imul(h3 ^ k, 3266489917) >>> 0; h4 = Math.imul(h4 ^ k, 668265263) >>> 0;
+      }
+      const hex = [h1, h2, h3, h4].map(n => n.toString(16).padStart(8, '0')).join('');
+      const candidate = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+      if (!usedMediaIds.has(candidate)) return candidate;
+    }
+  };
   const restoreEntry = entry => {
     const restored = Clone(entry), key = keyOf(restored);
-    if (mediaIds.has(key)) restored.mediaId = mediaIds.get(key);
-    else mediaIds.set(key, restored.mediaId);
+    if (mediaIds.has(key)) {
+      restored.mediaId = mediaIds.get(key);
+    } else {
+      const validOwn = typeof restored.mediaId === 'string' && MEDIA_ID.test(restored.mediaId) && !usedMediaIds.has(restored.mediaId);
+      if (!validOwn) restored.mediaId = nextMediaId(key);
+      mediaIds.set(key, restored.mediaId);
+      usedMediaIds.add(restored.mediaId);
+    }
     return restored;
   };
   if (item.kind === 'entry') {
@@ -118,7 +153,10 @@ function Restore(library, item) {
     for (const change of item.changes) {
       const current = ListOf(library, change.parentId);
       if (!current) continue;
-      current.splice(Math.max(0, change.before.indexOf(root)), 0, root);
+      if (!current.includes(root)) {
+        const at = change.before.indexOf(root);
+        current.splice(at < 0 ? current.length : Math.min(at, current.length), 0, root);
+      }
       placed = true;
     }
     if (!placed) library.rootPlaylistIds.push(root);
@@ -148,10 +186,13 @@ function Restore(library, item) {
       for (const child of saved.childIds) if (change.after.includes(child)) taken.add(child);
       current.splice(0, current.length, ...change.before.filter(id => id === saved.id || exists(id)));
     } else {
-      // そのあとに変更されている：削除で繰り上がった子のうち、いま、この親にいるものだけを取り戻し、元の位置へ入れる
+      // そのあとに変更されている：削除で繰り上がった子（削除前は直接の子でなかった子）だけを取り戻し、元の位置へ入れる
       for (const child of saved.childIds) {
         const at = current.indexOf(child);
-        if (at >= 0 && change.after.includes(child)) { current.splice(at, 1); taken.add(child); }
+        if (at >= 0 && change.after.includes(child)) {
+          if (!change.before.includes(child)) current.splice(at, 1);
+          taken.add(child);
+        }
       }
       if (!current.includes(saved.id)) {
         const at = change.before.indexOf(saved.id);

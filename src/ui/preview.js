@@ -28,6 +28,46 @@ if (!window.favecusApp && location.hostname === '127.0.0.1' && location.search =
     else if (command.action === 'now') demoSync.lastSyncAt = Date.now();
     return { ...demoSync };
   };
-  window.favecusApp = { sync: syncApi, state: () => send('state'), action: action => send('action', action), entryThumbnail: async (playlistId, entryId, scope, variant) => Thumbnail(entryId, variant), accounts: async () => ({}), listViewSet: async (id, view) => { const EV = window.FavecusEntryView, v = EV.Normalize(view); if (!EV.IsActive(v)) delete previewViews[id]; else previewViews[id] = v; return previewViews[id] || null; }, listStats: async id => { const result = {}; const data = (await send('state')).state; const list = data.playlists.find(p => p.id === id); (list ? list.entries : []).forEach((entry, i) => { result[entry.id] = { count: (i * 7) % 5, favorite: i % 4 === 0, saved: i % 3 === 0 }; }); return result; }, favoriteMany: async (refs, value) => refs.map(r => r.entryId), saveSelected: async () => ({}), moveTracks: async options => ({ state: (await send('state')).state, mappings: [] }), speed: async value => { listeners.forEach(cb => cb({ type: 'speed', value })); return value; }, bounds: () => {}, onEvent: cb => { listeners.add(cb); return () => listeners.delete(cb); } };
-  for (const name of ['videoFullscreen', 'resetPlayCounts', 'shortcut', 'downloads', 'downloadPlaylist', 'cancelDownload', 'downloadDirectory', 'openDownloads', 'preferSaved', 'prepareAdd', 'prepareFiles', 'commitAdd', 'cancelAdd', 'importLibrary', 'exportLibrary', 'play', 'shufflePlay', 'browseBilibili', 'command', 'openOfficial', 'help', 'discordPortal', 'login', 'favoriteFolders', 'favoriteVideos', 'playlistSources', 'playlistVideos', 'playlistParts', 'volume', 'mini']) window.favecusApp[name] = () => { throw new Error('この操作はデスクトップ版で使用できます。'); };
+  const previewAutoRules = {};
+  let previewOutput = '';
+  let previewAutoListSettings = { limits: { frequent: 50, recent: 50, unplayed: 50, favorites: 50, history: 50 }, frequentMin: 1, recentDays: 0 };
+  window.favecusApp = {
+    sync: syncApi, state: () => send('state'), action: action => send('action', action),
+    entryThumbnail: async (playlistId, entryId, scope, variant) => Thumbnail(entryId, variant),
+    accounts: async () => ({}),
+    listViewSet: async (id, view) => { const EV = window.FavecusEntryView, v = EV.Normalize(view); if (!EV.IsActive(v)) delete previewViews[id]; else previewViews[id] = v; return previewViews[id] || null; },
+    listStats: async id => { const result = {}; const data = (await send('state')).state; const list = data.playlists.find(p => p.id === id); (list ? list.entries : []).forEach((entry, i) => { result[entry.id] = { count: (i * 7) % 5, favorite: i % 4 === 0, saved: i % 3 === 0 }; }); return result; },
+    favorite: async (playlistId, entryId, value) => (value ? [entryId] : []),
+    favoriteMany: async (refs, value) => (value ? refs.map(r => r.entryId) : []),
+    autoList: async kind => (kind ? [] : { frequent: 0, recent: 0, unplayed: 0, favorites: 0, history: 0 }),
+    autoListSettings: async next => { if (next) previewAutoListSettings = { ...previewAutoListSettings, ...next }; return previewAutoListSettings; },
+    clearHistory: async () => true,
+    stats: async () => ({ total: 0, totalSeconds: 0, months: [], thisMonthTop: [], top: [] }),
+    audit: async () => ({ checked: 0, duplicates: [], missing: [] }),
+    outputGet: async () => previewOutput,
+    outputSet: async name => { previewOutput = name || ''; return previewOutput; },
+    trashList: async () => [],
+    trashRestore: async () => [],
+    trashDelete: async () => [],
+    trashClear: async () => [],
+    autoDownloadsGet: async () => ({ ...previewAutoRules }),
+    autoDownloadsSet: async (playlistId, rule) => { if (rule) previewAutoRules[playlistId] = rule; else delete previewAutoRules[playlistId]; return { ...previewAutoRules }; },
+    saveSelected: async () => ({}),
+    moveTracks: async () => ({ state: (await send('state')).state, mappings: [] }),
+    speed: async value => { listeners.forEach(cb => cb({ type: 'speed', value })); return value; },
+    sleepTimer: async () => null,
+    entryDuration: async () => 0,
+    bounds: () => {},
+    onEvent: cb => { listeners.add(cb); return () => listeners.delete(cb); }
+  };
+  for (const name of [
+    'videoFullscreen', 'resetPlayCounts', 'openRelease', 'shortcut',
+    'downloads', 'estimateDownload', 'cancelDownloadEstimate', 'downloadPlaylist', 'cancelDownload', 'downloadDirectory', 'openDownloads', 'revealSavedFile', 'preferSaved',
+    'prepareAdd', 'prepareFiles', 'prepareFolder', 'commitAdd', 'cancelAdd',
+    'importLibrary', 'commitImport', 'cancelImport', 'exportLibrary', 'transferEntry', 'replaceEntryURL', 'resolveURL',
+    'play', 'shufflePlay', 'playEverything', 'autoPlay', 'resumeLast',
+    'queueReorder', 'queueRemove', 'queueClear', 'queueJump', 'queueInsert',
+    'browseBilibili', 'command', 'openOfficial', 'help', 'discordPortal', 'discordGuide', 'discordImage', 'taskbarLog', 'taskbarGuide',
+    'login', 'favoriteFolders', 'favoriteVideos', 'playlistSources', 'playlistVideos', 'playlistParts', 'volume', 'mini'
+  ]) window.favecusApp[name] = () => { throw new Error('この操作はデスクトップ版で使用できます。'); };
 }

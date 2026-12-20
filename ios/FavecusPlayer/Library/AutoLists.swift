@@ -127,7 +127,9 @@ struct AutoListDetail: View {
     let kind: AutoListKind
     @ObservedObject var store: LibraryStore
     let services: Services
+    var onOpenPlaylist: (([String], String) -> Void)? = nil
     @StateObject private var model = AutoListsModel()
+    @State private var loaded = false
     @State private var extrasRevision = 0
 
     private var extrasChanges: AnyPublisher<Int, Never> {
@@ -136,17 +138,24 @@ struct AutoListDetail: View {
     }
 
     private var items: [AutoListItem] { model.result.items(kind) }
-    private var titles: [String: String] {
-        var map: [String: String] = [:]
-        for list in store.document?.playlists ?? [] { for entry in list.entries where map[entry.id] == nil { map[entry.id] = entry.title.isEmpty ? "（無題）" : entry.title } }
+    private var entriesById: [String: EntryItem] {
+        var map: [String: EntryItem] = [:]
+        for list in store.document?.playlists ?? [] {
+            for entry in list.entries where map[entry.id] == nil { map[entry.id] = entry }
+        }
         return map
     }
 
     private func play(_ entryId: String?) {
         guard let player = services.player, !items.isEmpty else { return }
         let ids = items.map(\.id)
-        OpenPlayer.request(after: 0.45)
-        Task { await player.play(entryId: entryId, scope: kind.scope, entryIds: ids) }
+        let beforeSession = player.playSession
+        Task {
+            await player.play(entryId: entryId, scope: kind.scope, entryIds: ids)
+            if player.playSession != beforeSession && player.current != nil {
+                OpenPlayer.request(after: 0.2)
+            }
+        }
     }
 
     var body: some View {
@@ -161,22 +170,61 @@ struct AutoListDetail: View {
             }
             .disabled(items.isEmpty)
             .listRowBackground(Theme.background).listRowSeparator(.hidden)
-            if items.isEmpty {
+            if !loaded {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("読み込んでいます…").font(.system(size: 13)).foregroundStyle(Theme.muted)
+                }
+                .listRowBackground(Theme.background)
+            } else if items.isEmpty {
                 Text("まだ曲がありません").font(.system(size: 13)).foregroundStyle(Theme.muted).listRowBackground(Theme.background)
             }
-            let titleMap = titles
+            let entryMap = entriesById
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                Button { play(item.id) } label: {
-                    HStack(spacing: 10) {
-                        Text(String(format: "%02d", index + 1)).font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.faint).frame(width: 26, alignment: .leading)
-                        Text(titleMap[item.id] ?? "（無題）").font(.system(size: 15)).foregroundStyle(Theme.text).lineLimit(1)
-                        Spacer()
-                        if kind == .frequent { Text("\(item.count)回").font(.system(size: 12)).foregroundStyle(Theme.accent) }
+                let entry = entryMap[item.id]
+                let title = (entry?.title.isEmpty == false ? entry?.title : nil) ?? "（無題）"
+                HStack(spacing: 8) {
+                    Button { play(item.id) } label: {
+                        HStack(spacing: 10) {
+                            Text(String(format: "%02d", index + 1)).font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.faint).frame(width: 26, alignment: .leading)
+                            Text(title).font(.system(size: 15)).foregroundStyle(Theme.text).lineLimit(1)
+                            Spacer()
+                            if kind == .frequent { Text("\(item.count)回").font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.accent) }
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                     }
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+
+                    Menu {
+                        Button { play(item.id) } label: { Label("再生", systemImage: "play.fill") }
+                        if let entry, let player = services.player, player.canPlay(entry) {
+                            Button { Task { await player.enqueue(entry, listId: item.playlistId, where: "next") } } label: {
+                                Label("次に再生", systemImage: "text.insert")
+                            }
+                            Button { Task { await player.enqueue(entry, listId: item.playlistId, where: "end") } } label: {
+                                Label("キューの最後に追加", systemImage: "text.append")
+                            }
+                        }
+                        if let player = services.player,
+                           let key = services.downloads?.entryKeys[item.id],
+                           let favAction = player.favoriteAction(key: key) {
+                            Button { favAction.run() } label: { Label(favAction.title, systemImage: favAction.icon) }
+                        }
+                        if let onOpenPlaylist, let chain = store.document?.path(to: item.playlistId) {
+                            Button { onOpenPlaylist(chain, item.id) } label: {
+                                Label("所属リストを開く", systemImage: "folder")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("曲のメニュー")
                 }
-                .buttonStyle(.plain)
                 .listRowBackground(Theme.background)
             }
             Color.clear.frame(height: 80).listRowBackground(Theme.background).listRowSeparator(.hidden)
@@ -186,7 +234,10 @@ struct AutoListDetail: View {
         .background(Theme.background)
         .navigationTitle(kind.title)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: AutoReloadKey(document: store.document, revision: extrasRevision)) { await model.reload(services.player) }
+        .task(id: AutoReloadKey(document: store.document, revision: extrasRevision)) {
+            await model.reload(services.player)
+            loaded = true
+        }
         .onReceive(extrasChanges) { extrasRevision = $0 }
     }
 
@@ -194,15 +245,24 @@ struct AutoListDetail: View {
         guard let player = services.player, !items.isEmpty else { return }
         let ids = items.map(\.id)
         let first = items.first { item in player.entry(item.id).map { player.canPlay($0) } == true }?.id ?? items[0].id
-        player.setShuffle(false)
-        OpenPlayer.request(after: 0.45)
-        Task { await player.play(entryId: first, scope: kind.scope, entryIds: ids) }
+        let beforeSession = player.playSession
+        Task {
+            await player.play(entryId: first, scope: kind.scope, entryIds: ids, setShuffle: false)
+            if player.playSession != beforeSession && player.current != nil {
+                OpenPlayer.request(after: 0.2)
+            }
+        }
     }
 
     private func shuffled() {
         guard let player = services.player, !items.isEmpty else { return }
         let ids = items.map(\.id)
-        OpenPlayer.request(after: 0.45)
-        Task { await player.play(entryId: nil, scope: kind.scope, entryIds: ids) }
+        let beforeSession = player.playSession
+        Task {
+            await player.play(entryId: nil, scope: kind.scope, entryIds: ids)
+            if player.playSession != beforeSession && player.current != nil {
+                OpenPlayer.request(after: 0.2)
+            }
+        }
     }
 }

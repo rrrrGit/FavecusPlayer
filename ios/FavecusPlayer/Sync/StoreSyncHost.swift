@@ -1,12 +1,20 @@
 import Foundation
 import os
 
+private final class SyncNoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        // 認証ヘッダーの意図しない外部ホスト転送を防ぐためリダイレクトを追従しない（P1-12）。
+        completionHandler(nil)
+    }
+}
+
 /// 同期用JSからの問い合わせに、保存データ・ファイル・通信で答える（JSは規則だけを持ち、実際の読み書きはここ）。
 final class StoreSyncHost: SyncHost, @unchecked Sendable {
     private let store: LibraryStore
     private let directory: URL
     private let vault: SessionVault
     private let session: URLSession
+    private let ownsSession: Bool
     /// 再生回数の台帳（MainActorで使う）。なければ、再生回数の同期はしない。
     private let counts: PlayCountStore?
     private let favorites: FavoritesStore?
@@ -16,14 +24,33 @@ final class StoreSyncHost: SyncHost, @unchecked Sendable {
     private var sessionRevision = 0
     private var activeSaveRevision: Int?
 
-    init(store: LibraryStore, directory: URL, vault: SessionVault, session: URLSession = .shared, counts: PlayCountStore? = nil, favorites: FavoritesStore? = nil, history: PlayHistoryStore? = nil) {
+    private static func makeIsolatedSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: config, delegate: SyncNoRedirectDelegate(), delegateQueue: nil)
+    }
+
+    init(store: LibraryStore, directory: URL, vault: SessionVault, session: URLSession? = nil, counts: PlayCountStore? = nil, favorites: FavoritesStore? = nil, history: PlayHistoryStore? = nil) {
         self.counts = counts
         self.favorites = favorites
         self.history = history
         self.store = store
         self.directory = directory
         self.vault = vault
-        self.session = session
+        if let session {
+            self.session = session
+            self.ownsSession = false
+        } else {
+            self.session = Self.makeIsolatedSession()
+            self.ownsSession = true
+        }
+    }
+
+    deinit {
+        if ownsSession { session.invalidateAndCancel() }
     }
 
     var stateURL: URL { directory.appendingPathComponent("state.json") }

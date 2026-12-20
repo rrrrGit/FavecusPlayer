@@ -6,6 +6,7 @@ struct AutoListSettingsView: View {
     @ObservedObject var store: AutoListSettingsStore
     let player: PlaybackEngine?
     @State private var draft = AutoListSettings()
+    @State private var confirmReset = false
     @State private var confirmClear = false
 
     var body: some View {
@@ -26,7 +27,7 @@ struct AutoListSettingsView: View {
                 }
             } header: { Text("条件") }
             Section {
-                Button("既定に戻す") { draft = AutoListSettings(); store.set(draft) }
+                Button("既定に戻す") { confirmReset = true }
                 Button("再生履歴を消す", role: .destructive) { confirmClear = true }
             } footer: { Text("再生履歴は、「最近聴いた曲」に使います。消しても、再生回数は変わりません。") }
         }
@@ -35,6 +36,10 @@ struct AutoListSettingsView: View {
         .navigationTitle("自動リスト")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { draft = store.settings }
+        .confirmationDialog("自動リストの上限と条件をすべて既定値に戻しますか？", isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("既定に戻す", role: .destructive) { draft = AutoListSettings(); store.set(draft) }
+            Button("キャンセル", role: .cancel) {}
+        }
         .confirmationDialog("再生履歴（「最近聴いた曲」）を消します。再生回数は変わりません。", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("消す", role: .destructive) { player?.history?.clear() }
             Button("キャンセル", role: .cancel) {}

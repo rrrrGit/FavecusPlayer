@@ -25,6 +25,8 @@ def main():
     pkg = json.loads((ROOT/'package.json').read_text(encoding='utf-8')); version = pkg['version']; lock = json.loads((ROOT/'package-lock.json').read_text(encoding='utf-8'))
     require(version == lock['version'] == lock['packages']['']['version'], 'package version mismatch')
     require(f'id="version">{version}<' in (ROOT/'src/ui/index.html').read_text(encoding='utf-8'), 'index.html version mismatch')
+    require(f'MARKETING_VERSION: "{version}"' in (ROOT/'ios/project.yml').read_text(encoding='utf-8'), 'ios/project.yml version mismatch')
+    require(f'static let stage = "v{version}"' in (ROOT/'ios/FavecusPlayer/AppInfo.swift').read_text(encoding='utf-8'), 'AppInfo.swift version mismatch')
     pages = []
     for source in sorted((ROOT/'src/ui').glob('*.html')):
         page = Page(); page.feed(source.read_text(encoding='utf-8')); require(len(page.ids) == len(set(page.ids)), source)
@@ -41,8 +43,10 @@ def main():
     secret = re.compile(r'gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|sbp_[A-Za-z0-9]{20,}|sb_secret_[A-Za-z0-9_-]{16,}|BEGIN [A-Z0-9 ]*PRIVATE KEY|AIza[A-Za-z0-9_-]{30,}')
     checked = 0
     for source in ROOT.rglob('*'):
-        if not source.is_file() or {'dist','node_modules','release-validation','.git','__pycache__'}.intersection(source.relative_to(ROOT).parts): continue
-        require(source.suffix.lower() not in {'.dmp','.jsonl','.pem','.p12'} and source.name not in {'.env','Cookies','playlists.json','download-settings.json','play-counts.json','library.json','library.json.bak','play-ledger.json','favorites.json','play-history.json','play-time.json','song-notes.json','playback-resume.json','trash.json','list-views.json','loudness.json','output-device.json','playback-speed.json','auto-list-settings.json','session.bin','config.json','state.json'}, source)
+        rel_parts = source.relative_to(ROOT).parts
+        if not source.is_file() or {'dist','node_modules','release-validation','build-input','qa','.git','__pycache__'}.intersection(rel_parts): continue
+        if len(rel_parts) >= 2 and rel_parts[0] == 'ios' and (rel_parts[1] in {'build','Config','out','Payload'} or rel_parts[1].endswith('.xcodeproj')): continue
+        require(source.suffix.lower() not in {'.dmp','.jsonl','.pem','.p12'} and source.name not in {'.env','Cookies','playlists.json','download-settings.json','auto-downloads.json','play-counts.json','library.json','library.json.bak','play-ledger.json','favorites.json','play-history.json','play-time.json','song-notes.json','playback-resume.json','trash.json','list-views.json','loudness.json','output-device.json','playback-speed.json','auto-list-settings.json','session.bin','config.json','state.json'}, source)
         if source.suffix.lower() in {'.js','.cjs','.py','.ps1','.c','.h','.md','.html','.json','.txt','.yml','.yaml','.swift','.sql','.plist','.xcconfig','.sh','.cmd','.bat'}:
             require(not secret.search(source.read_text(encoding='utf-8', errors='replace')), f'secret-shaped content: {source.relative_to(ROOT)}')
         checked += 1

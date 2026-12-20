@@ -51,7 +51,7 @@ final class ListViewStore: ObservableObject {
 
     init(directory: URL? = nil) {
         fileURL = (directory ?? AtomicJsonFile.defaultDirectory()).appendingPathComponent("list-views.json")
-        if let document = AtomicJsonFile.readOptional(Document.self, from: fileURL), document.version == 1 {
+        if let document = AtomicJsonFile.readProtected(Document.self, from: fileURL, validate: { $0.version == 1 }) {
             for (id, view) in document.views.prefix(Self.maxLists) where id.count <= 80 && view.normalized().isActive { views[id] = view.normalized() }
         }
     }
@@ -72,7 +72,7 @@ final class ListViewStore: ObservableObject {
 
     private func save() {
         // 保存できなくても、この起動の間は使える
-        try? AtomicJsonFile.write(Document(version: 1, views: views), to: fileURL)
+        try? AtomicJsonFile.write(Document(version: 1, views: views), to: fileURL, backup: true)
     }
 }
 

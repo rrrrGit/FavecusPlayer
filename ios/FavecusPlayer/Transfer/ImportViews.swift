@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 取り込みの仮の最小画面（Step15で置き換える）。状態の表示と、取り込むリストの選択だけ。
+/// ZIPアーカイブの取り込み画面。状態の表示と、取り込むリストの選択を行う。
 struct ImportSheet: View {
     @ObservedObject var coordinator: ImportCoordinator
     @Binding var isPresented: Bool
@@ -12,12 +12,18 @@ struct ImportSheet: View {
                 switch coordinator.phase {
                 case .idle:
                     ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Theme.background)
                 case .preparing:
                     ProgressView("アーカイブを確認しています…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Theme.background)
                 case .choosing(let plan):
                     chooser(plan)
                 case .importing:
                     ProgressView("取り込んでいます…（画面を閉じずにお待ちください）")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Theme.background)
                 case .done(let outcome):
                     result(outcome)
                 case .failed(let message):
@@ -25,12 +31,15 @@ struct ImportSheet: View {
                 }
             }
             .navigationTitle("取り込み")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("閉じる") { coordinator.cancel(); isPresented = false }.disabled(coordinator.isBusy) // 取り込み中は閉じられない
                 }
             }
         }
+        .tint(Theme.accent)
+        .preferredColorScheme(.dark)
         .onDisappear { if !coordinator.isBusy { coordinator.cancel() } } // スワイプで閉じたときも、一時コピーとアクセス権を後始末する
         .interactiveDismissDisabled(coordinator.isBusy)
     }
@@ -70,34 +79,40 @@ struct ImportSheet: View {
                 .disabled(selected.isEmpty)
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
         // 初めの選択：すでに同じ構成のものがあるリストは、選ばない
         .onAppear { if selected.isEmpty { selected = Set(plan.rootPlaylistIds).subtracting(plan.identicalIds) } }
     }
 
     private func result(_ outcome: ImportOutcome) -> some View {
         VStack(spacing: 12) {
-            Image(systemName: "checkmark.circle").font(.largeTitle)
+            Image(systemName: "checkmark.circle").font(.largeTitle).foregroundStyle(Theme.mint)
             Text("\(outcome.imported)件のプレイリストを取り込みました").font(.headline)
-            if outcome.skippedIdentical > 0 { Text("すでに同じ構成の \(outcome.skippedIdentical)件は、取り込みませんでした").font(.footnote) }
+            if outcome.skippedIdentical > 0 { Text("すでに同じ構成の \(outcome.skippedIdentical)件は、取り込みませんでした").font(.footnote).foregroundStyle(Theme.muted) }
             if outcome.downloaded > 0 { Text("保存済みの動画・音声 \(outcome.downloaded)件を、この端末へ保存しました") }
             if outcome.downloadsFailed > 0 { Text("保存済みの動画・音声 \(outcome.downloadsFailed)件は、読み取れず、取り込めませんでした").font(.footnote).foregroundStyle(Theme.warning) }
             if outcome.copied > 0 { Text("ローカル曲のメディア \(outcome.copied)件を保存しました") }
-            if outcome.missing > 0 { Text("実体のないローカル曲が \(outcome.missing)件あります（情報のみ取り込みました）").font(.footnote) }
-            if outcome.omitted > 0 { Text("情報のみのため、ローカル曲 \(outcome.omitted)件は再生できません").font(.footnote) }
+            if outcome.missing > 0 { Text("実体のないローカル曲が \(outcome.missing)件あります（情報のみ取り込みました）").font(.footnote).foregroundStyle(Theme.muted) }
+            if outcome.omitted > 0 { Text("情報のみのため、ローカル曲 \(outcome.omitted)件は再生できません").font(.footnote).foregroundStyle(Theme.muted) }
             Button("閉じる") { coordinator.cancel(); isPresented = false }.padding(.top)
         }
         .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.background)
     }
 
     private func failure(_ message: String) -> some View {
         VStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle").font(.largeTitle)
+            Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(Theme.warning)
             Text("取り込めませんでした").font(.headline)
-            Text(message).font(.footnote).multilineTextAlignment(.center)
+            Text(message).font(.footnote).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
             Text("保存データは変更していません。").font(.footnote).foregroundStyle(.secondary)
             Button("エラーの内容をコピー") { Clipboard.copy(message) }.padding(.top, 8)
             Button("閉じる") { coordinator.cancel(); isPresented = false }.padding(.top)
         }
         .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.background)
     }
 }

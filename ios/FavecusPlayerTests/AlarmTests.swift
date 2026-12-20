@@ -19,18 +19,40 @@ final class AlarmTests: XCTestCase {
         var scheduled: [UUID: AlarmItem] = [:]
         var soundNames: [UUID: String?] = [:]
         var songTitles: [UUID: String?] = [:]
+        var cancelledIDs: [UUID] = []
+        var injectedSnapshots: [UUID: AlarmSnapshot] = [:]
         var failure: AlarmError?
         var waitBeforeSchedule: (() async -> Void)?
         func requestAuthorization() async -> AlarmAuthorization { failure == nil ? .authorized : .denied }
         func schedule(_ item: AlarmItem, soundName: String?, songTitle: String?) async throws {
             if let waitBeforeSchedule { await waitBeforeSchedule() }
             if let failure { throw failure }
-            scheduled[item.id] = item
-            soundNames[item.id] = soundName
-            songTitles[item.id] = songTitle
+            let key = item.effectiveScheduledId
+            scheduled[key] = item
+            soundNames[key] = soundName
+            songTitles[key] = songTitle
+            injectedSnapshots[key] = nil
         }
-        func cancel(id: UUID) async { scheduled[id] = nil }
-        func scheduledIDs() async -> Set<UUID>? { Set(scheduled.keys) }
+        func cancel(id: UUID) async {
+            cancelledIDs.append(id)
+            scheduled[id] = nil
+            injectedSnapshots[id] = nil
+        }
+        func scheduledIDs() async -> Set<UUID>? {
+            Set(scheduled.keys).union(injectedSnapshots.keys)
+        }
+        func scheduledSnapshots() async -> [AlarmSnapshot]? {
+            var snaps = scheduled.map { (key, item) in
+                AlarmSnapshot(id: key, state: "scheduled", hour: item.hour, minute: item.minute, weekdays: item.weekdays)
+            }
+            for (key, snap) in injectedSnapshots where scheduled[key] == nil {
+                snaps.append(snap)
+            }
+            return snaps
+        }
+        func scheduledItem(forAlarmId id: UUID) -> AlarmItem? {
+            scheduled.values.first { $0.id == id }
+        }
     }
 
     private func service(_ scheduler: FakeScheduler) -> AlarmService {
@@ -50,16 +72,22 @@ final class AlarmTests: XCTestCase {
         item.weekdays = [6, 2]
         XCTAssertEqual(NotificationAlarmScheduler.days(item), [2, 6])
         await sut.save(item)
-        XCTAssertNil(system.scheduled[item.id])
-        XCTAssertEqual(local.scheduled[item.id], item)
-        XCTAssertEqual(service(system).alarms, [item])
+        let savedNotif = try XCTUnwrap(sut.alarms.first)
+        XCTAssertNotNil(savedNotif.scheduledId, "更新時は新しい OS 予約 UUID へローテーションされる")
+        XCTAssertTrue(system.scheduled.isEmpty)
+        XCTAssertEqual(local.scheduled[savedNotif.effectiveScheduledId], savedNotif)
+        XCTAssertEqual(service(system).alarms, [savedNotif])
         local.scheduled.removeAll()
         await sut.resync()
-        XCTAssertEqual(local.scheduled[item.id], item)
-        item.useNotification = false
-        await sut.save(item)
-        XCTAssertNil(local.scheduled[item.id])
-        XCTAssertEqual(system.scheduled[item.id], item)
+        let rebuiltNotif = try XCTUnwrap(sut.alarms.first)
+        XCTAssertEqual(local.scheduled[rebuiltNotif.effectiveScheduledId], rebuiltNotif)
+        var backToSystem = rebuiltNotif
+        backToSystem.useNotification = false
+        await sut.save(backToSystem)
+        let savedSystem = try XCTUnwrap(sut.alarms.first)
+        XCTAssertTrue(local.scheduled.isEmpty)
+        XCTAssertEqual(system.scheduled[savedSystem.effectiveScheduledId], savedSystem)
+        XCTAssertNotEqual(savedSystem.effectiveScheduledId, rebuiltNotif.effectiveScheduledId)
     }
 
     func testSavedAlarmIsScheduledAndSurvivesARestart() async {
@@ -77,11 +105,15 @@ final class AlarmTests: XCTestCase {
         let sut = service(scheduler)
         let item = AlarmItem(hour: 6, minute: 0)
         await sut.save(item)
+        let firstOSId = sut.alarms.first?.effectiveScheduledId
         await sut.setEnabled(id: item.id, false)
-        XCTAssertNil(scheduler.scheduled[item.id])
+        XCTAssertTrue(scheduler.scheduled.isEmpty)
         XCTAssertEqual(sut.alarms.first?.enabled, false)
         await sut.setEnabled(id: item.id, true)
-        XCTAssertNotNil(scheduler.scheduled[item.id])
+        let secondOSId = sut.alarms.first?.effectiveScheduledId
+        XCTAssertNotNil(secondOSId)
+        XCTAssertNotEqual(firstOSId, secondOSId, "再有効化時は新しい OS 予約 UUID で予約する")
+        XCTAssertNotNil(scheduler.scheduledItem(forAlarmId: item.id))
     }
 
     func testRemoveDeletesBothTheScheduleAndTheRecord() async {
@@ -282,6 +314,67 @@ final class AlarmTests: XCTestCase {
         let item = AlarmItem(hour: 9, minute: 10, label: "", sound: AlarmSound(mediaKey: "bili:BV1FLUnBCEgo:p1", startSeconds: 0, durationSeconds: 30))
         await sut.save(item)
         XCTAssertEqual(scheduler.songTitles[item.id] ?? nil, "ココロのカタチとイロとオト")
+    }
+
+    func testResyncCancelsOrphansWrongModeAndRepairsMismatchedSchedules() async throws {
+        let system = FakeScheduler(), local = FakeScheduler()
+        let sut = AlarmService(store: AlarmStore(directory: directory), scheduler: system, notifications: local)
+        let active = AlarmItem(hour: 7, minute: 0, weekdays: [2, 4], label: "朝")
+        let disabled = AlarmItem(hour: 8, minute: 0, enabled: false, label: "オフ")
+        let oneShot = AlarmItem(hour: 9, minute: 30, weekdays: [], label: "1回")
+        await sut.save(active)
+        await sut.save(disabled)
+        await sut.save(oneShot)
+
+        // 1) アプリに存在しない孤児・無効アラームの残留・別モード側の残留を模擬
+        let orphanSysId = UUID()
+        let orphanNotifId = UUID()
+        system.injectedSnapshots[orphanSysId] = AlarmSnapshot(id: orphanSysId, state: "scheduled", hour: 3, minute: 15, weekdays: [], mode: "alarmKit")
+        system.injectedSnapshots[disabled.id] = AlarmSnapshot(id: disabled.id, state: "scheduled", hour: 8, minute: 0, weekdays: [], mode: "alarmKit")
+        local.injectedSnapshots[orphanNotifId] = AlarmSnapshot(id: orphanNotifId, state: "pending(1)", hour: 4, minute: 45, weekdays: [], mode: "notification")
+        local.injectedSnapshots[active.id] = AlarmSnapshot(id: active.id, state: "pending(2)", hour: 7, minute: 0, weekdays: [2, 4], mode: "notification")
+
+        // 2) 1回限りアラームの OS 側が古い誤時刻（6:00）になっている状態を模擬
+        system.scheduled[oneShot.id] = nil
+        system.injectedSnapshots[oneShot.id] = AlarmSnapshot(id: oneShot.id, state: "scheduled", hour: 6, minute: 0, weekdays: [], mode: "alarmKit")
+
+        let before = await sut.inspectOSSchedules()
+        XCTAssertEqual(before.orphanCount, 4)
+        XCTAssertEqual(before.mismatchedCount, 1)
+
+        let after = await sut.repairOSSchedules()
+        XCTAssertEqual(after.issueCount, 0, "修復後は孤児・時刻不一致が0件になる")
+        XCTAssertNil(system.injectedSnapshots[orphanSysId])
+        XCTAssertNil(system.injectedSnapshots[disabled.id])
+        XCTAssertNil(local.injectedSnapshots[orphanNotifId])
+        XCTAssertNil(local.injectedSnapshots[active.id])
+
+        // 誤時刻だった1回限りアラームは無効化されず、新しい UUID で正しい 9:30 に再予約される
+        let repairedOneShot = try XCTUnwrap(sut.alarms.first { $0.id == oneShot.id })
+        XCTAssertTrue(repairedOneShot.enabled)
+        XCTAssertNotEqual(repairedOneShot.effectiveScheduledId, oneShot.id)
+        XCTAssertEqual(system.scheduled[repairedOneShot.effectiveScheduledId]?.hour, 9)
+        XCTAssertEqual(system.scheduled[repairedOneShot.effectiveScheduledId]?.minute, 30)
+    }
+
+    func testBlockedStoreNeverDeletesAlarmSoundsOrSchedulesDuringResync() async throws {
+        let file = directory.appendingPathComponent("alarms.json")
+        try Data("{ broken".utf8).write(to: file)
+        let soundsDir = directory.appendingPathComponent("Sounds", isDirectory: true)
+        try FileManager.default.createDirectory(at: soundsDir, withIntermediateDirectories: true)
+        let existingCaf = soundsDir.appendingPathComponent("alarm-\(UUID().uuidString).caf")
+        try Data("keep-me".utf8).write(to: existingCaf)
+
+        let scheduler = FakeScheduler()
+        let existingOSId = UUID()
+        scheduler.injectedSnapshots[existingOSId] = AlarmSnapshot(id: existingOSId, state: "scheduled", hour: 7, minute: 0, weekdays: [2])
+
+        let sut = AlarmService(store: AlarmStore(directory: directory), scheduler: scheduler)
+        sut.soundsDirectory = soundsDir
+        await sut.resync()
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: existingCaf.path), "blocked 状態で既存 .caf を削除しない")
+        XCTAssertNotNil(scheduler.injectedSnapshots[existingOSId], "blocked 状態で OS 予約を消さない")
     }
 }
 

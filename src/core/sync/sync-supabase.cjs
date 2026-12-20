@@ -4,8 +4,10 @@
 // サーバーは追記だけの変更ログ（supabase/schema.sql）。競合解決・整理の規則は sync-state.cjs にあり、ここでは複製しない。
 // トークンはこのモジュールが保存しない：session の get/set を呼び出し側（OSの暗号化保管）に任せ、ログ・エラー文にも含めない。
 const S = require('./sync-state.cjs');
+const Clock = require('./sync-clock.cjs');
 const { Records, RETENTION_MS } = require('./sync-engine.cjs');
 const { DerivedId } = require('./sync-library.cjs');
+const Ledger = require('../playback/play-ledger.cjs');
 const FavCore = require('../library/favorites-core.cjs');
 const History = require('../playback/play-history.cjs');
 const { ValidateTitleWords } = require('../media/title-cleanup.cjs');
@@ -15,7 +17,12 @@ class SyncError extends Error {
 }
 const FRIENDLY = { offline: 'サーバーに接続できません。', auth: 'サインインが必要です。', paused: 'サーバーが応答しません（Supabaseが一時停止している可能性があります。ダッシュボードで再開してください）。', server: 'サーバーでエラーが発生しました。', bad: 'サーバーの応答が正しくありません。' };
 
-const VALID_DEVICE_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+// sync_changes は HLC 時計（Clock.DEVICE: 1〜64文字 [A-Za-z0-9_.-]）、拡張テーブル群は schema.sql / play-ledger の DEVICE（1〜64文字 [A-Za-z0-9_-]）に揃える。
+const VALID_DEVICE_ID = Ledger.DEVICE;
+function CheckChangeDeviceId(deviceId) {
+  if (typeof deviceId !== 'string' || !Clock.DEVICE.test(deviceId)) throw new SyncError('bad', FRIENDLY.bad);
+  return deviceId;
+}
 function CheckDeviceId(deviceId) {
   if (typeof deviceId !== 'string' || !VALID_DEVICE_ID.test(deviceId)) throw new SyncError('bad', FRIENDLY.bad);
   return deviceId;
@@ -115,6 +122,7 @@ class SupabaseSyncRepository {
     }
   }
   async Push(deviceId, changes) {
+    CheckChangeDeviceId(deviceId);
     const clean = changes.map(S.CleanChange); // 1件でも不正なら、何も送らない
     for (let i = 0; i < clean.length; i += this.chunk) {
       await this.Call('POST', 'sync_changes?on_conflict=user_id,batch_id,idx', { body: clean.slice(i, i + this.chunk).map(change => RowOf(deviceId, change)), prefer: 'resolution=ignore-duplicates,return=minimal' });
@@ -197,16 +205,41 @@ class SupabaseSyncRepository {
     return { rows, cursor: last };
   }
   async GetPrefs() {
-    const got = await this.Extra('GET', 'sync_prefs?select=epoch,weighted_shuffle,weighted_at');
+    let got, hasShuffle = true;
+    try {
+      got = await this.Extra('GET', 'sync_prefs?select=epoch,weighted_shuffle,weighted_at,shuffle_enabled,shuffle_at');
+    } catch (error) {
+      // 旧スキーマ（shuffle_enabled/shuffle_at カラム未追加）では従来の 3 カラムへフォールバックする。
+      if (!(error instanceof SyncError && error.code === 'bad' && /400/.test(error.message))) throw error;
+      hasShuffle = false;
+      got = await this.Extra('GET', 'sync_prefs?select=epoch,weighted_shuffle,weighted_at');
+    }
     if (!Array.isArray(got)) throw new SyncError('bad', FRIENDLY.bad);
     const row = got[0];
-    return row ? { epoch: Number(row.epoch) || 0, weighted: row.weighted_shuffle !== false, at: Number(row.weighted_at) || 0 } : null;
+    if (!row) return null;
+    const base = { epoch: Number(row.epoch) || 0, weighted: row.weighted_shuffle !== false, at: Number(row.weighted_at) || 0, hasShuffle };
+    if (hasShuffle && ('shuffle_enabled' in row || 'shuffle_at' in row)) {
+      base.shuffle = row.shuffle_enabled === true;
+      base.shuffleAt = Number(row.shuffle_at) || 0;
+    }
+    return base;
   }
-  async PutPrefs({ epoch, weighted, at }) {
-    await this.Extra('POST', 'sync_prefs?on_conflict=user_id', { body: [{ epoch, weighted_shuffle: weighted, weighted_at: at }], prefer: 'resolution=merge-duplicates,return=minimal' });
+  async PutPrefs({ epoch, weighted, at, shuffle, shuffleAt }) {
+    const legacy = { epoch, weighted_shuffle: weighted, weighted_at: at };
+    const withShuffle = typeof shuffle === 'boolean' && Number.isFinite(shuffleAt) && shuffleAt >= 0;
+    if (withShuffle) {
+      try {
+        await this.Extra('POST', 'sync_prefs?on_conflict=user_id', { body: [{ ...legacy, shuffle_enabled: shuffle, shuffle_at: Math.floor(shuffleAt) }], prefer: 'resolution=merge-duplicates,return=minimal' });
+        return;
+      } catch (error) {
+        if (!(error instanceof SyncError && error.code === 'bad' && /400/.test(error.message))) throw error;
+      }
+    }
+    await this.Extra('POST', 'sync_prefs?on_conflict=user_id', { body: [legacy], prefer: 'resolution=merge-duplicates,return=minimal' });
   }
   // お気に入り（v0.7.5）：送信前に曲キーで一意化・ソートして ON CONFLICT 重複エラーを防ぐ。
   async PushFavorites(deviceId, rows) {
+    CheckDeviceId(deviceId);
     const best = new Map();
     for (const row of rows || []) {
       if (!row || !FavCore.IsSyncKey(row.key) || typeof row.fav !== 'boolean' || !Number.isFinite(row.at) || row.at < 1) continue;
@@ -237,6 +270,7 @@ class SupabaseSyncRepository {
   }
   // 再生履歴（v0.7.5）：曲ごとに最新の再生時刻を保持。送信前に一意化・ソートする。
   async PushHistory(deviceId, rows, skipped = false) {
+    CheckDeviceId(deviceId);
     const table = skipped ? 'sync_shuffle_skips' : 'sync_history';
     const best = new Map();
     for (const row of rows || []) {

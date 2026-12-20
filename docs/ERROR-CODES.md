@@ -41,6 +41,7 @@
 | FP-PLAYER-RENDERER-EXITED | render-process-gone。exitReason・exitCodeを確認 |
 | FP-PLAYER-CHILD-PROCESS-EXITED | child-process-gone。processTypeでGPU等を判別 |
 | FP-PLAYER-UNRESPONSIVE | 現在の再生WebContentsの応答停止 |
+| FP-PLAYER-FRAME-STALL | 動画再生中に映像フレームの更新停止を検知し、自動復旧を開始 |
 | FP-PLAYER-RECOVERY | 自動復旧。trigger・nextAttemptを確認 |
 | FP-PLAYER-RECOVERY-EXHAUSTED | 復旧上限到達。直前の2回の結果と照合 |
 | FP-PLAYER-MEDIA-ERROR | メディアpreloadからのエラー通知 |
@@ -61,4 +62,4 @@ launcher.logのrunと、player-diagnostics.jsonlのrunIdを照合する。プレ
 FFFF7003だけからメモリー不足、GPU障害、画面破棄の競合などを選び分けることはできない。診断の開始結果と同じ起動IDの記録を調べる。元の障害が修正されたかの判断にはWindows実機での再生確認が必要。
 
 
-今回受領した80000003の分析はCRASH-064.mdを参照。ダンプのfavecus_operationにはload-url、media:command:volume等の直前操作を追加した。操作名のみで、Cookieや署名付きURLは含めない。
+今回受領した80000003の分析は [archive/CRASH-064.md](archive/CRASH-064.md) を参照。ダンプのfavecus_operationにはload-url、media:command:volume等の直前操作を追加した。操作名のみで、Cookieや署名付きURLは含めない。

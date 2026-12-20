@@ -78,9 +78,13 @@ function BulkTransfer(mode) {
     `<p class="form-note">${refs.length}曲を、${mode === 'move' ? '移動' : '追加（元のリストにも残す）'}します。移動・追加先は複数選べます。</p>`, async () => {
       const destinationIds = choose();
       if (mode === 'copy') return AddSelected({ type: 'add-existing', entries: refs }, destinationIds, () => { selectedEntries.clear(); UpdateBulkBar(); RenderEntries(); });
+      const beforeDestIds = SnapshotPlaylistEntryIds(destinationIds);
+      const placements = new Map(refs.map(ref => [`${ref.playlistId}:${ref.entryId}`, EntryPlacement(ref.playlistId, ref.entryId)]));
       const result = await api.moveTracks({ entries: refs, destinationIds });
+      RecordRecentDestinations(destinationIds);
       state = result.state; selectedEntries.clear(); Render(); UpdateBulkBar();
-      Toast(`${refs.length}曲を移動しました。`);
+      const moves = (result.mappings || []).map(m => ({ ...m, ...(placements.get(`${m.playlistId}:${m.entryId}`) || {}) }));
+      Toast(`${refs.length}曲を移動しました。`, { undo: BuildMoveUndo(beforeDestIds, moves) });
     }, mode === 'move' ? '移動する' : '確認へ進む');
   const choose = AddDestinations({ exclude: owners.length === 1 ? owners : [] });
 }
@@ -94,35 +98,52 @@ async function BulkFavorite(value) {
 }
 
 // 保存：選んだ曲のうち、Bilibiliの曲を、音声で保存する（画質・動画の保存は、1曲ごとの画面から）。
-async function BulkSave() {
+function BulkSave() {
   const refs = SelectedRefs(); if (!refs.length) return;
   const targets = refs.filter(ref => state.playlists.find(p => p.id === ref.playlistId)?.entries.find(e => e.id === ref.entryId)?.type === 'bilibili');
   if (!targets.length) { Toast('選んだ曲に、保存できるBilibiliの曲がありません。'); return; }
-  if (!confirm(`選んだ${targets.length}曲を、音声で、このPCに保存します。`)) return;
-  await api.saveSelected({ entries: targets, kind: 'audio' });
-  Toast('保存を始めました。進み具合は、保存の表示で確認できます。');
+  OpenModal('選んだ曲を保存', `<p class="form-note">選んだ${targets.length}曲を、音声でこのPCに保存します（画質指定や動画保存は1曲ごとの画面から選べます）。</p>`, async () => {
+    await api.saveSelected({ entries: targets, kind: 'audio' });
+    Toast('保存を始めました。進み具合は、保存の表示で確認できます。');
+  }, '保存を始める');
 }
 
 // リストから外す：曲ごとに、最近削除へ保管する（30日間、元に戻せる）。曲を持つリストごとに、まとめて外す。
-async function BulkRemove() {
+function BulkRemove() {
   const refs = SelectedRefs(); if (!refs.length) return;
-  if (!confirm(`選んだ${refs.length}曲を、リストから外します。「最近削除」から、30日間、元に戻せます。`)) return;
-  const byList = new Map();
-  for (const ref of refs) {
-    let list = byList.get(ref.playlistId);
-    if (!list) { list = []; byList.set(ref.playlistId, list); }
-    list.push(ref.entryId);
-  }
-  let removed = 0;
-  try {
-    for (const [playlistId, entryIds] of byList) {
-      state = await api.action({ type: 'remove-many', playlistId, entryIds });
-      removed += entryIds.length;
+  OpenModal('選んだ曲をリストから外す', `<p class="form-note">選んだ${refs.length}曲を、リストから外します。「最近削除」から30日間、元に戻せます。</p>`, async () => {
+    const byList = new Map();
+    for (const ref of refs) {
+      let list = byList.get(ref.playlistId);
+      if (!list) { list = []; byList.set(ref.playlistId, list); }
+      list.push(ref.entryId);
     }
-    selectedEntries.clear();
-    Toast(`${refs.length}曲をリストから外しました。`);
-  } catch (error) {
-    if (removed > 0) throw new Error(`${removed}曲のみ外しました（残りは失敗しました：${error.message}）`);
-    throw error;
-  } finally { Render(); UpdateBulkBar(); }
+    const beforeTrash = api?.trashList ? new Set((await api.trashList().catch(() => [])).map(item => item.id)) : null;
+    let removed = 0;
+    try {
+      for (const [playlistId, entryIds] of byList) {
+        state = await api.action({ type: 'remove-many', playlistId, entryIds });
+        removed += entryIds.length;
+      }
+      selectedEntries.clear();
+      let undo = null;
+      if (beforeTrash && api?.trashList && api?.trashRestore) {
+        const afterTrash = await api.trashList().catch(() => []);
+        const createdIds = afterTrash.filter(item => !beforeTrash.has(item.id)).map(item => item.id);
+        if (createdIds.length) {
+          undo = {
+            run: async () => {
+              for (const id of createdIds) state = await api.trashRestore(id);
+              Render();
+              Toast(`${createdIds.length}曲を元に戻しました。`);
+            }
+          };
+        }
+      }
+      Toast(`${refs.length}曲をリストから外しました。`, undo ? { undo } : undefined);
+    } catch (error) {
+      if (removed > 0) throw new Error(`${removed}曲のみ外しました（残りは失敗しました：${error.message}）`);
+      throw error;
+    } finally { Render(); UpdateBulkBar(); }
+  }, 'リストから外す');
 }

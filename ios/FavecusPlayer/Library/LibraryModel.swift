@@ -101,6 +101,11 @@ struct LibraryDocument: Decodable, Equatable {
         branch(id).dropFirst().reduce(0) { $0 + $1.entries.count }
     }
 
+    /// 自身と子孫プレイリストを合わせた総曲数（共有の子は重複計上しない）。
+    func totalSongCount(_ id: String) -> Int {
+        branch(id).reduce(0) { $0 + $1.entries.count }
+    }
+
     func sortedChildren(of id: String, by mode: String?) -> [PlaylistItem] {
         let items = children(of: id)
         switch mode {

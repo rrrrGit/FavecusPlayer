@@ -61,7 +61,29 @@ class SyncService {
     return { url: this.config.url, enabled: this.config.enabled, canUnblock: !!(this.device && this.session.blocked), configured: !!(this.config.url && this.config.anonKey), signedIn: !!this.Session(), email: this.config.email, encryption: this.vault.Available(),
       extrasNotice: this.extrasNotice, state: this.blocked ? 'blocked' : this.state, error: this.blocked || this.error, lastSyncAt: this.lastSyncAt, pending: this.device ? this.device.outbox.length : 0, conflicts: this.device ? this.device.conflicts.length : 0 };
   }
-  Emit(state, error = '') { this.state = state; this.error = error; try { this.onStatus(this.Status()); } catch { /* 通知の失敗は同期に影響させない */ } }
+  Emit(state, error = '') {
+    this.state = state; this.error = error;
+    try {
+      if (state === 'off' || this.blocked || !this.config.enabled || !this.Session() || this.Mismatch()) this.StopNotifications();
+      else if (state === 'idle' && !this.stopNotifications && this.device && !this.disposed && process.versions.electron) {
+        const config = X.SupabaseConfig(this.config);
+        const userId = this.Session().userId;
+        this.stopNotifications = require('./sync-realtime.cjs').subscribe({
+          ...config, userId, token: () => this.Repository().Token(false),
+          onAuthError: err => {
+            this.stopNotifications = null;
+            if (!this.disposed && this.config.enabled) this.Emit('error', err?.message || 'サインインが必要です。');
+          },
+          wake: seq => {
+            if (this.device && !this.disposed && this.config.enabled && !this.blocked &&
+                (seq === undefined || Number(seq) > this.device.cursor)) this.Schedule(500);
+          }
+        });
+      }
+    } catch { /* 通知の失敗は定期同期に影響させない */ }
+    try { this.onStatus(this.Status()); } catch { /* 状態通知の例外で同期処理を止めない */ }
+  }
+  StopNotifications() { this.stopNotifications?.(); this.stopNotifications = null; }
   Session() { return this.vault.Get(); }
   Repository() {
     const config = X.SupabaseConfig({ url: this.config.url, anonKey: this.config.anonKey });
@@ -100,41 +122,51 @@ class SyncService {
     else this.Emit(this.blocked ? 'blocked' : 'off');
   }
   Tick() { if (this.disposed || !this.config.enabled) return; this.Request().catch(() => {}); this.interval = this.timers.set(() => this.Tick(), INTERVAL_MS); this.interval.unref?.(); }
-  async Enable() {
-    const gen = this.resetGen; this.controls++;
-    try {
-      await this.chain;
-      if (gen !== this.resetGen) return { ok: false, aborted: true };
-      this.Load(); // Start前でも、既存の同期データを確認してから始める
-      if (this.blocked) throw new Error(this.blocked);
-      if (!this.Session()) throw new Error('先にサインインしてください。');
-      if (!this.device) await this.session.Enable({ url: this.config.url, userId: this.Session().userId });
-      if (gen !== this.resetGen) return { ok: false, aborted: true };
-      this.config = { ...this.config, enabled: true }; Storage.WriteConfig(this.dir, this.config);
-      this.Emit('idle'); this.interval = this.interval || this.timers.set(() => this.Tick(), INTERVAL_MS); this.interval.unref?.();
-      return this.SyncNow();
-    } finally { this.controls--; if (this.pendingReset && !this.controls && !this.cycling) this._FinishReset(); }
+  Enable() {
+    const gen = this.resetGen;
+    const step = async () => {
+      this.controls++;
+      try {
+        if (gen !== this.resetGen) return { ok: false, aborted: true };
+        this.Load(); // Start前でも、既存の同期データを確認してから始める
+        if (this.blocked) throw new Error(this.blocked);
+        if (!this.Session()) throw new Error('先にサインインしてください。');
+        if (!this.device) await this.session.Enable({ url: this.config.url, userId: this.Session().userId });
+        if (gen !== this.resetGen) return { ok: false, aborted: true };
+        this.config = { ...this.config, enabled: true }; Storage.WriteConfig(this.dir, this.config);
+        this.Emit('idle'); this.interval = this.interval || this.timers.set(() => this.Tick(), INTERVAL_MS); this.interval.unref?.();
+        return this.Cycle();
+      } finally { this.controls--; if (this.pendingReset && !this.controls && !this.cycling) this._FinishReset(); }
+    };
+    const run = this.chain.then(step, step);
+    this.chain = run.catch(() => {});
+    return run;
   }
   // 停止の解除（利用者の選択）。mode：'restore'＝同期した内容でこの端末を復元／'keep'＝この端末の内容を正として同期（削除も送る）。
-  async Unblock(mode) {
-    const gen = this.resetGen; this.controls++;
-    try {
-      await this.chain;
-      if (gen !== this.resetGen) return { ok: false, aborted: true };
-      this.Load();
-      if (!this.device || !this.session.blocked) throw new Error('解除できる停止状態がありません。');
-      await this.session.Unblock(mode);
-      if (gen !== this.resetGen) return { ok: false, aborted: true };
-      this.blocked = ''; this.Emit('idle');
-      return this.SyncNow();
-    } finally { this.controls--; if (this.pendingReset && !this.controls && !this.cycling) this._FinishReset(); }
+  Unblock(mode) {
+    const gen = this.resetGen;
+    const step = async () => {
+      this.controls++;
+      try {
+        if (gen !== this.resetGen) return { ok: false, aborted: true };
+        this.Load();
+        if (!this.device || !this.session.blocked) throw new Error('解除できる停止状態がありません。');
+        await this.session.Unblock(mode);
+        if (gen !== this.resetGen) return { ok: false, aborted: true };
+        this.blocked = ''; this.Emit('idle');
+        return this.Cycle();
+      } finally { this.controls--; if (this.pendingReset && !this.controls && !this.cycling) this._FinishReset(); }
+    };
+    const run = this.chain.then(step, step);
+    this.chain = run.catch(() => {});
+    return run;
   }
   Disable() {
     this.config = { ...this.config, enabled: false }; Storage.WriteConfig(this.dir, this.config);
     this.Clear(); this.Emit('off');
   }
   Clear() { if (this.debounce) this.timers.clear(this.debounce); if (this.interval) this.timers.clear(this.interval); this.debounce = null; this.interval = null; }
-  Dispose() { this.disposed = true; this.Clear(); }
+  Dispose() { this.disposed = true; this.StopNotifications(); this.Clear(); }
   // 接続先・アカウントが同期データの作成時と違うか。
   Mismatch() { const session = this.vault.Get(); const origin = this.session.origin; return !!this.device && !!origin.url && (origin.url !== this.config.url || (session && origin.userId !== session.userId)); }
   // 別のプロジェクト・アカウントへ切り替える：同期データは別名で残し、手元のライブラリから新しく始める。

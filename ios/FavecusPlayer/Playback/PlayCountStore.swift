@@ -26,11 +26,15 @@ final class PlayCountStore: ObservableObject {
     private(set) var notice: String?
     /// 回数を数えたとき（再生履歴へ足すため）。曲のキー。
     var onCounted: ((String) -> Void)?
-    /// 同期対象の変更（再生回数の加算・リセット）が起きたとき。
+    /// 同期対象の変更（再生回数の加算・リセット・シャッフル設定）が起きたとき。
     var onChange: (() -> Void)?
+    /// 他端末から同期でシャッフル設定を受け取ったとき（PlaybackEngineへ反映する）。
+    var onShuffleSynced: ((Bool) -> Void)?
 
     static let weightedKey = "weightedShuffle"
     static let weightedAtKey = "weightedShuffleAt"
+    static let shuffleKey = "playbackShuffle"
+    static let shuffleAtKey = "playbackShuffleAt"
 
     init(core: SharedCore, directory: URL, defaults: UserDefaults = .standard, aliasesProvider: (() -> [[String: String]])? = nil) {
         self.core = core
@@ -45,10 +49,12 @@ final class PlayCountStore: ObservableObject {
         }
     }
 
-    // MARK: 設定（「再生回数が少ない曲を優先する」。同期では、新しい変更が勝つ）
+    // MARK: 設定（「再生回数が少ない曲を優先する」「シャッフル再生」。同期では、新しい変更が勝つ）
 
     var weighted: Bool { defaults.object(forKey: Self.weightedKey) as? Bool ?? true }
     var weightedAt: Double { defaults.double(forKey: Self.weightedAtKey) }
+    var shuffleEnabled: Bool { defaults.bool(forKey: Self.shuffleKey) }
+    var shuffleAt: Double { defaults.double(forKey: Self.shuffleAtKey) }
 
     /// 利用者が変えたとき（変更時刻を付ける）。
     func setWeighted(_ value: Bool) {
@@ -57,19 +63,46 @@ final class PlayCountStore: ObservableObject {
         onChange?()
     }
 
+    /// 利用者がシャッフル状態を変えたとき（端末内永続化＋変更時刻を付けて同期対象にする）。
+    func setShuffleEnabled(_ value: Bool) {
+        defaults.set(value, forKey: Self.shuffleKey)
+        defaults.set((Date().timeIntervalSince1970 * 1000).rounded(), forKey: Self.shuffleAtKey)
+        onChange?()
+    }
+
     // MARK: 台帳
 
     private func open() -> String {
-        let stored = (try? Data(contentsOf: file)).flatMap { String(data: $0, encoding: .utf8) }
+        let fm = FileManager.default
+        let bak = file.appendingPathExtension("bak")
         let deviceId = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(16))
-        if let stored, let opened = try? Self.object(core.call("LedgerOpen", Self.json(["text": stored]))), let normalized = opened["text"] as? String {
-            return normalized
+        let decode: (URL) -> (normalized: String?, exists: Bool) = { target in
+            guard fm.fileExists(atPath: target.path) else { return (nil, false) }
+            guard let data = try? Data(contentsOf: target),
+                  let stored = String(data: data, encoding: .utf8),
+                  let opened = try? Self.object(self.core.call("LedgerOpen", Self.json(["text": stored]))),
+                  let normalized = opened["text"] as? String else { return (nil, true) }
+            return (normalized, true)
         }
-        if stored != nil {
-            // 読めない台帳は、上書きせず別名で残して、0から数え直す
+        let main = decode(file)
+        if let normalized = main.normalized { return normalized }
+        if main.exists {
+            // 読めない台帳（非UTF-8含む）は、上書きせず別名で残す（P1-5）。
             let aside = file.deletingLastPathComponent().appendingPathComponent("play-ledger.damaged-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8)).json")
-            try? FileManager.default.moveItem(at: file, to: aside)
+            try? fm.moveItem(at: file, to: aside)
+            let backup = decode(bak)
+            if let recovered = backup.normalized {
+                _ = persist(recovered)
+                notice = "再生回数を読み込めなかったため、バックアップから復元しました。"
+                return recovered
+            }
             notice = "再生回数を読み込めませんでした。元の記録は残し、回数を0から記録します。"
+        } else {
+            let backup = decode(bak)
+            if let recovered = backup.normalized {
+                _ = persist(recovered)
+                return recovered
+            }
         }
         let created = (try? Self.object(core.call("LedgerOpen", Self.json(["deviceId": deviceId])))) ?? [:]
         return (created["text"] as? String) ?? ""
@@ -80,7 +113,7 @@ final class PlayCountStore: ObservableObject {
         let value = candidate ?? text
         guard !value.isEmpty else { return false }
         do {
-            try AtomicJsonFile.writeData(Data(value.utf8), to: file)
+            try AtomicJsonFile.writeData(Data(value.utf8), to: file, backup: true)
             return true
         } catch {
             notice = "再生回数を保存できませんでした。"
@@ -210,6 +243,33 @@ final class PlayCountStore: ObservableObject {
         onChange?()
     }
 
+    /// リンク切れURL差し替え時：旧キーの現在世代合計再生回数を新キーへ引き継ぐ（G-Counter単調増加で同期整合を維持）。
+    @discardableResult
+    func transferKey(from oldKey: String, to newKey: String) async -> Int {
+        guard !oldKey.isEmpty, !newKey.isEmpty, oldKey != newKey else { return 0 }
+        return await serialized { [self] in
+            guard !text.isEmpty,
+                  let result = try? await call("LedgerTransferKey", [
+                    "text": text,
+                    "fromKey": oldKey,
+                    "toKey": newKey,
+                    "now": Self.nowMs(),
+                    "aliases": currentAliases()
+                  ]),
+                  let next = result["text"] as? String,
+                  let transferred = result["transferred"] as? Int, transferred > 0 else { return 0 }
+            guard persist(next) else { return 0 }
+            text = next
+            if let row = result["row"] as? [String: Any], let id = row["id"] as? String, newKey.hasPrefix("bili") {
+                dirty.insert(id)
+                if inFlight.contains(id) { touched.insert(id) }
+            }
+            revision += 1
+            onChange?()
+            return transferred
+        }
+    }
+
     // MARK: 同期（sync-counts.cjs のアダプター。JSの host から呼ばれる）
 
     /// { deviceId, epoch, cursor, rows（送る行）, prefs } のJSON文字列。
@@ -221,7 +281,7 @@ final class PlayCountStore: ObservableObject {
             inFlight = Set((state["rows"] as? [[String: Any]] ?? []).filter { !pushedOnce || dirty.contains($0["id"] as? String ?? "") }.compactMap { $0["id"] as? String })
             touched = []
             state["rows"] = rows
-            state["prefs"] = ["weighted": weighted, "at": weightedAt]
+            state["prefs"] = ["weighted": weighted, "at": weightedAt, "shuffle": shuffleEnabled, "shuffleAt": shuffleAt]
             return Self.json(state)
         }
     }
@@ -241,11 +301,25 @@ final class PlayCountStore: ObservableObject {
                 }
             }
         }
-        if let prefs = value["prefs"] as? [String: Any], let weighted = prefs["weighted"] as? Bool, let at = prefs["at"] as? Double {
-            if at >= defaults.double(forKey: Self.weightedAtKey) {
-                defaults.set(weighted, forKey: Self.weightedKey)
-                defaults.set(at, forKey: Self.weightedAtKey)
-                didChange = true
+        if let prefs = value["prefs"] as? [String: Any] {
+            if let weighted = prefs["weighted"] as? Bool, let at = prefs["at"] as? Double {
+                if at >= defaults.double(forKey: Self.weightedAtKey) {
+                    defaults.set(weighted, forKey: Self.weightedKey)
+                    defaults.set(at, forKey: Self.weightedAtKey)
+                    didChange = true
+                }
+            }
+            if let remoteShuffle = prefs["shuffle"] as? Bool,
+               let remoteAt = prefs["shuffleAt"] as? Double,
+               remoteAt > 0,
+               remoteAt >= defaults.double(forKey: Self.shuffleAtKey) {
+                let changed = remoteShuffle != defaults.bool(forKey: Self.shuffleKey) || remoteAt > defaults.double(forKey: Self.shuffleAtKey)
+                defaults.set(remoteShuffle, forKey: Self.shuffleKey)
+                defaults.set(remoteAt, forKey: Self.shuffleAtKey)
+                if changed {
+                    didChange = true
+                    onShuffleSynced?(remoteShuffle)
+                }
             }
         }
         if didChange { revision += 1 }

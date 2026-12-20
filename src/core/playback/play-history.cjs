@@ -79,7 +79,9 @@ function CleanState(raw) {
 }
 // 抽選時だけ通常再生と手動スキップの新しい方を使う。
 function ShuffleTime(state, key) {
-  return Math.max(state?.lastPlayed?.[key] || 0, state?.skippedAt?.[key] || 0);
+  const played = state?.lastPlayed && Object.hasOwn(state.lastPlayed, key) ? state.lastPlayed[key] : 0;
+  const skipped = state?.skippedAt && Object.hasOwn(state.skippedAt, key) ? state.skippedAt[key] : 0;
+  return Math.max(Number(played) || 0, Number(skipped) || 0);
 }
 function AddState(state, key, atMs, skipped = false) {
   const s = CleanState(state);

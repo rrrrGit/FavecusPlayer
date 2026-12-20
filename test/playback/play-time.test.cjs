@@ -65,6 +65,9 @@ test('PlayTimeStore persists across restarts, ignores corrupt files, and main/UI
   assert.equal(stats.months[0].seconds, 15);
 
   fs.writeFileSync(file, '{ broken json');
+  assert.equal(new PlayTimeStore(file, () => nowMs).Stats({ months: 1 }).totalSeconds, 12, '本体破損時は直前の.bakから復旧する');
+  fs.rmSync(`${file}.bak`, { force: true });
+  fs.writeFileSync(file, '{ broken json');
   assert.equal(new PlayTimeStore(file, () => nowMs).Stats({ months: 1 }).totalSeconds, 0);
 
   const main = readMain(), app = readApp();

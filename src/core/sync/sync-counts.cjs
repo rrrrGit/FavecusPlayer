@@ -20,14 +20,33 @@ async function SyncCountsBlock(countsAdapter, repository, isAborted) {
   const epoch = Math.max(local.epoch, remote ? remote.epoch : 0);
   // 設定は、新しい時刻の方が勝つ（同じなら、この端末のまま）
   const remoteWins = !!remote && remote.at > local.prefs.at;
-  const prefs = remoteWins ? { weighted: remote.weighted, at: remote.at } : { weighted: local.prefs.weighted, at: local.prefs.at };
+  const localHasShuffle = typeof local.prefs?.shuffle === 'boolean';
+  const localShuffleAt = Number.isFinite(local.prefs?.shuffleAt) && local.prefs.shuffleAt >= 0 ? Math.floor(local.prefs.shuffleAt) : 0;
+  const remoteHasShuffle = !!remote && remote.hasShuffle !== false && typeof remote.shuffle === 'boolean';
+  const remoteShuffleAt = remoteHasShuffle && Number.isFinite(remote.shuffleAt) && remote.shuffleAt >= 0 ? Math.floor(remote.shuffleAt) : 0;
+  const remoteShuffleWins = remoteHasShuffle && remoteShuffleAt > localShuffleAt;
+  const prefs = {
+    weighted: remoteWins ? remote.weighted : local.prefs.weighted,
+    at: remoteWins ? remote.at : local.prefs.at,
+    ...(remoteHasShuffle || localHasShuffle ? {
+      shuffle: remoteShuffleWins ? remote.shuffle : (localHasShuffle ? local.prefs.shuffle : remote.shuffle),
+      shuffleAt: remoteShuffleWins ? remoteShuffleAt : (localHasShuffle ? localShuffleAt : remoteShuffleAt)
+    } : {})
+  };
+  const applyPrefs = (remoteWins || remoteShuffleWins) ? {
+    ...(remoteWins ? { weighted: remote.weighted, at: remote.at } : { weighted: local.prefs.weighted, at: local.prefs.at }),
+    ...(remoteShuffleWins ? { shuffle: remote.shuffle, shuffleAt: remoteShuffleAt } : {})
+  } : null;
   const pulled = await repository.PullCounts(local.cursor, local.deviceId);
   if (isAborted?.()) return null;
-  await countsAdapter.Apply({ rows: pulled.rows, epoch, cursor: pulled.cursor, prefs: remoteWins ? prefs : null });
+  await countsAdapter.Apply({ rows: pulled.rows, epoch, cursor: pulled.cursor, prefs: applyPrefs });
   if (isAborted?.()) return null;
   if (local.rows.length) await repository.PushCounts(local.deviceId, local.rows);
   if (isAborted?.()) return null;
-  if (!remote || local.epoch > remote.epoch || (!remoteWins && local.prefs.at > (remote ? remote.at : 0))) await repository.PutPrefs({ epoch, weighted: prefs.weighted, at: prefs.at });
+  const needPushShuffle = localHasShuffle && (!remote || (remote.hasShuffle !== false && !remoteShuffleWins && localShuffleAt > remoteShuffleAt));
+  if (!remote || local.epoch > remote.epoch || (!remoteWins && local.prefs.at > (remote ? remote.at : 0)) || needPushShuffle) {
+    await repository.PutPrefs({ epoch, ...prefs });
+  }
   if (isAborted?.()) return null;
   await countsAdapter.Pushed();
   return { pushed: local.rows.length, pulled: pulled.rows.length, epoch };

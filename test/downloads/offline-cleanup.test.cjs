@@ -149,23 +149,27 @@ test('orphan cleanup is processed in bounded batches without dropping the remain
 });
 
 for (const mode of ['reuse', 'fallback', 'failure']) test('動画保存の音声再利用と保存確定前の保護 ' + mode, async t => {
-  let transfers = 0, attempts = 0;
+  let transfers = 0, attempts = 0, pinnedDuringReuse = false, audioPath = '';
   const h = Fixture(t, {
     maxRetries: 0, cover: async () => null,
     resolve: async (entry, kind) => ({ kind, url: entry.url, layout: 'dash', streams: [{}, {}], duration: 30 }),
     transfer: async (_f, _s, file) => { transfers++; fs.writeFileSync(file, 'raw'); return 3; },
     assemble: async (_f, _p, inputs, file) => {
       attempts++;
+      if (attempts === 1) pinnedDuringReuse = h.library.cleanup.leases.has(audioPath);
       assert.equal(fs.readFileSync(inputs[1], 'utf8'), attempts === 1 ? 'media' : 'raw');
       if (mode === 'failure' || (mode === 'fallback' && attempts === 1)) throw new Error('mux failed');
       fs.writeFileSync(file, 'video'); return 30;
     }
   });
   const entry = h.add(), audio = h.seed('av123', 'audio');
+  audioPath = h.library.ResolvePath(audio.file);
   h.library.CommitRecord({ ...audio, duration: 30 });
   h.library.Start([entry], { kind: 'video' }); await h.library.done;
+  assert.equal(pinnedDuringReuse, true, '合成中は再利用元の旧音声をピン留めして保護する');
+  assert.equal(h.library.cleanup.leases.has(audioPath), false, '完了・失敗後はリースを解放する');
   assert.equal(transfers, mode === 'reuse' ? 1 : 2);
-  assert.equal(fs.existsSync(h.library.ResolvePath(audio.file)), mode === 'failure');
+  assert.equal(fs.existsSync(audioPath), mode === 'failure');
   assert.equal(h.library.Find(entry)?.kind, mode === 'failure' ? 'audio' : 'video');
   h.library.Start([entry], { kind: 'audio' }); await h.library.done;
   assert.equal(h.library.job.skipped, 1);

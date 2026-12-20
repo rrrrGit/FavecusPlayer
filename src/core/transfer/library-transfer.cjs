@@ -26,7 +26,7 @@ function BuildShareInput(identityMeta, records) {
     if (!identityMeta || !Object.hasOwn(identityMeta, 'identityVersion')) throw new Error('識別形式の情報がありません。');
     identity = { identityVersion: identityMeta.identityVersion, videoAliases: identityMeta.videoAliases, ...(Object.hasOwn(identityMeta, 'shareVersion') ? { shareVersion: identityMeta.shareVersion } : {}), ...(Object.hasOwn(identityMeta, 'exportMode') ? { exportMode: identityMeta.exportMode } : {}) };
   }
-  return { version: 3, ...identity, playlists: records.map(r => r.playlist), rootPlaylistIds: records.filter(r => r.rootIndex >= 0).sort((a, b) => a.rootIndex - b.rootIndex).map(r => r.playlist.id) };
+  return { version: 3, ...identity, playlists: records.map(r => r.playlist), rootPlaylistIds: records.filter(r => Number.isInteger(r?.rootIndex) && r.rootIndex >= 0).sort((a, b) => a.rootIndex - b.rootIndex).map(r => r.playlist.id) };
 }
 // 内側のZIPの名前一覧が、取り込める構成か。戻り値：playlists/*.json の名前の一覧。
 function CheckInnerNames(names) {

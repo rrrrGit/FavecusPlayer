@@ -32,14 +32,19 @@ test('history: newest first, the same song counted again within a minute is one 
   assert.equal(History.RecentKeys(many, 3).length, 3);
 });
 
-test('history file: saved atomically, restored, cleared; a broken file means empty', t => {
+test('history file: saved atomically, restored, cleared; broken file recovers .bak or starts empty without .bak', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-hist-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'n', 'play-history.json'), store = new HistoryStore(file);
   store.Add('local:a.mp3', T); store.Add('local:b.mp3', T + 300000);
   assert.deepEqual(new HistoryStore(file).Keys(10), ['local:b.mp3', 'local:a.mp3']);
   assert.equal(fs.existsSync(file + '.tmp'), false);
   store.Clear(); assert.deepEqual(new HistoryStore(file).Keys(10), []);
-  fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, '{ broken'); assert.deepEqual(new HistoryStore(file).Keys(10), []);
+  // .bak がある状態で本体が破損した場合は直前の .bak から復元され、.bak も無い場合は空で起動する
+  fs.writeFileSync(file, '{ broken');
+  assert.deepEqual(new HistoryStore(file).Keys(10), ['local:b.mp3', 'local:a.mp3']);
+  fs.rmSync(`${file}.bak`, { force: true });
+  fs.writeFileSync(file, '{ broken');
+  assert.deepEqual(new HistoryStore(file).Keys(10), []);
 });
 
 test('the recently played auto list follows history order, merges same media, and appears only when history is passed', () => {

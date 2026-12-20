@@ -87,7 +87,7 @@ python3 scripts/test-windows-startup.py dist/windows
 
 ## バージョンの更新
 
-各リリースの版は `package.json` で管理します。更新時は `package.json`、`package-lock.json` のルートと `packages[""].version`、`src/ui/index.html` の初期表示、`ios/project.yml` の `MARKETING_VERSION`、`ios/FavecusPlayer/AppInfo.swift` の `stage`、`README.md`、`docs/GUIDE.md`・`docs/GUIDE.html`、`docs/CHANGELOG.md`、配布ファイル名を同じ番号にそろえます。EXEのバージョン情報は `package.json` から自動生成されます。
+各リリースの版は `package.json` で管理します。更新時は `package.json`、`package-lock.json` のルートと `packages[""].version`、`src/ui/index.html` の初期表示、`ios/project.yml` の `MARKETING_VERSION`、`ios/FavecusPlayer/AppInfo.swift` の `stage`、`docs/GUIDE.md`・`docs/GUIDE.html`、`docs/DEVELOPMENT-STATUS.md` の公開区間（`<!-- release:vX.Y.Z -->`）、`docs/CHANGELOG.md`、配布ファイル名を同じ番号にそろえます（`README.md` には版数を書きません）。EXEのバージョン情報は `package.json` から自動生成されます。
 
 ## 説明書HTMLの再生成
 
@@ -109,7 +109,9 @@ python3 scripts/test-taskbar-native.py
 
 0.4.3以降の配布方式は固定appフォルダーを使う。ネイティブランチャーとインストーラーを同じ版で生成し、片側だけを配布しない。test-taskbar-native.pyは固定app／旧形式の起動先判定も実装本体で検証する。ソースZIPのStart.cmdは開発用で、通常利用者にはPatch／Setupを配布する。
 
-## 0.4.7の確認範囲
+## 0.4.7の確認範囲（旧テスト名の履歴記録）
+
+> 注：以下の `queue-045` / `ui-046` / `main-040` / `new-core-060` 等の名称は当時のテストファイル名であり、現在は `test/` 配下へ機能別に整理されています。
 
 自動テスト137件、失敗0・スキップ0。JavaScript56ファイルの構文を確認した。bilibili-browserはログイン・信頼したローカル画面だけのIPC・選択パート・古い取得結果の破棄、player-recoveryは20秒の期限・一時停止中の準備完了・古い復旧の破棄を検証する。queue-045は次曲予告と実際の再生順の一致・周の境目での追加も確認する。
 
@@ -165,6 +167,6 @@ Step11で検証したソースをコミットし、変更のない作業ツリ�
 python3 scripts/package-release.py --windows /path/to/windows --verification /path/to/verification --output /path/to/output --profile patch --platform windows-x64
 ```
 
-patchプロファイルは、更新用Patch、単独で読める使い方、現在版の変更内容、検証JSON、SHA256チェックサムと、それらをまとめたZIPを生成します。新規導入用SetupやソースZIPは含めません。従来の全出力は、既定のfullプロファイルで維持します。Git管理されたソースではコミット/ツリーSHAと版・変更履歴を同じ検証情報へ記録し、未コミット変更があれば停止します。Git情報のないソースZIPからも従来どおり梱包できますが、生成元SHAは「Git情報なし」となります。
+patchプロファイルは、更新用Patch、単独で読める使い方、現在版の変更内容、検証JSON、開発・検証資料ZIP（`Favecus-Player-<版>-Materials.zip`）、SHA256チェックサムと、それらをまとめたZIPを生成します。新規導入用SetupやソースZIPは含めません。従来の全出力は、既定のfullプロファイルで維持します。Git管理されたソースではコミット/ツリーSHAと版・変更履歴を同じ検証情報へ記録し、未コミット変更があれば停止します。Git情報のないソースZIPからも従来どおり梱包できますが、生成元SHAは「Git情報なし」となります。
 
 配布先は現在windows-x64のみです。版と変更履歴の読み取りを共通にし、将来の端末別生成もこの情報へ接続できる形にしています。スマホ版の配布物は生成しません。配布前にはZIP内の全ファイルと、別配布するPatchのハッシュが一致することを確認します。

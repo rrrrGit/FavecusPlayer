@@ -97,7 +97,7 @@ enum DashFrameFetcher {
             firstOffset = readU64(cursor + 8)
             cursor += 16
         }
-        guard firstOffset <= UInt64(Int.max / 2) else { return nil }
+        guard firstOffset <= UInt64(Int.max / 2), indexEnd <= Int.max - 1 - Int(firstOffset) else { return nil }
 
         let refCount = Int((UInt16(bytes[cursor + 2]) << 8) | UInt16(bytes[cursor + 3]))
         cursor += 4
@@ -113,7 +113,7 @@ enum DashFrameFetcher {
             let refSize = Int(w0 & 0x7fff_ffff)
             let duration = UInt64(readU32(cursor + 4))
             cursor += 12
-            guard refSize > 0, byteOffset <= Int.max - refSize else { return nil }
+            guard refSize > 0, byteOffset <= Int.max - refSize, timeTicks <= UInt64.max - duration else { return nil }
             let startByte = byteOffset
             let endByte = byteOffset + refSize - 1
             let startTime = Double(timeTicks) / Double(timescale)
@@ -270,14 +270,19 @@ enum DashFrameFetcher {
             request.setValue("https://www.bilibili.com", forHTTPHeaderField: "Origin")
             request.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
             do {
-                let (data, response) = try await session.data(for: request)
+                // ファイル経由で受け取り、サイズ上限を検査してからメモリへ読み込む（200 全量返却時の OOM を防ぐ・P1-24）。
+                let (fileURL, response) = try await session.download(for: request)
+                defer { try? FileManager.default.removeItem(at: fileURL) }
                 guard let http = response as? HTTPURLResponse else { continue }
+                if [401, 412, 429].contains(http.statusCode) { return nil }
+                let fileSize = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? NSNumber)?.int64Value ?? -1
+                guard fileSize > 0, fileSize <= Int64(maxBytes) else { continue }
                 if http.statusCode == 206 {
-                    guard !data.isEmpty, data.count <= maxBytes else { continue }
+                    guard let data = try? Data(contentsOf: fileURL), !data.isEmpty, data.count <= maxBytes else { continue }
                     return data
                 }
                 if http.statusCode == 200 {
-                    guard data.count > start, data.count <= maxBytes else { continue }
+                    guard fileSize > Int64(start), let data = try? Data(contentsOf: fileURL), data.count > start, data.count <= maxBytes else { continue }
                     let sliceEnd = min(data.count, end + 1)
                     return data.subdata(in: start..<sliceEnd)
                 }

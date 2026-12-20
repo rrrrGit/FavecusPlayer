@@ -40,18 +40,50 @@ function RenderNext() {
   $('up-next-title').textContent = next ? `${String(next.index).padStart(2, '0')}　${next.title}` : 'この曲で再生リストが終了します';
   SetTitle(box, next ? `${path || queueInfo.name} / ${next.index}. ${next.title}` : '');
   if (timelineOpen) RenderTimeline(!timelineManual);
+  else timelineArtwork?.Reset();
 }
+function FormatRemainingDuration(seconds) {
+  const total = Math.max(0, Math.round(seconds || 0));
+  const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), s = total % 60;
+  return h > 0 ? `${h}時間${m}分` : m > 0 ? `${m}分${String(s).padStart(2, '0')}秒` : `${s}秒`;
+}
+const timelineArtwork = window.FavecusListArtwork && api?.entryThumbnail && typeof IntersectionObserver !== 'undefined' ? new window.FavecusListArtwork.ListArtwork({
+  root: $('queue-timeline'), load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*'),
+  observe: (callback, options) => new IntersectionObserver(callback, options)
+}) : null;
+let timelineDragIndex = -1;
 function RenderTimeline(focusNext = false) {
   const list = $('queue-timeline'), previousTop = list.scrollTop; list.replaceChildren();
+  timelineArtwork?.Reset();
   const data = queueInfo?.timeline; if (!data) return;
-  const row = (track, label, className) => { const line = Element('div', `timeline-row ${className}`); line.append(Element('small', '', label), Element('strong', '', track.title)); list.append(line); return line; };
+  timelineArtwork?.SetEnabled(timelineOpen && foreground && !$('modal').open);
+  const liveById = new Map();
+  if (state?.playlists) for (const p of state.playlists) for (const e of p.entries) liveById.set(e.id, { playlistId: p.id, duration: Number(e.duration) || 0 });
+  const row = (track, label, className) => {
+    const line = Element('div', `timeline-row ${className}`);
+    const thumb = Element('img', 'timeline-thumb'); thumb.src = 'music.png'; thumb.alt = ''; thumb.draggable = false;
+    const ownerId = track.playlistId || liveById.get(track.id)?.playlistId;
+    if (track.id && ownerId) timelineArtwork?.Add(thumb, ownerId, track.id);
+    const copy = Element('div', 'timeline-copy');
+    copy.append(Element('small', '', label), Element('strong', '', track.title));
+    line.append(thumb, copy);
+    list.append(line);
+    return line;
+  };
   for (const track of data.history) row(track, '再生済み', 'timeline-history');
   if (data.current) row(data.current, '現在の曲', 'timeline-current');
   const editable = Number.isInteger(queueInfo.editableUpcoming) ? queueInfo.editableUpcoming : data.upcoming.length;
-  const hasEditableTracks = data.upcoming.slice(0, editable).some(track => !!track.id);
+  const upcomingSlice = data.upcoming.slice(0, editable);
+  const hasEditableTracks = upcomingSlice.some(track => !!track.id);
   if (queueInfo.repeat !== 'one' && editable > 0 && hasEditableTracks) {
+    let knownSeconds = 0, unknownCount = 0;
+    for (const track of upcomingSlice) {
+      const sec = Number(track.duration) > 0 ? Number(track.duration) : (liveById.get(track.id)?.duration || 0);
+      if (sec > 0) knownSeconds += sec; else unknownCount++;
+    }
+    const timeText = knownSeconds > 0 ? ` · 残り${unknownCount > 0 ? '約' : ''}${FormatRemainingDuration(knownSeconds)}` : '';
     const bar = Element('div', 'timeline-toolbar');
-    bar.append(Element('span', '', `これからの予定 ${editable}曲`), Button('キューをクリア', 'timeline-action timeline-clear', () => { queueFollower?.Interact(); return api.queueClear(); }, 'これからの再生予定をすべて外す'));
+    bar.append(Element('span', '', `これからの予定 ${editable}曲${timeText}`), Button('キューをクリア', 'timeline-action timeline-clear', () => { queueFollower?.Interact(); return api.queueClear(); }, 'これからの再生予定をすべて外す'));
     list.append(bar);
   }
   let first;
@@ -59,6 +91,28 @@ function RenderTimeline(focusNext = false) {
     const line = row(track, `次の${index + 1}曲目`, 'timeline-future'); if (!first) first = line;
     // 並べ替え・削除・この曲へ移る（1曲リピート中や次周プレビュー行は編集不可）
     if (queueInfo.repeat !== 'one' && track.id && index < editable) {
+      line.dataset.queueIndex = String(index);
+      line.draggable = true;
+      line.addEventListener('dragstart', event => {
+        timelineDragIndex = index;
+        line.classList.add('dragging');
+        event.dataTransfer?.setData?.('text/plain', String(index));
+      });
+      line.addEventListener('dragover', event => {
+        if (timelineDragIndex < 0 || timelineDragIndex === index) return;
+        event.preventDefault();
+        line.classList.toggle('drop-before', timelineDragIndex > index);
+        line.classList.toggle('drop-after', timelineDragIndex < index);
+      });
+      line.addEventListener('dragleave', () => line.classList.remove('drop-before', 'drop-after'));
+      line.addEventListener('drop', event => {
+        event.preventDefault();
+        line.classList.remove('drop-before', 'drop-after');
+        const from = timelineDragIndex;
+        timelineDragIndex = -1;
+        if (from >= 0 && from !== index) { queueFollower?.Interact(); void Run(() => api.queueReorder(from, index)); }
+      });
+      line.addEventListener('dragend', () => { timelineDragIndex = -1; line.classList.remove('dragging', 'drop-before', 'drop-after'); });
       const actions = Element('span', 'timeline-actions');
       const make = (text, label, run, disabled) => { const b = Button(text, 'timeline-action', () => { queueFollower?.Interact(); return run(); }, label); b.disabled = !!disabled; return b; };
       actions.append(make('▲', '1つ前へ', () => api.queueReorder(index, index - 1), index === 0), make('▼', '1つ後ろへ', () => api.queueReorder(index, index + 1), index >= editable - 1), make('▶', 'この曲へ移る', () => PlaybackAction(() => api.queueJump(track.id))), make('×', 'キューから外す', () => api.queueRemove(index)));
@@ -119,71 +173,25 @@ function ViewSettings() {
   }, '決定');
   const reset = Button('元に戻す', 'button secondary', () => { for (const select of $('modal-body').querySelectorAll('select[data-view]')) select.value = EV.DEFAULT[select.dataset.view]; }); $('modal-body').append(reset);
 }
-// 2つ以上のリストにある曲の所在（状態ごとに1回だけ作る。規則は ui/library-search.js）。
-let placesState = null, places = new Map();
-function PlacesOf(entry) {
-  const search = window.FavecusSearch; if (!search?.Places) return null;
-  if (placesState !== state) { places = search.Places(state); placesState = state; }
-  return places.get(search.MediaOf(entry)) || null;
-}
-// 一覧から選んだ曲へ移る。並べ替え・絞り込みの材料を待つ間は保留し、描き直しのあとで動かす。
-let placeTarget = null;
-function RevealPlace() {
-  if (!placeTarget) return;
-  const { playlistId, entryId } = placeTarget;
-  if (allListsView || state.activePlaylistId !== playlistId) { placeTarget = null; return; }
-  if (ListView(playlistId) && !listViewStats.get(playlistId)) return;
-  placeTarget = null;
-  const row = entryRows.get(entryId);
-  if (!row) { Toast('この曲は、いまの絞り込みでは表示されていません。「曲の表示」で確認してください。'); return; }
-  queueFollower?.Interact(); EnsureRowBuilt(row).scrollIntoView?.({ block: 'center' });
-}
-function ShowPlaces(entry, found) {
-  OpenModal('この曲があるリスト', '', null);
-  const box = Element('div', 'place-list');
-  box.append(Element('p', 'form-note', `「${EntryTitle(entry)}」が入っているリストです。選ぶと、そのリストを開きます。`));
-  for (const item of found) {
-    box.append(Button(item.playlistId === entry.playlistId ? `${item.pathText}（この行のリスト）` : item.pathText, 'button secondary place-row', async () => {
-      CloseModal(); queueFollower?.Interact(); await OpenPlaylist(item.playlistId);
-      // 同じリストに同じ曲が複数あるときは、押した行へ戻る
-      placeTarget = { playlistId: item.playlistId, entryId: item.playlistId === entry.playlistId ? entry.id : item.entryId }; RevealPlace();
-    }));
-  }
-  $('modal-body').append(box);
-}
-// 上部の現在地。親は「↑」ボタンと同じ経路（共有の子は最初の親）。長い経路は末尾の3段を出す。
-function RenderBreadcrumb(playlist) {
-  const nav = $('breadcrumb'), path = allListsView || !playlist ? [] : tree.Path(state, playlist.id);
-  nav.replaceChildren();
-  SetTitle(nav, ['ホーム', ...path.map(p => p.name)].join(' ＞ '));
-  const current = name => { const node = Element('span', 'crumb-current', name); node.setAttribute('aria-current', 'page'); return node; };
-  if (!path.length) { nav.append(current('ホーム')); return; }
-  const separator = () => Element('span', 'crumb-separator', '›');
-  nav.append(Button('ホーム', 'crumb', () => $('all-lists').onclick(), 'ホームを開く'));
-  const start = Math.max(0, path.length - 3);
-  if (start) nav.append(separator(), Element('span', 'crumb-separator', '…'));
-  for (const item of path.slice(start, -1)) nav.append(separator(), Button(item.name, 'crumb', () => OpenPlaylist(item.id), `${item.name}を開く`));
-  nav.append(separator(), current(path[path.length - 1].name));
-  const ids = path.length > 1 ? path.at(-2).childIds : tree.Roots(state);
-  if (ids?.length > 1) {
-    const picker = Element('select', 'crumb-jump');
-    picker.setAttribute('aria-label', '同じ階層のプレイリストへ移動');
-    const names = new Map(state.playlists.map(p => [p.id, p.name]));
-    const addOption = (text, value) => { const option = Element('option', '', text); option.value = value; picker.append(option); };
-    addOption('同じ階層へ', '');
-    for (const id of ids) if (id !== playlist.id && names.has(id)) addOption(names.get(id), id);
-    picker.onchange = () => { if (picker.value) OpenPlaylist(picker.value); };
-    nav.append(picker);
-  }
-}
 function PlayEntry(entry) {
   const selected = allListsView ? PlaybackEntries().find(e => e.id === entry.id || (entry.type === 'local' ? e.fileName === entry.fileName : e.url === entry.url)) : entry;
   return PlaybackAction(() => api.play(allListsView && !selected ? entry.playlistId : ViewScope(), selected?.id || entry.id));
 }
+function MakeLockBadge(label = '削除ロック中') {
+  const badge = Element('span', 'playlist-lock-badge');
+  badge.innerHTML = '<svg aria-hidden="true"><use href="icons.svg#lock"/></svg>';
+  badge.title = label;
+  badge.setAttribute('aria-label', label);
+  return badge;
+}
 function MakePlaylistRow(item, inherited) {
   const child = item.playlist, row = Element('div', 'playlist-entry'); row.dataset.playlistId = child.id; row.style.marginLeft = `${Math.min(item.depth * 18, 90)}px`;
-  const open = Button('', 'playlist-entry-open', () => { allListsView = false; tree.ExpandTo(state, child.id, expandedLists); return Action({ type: 'select', playlistId: child.id }); }, `${child.name}を開く`);
-  open.append(Element('span', 'playlist-entry-icon', '≡'), Element('strong', '', (child.locked || inherited.has(child.id) ? '🔒 ' : '') + child.name), Element('small', '', `${tree.Entries(state, child.id).length}曲`));
+  const open = Button('', 'playlist-entry-open', () => { allListsView = false; $('filter').value = ''; tree.ExpandTo(state, child.id, expandedLists); return Action({ type: 'select', playlistId: child.id }); }, `${child.name}を開く`);
+  const locked = !!child.locked || inherited.has(child.id);
+  const thumb = CreateCoverVisual(child.id, 'playlist-entry-cover', listArtwork);
+  open.append(Element('span', 'playlist-entry-icon', '≡'), thumb, Element('strong', '', child.name));
+  if (locked) open.append(MakeLockBadge(PlaylistLockStatus(child, inherited.has(child.id))));
+  open.append(Element('small', '', `${tree.Entries(state, child.id).length}曲`));
   const expand = Button('', 'icon-button playlist-entry-expand', () => {
     queueFollower?.Interact(); item.expanded ? expandedEntryLists.delete(item.path) : expandedEntryLists.add(item.path);
     RenderEntries(); playlistExpandButtons.get(item.path)?.focus({ preventScroll: true });
@@ -264,6 +272,11 @@ function RenderEntries() {
       if (found) tags.append(Button(`${found.length}リスト`, 'entry-places', () => ShowPlaces(entry, found), `${EntryTitle(entry)}があるリスト（${found.length}件）を表示`));
       tags.append(badge); row.append(info, tags);
       row.append(Button('•••', 'icon-button', () => EntryMenu(entry), `${EntryTitle(entry)}を編集`));
+      row.addEventListener('contextmenu', event => {
+        if (selectionMode) return;
+        event.preventDefault();
+        OpenEntryContextMenu(entry, event.clientX, event.clientY, row.querySelector('.entry-info'));
+      });
       if (selectionMode) BindSelection(row, entry); // 選んでいる間は、チェックと、行を押して選ぶ動きを付ける
     };
     if (!entry.duration) { row.durationEntry = entry; durationObserver?.observe(row); }
@@ -285,7 +298,10 @@ async function OpenPlaylist(id) {
 function RenderHome() {
   searchArtwork?.Reset(); searchArtwork?.SetEnabled(false); homeArtwork?.Reset(); homeArtwork?.SetEnabled(false); homeSearchBadges.clear();
   if (!allListsView) { window.FavecusHome?.Cleanup?.($('home')); return; }
-  const searching = !!$('home-query').value.trim(); $('home-search-clear').disabled = !$('home-query').value;
+  const hasQuery = !!$('home-query').value;
+  const searching = !!$('home-query').value.trim();
+  $('home-search-clear').disabled = !hasQuery;
+  $('home-search-clear').classList.toggle('hidden', !hasQuery);
   if (searching && !homeSearchActive) homeScrollTop = $('home').scrollTop;
   const restore = homeSearchActive && !searching; homeSearchActive = searching;
   if (searching) { window.FavecusHome?.Cleanup?.($('home')); RenderHomeSearch(); return; }
@@ -336,7 +352,7 @@ function RenderHomeSearch() {
 function Render() {
   if (!state) return;
   document.body.style.setProperty('--sidebar-width', `${state.settings.sidebarWidth || 218}px`);
-  window.FavecusTreeView($('playlists'), state, { expanded: expandedLists, activeId: allListsView ? null : state.activePlaylistId, drag: playlistDrag, onSelect: id => { allListsView = false; return Run(() => Action({ type: 'select', playlistId: id })); }, onDrop: !state.settings.playlistSort || state.settings.playlistSort === 'manual' ? DropPlaylist : null });
+  window.FavecusTreeView($('playlists'), state, { expanded: expandedLists, activeId: allListsView ? null : state.activePlaylistId, drag: playlistDrag, onSelect: id => { allListsView = false; $('filter').value = ''; return Run(() => Action({ type: 'select', playlistId: id })); }, onDrop: !state.settings.playlistSort || state.settings.playlistSort === 'manual' ? DropPlaylist : null });
   const totalEntries = state.playlists.reduce((n, p) => n + p.entries.length, 0);
   $('all-count').textContent = `${totalEntries}曲`;
   $('all-count').title = `${state.playlists.length}リストの登録曲数（重複登録を含む）`;

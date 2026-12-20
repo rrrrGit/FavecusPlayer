@@ -118,8 +118,10 @@ function SelectStreams(info, kind, height = 720) {
 // APIの応答（{code, data}）からデータを取り出す。ログイン要・リスク制御などは、方法を変えて再試行せず、停止して知らせる（stopBatch）。
 function ApiData(result) {
   if (result && result.code === 0 && result.data) return result.data;
-  const code = Number(result && result.code);
-  throw Object.assign(new Error(code === -101 ? 'Bilibiliへのログインが必要です。設定からログインしてください。' : `動画を取得できません（コード ${code || '不明'}）。公開範囲・利用制限を確認してください。`), { apiCode: code, stopBatch: [-101, -352, -412, -509].includes(code) });
+  const rawCode = result && result.code;
+  const parsed = rawCode !== null && rawCode !== undefined && rawCode !== '' ? Number(rawCode) : NaN;
+  const code = Number.isInteger(parsed) ? parsed : null;
+  throw Object.assign(new Error(code === -101 ? 'Bilibiliへのログインが必要です。設定からログインしてください。' : `動画を取得できません（コード ${code ?? '不明'}）。公開範囲・利用制限を確認してください。`), { ...(code !== null ? { apiCode: code } : {}), stopBatch: [-101, -352, -412, -509].includes(code) });
 }
 const IdOf = video => video.videoId.startsWith('BV') ? { bvid: video.videoId } : { avid: video.videoId.slice(2) };
 const ViewQuery = video => video.videoId.startsWith('BV') ? { bvid: video.videoId } : { aid: video.videoId.slice(2) };

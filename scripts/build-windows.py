@@ -124,8 +124,8 @@ ExitProcess: .quad 0
 .space 512
 .section .data,"aw"
 .quad Entry
-''')
-    (work/'resource.s').write_text('.section .rsrc,"a"\n.incbin "'+(work/'resource.bin').as_posix()+'"\n')
+''', encoding='utf-8')
+    (work/'resource.s').write_text('.section .rsrc,"a"\n.incbin "'+(work/'resource.bin').as_posix()+'"\n', encoding='utf-8')
     flags=['-mabi=ms','-mno-red-zone','-fshort-wchar','-fpie','-ffreestanding','-fno-builtin','-fno-ident','-fno-stack-protector','-fno-asynchronous-unwind-tables','-fno-unwind-tables','-O2','-Wall','-Wextra','-Wno-unused-function','-Wno-unused-variable','-Wno-misleading-indentation']
     if sys.platform=='win32':flags.append('-mno-stack-arg-probe') # MinGW GCCが挿入する___chkstk_msを使わない（スタックは1MBコミット済み。LinuxのGCCは元々挿入しない）
     defines=[f'-DMODE={mode}']
@@ -134,7 +134,7 @@ ExitProcess: .quad 0
     names=['imports','resource']
     if sys.platform=='win32':
         # 新しいMinGW GCCは構造体の初期化等でmemset/memcpyを呼ぶ。フリースタンディングのため最小の実装を足す（Linuxの既定GCCでは呼ばれない）。
-        (work/'libc.s').write_text(LIBC_STUBS);names.append('libc')
+        (work/'libc.s').write_text(LIBC_STUBS, encoding='utf-8');names.append('libc')
     for name in names:run('gcc','-c',str(work/f'{name}.s'),'-o',str(work/f'{name}.o'))
     run('ld','-mi386pep','--subsystem','windows','--major-subsystem-version','6','--minor-subsystem-version','0','--image-base','0x140000000','--entry','Entry','--dynamicbase','--nxcompat','--stack','8388608,1048576',str(work/'main.o'),str(work/'imports.o'),str(work/'resource.o'),*([str(work/'libc.o')] if sys.platform=='win32' else []),'-o',str(destination))
     pe=bytearray(destination.read_bytes());optional,sec=sections(pe);base_rva,base_raw,_,_=sec['.idata']
@@ -160,7 +160,7 @@ def main():
     parser=argparse.ArgumentParser();parser.add_argument('--node',type=Path,required=True);parser.add_argument('--node-license',type=Path,required=True);parser.add_argument('--output',type=Path,default=ROOT/'dist/windows');args=parser.parse_args()
     node=args.node.read_bytes()
     if not node.startswith(b'MZ') or len(node)!=91081032 or hashlib.sha256(node).hexdigest()!='48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e':raise ValueError('公式MSIから展開したNode.js v24.24.0 x64を指定してください')
-    pkg=json.loads((ROOT/'package.json').read_text());version=pkg['version'];electron=json.loads((ROOT/'scripts/runtime-downloads.json').read_text())['electron']['version']
+    pkg=json.loads((ROOT/'package.json').read_text(encoding='utf-8'));version=pkg['version'];electron=json.loads((ROOT/'scripts/runtime-downloads.json').read_text(encoding='utf-8'))['electron']['version']
     electron_folder=f'runtime\\\\electron-{electron}'
     args.output.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='favecus-windows-build-') as temporary:
@@ -188,6 +188,6 @@ def main():
         build_exe(args.output/'Patch.exe',2,archive,version,work,electron_folder=electron_folder)
     built_names=('FavecusPlayer.exe','FavecusPlayerTaskbar.exe','Setup.exe','Patch.exe')
     checksums={name:hashlib.sha256((args.output/name).read_bytes()).hexdigest() for name in built_names if (args.output/name).is_file()}
-    (args.output/'SHA256SUMS.txt').write_text('\n'.join(f'{value}  {name}' for name,value in checksums.items())+'\n')
+    (args.output/'SHA256SUMS.txt').write_text('\n'.join(f'{value}  {name}' for name,value in checksums.items())+'\n', encoding='utf-8')
     print(json.dumps({'version':version,'files':[{ 'file':str(p),'bytes':p.stat().st_size } for p in args.output.iterdir()]},ensure_ascii=False))
 if __name__=='__main__':main()

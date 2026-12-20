@@ -23,6 +23,7 @@ struct LibraryTab: View {
     @State private var hitPage = 0
     @State private var hitPages = 1
     @State private var searchGeneration = 0
+    @State private var isSearching = false
     @State private var loadMoreTask: Task<Void, Never>?
 
     private var document: LibraryDocument? { store.document }
@@ -56,11 +57,22 @@ struct LibraryTab: View {
         }
         let mine = searchGeneration
         let targetQuery = trimmedQuery
-        guard !targetQuery.isEmpty, let player = services.player else { hits = []; hitTotal = 0; hitPage = 0; hitPages = 1; return }
-        if page == 0 { try? await Task.sleep(nanoseconds: 200_000_000); if Task.isCancelled || mine != searchGeneration || targetQuery != trimmedQuery { return } }
-        guard let result = await player.search(query: targetQuery, page: page), !Task.isCancelled, mine == searchGeneration, targetQuery == trimmedQuery else { return }
+        guard !targetQuery.isEmpty, let player = services.player else {
+            hits = []; hitTotal = 0; hitPage = 0; hitPages = 1; isSearching = false
+            return
+        }
+        if page == 0 {
+            isSearching = true
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            if Task.isCancelled || mine != searchGeneration || targetQuery != trimmedQuery { return }
+        }
+        guard let result = await player.search(query: targetQuery, page: page), !Task.isCancelled, mine == searchGeneration, targetQuery == trimmedQuery else {
+            if mine == searchGeneration { isSearching = false }
+            return
+        }
         hits = page == 0 ? result.items : hits + result.items
         hitTotal = result.total; hitPage = result.page; hitPages = result.pages
+        isSearching = false
     }
 
     /// 曲の再生の準備がない画面確認用の、簡易な検索。
@@ -121,9 +133,34 @@ struct LibraryTab: View {
             .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 0, trailing: 16))
             .listRowSeparator(.hidden)
             .listRowBackground(Theme.background)
-            if currentResults.isEmpty { Text("見つかりませんでした").font(.system(size: 13)).foregroundStyle(Theme.muted).listRowBackground(Theme.background) }
+            if isSearching && currentResults.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("検索しています…").font(.system(size: 13)).foregroundStyle(Theme.muted)
+                }
+                .listRowBackground(Theme.background)
+            } else if currentResults.isEmpty {
+                Text("見つかりませんでした").font(.system(size: 13)).foregroundStyle(Theme.muted).listRowBackground(Theme.background)
+            }
             ForEach(currentResults, id: \.key) { item in
-                SongRow(entry: item.entry, scope: item.list.id, services: services, context: item.path)
+                SongRow(
+                    entry: item.entry,
+                    scope: item.list.id,
+                    services: services,
+                    context: item.path,
+                    extra: {
+                        guard let chain = document?.path(to: item.list.id) else { return [] }
+                        return [RowAction(icon: "folder", title: "所属リストを開く") {
+                            path = NavigationPath(chain)
+                            reveal = RevealTarget(chain: chain, listId: item.list.id, entryId: item.entry.id)
+                        }]
+                    },
+                    onOpenContext: {
+                        guard let chain = document?.path(to: item.list.id) else { return }
+                        path = NavigationPath(chain)
+                        reveal = RevealTarget(chain: chain, listId: item.list.id, entryId: item.entry.id)
+                    }
+                )
             }
             if services.player != nil, hitPage + 1 < hitPages {
                 Button("さらに表示") {
@@ -167,7 +204,11 @@ struct LibraryTab: View {
                 .id(id) // 移動で同じ深さの画面が別のリストになるとき、検索語や編集の状態を引き継がない
             }
             .navigationDestination(for: AutoListKind.self) { kind in
-                AutoListDetail(kind: kind, store: store, services: services)
+                AutoListDetail(kind: kind, store: store, services: services) { chain, entryId in
+                    guard let last = chain.last else { return }
+                    path = NavigationPath(chain)
+                    reveal = RevealTarget(chain: chain, listId: last, entryId: entryId)
+                }
             }
             .alert("新しいプレイリスト", isPresented: $creating) {
                 TextField("名前", text: $newName)
@@ -191,17 +232,19 @@ struct LibraryTab: View {
         }
         .miniPlayer(services, showPlayer: $showPlayer)
         .onAppear {
+            #if DEBUG
             let defaults = UserDefaults.standard
             if defaults.bool(forKey: "FavecusDemoHomeEdit") { editing = true }
             if let text = defaults.string(forKey: "FavecusDemoSearch") { query = text }
+            #endif
         }
     }
 
     @ViewBuilder
     private func card(_ list: PlaylistItem, siblingIds: [String]) -> some View {
-        let coverInfo = firstCoverInfo(of: list, document: document, services: services)
+        let covers = coverCollageInfo(of: list, document: document, services: services)
         let face = ZStack(alignment: .bottom) {
-            SquareCover(image: coverInfo?.image, focus: coverInfo?.focus, aspectRatio: 16 / 10)
+            CollageCover(covers: covers, aspectRatio: 16 / 10)
             LinearGradient(colors: [.clear, .black.opacity(0.78)], startPoint: .center, endPoint: .bottom)
                 .allowsHitTesting(false)
             HStack(alignment: .bottom, spacing: 4) {
@@ -252,6 +295,7 @@ struct LibraryTab: View {
         Button(action: action) {
             Image(systemName: icon).font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
                 .frame(width: 32, height: 32).background(Circle().fill(Color.black.opacity(0.65)))
+                .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -262,15 +306,12 @@ struct PlaylistCount: View {
     let list: PlaylistItem
     let document: LibraryDocument?
     var body: some View {
-        let nested = document?.descendantCount(list.id) ?? 0
+        let total = document?.totalSongCount(list.id) ?? list.entries.count
         HStack(spacing: 5) {
             if list.locked == true || document?.inheritedLocks.contains(list.id) == true {
                 Image(systemName: "lock.fill").foregroundStyle(Theme.accent).accessibilityLabel("削除ロック中")
             }
-            Text("\(list.entries.count)曲").foregroundStyle(Theme.muted)
-            if nested > 0 {
-                Text("＋\(nested)").foregroundStyle(Theme.accent).accessibilityLabel("子リストに\(nested)曲")
-            }
+            Text("\(total)曲").foregroundStyle(Theme.muted)
         }.font(.system(size: 12, weight: .semibold)).monospacedDigit()
     }
 }

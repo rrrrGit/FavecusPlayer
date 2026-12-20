@@ -338,4 +338,47 @@ final class ArtworkTests: XCTestCase {
         XCTAssertEqual(size.width, 160, accuracy: 1.0)
         XCTAssertEqual(size.height, 100, accuracy: 1.0, "16:10比率で枠内に収まり横へ膨張しないこと")
     }
+
+    func testThumbnailImageDecodesDownsampledAsynchronouslyAndRespectsClear() async throws {
+        let coversDir = directory.appendingPathComponent("covers", isDirectory: true)
+        try FileManager.default.createDirectory(at: coversDir, withIntermediateDirectories: true)
+        let artwork = ArtworkStore(directory: coversDir)
+        let key = "bili:BV1thumbtest:p1"
+        let big = makeImage(width: 1280, height: 720) { x, y in
+            (UInt8((x * 3) % 256), UInt8((y * 5) % 256), 140)
+        }
+        let file = coversDir.appendingPathComponent("bili_BV1thumbtest_p1.jpg")
+        try XCTUnwrap(big.jpegData(compressionQuality: 0.85)).write(to: file)
+
+        XCTAssertTrue(artwork.hasKnownImage(for: key))
+        XCTAssertNil(artwork.thumbnailImage(for: key), "初回はメインスレッドをブロックせず非同期読み込みを予約する")
+
+        let deadline = Date().addingTimeInterval(5)
+        var loaded: UIImage?
+        while Date() < deadline {
+            if let img = artwork.thumbnailImage(for: key) {
+                loaded = img
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let thumb = try XCTUnwrap(loaded)
+        let longest = max(thumb.size.width * thumb.scale, thumb.size.height * thumb.scale)
+        XCTAssertLessThanOrEqual(longest, ArtworkStore.listThumbnailMaxPixel + 1, "一覧用縮小サイズ上限へ収まる")
+        XCTAssertGreaterThan(longest, 100)
+
+        await artwork.clearArtwork(for: key)
+        XCTAssertFalse(artwork.hasKnownImage(for: key))
+        XCTAssertNil(artwork.thumbnailImage(for: key))
+    }
+
+    func testCollageCover2x2KeepsBoundsWithWide16x9Images() {
+        let wide = makeImage(width: 1920, height: 1080) { _, _ in (100, 140, 200) }
+        let tiles = (0..<4).map { _ in CoverTileInfo(image: wide, focus: ArtworkFocus(x: 0.65, y: 0.45)) }
+        let view = CollageCover(covers: tiles, aspectRatio: 16 / 10).frame(width: 160)
+        let host = UIHostingController(rootView: view)
+        let size = host.sizeThatFits(in: CGSize(width: 160, height: 300))
+        XCTAssertEqual(size.width, 160, accuracy: 1.0)
+        XCTAssertEqual(size.height, 100, accuracy: 1.0, "4分割コラージュでも16:10比率で枠内に収まり横膨張しないこと")
+    }
 }

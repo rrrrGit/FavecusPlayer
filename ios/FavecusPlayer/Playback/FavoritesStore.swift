@@ -121,23 +121,33 @@ final class FavoritesStore: ObservableObject {
     }
 
     private func load() {
-        if FileManager.default.fileExists(atPath: fileURL.path) {
-            do {
-                if let core, let raw = (try? Data(contentsOf: fileURL)).flatMap({ String(data: $0, encoding: .utf8) }),
-                   let result = try? Self.object(core.call("FavoritesOpen", Self.json(["text": raw]))),
-                   let normalized = result["text"] as? String {
-                    let document = try JSONDecoder().decode(Document.self, from: Data(normalized.utf8))
-                    applyDocument(document)
-                    migrated = result["migrated"] as? Bool ?? migrated
-                    return
-                }
-                let document = try AtomicJsonFile.read(Document.self, from: fileURL)
-                guard document.version == Self.currentVersion else { throw SharedCoreError.invalidResult("version") }
-                applyDocument(document)
-            } catch {
-                // 壊れた保存は、消さずに別名で残す
-                try? FileManager.default.moveItem(at: fileURL, to: fileURL.deletingLastPathComponent().appendingPathComponent("favorites.broken-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8)).json"))
+        let fm = FileManager.default
+        let bak = fileURL.appendingPathExtension("bak")
+        let loadFrom: (URL) -> Bool = { target in
+            guard fm.fileExists(atPath: target.path) else { return false }
+            if let core = self.core, let raw = (try? Data(contentsOf: target)).flatMap({ String(data: $0, encoding: .utf8) }),
+               let result = try? Self.object(core.call("FavoritesOpen", Self.json(["text": raw]))),
+               let normalized = result["text"] as? String,
+               let document = try? JSONDecoder().decode(Document.self, from: Data(normalized.utf8)) {
+                self.applyDocument(document)
+                self.migrated = result["migrated"] as? Bool ?? self.migrated
+                return true
             }
+            if let document = try? AtomicJsonFile.read(Document.self, from: target), document.version == Self.currentVersion {
+                self.applyDocument(document)
+                return true
+            }
+            return false
+        }
+        if fm.fileExists(atPath: fileURL.path) {
+            if loadFrom(fileURL) { return }
+            // 壊れた保存は、消さずに別名で残し .bak から復元を試みる（P1-5）。
+            try? fm.moveItem(at: fileURL, to: fileURL.deletingLastPathComponent().appendingPathComponent("favorites.broken-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8)).json"))
+            if loadFrom(bak) { _ = save() }
+            return
+        }
+        if loadFrom(bak) {
+            _ = save()
             return
         }
         // 以前の版（UserDefaults）からの移行：書き込めたことを確かめてから、古い保存を消す
@@ -163,7 +173,7 @@ final class FavoritesStore: ObservableObject {
     @discardableResult
     private func save() -> Bool {
         do {
-            try AtomicJsonFile.write(currentDocument(), to: fileURL)
+            try AtomicJsonFile.write(currentDocument(), to: fileURL, backup: true)
             saveError = nil
             return true
         } catch {
@@ -185,12 +195,18 @@ final class FavoritesStore: ObservableObject {
         let prevFav = prev?.fav ?? false
         if value && !prevFav && keys.count >= Self.maxKeys { return false }
         if prevFav == value { return true }
+        let prevStates = states
+        let prevKeys = keys
         let nowMs = Self.nowMsInt()
         let at = max(nowMs, (prev?.at ?? 0) + 1)
         states[key] = StateEntry(fav: value, at: at)
         deriveKeys()
         pruneTombstones()
-        save()
+        guard save() else {
+            states = prevStates
+            keys = prevKeys
+            return false
+        }
         revision += 1
         if merging { touchedWhileMerging.insert(key) }
         if Self.isSyncKey(key) {
@@ -260,6 +276,10 @@ final class FavoritesStore: ObservableObject {
         var changed = false
         var mergedCount = 0
 
+        let snapshotStates = states
+        let snapshotCursor = syncCursor
+        let snapshotKeys = keys
+        let snapshotDirty = dirty
         if let core {
             let docText = serializedDocument()
             let beforeMerge = states
@@ -307,19 +327,35 @@ final class FavoritesStore: ObservableObject {
         if changed || migrated || aliasChanged {
             pruneTombstones()
             deriveKeys()
-            if save() { migrated = false }
-            if mergedCount > 0 || aliasChanged { revision += 1 }
+            if save() {
+                migrated = false
+                if mergedCount > 0 || aliasChanged { revision += 1 }
+            } else {
+                states = snapshotStates
+                syncCursor = snapshotCursor
+                keys = snapshotKeys
+                dirty = snapshotDirty
+            }
         }
     }
 
     func migrateAliases(_ explicit: [[String: String]]? = nil) async {
         await serialized { [self] in
+            let snapshotStates = states
+            let snapshotKeys = keys
+            let snapshotDirty = dirty
             let aliases = explicit ?? currentAliases()
             if await migrateAliasesSerialized(aliases) {
                 pruneTombstones()
                 deriveKeys()
-                if save() { migrated = false }
-                revision += 1
+                if save() {
+                    migrated = false
+                    revision += 1
+                } else {
+                    states = snapshotStates
+                    keys = snapshotKeys
+                    dirty = snapshotDirty
+                }
             }
         }
     }

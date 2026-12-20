@@ -11,9 +11,17 @@ final class LibraryStore: ObservableObject {
         case blocked(String)
     }
 
+    struct UndoBanner: Identifiable {
+        let id = UUID()
+        let message: String
+        let undo: @MainActor () -> Void
+    }
+
     @Published private(set) var state: State = .loading
     @Published private(set) var document: LibraryDocument?
     @Published var notice: String?
+    @Published private(set) var undoBanner: UndoBanner?
+    private var undoDismissTask: Task<Void, Never>?
     /// 今回の起動で、壊れた・なくなったライブラリをバックアップから復元した（同期は、空の状態を他の端末へ反映しないよう止まる）。
     private(set) var restoredThisLaunch = false
     /// ライブラリが変わった通知（引数：同期自身の書き込みか）。同期が、利用者の編集だけで再実行を予約するために使う。
@@ -77,13 +85,21 @@ final class LibraryStore: ObservableObject {
             }
             var restored = false
             // 本体がない場合も、直前のバックアップがあれば先にそれを試す（Windows版のStore.Readと同じ順序）。
-            if result.status == "new", fileText == nil, let backup = try? readFile(backupURL) {
+            // .bak が存在するのに壊れている・上位版の場合は無警告で空初期化せず停止して .bak を保護する（P1-3）。
+            if result.status == "new", fileText == nil, FileManager.default.fileExists(atPath: backupURL.path) {
+                guard let backup = try? readFile(backupURL) else {
+                    state = .blocked("バックアップファイルを読み込めないため、保護のため停止しました。")
+                    return
+                }
                 let fromBackup = try await open(core, backup)
                 if fromBackup.status == "ok" {
                     result = fromBackup
                     restored = true
                     restoredThisLaunch = true
                     notice = "保存データが見つからなかったため、バックアップから復元しました。"
+                } else {
+                    state = .blocked(fromBackup.message ?? "バックアップファイルをこの版で読み込めないため、保護のため停止しました。")
+                    return
                 }
             }
             switch result.status {
@@ -179,20 +195,207 @@ final class LibraryStore: ObservableObject {
         }
     }
 
+    /// 編集操作を1つ適用し、保存の成否を返す（成功後に後続処理を行う画面向け）。
+    func performAsync(_ action: [String: Any]) async -> Bool {
+        let previous = chain
+        let task = Task { @MainActor [weak self] () -> Bool in
+            await previous?.value
+            guard let self else { return false }
+            return await self.run(action)
+        }
+        chain = Task { _ = await task.value }
+        return await task.value
+    }
+
+    /// URL差し替えを適用し、共通JS（videoAliases反映）が導出した旧・新SyncMediaKeyと旧キー残存有無を返す。
+    func replaceURL(playlistId: String, entryId: String, url: String, applyAll: Bool = true, duration: Double? = nil) async -> ReplaceURLResult? {
+        var action: [String: Any] = [
+            "type": "replace-url",
+            "playlistId": playlistId,
+            "entryId": entryId,
+            "url": url,
+            "applyAll": applyAll
+        ]
+        if let duration, duration > 0 { action["duration"] = duration }
+        let previous = chain
+        let task = Task { @MainActor [weak self] () -> ReplaceURLResult? in
+            await previous?.value
+            guard let self else { return nil }
+            return await self.runResult(action)?.replaced
+        }
+        chain = Task { _ = await task.value }
+        return await task.value
+    }
+
     /// 直前に積んだ操作がすべて終わるまで待つ（テスト・終了処理用）。
     func waitUntilIdle() async { await chain?.value }
 
     /// 最近削除から元に戻す。成功したときだけ、保管から外す（失敗したときは、保管を残し、理由を知らせる）。
     func restoreFromTrash(id: String) {
+        restoreFromTrash(ids: [id], notifyAlert: true)
+    }
+
+    func restoreFromTrash(ids: [String], notifyAlert: Bool = false) {
+        guard !ids.isEmpty else { return }
         let previous = chain
         chain = Task { [weak self] in
             await previous?.value
             guard let self else { return }
-            guard let item = self.trash.item(id: id) else { self.notice = "この項目は、保管の期限が切れたか、なくなっています。"; return }
-            if await self.run(["type": "restore", "item": item]) {
-                self.trash.remove(id: id)
+            var foundAny = false
+            var restored = 0
+            for id in ids {
+                guard let item = self.trash.item(id: id) else { continue }
+                foundAny = true
+                if await self.run(["type": "restore", "item": item], recordUndo: false) {
+                    self.trash.remove(id: id)
+                    restored += 1
+                }
+            }
+            if !foundAny {
+                self.notice = "この項目は、保管の期限が切れたか、なくなっています。"
+            } else if restored > 0 && notifyAlert {
                 self.notice = "元に戻しました。"
             }
+        }
+    }
+
+    func dismissUndoBanner() {
+        undoDismissTask?.cancel()
+        undoDismissTask = nil
+        undoBanner = nil
+    }
+
+    func performUndo(_ banner: UndoBanner) {
+        guard undoBanner?.id == banner.id else { return }
+        dismissUndoBanner()
+        banner.undo()
+    }
+
+    private func presentUndoBanner(message: String, undo: @escaping @MainActor () -> Void) {
+        undoDismissTask?.cancel()
+        let banner = UndoBanner(message: message, undo: undo)
+        undoBanner = banner
+        undoDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 7_000_000_000)
+            guard !Task.isCancelled, let self, self.undoBanner?.id == banner.id else { return }
+            self.undoBanner = nil
+            self.undoDismissTask = nil
+        }
+    }
+
+    private func performWithoutUndo(_ action: [String: Any], keepTrash: Bool = true) {
+        let previous = chain
+        chain = Task { [weak self] in
+            await previous?.value
+            _ = await self?.run(action, recordUndo: false, keepTrash: keepTrash)
+        }
+    }
+
+    private func buildUndo(for action: [String: Any], before: LibraryDocument?, after: LibraryDocument, trashIds: [String]) -> (String, @MainActor () -> Void)? {
+        guard let type = action["type"] as? String else { return nil }
+        switch type {
+        case "remove", "remove-many", "delete":
+            guard !trashIds.isEmpty else { return nil }
+            let message: String
+            if type == "delete" { message = "プレイリストを削除しました" }
+            else if trashIds.count > 1 { message = "\(trashIds.count)曲をリストから外しました" }
+            else { message = "曲をリストから外しました" }
+            return (message, { [weak self] in self?.restoreFromTrash(ids: trashIds, notifyAlert: false) })
+        case "title":
+            guard let pid = action["playlistId"] as? String, let eid = action["entryId"] as? String,
+                  let prev = before?.playlist(pid)?.entries.first(where: { $0.id == eid })?.title else { return nil }
+            return ("曲名を変更しました", { [weak self] in
+                self?.performWithoutUndo(["type": "title", "playlistId": pid, "entryId": eid, "title": prev])
+            })
+        case "rename":
+            guard let pid = action["playlistId"] as? String, let prev = before?.playlist(pid)?.name else { return nil }
+            return ("「\(prev)」の名前を変更しました", { [weak self] in
+                self?.performWithoutUndo(["type": "rename", "playlistId": pid, "name": prev])
+            })
+        case "reorder":
+            guard let pid = action["playlistId"] as? String, let eid = action["entryId"] as? String,
+                  let entries = before?.playlist(pid)?.entries,
+                  let idx = entries.firstIndex(where: { $0.id == eid }), entries.count >= 2 else { return nil }
+            let anchorId = idx > 0 ? entries[idx - 1].id : entries[1].id
+            let afterFlag = idx > 0
+            return ("曲の並び順を変更しました", { [weak self] in
+                self?.performWithoutUndo(["type": "reorder", "playlistId": pid, "entryId": eid, "targetId": anchorId, "after": afterFlag])
+            })
+        case "playlist-reorder":
+            guard let pid = action["playlistId"] as? String, let before else { return nil }
+            let parentId = action["parentId"] as? String
+            let siblings = parentId.flatMap { before.playlist($0)?.childIds } ?? before.rootPlaylistIds
+            guard let idx = siblings.firstIndex(of: pid), siblings.count >= 2 else { return nil }
+            let anchorId = idx > 0 ? siblings[idx - 1] : siblings[1]
+            let afterFlag = idx > 0
+            return ("プレイリストの並び順を変更しました", { [weak self] in
+                var rev: [String: Any] = ["type": "playlist-reorder", "playlistId": pid, "targetId": anchorId, "after": afterFlag]
+                if let parentId { rev["parentId"] = parentId }
+                self?.performWithoutUndo(rev)
+            })
+        case "playlist-move":
+            guard let pid = action["playlistId"] as? String, let before else { return nil }
+            let parents = before.playlists.filter { $0.childIds.contains(pid) }.map(\.id)
+            let wasRoot = before.rootPlaylistIds.contains(pid)
+            // 複数親・ルート兼子の共有リストは単一 playlist-move で元構造を復元できないため Undo 対象外にする（P1-18）。
+            guard parents.count <= 1, !(wasRoot && !parents.isEmpty) else { return nil }
+            let prevParent = parents.first
+            return ("プレイリストの階層を変更しました", { [weak self] in
+                var rev: [String: Any] = ["type": "playlist-move", "playlistId": pid]
+                if let prevParent { rev["parentId"] = prevParent }
+                self?.performWithoutUndo(rev)
+            })
+        case "entries-transfer":
+            guard (action["mode"] as? String) == "move",
+                  let originId = action["playlistId"] as? String,
+                  let destIds = action["destinationIds"] as? [String], !destIds.isEmpty,
+                  let before else { return nil }
+            let requestedIds = action["entryIds"] as? [String] ?? []
+            let originBeforeEntries = before.playlist(originId)?.entries ?? []
+            let movedEntries = requestedIds.compactMap { eid in originBeforeEntries.first { $0.id == eid } }
+            var addedByDest: [(String, [String])] = []
+            for destId in destIds where destId != originId {
+                let beforeIds = Set((before.playlist(destId)?.entries ?? []).map(\.id))
+                let added = (after.playlist(destId)?.entries ?? []).filter { !beforeIds.contains($0.id) }.map(\.id)
+                if !added.isEmpty { addedByDest.append((destId, added)) }
+            }
+            // 重複スキップで新規追加されなかった曲は、移動先に既存する同一曲から copy で元リストへ戻す（P1-18）。
+            let addedIdsInPrimary = Set(addedByDest.first?.1 ?? [])
+            var copyBackByDest: [(String, [String])] = []
+            for entry in movedEntries where !addedIdsInPrimary.contains(entry.id) {
+                for destId in destIds where destId != originId {
+                    if let match = (after.playlist(destId)?.entries ?? []).first(where: { candidate in
+                        if entry.type == "local" {
+                            return candidate.type == "local" && candidate.fileName == entry.fileName
+                        }
+                        return candidate.type == entry.type && candidate.videoId == entry.videoId && (candidate.part ?? 1) == (entry.part ?? 1)
+                    }) {
+                        if let idx = copyBackByDest.firstIndex(where: { $0.0 == destId }) {
+                            copyBackByDest[idx].1.append(match.id)
+                        } else {
+                            copyBackByDest.append((destId, [match.id]))
+                        }
+                        break
+                    }
+                }
+            }
+            guard !addedByDest.isEmpty || !copyBackByDest.isEmpty else { return nil }
+            let movedCount = requestedIds.isEmpty ? (addedByDest.first?.1.count ?? 0) : requestedIds.count
+            return ("\(movedCount)曲を移動しました", { [weak self] in
+                guard let self else { return }
+                if let (primaryDest, primaryIds) = addedByDest.first {
+                    self.performWithoutUndo(["type": "entries-transfer", "playlistId": primaryDest, "entryIds": primaryIds, "destinationIds": [originId], "mode": "move"])
+                    for (extraDest, extraIds) in addedByDest.dropFirst() {
+                        // 複数移動先の余分コピー解除はゴミ箱へ積まない（P1-18）。
+                        self.performWithoutUndo(["type": "remove-many", "playlistId": extraDest, "entryIds": extraIds], keepTrash: false)
+                    }
+                }
+                for (destId, dupIds) in copyBackByDest {
+                    self.performWithoutUndo(["type": "entries-transfer", "playlistId": destId, "entryIds": dupIds, "destinationIds": [originId], "mode": "copy"])
+                }
+            })
+        default:
+            return nil
         }
     }
 
@@ -212,30 +415,46 @@ final class LibraryStore: ObservableObject {
         await task.value
     }
 
+    struct ReplaceURLResult: Decodable, Equatable {
+        var oldKey: String?
+        var newKey: String?
+        var oldStillUsed: Bool
+    }
+
     @discardableResult
-    private func run(_ action: [String: Any], bySync: Bool = false) async -> Bool {
-        guard let core, state == .ready else { return false }
+    private func run(_ action: [String: Any], bySync: Bool = false, recordUndo: Bool = true, keepTrash: Bool = true) async -> Bool {
+        await runResult(action, bySync: bySync, recordUndo: recordUndo, keepTrash: keepTrash) != nil
+    }
+
+    private func runResult(_ action: [String: Any], bySync: Bool = false, recordUndo: Bool = true, keepTrash: Bool = true) async -> ApplyResult? {
+        guard let core, state == .ready else { return nil }
+        let beforeDocument = document
         do {
-            let request: [String: Any] = ["text": text, "action": action, "ids": Self.freshIds(count: Self.idsNeeded(for: action)), "now": Self.now(), "keepTrash": true]
+            let request: [String: Any] = ["text": text, "action": action, "ids": Self.freshIds(count: Self.idsNeeded(for: action)), "now": Self.now(), "keepTrash": keepTrash]
             let response = try await core.callAsync("LibraryApply", try Self.json(request))
             let result = try JSONDecoder().decode(ApplyResult.self, from: Data(response.utf8))
             if let message = result.error {
                 notice = message
-                return false
+                return nil
             }
             guard let updated = result.text else {
                 notice = "編集結果を取得できません。"
-                return false
+                return nil
             }
             let decoded = try JSONDecoder().decode(LibraryDocument.self, from: Data(updated.utf8))
             try persist(updated) // 保存できなければ、画面も更新しない
             try show(updated, decoded: decoded, bySync: bySync)
             // 削除は、保存に成功したあとに、最近削除へ保管する（複数の曲を外したときは、曲ごと）
+            let beforeTrashIds = Set(trash.items.map(\.id))
             if let items = result.trashItems { for kept in items { trash.add(json: kept) } } else if let kept = result.trash { trash.add(json: kept) }
-            return true
+            let addedTrashIds = trash.items.map(\.id).filter { !beforeTrashIds.contains($0) }
+            if !bySync && recordUndo, let (message, undo) = buildUndo(for: action, before: beforeDocument, after: decoded, trashIds: addedTrashIds) {
+                presentUndoBanner(message: message, undo: undo)
+            }
+            return result
         } catch {
             notice = "保存できません：\(ErrorText.safe(error))"
-            return false
+            return nil
         }
     }
 
@@ -254,6 +473,8 @@ final class LibraryStore: ObservableObject {
         var trash: String?
         /// 保管する内容のすべて（複数の曲を外したときは、曲ごと）。
         var trashItems: [String]?
+        /// URL差し替え時の旧・新SyncMediaKey情報。
+        var replaced: ReplaceURLResult?
     }
 
     private func open(_ core: SharedCore, _ fileText: String?) async throws -> OpenResult {
@@ -279,11 +500,19 @@ final class LibraryStore: ObservableObject {
     /// 新しいID（小文字。共通JSのID規則は小文字のみ）。操作1回に必要な数より十分多く渡す。
     nonisolated static func freshIds(count: Int = 16) -> [String] { (0..<max(1, count)).map { _ in UUID().uuidString.lowercased() } }
 
-    /// 操作が使う、新しい識別番号の数（キューの保存・複数の曲の移動/追加は、曲の数に応じて増える）。
+    /// 操作が使う、新しい識別番号の数（キューの保存・複数の曲の移動/追加・ゴミ箱復元時のmediaId再採番に応じて増やす）。
     nonisolated static func idsNeeded(for action: [String: Any]) -> Int {
         var needed = 16
         if let entries = action["entries"] as? [Any] { needed = max(needed, entries.count + 4) }
         if let ids = action["entryIds"] as? [Any], let destinations = action["destinationIds"] as? [Any] { needed = max(needed, ids.count * destinations.count + 4) }
+        if (action["type"] as? String) == "restore" {
+            var restoreCount = 16
+            if let item = action["item"] as? [String: Any], let lists = item["playlists"] as? [[String: Any]] {
+                let entryCount = lists.reduce(0) { $0 + (($1["entries"] as? [Any])?.count ?? 0) }
+                restoreCount = max(restoreCount, lists.count + entryCount + 16)
+            }
+            needed = max(needed, restoreCount)
+        }
         return min(needed, 20500)
     }
 

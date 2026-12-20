@@ -363,6 +363,9 @@ function MakeMockPreviewJs(demoIds) {
     cancelDownload: async () => post('downloads'),
     downloadDirectory: async () => post('downloads'),
     openDownloads: async () => {},
+    revealSavedFile: async () => true,
+    autoDownloadsGet: async () => ({}),
+    autoDownloadsSet: async () => ({}),
     resolveURL: async url => ({
       kind: 'video',
       video: { videoId: 'BV1aaaaaaaa1', part: 1, title: 'サンプル取得動画タイトル', url },
@@ -387,8 +390,11 @@ function MakeMockPreviewJs(demoIds) {
     saveSelected: async () => ({}),
     moveTracks: async () => ({ state: (await post('state')).state, mappings: [] }),
     queueReorder: async () => {},
+    queueRemove: async () => {},
+    queueClear: async () => {},
     queueJump: async () => {},
     queueInsert: async () => {},
+    videoFullscreen: async () => false,
     play: async () => {},
     shufflePlay: async () => {},
     playEverything: async () => {},
@@ -406,6 +412,7 @@ function MakeMockPreviewJs(demoIds) {
     cancelImport: async () => {},
     commitImport: async () => ({ state: (await post('state')).state, imported: 0 }),
     transferEntry: async () => {},
+    replaceEntryURL: async () => ({ state: (await post('state')).state, replaced: 1 }),
     browseBilibili: async () => {},
     openOfficial: async () => {},
     help: async () => {},
@@ -418,6 +425,9 @@ function MakeMockPreviewJs(demoIds) {
     login: async () => {},
     favoriteFolders: async () => [],
     favoriteVideos: async () => ({ videos: [], hasMore: false }),
+    playlistSources: async () => [],
+    playlistVideos: async () => ({ videos: [], hasMore: false }),
+    playlistParts: async () => [],
     mini: async () => {}
   };
 })();
@@ -803,10 +813,10 @@ async function RunCapture(outDir, chromePath) {
 
     // 12b. 再生統計（月ごとの再生時間グラフ）
     await Eval(cdp, `(() => {
-      const modal = $('modal');
-      const heading = [...modal.querySelectorAll('.stat-heading')].find(h => h.textContent.includes('再生時間'));
-      if (heading) modal.scrollTop = Math.max(0, heading.offsetTop - 90);
-      else modal.scrollTop = modal.scrollHeight / 2;
+      const body = $('modal-body');
+      const heading = [...body.querySelectorAll('.stat-heading')].find(h => h.textContent.includes('再生時間'));
+      if (heading) body.scrollTop = Math.max(0, heading.offsetTop - 20);
+      else body.scrollTop = body.scrollHeight / 2;
     })()`);
     await Snap(cdp, outDir, '12b-settings-stats-time', 250);
 
@@ -835,7 +845,8 @@ async function RunCapture(outDir, chromePath) {
     if (cdp.pageErrors.length) {
       throw new Error(`画面実行中にJSエラーが発生しました:\n${cdp.pageErrors.join('\n')}`);
     }
-    process.stdout.write(`done: 25 screenshots saved in ${outDir}\n`);
+    const pngCount = fs.readdirSync(outDir).filter(f => f.endsWith('.png')).length;
+    process.stdout.write(`done: ${pngCount} screenshots saved in ${outDir}\n`);
   } finally {
     try { cdp?.ws?.close(); } catch {}
     await new Promise(resolve => {

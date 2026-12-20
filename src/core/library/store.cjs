@@ -33,6 +33,7 @@ function ValidateSettings(input) {
   s.playlistSort = Tree.SortModes.includes(input?.playlistSort) ? input.playlistSort : 'manual';
   for (const key of ['weightedShuffle', 'volumeLeveling', 'trackChangeNotice', 'mediaKeysEnabled', 'discordThumbnail', 'discordVideoLink', 'discordEnabled', 'hideWhenPaused', 'shuffle', 'thumbnailMode', 'autoThumbnailEnabled', 'taskbarEmbed']) if (typeof input?.[key] === 'boolean') s[key] = input[key];
   if (Number.isSafeInteger(input?.weightedShuffleAt) && input.weightedShuffleAt >= 0) s.weightedShuffleAt = input.weightedShuffleAt;
+  if (Number.isSafeInteger(input?.shuffleAt) && input.shuffleAt >= 0) s.shuffleAt = input.shuffleAt;
   if (Number.isSafeInteger(input?.titleCleanupWordsUpdatedAt) && input.titleCleanupWordsUpdatedAt >= 0) s.titleCleanupWordsUpdatedAt = input.titleCleanupWordsUpdatedAt;
   if (Number.isFinite(input?.autoThumbnailMinutes)) s.autoThumbnailMinutes = Math.round(Math.max(1, Math.min(120, input.autoThumbnailMinutes)));
   if (Number.isFinite(input?.sidebarWidth)) s.sidebarWidth = Math.round(Math.max(170, Math.min(400, input.sidebarWidth)));
@@ -57,9 +58,28 @@ class Store {
     this.media = path.join(directory, 'media');
     fs.mkdirSync(this.media, { recursive: true });
     this.warning = '';
+    this.recoveredFromBackup = false;
+    this.allowBackupOverwrite = true;
+    this._exclusiveCurrent = null;
     this.data = this.Read();
     this.Save();
     this.recovered = !!this.warning;
+    if (this.recoveredFromBackup) this.allowBackupOverwrite = true;
+  }
+  RunExclusive(fn) {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const prev = this._exclusiveCurrent;
+    this._exclusiveCurrent = gate;
+    const done = () => {
+      if (this._exclusiveCurrent === gate) this._exclusiveCurrent = null;
+      release();
+    };
+    if (!prev) {
+      try { return Promise.resolve(fn()).finally(done); }
+      catch (error) { done(); return Promise.reject(error); }
+    }
+    return prev.then(() => Promise.resolve().then(fn).finally(done));
   }
   Read() {
     for (const candidate of [this.file, `${this.file}.bak`]) {
@@ -74,7 +94,10 @@ class Store {
         if (settings.discordImageKey === 'focus_player_music') settings.discordImageKey = 'favecus_player_music';
         const cleanTitle = TitleCleaner(settings.titleCleanupWords);
         for (const p of playlists) for (const entry of p.entries) entry.title = cleanTitle(entry.title);
-        if (candidate.endsWith('.bak')) this.warning = '前回の保存を読み込めなかったため、バックアップを復元しました。';
+        if (candidate.endsWith('.bak')) {
+          this.warning = '前回の保存を読み込めなかったため、バックアップを復元しました。';
+          this.recoveredFromBackup = true;
+        }
         if (value.version < 3) {
           // 旧形式を丸ごと残してから移行する。古い動画URLや設定も復元可能。
           const backup = path.join(this.directory, `library.pre-0.5.0-${Date.now()}-${randomUUID().slice(0, 8)}.json`);
@@ -89,10 +112,17 @@ class Store {
         }
         return { version: 3, ...(Object.hasOwn(value, 'identityVersion') ? { identityVersion: value.identityVersion } : {}), ...(value.identityVersion === 2 ? { videoAliases: VideoAliases(value.videoAliases) } : {}), playlists, rootPlaylistIds: value.version === 3 ? value.rootPlaylistIds : playlists.map(p => p.id), activePlaylistId, settings };
       } catch (error) {
-        if (error.identityDataInvalid || error.playlistLimitExceeded) throw error;
+        if (error.unsupportedVersion || error.identityDataInvalid || error.playlistLimitExceeded) throw error;
         if (error.migrationBackupFailed) throw new Error('更新前のバックアップを保存できません。空き容量とデータフォルダーの書き込み権限を確認してください。保存データは変更していません。');
         this.warning = '保存ファイルを読み込めませんでした。元のファイルは damaged として残しています。';
-        try { fs.copyFileSync(candidate, `${candidate}.damaged-${Date.now()}`); } catch {}
+        this.allowBackupOverwrite = false;
+        try {
+          fs.copyFileSync(candidate, `${candidate}.damaged-${Date.now()}-${randomUUID().slice(0, 8)}`, fs.constants.COPYFILE_EXCL);
+        } catch {
+          if (candidate === this.file) {
+            throw new Error('保存データが破損していますが、破損前のバックアップを作成できません。空き容量と書き込み権限を確認してください。保存データは変更していません。');
+          }
+        }
       }
     }
     return Defaults();
@@ -109,7 +139,7 @@ class Store {
     try {
       fs.writeFileSync(temp, encoded, { mode: 0o600, flag: 'wx' });
       // 置換前の正常な内容を保持し、途中終了で本体・バックアップが空になることを防ぐ。
-      if (fs.existsSync(this.file) && (!this.warning || this.recovered)) {
+      if (fs.existsSync(this.file) && this.allowBackupOverwrite) {
         fs.copyFileSync(this.file, bakTemp);
         fs.renameSync(bakTemp, `${this.file}.bak`);
       }
@@ -241,6 +271,9 @@ class Store {
         if (Object.hasOwn(incoming, 'weightedShuffle') && !Object.hasOwn(incoming, 'weightedShuffleAt') && incoming.weightedShuffle !== this.data.settings.weightedShuffle) {
           stamped = { ...stamped, weightedShuffleAt: Date.now() };
         }
+        if (Object.hasOwn(incoming, 'shuffle') && !Object.hasOwn(incoming, 'shuffleAt') && incoming.shuffle !== this.data.settings.shuffle) {
+          stamped = { ...stamped, shuffleAt: Date.now() };
+        }
         if (Object.hasOwn(incoming, 'titleCleanupWords') && !fromSyncTitleWords) {
           stamped = { ...stamped, titleCleanupWordsUpdatedAt: Date.now() };
         }
@@ -260,29 +293,60 @@ class Store {
   }
   Parent(id, parentId, move) { Actions.Parent(this.data, this.ActionContext(), id, parentId, move); }
   Entries(scope) { return Tree.Entries(this.data, scope); }
-  async AddFiles(destinationIds, files) {
-    const targets = this.Targets(destinationIds);
-    if (!Array.isArray(files) || !files.length) throw new Error('追加するファイルを選んでください。');
-    const count = this.data.playlists.reduce((n, list) => n + list.entries.length, 0);
-    if (count + files.length * targets.length > MAX_ENTRIES) throw new Error('登録数の上限は全リスト合計10000件です。');
-    const items = [], created = [];
-    try {
-    for (const file of files) {
-      const ext = path.extname(file).toLowerCase();
-      if (!MEDIA_EXTENSIONS.has(ext) || !(await fs.promises.stat(file)).isFile()) throw new Error('対応していないファイルです。');
-      const fileName = `${randomUUID()}${ext === '.wma' ? '.flac' : ext}`;
-      created.push(fileName);
-      if (ext === '.wma') {
-        if (!this.options.convertWma) throw new Error('WMAの変換環境が見つかりません。セットアップを再実行してください。');
-        await this.options.convertWma(file, path.join(this.media, fileName));
-      } else await fs.promises.copyFile(file, path.join(this.media, fileName));
-      items.push({ type: 'local', fileName, title: path.basename(file, path.extname(file)) });
+  SetVolume(value, { persist = true } = {}) {
+    if (!Number.isFinite(value)) throw new Error('音量の値が正しくありません。');
+    const clamped = Math.max(0, Math.min(1, value));
+    const prev = this.data.settings.volume;
+    this.data.settings.volume = clamped;
+    if (persist && prev !== clamped) {
+      try { this.Save(); } catch (error) { this.data.settings.volume = prev; throw error; }
     }
-    return this.AddItems(targets.map(p => p.id), items);
-    } catch (error) {
-      for (const fileName of created) await fs.promises.rm(path.join(this.media, fileName), { force: true }).catch(() => {});
+    return clamped;
+  }
+  PersistVolume() {
+    const prev = this.committedData?.settings?.volume ?? this.data.settings.volume;
+    const settings = ValidateSettings({ ...this.data.settings });
+    this.data.settings = settings;
+    try { this.Save(); } catch (error) { this.data.settings.volume = prev; throw error; }
+    return this.data.settings.volume;
+  }
+  SetEntryDuration(playlistId, entryId, duration) {
+    if (!Number.isFinite(duration) || duration <= 0) return false;
+    const target = this.data.playlists.find(p => p.id === playlistId)?.entries.find(e => e.id === entryId);
+    if (!target) return false;
+    const clamped = Math.min(duration, 604800), prev = target.duration;
+    if (prev === clamped) return false;
+    target.duration = clamped;
+    try { this.Save(); return true; } catch (error) {
+      if (prev === undefined) delete target.duration; else target.duration = prev;
       throw error;
     }
+  }
+  async AddFiles(destinationIds, files) {
+    return this.RunExclusive(async () => {
+      const targets = this.Targets(destinationIds);
+      if (!Array.isArray(files) || !files.length) throw new Error('追加するファイルを選んでください。');
+      const count = this.data.playlists.reduce((n, list) => n + list.entries.length, 0);
+      if (count + files.length * targets.length > MAX_ENTRIES) throw new Error('登録数の上限は全リスト合計10000件です。');
+      const items = [], created = [];
+      try {
+        for (const file of files) {
+          const ext = path.extname(file).toLowerCase();
+          if (!MEDIA_EXTENSIONS.has(ext) || !(await fs.promises.stat(file)).isFile()) throw new Error('対応していないファイルです。');
+          const fileName = `${randomUUID()}${ext === '.wma' ? '.flac' : ext}`;
+          created.push(fileName);
+          if (ext === '.wma') {
+            if (!this.options.convertWma) throw new Error('WMAの変換環境が見つかりません。セットアップを再実行してください。');
+            await this.options.convertWma(file, path.join(this.media, fileName));
+          } else await fs.promises.copyFile(file, path.join(this.media, fileName));
+          items.push({ type: 'local', fileName, title: path.basename(file, path.extname(file)) });
+        }
+        return this.AddItems(targets.map(p => p.id), items);
+      } catch (error) {
+        for (const fileName of created) await fs.promises.rm(path.join(this.media, fileName), { force: true }).catch(() => {});
+        throw error;
+      }
+    });
   }
   // 複数の曲の移動・コピー（複数選択の一括操作。規則は共通の library-actions.cjs の TransferEntries）。全部成功か、操作前へ戻す。
   TransferEntries(options = {}) {

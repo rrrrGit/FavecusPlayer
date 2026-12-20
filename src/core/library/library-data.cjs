@@ -22,6 +22,11 @@ function ValidatePlaylistCount(count) {
   const error = new Error(`再生リストは親・子を合わせて${MAX_PLAYLISTS}個までです。`); error.playlistLimitExceeded = true; throw error;
 }
 function ValidateLibrary(input, freshIds = false, createId = () => { throw new Error('識別番号の生成処理を指定してください。'); }) {
+  if (input && typeof input === 'object' && Number.isInteger(input.version) && input.version > 3) {
+    const error = new Error('このバージョンでは読み込めない新しい形式の保存データです。アプリを更新してください。保存データは変更していません。');
+    error.unsupportedVersion = true;
+    throw error;
+  }
   if (!input || ![1, 2, 3].includes(input.version) || !Array.isArray(input.playlists) || input.playlists.length < 1) throw new Error('対応していない再生リストファイルです。');
   ValidatePlaylistCount(input.playlists.length);
   ValidateIdentityVersion(input);

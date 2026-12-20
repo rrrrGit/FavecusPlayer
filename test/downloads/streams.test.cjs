@@ -136,3 +136,52 @@ test('download stops immediately on 429/412/401 without retrying and cancels pro
  assert.equal(h2.library.job.status, 'cancelled'); assert.equal(h2.library.job.failed, 0);
  assert.deepEqual(fs.readdirSync(path.join(h2.directory, '.partial')), []);
 });
+test('P0-9/P1-21/P1-22: DOMException TimeoutError classifies as retryable timeout, EROFS/EBUSY/cause stops batch, and auto-download attemptKey includes height', async t => {
+ const { DownloadDiagnostic, IsStopBatchError } = require('../../src/core/downloads/download-errors.cjs');
+ const { ShouldRetryDownload } = require('../../src/core/downloads/offline-library.cjs');
+ const { AutoDownloadStore } = require('../../src/core/downloads/auto-downloads.cjs');
+ const { FetchRange } = require('../../src/core/media/dash-frame.cjs');
+ const { Store } = require('../../src/core/library/store.cjs');
+
+ const domTimeout = new DOMException('timed out', 'TimeoutError');
+ assert.equal(DownloadDiagnostic(domTimeout, 'metadata').code, 'FP-DOWNLOAD-TIMEOUT');
+ assert.equal(ShouldRetryDownload(domTimeout, 'metadata'), true);
+
+ const erofs = Object.assign(new Error('read only'), { code: 'EROFS' });
+ assert.equal(IsStopBatchError(erofs, 'write'), true);
+ assert.equal(ShouldRetryDownload(erofs, 'transfer'), false);
+ const wrappedNoSpace = new Error('write failed', { cause: Object.assign(new Error('disk full'), { code: 'ENOSPC' }) });
+ assert.equal(IsStopBatchError(wrappedNoSpace, 'transfer'), true);
+
+ // FetchRange は HTTP 429 で2候補目を試さず stopBatch で即時停止、また不正 Content-Range を拒否する
+ let rangeCalls = 0;
+ await assert.rejects(
+  FetchRange(async () => { rangeCalls++; return new Response('', { status: 429 }); }, ['https://a.bilivideo.com/v', 'https://b.bilivideo.com/v'], 0, 9, '', new AbortController().signal),
+  e => e.stopBatch === true
+ );
+ assert.equal(rangeCalls, 1);
+ await assert.rejects(
+  FetchRange(async () => new Response('0123456789', { status: 206, headers: { 'content-range': 'bytes 5-14/100', 'content-length': '10' } }), ['https://a.bilivideo.com/v'], 0, 9, '', new AbortController().signal),
+  /バイト範囲/
+ );
+
+ // AutoDownloadStore.NextPendingBatch は画質ごとの attemptKey を分離する
+ const dir = Temp(t);
+ const store = new Store(path.join(dir, 'lib'));
+ const p1 = store.data.activePlaylistId;
+ store.Apply({ type: 'add', playlistId: p1, urls: 'https://www.bilibili.com/video/BV1xx411c7mD/' });
+ store.Apply({ type: 'create', name: '高画質リスト', select: false });
+ const p2 = store.data.playlists.find(p => p.name === '高画質リスト').id;
+ store.Apply({ type: 'add', playlistId: p2, urls: 'https://www.bilibili.com/video/BV1xx411c7mD/' });
+ const auto = new AutoDownloadStore(path.join(dir, 'auto-downloads.json'));
+ auto.Set(p1, { kind: 'video', height: 360, includeChildren: false });
+ auto.Set(p2, { kind: 'video', height: 1080, includeChildren: false });
+ const fakeOffline = { Find: () => null };
+ const attempted = new Set();
+ const b1 = auto.NextPendingBatch(store, fakeOffline, attempted);
+ assert.equal(b1.height, 360);
+ for (const k of b1.attemptKeys) attempted.add(k);
+ const b2 = auto.NextPendingBatch(store, fakeOffline, attempted);
+ assert.ok(b2, '360p試行後でも1080pルールが別attemptKeyとして抽出される');
+ assert.equal(b2.height, 1080);
+});
