@@ -22,9 +22,14 @@ enum AudioWaveform {
         guard duration.isFinite, duration > 0 else { return [] }
         let targetCount = max(16, buckets ?? recommendedBucketCount(for: duration))
         guard let track = try? await asset.loadTracks(withMediaType: .audio).first else { return [] }
-        return await Task.detached(priority: .userInitiated) {
+        let worker = Task.detached(priority: .userInitiated) {
             Self.readWaveform(asset: asset, track: track, targetCount: targetCount)
-        }.value
+        }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
     }
 
     private static func readWaveform(asset: AVAsset, track: AVAssetTrack, targetCount: Int) -> [Float] {

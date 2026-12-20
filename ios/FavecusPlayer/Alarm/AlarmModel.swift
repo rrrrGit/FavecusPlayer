@@ -33,8 +33,22 @@ struct AlarmItem: Codable, Equatable, Identifiable {
     var randomSound: Bool
     /// ランダムの抽選が対象にした、次に鳴る時刻。この時刻を過ぎたあと、アプリを開くと、次の曲を抽選し直す。
     var rolledFor: Date?
+    /// OS 側（AlarmKit / 通常通知）へ現在登録している予約の UUID。再予約のたびに付け替えて同一 ID の競合・残留を防ぐ。
+    var scheduledId: UUID?
 
-    init(id: UUID = UUID(), hour: Int, minute: Int, weekdays: Set<Int> = [], enabled: Bool = true, label: String = "", sound: AlarmSound? = nil, randomSound: Bool = false, rolledFor: Date? = nil) {
+    init(
+        id: UUID = UUID(),
+        hour: Int,
+        minute: Int,
+        weekdays: Set<Int> = [],
+        enabled: Bool = true,
+        label: String = "",
+        sound: AlarmSound? = nil,
+        useNotification: Bool = false,
+        randomSound: Bool = false,
+        rolledFor: Date? = nil,
+        scheduledId: UUID? = nil
+    ) {
         self.id = id
         self.hour = hour
         self.minute = minute
@@ -42,13 +56,15 @@ struct AlarmItem: Codable, Equatable, Identifiable {
         self.enabled = enabled
         self.label = label
         self.sound = sound
+        self.useNotification = useNotification
         self.randomSound = randomSound
         self.rolledFor = rolledFor
+        self.scheduledId = scheduledId
     }
 
-    enum CodingKeys: String, CodingKey { case id, hour, minute, weekdays, enabled, label, sound, randomSound, rolledFor, useNotification }
+    enum CodingKeys: String, CodingKey { case id, hour, minute, weekdays, enabled, label, sound, randomSound, rolledFor, useNotification, scheduledId }
 
-    /// 古い保存（ランダムの項目がない）も読める（項目がなければ、ランダムなし）。
+    /// 古い保存（ランダム・通知方式・scheduledId がない）も読める。
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(UUID.self, forKey: .id)
@@ -61,6 +77,18 @@ struct AlarmItem: Codable, Equatable, Identifiable {
         useNotification = try values.decodeIfPresent(Bool.self, forKey: .useNotification) ?? false
         randomSound = try values.decodeIfPresent(Bool.self, forKey: .randomSound) ?? false
         rolledFor = try values.decodeIfPresent(Date.self, forKey: .rolledFor)
+        scheduledId = try values.decodeIfPresent(UUID.self, forKey: .scheduledId)
+    }
+
+    /// OS 側へ渡す現在の予約 UUID（旧保存データは id をそのまま使う）。
+    var effectiveScheduledId: UUID { scheduledId ?? id }
+
+    /// OS 側から読み取った時刻・曜日と一致するか判定する。情報が取れない（nil）場合は不一致と断定しない。
+    func matchesSchedule(hour osHour: Int?, minute osMinute: Int?, weekdays osWeekdays: Set<Int>?) -> Bool {
+        if let osHour, osHour != hour { return false }
+        if let osMinute, osMinute != minute { return false }
+        if let osWeekdays, osWeekdays != weekdays { return false }
+        return true
     }
 
     /// 音を設定している（曲を選んだ、またはランダム）。

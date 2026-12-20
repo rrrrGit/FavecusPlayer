@@ -156,6 +156,7 @@ struct AlarmSoundPicker: View {
     let onRandom: () -> Void
     @State private var query = ""
     @State private var cachedSongs: [String: AlarmSong] = [:]
+    @State private var loadingSongs = true
     @State private var path: [String] = []
 
     private var searching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -213,7 +214,14 @@ struct AlarmSoundPicker: View {
             }
             folders
             Section(searching ? "すべてのリストの検索結果" : path.isEmpty ? "すべての保存済みの曲" : "このリストの保存済みの曲") {
-                if songs.isEmpty { Text(searching ? "一致する保存済みの曲はありません" : "保存済みの曲がありません").foregroundStyle(Theme.muted) }
+                if loadingSongs {
+                    HStack(spacing: 10) {
+                        ProgressView().tint(Theme.accent)
+                        Text("保存済みの曲を読み込んでいます…").foregroundStyle(Theme.muted)
+                    }
+                } else if songs.isEmpty {
+                    Text(searching ? "一致する保存済みの曲はありません" : "保存済みの曲がありません").foregroundStyle(Theme.muted)
+                }
                 ForEach(songs) { song in
                     NavigationLink {
                         AlarmRangeEditor(
@@ -234,8 +242,12 @@ struct AlarmSoundPicker: View {
         .navigationBarTitleDisplayMode(.inline)
         .tint(Theme.accent)
         .task {
+            loadingSongs = true
             let loaded = await catalog.songsByEntryId()
-            if !Task.isCancelled { cachedSongs = loaded }
+            if !Task.isCancelled {
+                cachedSongs = loaded
+                loadingSongs = false
+            }
         }
     }
 }
@@ -266,7 +278,7 @@ struct AlarmRangeEditor: View {
     @State private var draggingSide: DragSide?
     @State private var resumeAfterDrag = false
     @State private var lastHapticSecond: Int?
-    @State private var hapticGenerator = UISelectionFeedbackGenerator()
+    @State private var hapticGenerator: UISelectionFeedbackGenerator?
 
     private enum DragSide { case scroll, left, right }
 
@@ -290,48 +302,56 @@ struct AlarmRangeEditor: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            trackHeader
-                .padding(.top, 10)
-                .padding(.horizontal, 24)
+        GeometryReader { outer in
+            let compact = outer.size.height < 680
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 0) {
+                    trackHeader(artworkSize: compact ? 112 : 156)
+                        .padding(.top, compact ? 6 : 10)
+                        .padding(.horizontal, 24)
 
-            if failed {
-                Spacer()
-                Text("この曲を読み込めません")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.warning)
-                Spacer()
-            } else if range.totalDuration > 0 {
-                Spacer(minLength: 10)
-                minimapSection
-                    .padding(.horizontal, 20)
-                waveformSection
-                    .padding(.top, 10)
-                timeRow
-                    .padding(.horizontal, 20)
-                    .padding(.top, 6)
-                playbackControls
-                    .padding(.top, 16)
-                Text("波形を左右にドラッグで位置移動 ・ 丸つまみで長さ調整（\(Int(AlarmSound.minDuration))〜\(Int(AlarmSound.maxDuration))秒）")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.faint)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 10)
-                Spacer(minLength: 14)
-            } else {
-                Spacer()
-                ProgressView("曲を読み込んでいます…")
-                    .tint(Theme.mint)
-                    .foregroundStyle(Theme.muted)
-                Spacer()
+                    if failed {
+                        Text("この曲を読み込めません")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.warning)
+                            .padding(.vertical, 40)
+                    } else if range.totalDuration > 0 {
+                        minimapSection
+                            .padding(.horizontal, 20)
+                            .padding(.top, compact ? 10 : 14)
+                        waveformSection
+                            .padding(.horizontal, 16)
+                            .padding(.top, compact ? 8 : 10)
+                        timeRow
+                            .padding(.horizontal, 20)
+                            .padding(.top, 6)
+                        playbackControls
+                            .padding(.top, compact ? 10 : 16)
+                        Text("波形を左右にドラッグで位置移動 ・ 丸つまみで長さ調整（\(Int(AlarmSound.minDuration))〜\(Int(AlarmSound.maxDuration))秒）")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.faint)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 10)
+                            .padding(.bottom, 16)
+                    } else {
+                        ProgressView("曲を読み込んでいます…")
+                            .tint(Theme.mint)
+                            .foregroundStyle(Theme.muted)
+                            .padding(.vertical, 48)
+                    }
+                }
+                .frame(maxWidth: .infinity)
             }
-
-            saveButton
-                .padding(.horizontal, 20)
-                .padding(.bottom, 18)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .bottom) {
+            saveButton
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 14)
+                .background(Theme.background.opacity(0.92))
+        }
         .background {
             AlarmRangeBackdrop(artwork: displayArtwork).equatable()
         }
@@ -344,8 +364,8 @@ struct AlarmRangeEditor: View {
 
     // MARK: - ジャケット
 
-    private var trackHeader: some View {
-        VStack(spacing: 12) {
+    private func trackHeader(artworkSize: CGFloat) -> some View {
+        VStack(spacing: artworkSize < 130 ? 8 : 12) {
             Text(song.title)
                 .font(.system(size: 18, weight: .bold))
                 .foregroundStyle(Theme.text)
@@ -362,7 +382,7 @@ struct AlarmRangeEditor: View {
                         .foregroundStyle(Theme.accent.opacity(0.85))
                 }
             }
-            .frame(width: 156, height: 156)
+            .frame(width: artworkSize, height: artworkSize)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -703,7 +723,9 @@ struct AlarmRangeEditor: View {
         if isPlaying { playheadSeconds = updated.startSeconds }
         if prevKey != nextKey, lastHapticSecond != nextKey {
             lastHapticSecond = nextKey
-            hapticGenerator.selectionChanged()
+            let generator = hapticGenerator ?? UISelectionFeedbackGenerator()
+            if hapticGenerator == nil { hapticGenerator = generator }
+            generator.selectionChanged()
         }
     }
 
@@ -832,6 +854,7 @@ private struct AlarmRangeBackdrop: View, Equatable {
             )
         }
         .drawingGroup()
+        .allowsHitTesting(false)
         .ignoresSafeArea()
     }
 }

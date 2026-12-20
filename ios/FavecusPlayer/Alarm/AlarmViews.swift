@@ -8,8 +8,10 @@ struct AlarmListView: View {
     /// 画面確認用：開いてすぐ、編集の画面を出す。
     var startEditing = false
     @State private var editing: AlarmItem?
+    @State private var editingIsNew = false
     @State private var pendingDelete: AlarmItem?
     @State private var songTitles: [String: String] = [:]
+    @State private var showDiagnostics = false
 
     static let weekdayNames = ["日", "月", "火", "水", "木", "金", "土"]
 
@@ -20,7 +22,10 @@ struct AlarmListView: View {
             }
             ForEach(sorted) { item in
                 HStack(spacing: 12) {
-                    Button { editing = item } label: {
+                    Button {
+                        editingIsNew = false
+                        editing = item
+                    } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(Self.timeText(item)).font(.system(size: 32, weight: .regular)).monospacedDigit()
                             Text((item.useNotification ? "通常通知 ・ " : "") + Self.summary(item))
@@ -47,8 +52,23 @@ struct AlarmListView: View {
             if let notice = service.notice {
                 Text(notice).font(.footnote).foregroundStyle(Theme.warning)
             }
-            Section {} footer: {
-                Text("アラームはiOS 26以降で、消音や集中モードでも鳴ります。通常通知はiPhoneの通知設定に従います。音は保存済みの曲から選べます。")
+            Section {
+                Button {
+                    showDiagnostics = true
+                } label: {
+                    HStack {
+                        Label("OS予約の確認・整理", systemImage: "stethoscope")
+                            .foregroundStyle(Theme.text)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.faint)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } footer: {
+                Text("アラームはiOS 26以降で、消音や集中モードでも鳴ります。通常通知はiPhoneの通知設定に従います。設定していない時刻に鳴る場合は「OS予約の確認・整理」から不要な予約を解除できます。")
             }
         }
         .scrollContentBackground(.hidden)
@@ -58,12 +78,26 @@ struct AlarmListView: View {
         .tint(Theme.accent)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button { editing = AlarmItem(hour: 7, minute: 0) } label: { Image(systemName: "plus") }
+                Button {
+                    editingIsNew = true
+                    editing = AlarmItem(hour: 7, minute: 0)
+                } label: { Image(systemName: "plus") }
                     .accessibilityLabel("アラームを追加")
             }
         }
         .sheet(item: $editing) { item in
-            AlarmEditor(item: item, catalog: catalog) { saved in Task { await service.save(saved) } }
+            AlarmEditor(item: item, isNew: editingIsNew, catalog: catalog) { saved in Task { await service.save(saved) } }
+        }
+        .sheet(isPresented: $showDiagnostics) {
+            NavigationStack {
+                AlarmDiagnosticsView(service: service)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("閉じる") { showDiagnostics = false }
+                        }
+                    }
+            }
+            .tint(Theme.accent)
         }
         .confirmationDialog("このアラームを削除しますか", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
             Button("削除する", role: .destructive) {
@@ -75,7 +109,10 @@ struct AlarmListView: View {
         .task {
             await service.resync()
             refreshSongTitles()
-            if startEditing, editing == nil { editing = service.alarms.first ?? AlarmItem(hour: 7, minute: 0) }
+            if startEditing, editing == nil {
+                editingIsNew = service.alarms.isEmpty
+                editing = service.alarms.first ?? AlarmItem(hour: 7, minute: 0)
+            }
         }
         .onAppear { refreshSongTitles() }
         .onChange(of: service.alarms) { _ in refreshSongTitles() }
@@ -132,12 +169,16 @@ struct AlarmEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var item: AlarmItem
     @State private var showSoundPicker = false
+    let isNew: Bool
     let catalog: AlarmSongCatalog?
     let onSave: (AlarmItem) -> Void
 
-    init(item: AlarmItem, catalog: AlarmSongCatalog?, onSave: @escaping (AlarmItem) -> Void) {
+    init(item: AlarmItem, isNew: Bool = false, catalog: AlarmSongCatalog?, onSave: @escaping (AlarmItem) -> Void) {
+        self.isNew = isNew
         self.catalog = catalog
-        _item = State(initialValue: item)
+        var initial = item
+        if isNew { initial.enabled = true }
+        _item = State(initialValue: initial)
         self.onSave = onSave
     }
 
@@ -210,10 +251,15 @@ struct AlarmEditor: View {
                 Section("ラベル") {
                     TextField("アラーム", text: $item.label)
                 }
+                Section {
+                    Toggle("アラームを有効にする", isOn: $item.enabled)
+                } footer: {
+                    Text(item.enabled ? "保存すると設定した時刻で予約されます。" : "オフのまま保存すると予約されません。")
+                }
             }
             .scrollContentBackground(.hidden)
             .background(Theme.background)
-            .navigationTitle("アラームの編集")
+            .navigationTitle(isNew ? "アラームの追加" : "アラームの編集")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(isPresented: $showSoundPicker) {
                 if let catalog {
@@ -233,9 +279,7 @@ struct AlarmEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        var saved = item
-                        saved.enabled = true
-                        onSave(saved)
+                        onSave(item)
                         dismiss()
                     }
                 }
@@ -263,5 +307,114 @@ struct AlarmTab: View {
             AlarmListView(service: AppEnvironment.shared.alarms, catalog: AlarmSongCatalog(store: store, downloads: services.downloads, artwork: services.artwork))
         }
         .miniPlayer(services, showPlayer: $showPlayer)
+    }
+}
+
+/// OS 側（AlarmKit / 通常通知）に残っているアラーム予約を確認し、不要・不一致な予約を整理する画面。
+struct AlarmDiagnosticsView: View {
+    @ObservedObject var service: AlarmService
+    @State private var report: AlarmService.DiagnosticReport?
+    @State private var busy = false
+    @State private var statusMessage: String?
+
+    var body: some View {
+        List {
+            Section("概要") {
+                if let report {
+                    row("アプリ内で有効なアラーム", "\(report.enabledAlarmCount)件")
+                    row("OSのアラーム予約（AlarmKit）", report.osAlarmKitCount.map { "\($0)件" } ?? "取得不可")
+                    row("OSの通常通知予約", report.osNotificationCount.map { "\($0)件" } ?? "取得不可")
+                    row("不要・時刻不一致の予約", "\(report.issueCount)件", highlight: report.issueCount > 0)
+                } else {
+                    HStack(spacing: 10) {
+                        ProgressView().tint(Theme.accent)
+                        Text("OSの予約を確認しています…").foregroundStyle(Theme.muted)
+                    }
+                }
+            }
+            Section {
+                Button {
+                    Task { await runRepair() }
+                } label: {
+                    HStack {
+                        if busy {
+                            ProgressView().tint(Theme.accent)
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                        }
+                        Text("不要なOS予約を整理して再同期する")
+                    }
+                }
+                .disabled(busy)
+                if let statusMessage {
+                    Text(statusMessage).font(.footnote).foregroundStyle(Theme.mint)
+                }
+            } footer: {
+                Text("アプリに存在しない・オフにしたはずの予約や、時刻・曜日がずれているOS予約を解除し、有効なアラームだけを正しく予約し直します。")
+            }
+            if let report, !report.entries.isEmpty {
+                Section("OS側の予約一覧（\(report.entries.count)件）") {
+                    ForEach(report.entries) { entry in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(entry.timeText ?? "時刻不明")
+                                    .font(.headline.monospacedDigit())
+                                Text(entry.mode)
+                                    .font(.caption)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Theme.control, in: Capsule())
+                                Spacer()
+                                if entry.isOrphan {
+                                    Text("不要な残留予約").font(.caption.weight(.semibold)).foregroundStyle(Theme.warning)
+                                } else if entry.isMismatched {
+                                    Text("時刻/曜日が不一致").font(.caption.weight(.semibold)).foregroundStyle(Theme.warning)
+                                } else {
+                                    Text("一致").font(.caption).foregroundStyle(Theme.mint)
+                                }
+                            }
+                            Text(entry.matchedLabel ?? "対応する有効アラームなし")
+                                .font(.footnote)
+                                .foregroundStyle(Theme.muted)
+                            Text("状態：\(entry.state) · ID: \(entry.id.uuidString.prefix(8))")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(Theme.faint)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .navigationTitle("OSアラーム予約の診断")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await reload() }
+    }
+
+    private func row(_ title: String, _ value: String, highlight: Bool = false) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(value)
+                .monospacedDigit()
+                .foregroundStyle(highlight ? Theme.warning : Theme.muted)
+        }
+    }
+
+    private func reload() async {
+        busy = true
+        defer { busy = false }
+        report = await service.inspectOSSchedules()
+    }
+
+    private func runRepair() async {
+        busy = true
+        defer { busy = false }
+        let updated = await service.repairOSSchedules()
+        report = updated
+        statusMessage = updated.issueCount == 0
+            ? "OS側の予約を整理し、アプリ設定と一致させました。"
+            : "再同期を完了しました（残り \(updated.issueCount) 件）。"
     }
 }
