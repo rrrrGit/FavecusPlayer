@@ -28,6 +28,27 @@ function Fixture(t, extra = {}) {
   const restart = () => { library.cleanup.Dispose(); const next = new OfflineLibrary(options); libraries.push(next); return next; };
   return { root, store, library, options, add, seed, restart, remove: entry => store.Apply({ type: 'remove', playlistId: entry.playlistId || store.data.activePlaylistId, entryId: entry.id }) };
 }
+test('重複音声の整理は確認・一致・使用状況を検証し、再起動後も動画を保持する', async t => {
+  const { OrganizeAudio } = require('../../src/core/downloads/duplicate-audio.cjs');
+  const h = Fixture(t), lib = h.library;
+  h.add();
+  const video = h.seed(), audio = h.seed('av123', 'audio', 1, video.thumbnail.file);
+  for (const r of [video, audio]) lib.CommitRecord({ ...r, duration: 120 });
+  const yes = async n => { assert.equal(n, 1); return true; };
+  await OrganizeAudio(lib, async () => false, async () => 'same');
+  await OrganizeAudio(lib, yes, async (_, file) => file);
+  const release = lib.Pin(audio);
+  await OrganizeAudio(lib, yes, async () => 'same');
+  assert.ok(lib.File(audio.token));
+  release();
+  await OrganizeAudio(lib, yes, async () => 'same');
+  lib.FlushCleanup();
+  const restarted = h.restart();
+  assert.ok(restarted.File(video.token));
+  assert.ok(restarted.Cover(video.token));
+  assert.equal(restarted.File(audio.token), null);
+  assert.equal(fs.existsSync(lib.ResolvePath(audio.file)), false);
+});
 test('video, audio and their shared cover survive until the final registration is removed', t => {
   const h = Fixture(t), first = h.store.data.activePlaylistId, a = h.add();
   h.store.Apply({ type: 'create', parentId: first, name: '子' }); const child = h.store.data.activePlaylistId, b = h.add();

@@ -24,7 +24,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 - `src/main/ipc-library.cjs`: ライブラリ操作・追加・取り込み・書き出し・サムネイル
 - `src/main/ipc-player.cjs`: プレイヤー制御・出力デバイス・再生速度・おやすみタイマー・再生ビュー境界・メディア状態受信
 - `src/main/ipc-queue.cjs`: 再生キューの並べ替え・追加・ジャンプ
-- `src/main/ipc-downloads.cjs`: オフライン保存（DL 開始・停止・削除・自動保存）
+- `src/main/ipc-downloads.cjs`: オフライン保存（DL 開始・停止・削除・自動保存・重複音声の整理 `downloads:organize-audio`）
 - `src/main/ipc-lists.cjs`: 自動リスト・お気に入り・最近削除（ゴミ箱）
 - `src/main/ipc-account.cjs`: アカウント・Bilibili ブラウザ・ヘルプ
 - `src/main/ipc-system.cjs`: 同期（`sync:run`）・初期状態・再生統計・自動リスト設定・リスト表示設定・ライブラリ点検・ミニプレイヤー
@@ -58,6 +58,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 - `src/core/downloads/offline-library.cjs`: オフライン保存カタログ（layout 4）・実体確認・`DeviceMedia` 投影
 - `src/core/downloads/offline-layout.cjs`: 保存フォルダ配置（`media/<videoId>-p<part>`）・`SafeName`
 - `src/core/downloads/offline-migration.cjs` / `offline-cleanup.cjs`: 旧レイアウト移行・不要ファイル整理
+- `src/core/downloads/duplicate-audio.cjs`: 動画内の音声と一致する単独音声の照合・整理（音声パケットのハッシュ）
 - `src/core/downloads/download-fetch.cjs` / `download-transfer.cjs` / `download-estimate.cjs`: 取得・ストリーム転送・容量見積り
 - `src/core/downloads/download-errors.cjs`: `FP-DOWNLOAD-*` エラーコード分類・診断（Cookie/署名付き URL 除外）
 - `src/core/downloads/auto-downloads.cjs`: 自動ダウンロード管理
@@ -110,7 +111,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 - **エントリー・設定・診断**: `FavecusPlayerApp.swift`, `AppInfo.swift`, `AppDiagnosticsView.swift`, `ios/project.yml`
 - **Core**: `SharedCore.swift`（JSContext 実行・JSON 文字列 I/O）, `AtomicJsonFile.swift`, `ErrorText.swift`, `PCM16Buffer.swift`
 - **Library**: `LibraryStore.swift`（JSON 文字列正本・`.bak` 復旧）, `LibraryModel.swift`, `LibraryTab.swift`, `LibraryViews.swift`, `LibraryComponents.swift`, `Components.swift`, `OtherTabs.swift`, `PlaylistDetailView.swift`, `PlaylistDetailSheets.swift`, `PlaylistSaveSheet.swift`, `EntryViewSheet.swift`, `AddSongSheet.swift`, `BulkViews.swift`, `Insights.swift` / `InsightsViews.swift`, `TrashStore.swift` / `TrashView.swift`, `AutoLists.swift`, `LibrarySearch.swift`, `ListViewStore.swift`, `AuditViews.swift`, `ClipboardLink.swift`, `Theme.swift`
-- **Playback**: `PlaybackEngine.swift`（`+Queue.swift` / `+SessionExtras.swift` / `+Views.swift`）, `PlayerBackend.swift`, `SystemAudio.swift`, `FullPlayerView.swift`, `MiniPlayerView.swift`, `PlayerMenus.swift`, `VideoViews.swift`, `FavoritesStore.swift`, `FavoriteToggle.swift`, `PlayCountStore.swift`, `ResumeStore.swift`, `PlaybackSpeed.swift`, `SleepTimer.swift`, `VolumeLeveling.swift`, `PlaybackShortcuts.swift`
+- **Playback**: `PlaybackEngine.swift`（`+Queue.swift` / `+SessionExtras.swift` / `+Views.swift`）, `PlayerBackend.swift`, `SystemAudio.swift`, `FullPlayerView.swift`, `MiniPlayerView.swift`, `PlayerMenus.swift`, `VideoViews.swift`, `FavoritesStore.swift`, `FavoriteToggle.swift`, `PlayCountStore.swift`, `ResumeStore.swift`, `PlaybackSpeed.swift`, `SleepTimer.swift`, `VolumeLeveling.swift`, `LevelSample.swift`（補正前後の試聴）, `LevelTap.h`（1倍を超える増幅。`project.yml` のブリッジヘッダー）, `PlaybackShortcuts.swift`
 - **Downloads**: `DownloadService.swift`（`+MediaAndCache.swift`）, `MediaDownloader.swift`, `MediaProcessor.swift`, `BackgroundTransfers.swift`, `AutoDownloadStore.swift`, `DeviceMedia.swift`
 - **Bilibili / Artwork**: `BilibiliService.swift`, `BilibiliAccount.swift`, `BilibiliHost.swift` / `ArtworkStore.swift`（`+Analysis.swift`）, `AnimeFaceDetector.swift`, `DashFrameFetcher.swift`
 - **Sync / Transfer / Alarm**: `SyncCoordinator.swift`, `SyncCore.swift`, `StoreSyncHost.swift`, `KeychainVault.swift`, `SyncViews.swift` / `TransferService.swift`, `ImportCoordinator.swift`, `ImportViews.swift`, `ExportService.swift`, `ExportViews.swift`, `Fvpa.swift`, `ZipArchive.swift`, `ZipWriter.swift`, `MediaShareFile.swift` / `Alarm/*`（AlarmKit・通常通知・`AlarmDiagnosticsView`）

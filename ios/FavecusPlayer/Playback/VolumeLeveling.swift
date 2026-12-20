@@ -2,25 +2,25 @@ import AVFoundation
 import Foundation
 
 /// 音量の自動調整（v0.7.3 F5）。規則は、PC版（src/core/playback/loudness.cjs）と同じ：
-/// 曲全体の平均音量（RMS、dBFS）が目標（−16 dB）より大きい曲だけ、差の分だけ再生音量を下げる（上げない。下限 0.25）。
+/// 曲のRMSを目標へ近づける。増減は最大約12 dB。
 /// 測った結果は、曲のファイルごとに端末内へ覚える（ファイルが変わったら測り直す）。同期しない。
 enum VolumeLeveling {
     static let targetDb: Double = -16
     static let minGain: Double = 0.25
 
-    /// 平均音量（dBFS）→ 再生音量の倍率（0.25〜1）。測れない・無音に近い曲は 1（変えない）。
+    /// 平均音量（dBFS）→ 再生音量の倍率（0.25〜4）。測れない・無音に近い曲は 1（変えない）。
     nonisolated static func gain(meanDb: Double) -> Double {
         guard meanDb.isFinite, meanDb > -60 else { return 1 }
-        return max(minGain, min(1, pow(10, (targetDb - meanDb) / 20)))
+        return max(minGain, min(4, pow(10, (targetDb - meanDb) / 20)))
     }
 
-    /// 音声の平均音量（RMS、dBFS）を測る。22.05kHzのモノラルへ復号して、全体の二乗平均を取る（20分まで）。測れなければ nil。
+    /// 音声の平均音量（RMS、dBFS）を測る。元のサンプルレート・チャンネル数のPCMへ復号して、全体の二乗平均を取る（20分まで）。測れなければ nil。
     nonisolated static func meanDb(of url: URL, maxSeconds: Double = 1200) async -> Double? {
         let asset = AVURLAsset(url: url)
         guard let track = try? await asset.loadTracks(withMediaType: .audio).first, let reader = try? AVAssetReader(asset: asset) else { return nil }
-        let rate = 22050.0
+        reader.timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: maxSeconds, preferredTimescale: 600))
         let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 1,
+            AVFormatIDKey: kAudioFormatLinearPCM,
             AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
         ]
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
@@ -40,22 +40,34 @@ enum VolumeLeveling {
                 }
                 count += values.count
             }) else { reader.cancelReading(); return nil }
-            if Double(count) / rate > maxSeconds { reader.cancelReading(); break }
             bufferCount += 1
             if bufferCount % 64 == 0 { await Task.yield() }
         }
-        guard count > 0, reader.status != .failed, reader.status != .cancelled else { return nil }
+        guard reader.status == .completed, count > 0 else { return nil }
         let meanSquare = sumSquares / Double(count)
         return meanSquare > 0 ? 10 * log10(meanSquare) : -120
     }
 }
 
 /// 測った平均音量の記録（曲のファイルの識別＝ファイル名・大きさ・更新時刻 → dB）。
-/// Application Support/FavecusPlayer/loudness.json に、原子的に保存する（件数の上限は2000。超えたら、最後に測った時刻が古いものから消す）。
+/// Application Support/FavecusPlayer/loudness.json に、原子的に保存する（保存曲以外は最新2000件まで）。
 /// 識別にフォルダのパスを含めない（アプリのコンテナのパスが変わっても、測り直さない）。以前の版（UserDefaults）の記録は、パスつきで引き継げないため、捨てる。
 @MainActor
 final class LoudnessCache {
+    static let shared = LoudnessCache()
     static let limit = 2000
+    private var downloadedNames: Set<String> = []
+
+    func keepDownloads(_ names: Set<String>) {
+        downloadedNames = names
+    }
+
+    func prepare(_ file: URL) async {
+        guard cachedGain(file) == nil, let original = identity(file),
+              let db = await VolumeLeveling.meanDb(of: file), !Task.isCancelled,
+              identity(file) == original else { return }
+        store(file, meanDb: db)
+    }
     private struct Record: Codable { var db: Double; var at: Double }
     private struct Document: Codable { var version: Int; var records: [String: Record] }
 
@@ -70,10 +82,6 @@ final class LoudnessCache {
         defaults.removeObject(forKey: "loudnessCache") // 以前の版の記録（パスつきの識別）
         if let document = AtomicJsonFile.readOptional(Document.self, from: fileURL), document.version == 1 {
             records = document.records
-            if records.count > Self.limit {
-                let oldest = records.sorted { $0.value.at < $1.value.at }.prefix(records.count - Self.limit).map(\.key)
-                for key in oldest { records[key] = nil }
-            }
         }
     }
 
@@ -91,8 +99,9 @@ final class LoudnessCache {
     func store(_ url: URL, meanDb: Double) {
         guard let identity = identity(url) else { return }
         records[identity] = Record(db: meanDb, at: now().timeIntervalSince1970)
-        if records.count > Self.limit {
-            let oldest = records.sorted { $0.value.at < $1.value.at }.prefix(records.count - Self.limit).map(\.key)
+        if records.count > Self.limit + downloadedNames.count {
+            let other = records.filter { !downloadedNames.contains(String($0.key.prefix { $0 != "|" })) }
+            let oldest = other.sorted { $0.value.at < $1.value.at }.prefix(max(0, other.count - Self.limit)).map(\.key)
             for key in oldest { records[key] = nil }
         }
         save()

@@ -94,7 +94,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     @Published var favoriteRevision = 0
     @Published private(set) var extrasRevision = 0
     /// 音量の自動調整（曲ごとの平均音量の記録）。設定「曲ごとの音量差を自動で揃える」がオンのときだけ使う。
-    let loudness = LoudnessCache()
+    let loudness = LoudnessCache.shared
     /// 前回の続きから再生：最後の曲・位置の保存（端末内。同期しない）。なければ、保存も復元もしない。
     var resumeStore: ResumeStore?
     /// 起動後に、前回の曲を「一時停止の状態」で表示しているだけ（まだ読み込んでいない）。再生を押すと、保存した位置から始める。

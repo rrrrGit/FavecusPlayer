@@ -25,6 +25,15 @@ final class ExportCancelGate: @unchecked Sendable {
 
 /// 取得したファイルの仕上げと検証。検証に通ったものだけを「完了」にする（ファイルがあるだけでは完了にしない）。
 enum MediaProcessor {
+    static func comparableAudio(video: URL, audio: URL) async -> Bool {
+        do {
+            guard let embedded = try await AVURLAsset(url: video).loadTracks(withMediaType: .audio).first,
+                  let separate = try await AVURLAsset(url: audio).loadTracks(withMediaType: .audio).first else { return false }
+            let a = try await embedded.load(.estimatedDataRate)
+            let b = try await separate.load(.estimatedDataRate)
+            return b > 0 && a >= b * 0.98
+        } catch { return false }
+    }
     /// 音声：配信の音声ファイルを .m4a として置き、読み込めること・音声トラックがあること・長さがAPIの値に近いことを確認する。戻り値：長さ（秒）。
     static func finalizeAudio(input: URL, output: URL, expectedDuration: Double) async throws -> Double {
         let manager = FileManager.default

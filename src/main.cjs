@@ -190,11 +190,34 @@ function WithTrashedEntries(data) {
   if (!data || !Array.isArray(data.playlists) || !extra.length) return data;
   return { ...data, playlists: [...data.playlists, { id: 'trash', name: 'trash', entries: extra, childIds: [] }] };
 }
-// 保存済み・ローカルの曲の音量を測り（初めてだけ。結果は覚える）、大きい曲を下げる倍率を、再生中の音量に反映する。オンライン再生は、対象外。
-async function LevelCurrent(request, file) {
+// 以前に保存した曲は起動後に順番に測る。再生時は記録を読むだけ。
+let audioScan = 0;
+const savedAudioPaths = new Set(), audioPins = new Set();
+async function PrepareSavedAudio() {
+  const scan = ++audioScan;
+  savedAudioPaths.clear();
+  for (const record of offline.records.values()) savedAudioPaths.add(path.resolve(offline.directory, record.file));
+  for (const token of [...offline.records.keys()]) {
+    await new Promise(resolve => setImmediate(resolve));
+    if (scan !== audioScan) return;
+    const record = offline.File(token);
+    if (!record || loudness.Cached(record.path) !== null) continue;
+    const release = offline.Pin(record); audioPins.add(release);
+    try { await loudness.GainFor(record.path); } catch {} finally { audioPins.delete(release); release(); }
+  }
+}
+// 測定中の保護で保存先の変更を断らないよう、先に走査を止めて保護を外す（変更後の一覧の通知で、新しい保存先を測り直す）。
+function SetDownloadDirectory(directory) {
+  audioScan++;
+  for (const release of audioPins) release();
+  audioPins.clear();
+  try { return offline.SetDirectory(directory); }
+  catch (error) { void PrepareSavedAudio().catch(() => {}); throw error; }
+}
+async function LevelCurrent(request, file, saved) {
   if (!file || !loudness || store.data.settings.volumeLeveling === false) return;
   try {
-    const gain = await loudness.GainFor(file);
+    const gain = saved ? loudness.Cached(file) ?? 1 : await loudness.GainFor(file);
     if (request === loadRequest && gain !== songGain) { songGain = gain; SetVolume(); }
   } catch { /* 測れなくても、再生は妨げない */ }
 }
@@ -465,13 +488,13 @@ function ResumeOffer() {
 }
 // factor：おやすみタイマーの終わりの音量の倍率（1＝設定の音量。設定の値は変えない）。
 function SetVolume(factor = 1) {
-  // 曲ごとの自動調整（保存済み・ローカルの曲だけ。大きい曲を下げる。設定でオフにできる）
-  const volume = store.data.settings.volume * factor * (store.data.settings.volumeLeveling === false ? 1 : songGain); biliBrowser?.SetVolume(volume);
+  // 曲ごとの補正とスリープタイマーのフェードを併用する。
+  const volume = store.data.settings.volume * factor * (store.data.settings.volumeLeveling === false ? 1 : songGain); biliBrowser?.SetVolume(store.data.settings.volume * factor);
   for (const wc of [remoteView?.webContents, ...[...accountWindows.values()].filter(w => w && !w.isDestroyed()).map(w => w.webContents)].filter(Boolean)) {
     if (!wc.isDestroyed()) {
       const channel = mediaChannels.get(wc);
       wc.setAudioMuted(volume === 0 || !channel?.ready);
-      channel?.Send('media:command', { type: 'volume', value: volume });
+      channel?.Send('media:command', { type: 'volume', value: wc === remoteView?.webContents ? volume : store.data.settings.volume * factor, onlineLeveling: wc === remoteView?.webContents && store.data.settings.volumeLeveling !== false });
     }
   }
 }
@@ -717,7 +740,7 @@ async function LoadEntry(playlistId, entryId, pageMode = false, { allowRecovery 
   const gen = generation; view.resume = resume;
   if (!preserveCount) { playedBeforeMove = false; playCounts?.Begin(entry); }
   playTimeStore?.Begin();
-  songGain = 1; void LevelCurrent(request, saved ? offline.ResolvePath(saved.file) : entry.type === 'local' ? path.join(store.media, entry.fileName) : null);
+  songGain = 1; void LevelCurrent(request, saved ? offline.ResolvePath(saved.file) : entry.type === 'local' ? path.join(store.media, entry.fileName) : null, saved);
   current = { source, queuePlaylistId: queue.playlistId, playlistId, entryId, entry: structuredClone(entry), pageMode, officialPlayer, recoveryAttempt, offline: saved ? { token: saved.token, kind: saved.kind, height: saved.height } : null };
   if (skippedKey) {
     try { historyStore?.Add(skippedKey, Date.now(), true); }
@@ -833,7 +856,8 @@ async function Command(command, value) {
     return;
   }
   if (!current) return;
-  if (command === 'stop') StopPlayer();
+  if (command === 'pause') SendToPlayer('media:command', { type: 'pause' });
+  else if (command === 'stop') StopPlayer();
   else if (command === 'next' || command === 'previous') await Step(command === 'next' ? 1 : -1);
   else if (command === 'toggle') {
     if (!LivePlayer()) await LoadEntry(current.playlistId, current.entryId, current.pageMode, { forceNew: true, officialPlayer: current.officialPlayer, preserveCount: true, resume: { position: current.resumeAfterFailure?.position || 0, paused: false } });
@@ -895,7 +919,7 @@ function MakeContext() {
     MEDIA_EXTENSIONS, MatchesCurrentURL, NormalizeMedia, Notify, OpenAccount,
     OpenHelp, ParseBilibili, Play, PlayableEntry, PlayerDiagnostic, QueueState,
     ReadTags, RefreshLeveling, RefreshVideo, Resources, ResumeOffer, ScanFolder,
-    ScheduleAutoDownload, ScopeEntries, SecureIPC, SendToPlayer, ShareMode,
+    ScheduleAutoDownload, ScopeEntries, SecureIPC, SendToPlayer, SetDownloadDirectory, ShareMode,
     Shortcut, ShufflePlay, SmallImage, Step, StopPlayer, SyncPlayerExtras,
     SyncPlayingQueue, SyncShortcuts, ToggleVideoFullscreen, TrustedMediaEvent,
     ViewBounds, ViewContext, app, dialog, fs, ipcMain, nativeImage, path, shell
@@ -905,7 +929,7 @@ async function Start() {
   const ffmpeg = process.env.FAVECUS_INSTALL_ROOT ? path.join(process.env.FAVECUS_INSTALL_ROOT, 'runtime', 'ffmpeg', 'ffmpeg.exe') : app.isPackaged ? path.join(process.resourcesPath, 'ffmpeg', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg') : path.join(app.getAppPath(), 'runtime', 'ffmpeg', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
   trashStore = new TrashStore(path.join(app.getPath('userData'), 'trash.json'));
   favorites = new FavoriteStore(path.join(app.getPath('userData'), 'favorites.json'));
-  loudness = new LoudnessStore(path.join(app.getPath('userData'), 'loudness.json'), ffmpeg);
+  loudness = new LoudnessStore(path.join(app.getPath('userData'), 'loudness.json'), ffmpeg, { downloads: savedAudioPaths });
   store = new Store(app.getPath('userData'), { trash: item => trashStore.Add(item), committed: () => { offline?.ScheduleCleanup(); sync?.Changed(); }, convertWma: (source, destination) => ConvertWma(ffmpeg, source, destination) });
 
   // プレイリストの同期（既定はオフ。利用者が設定で有効にしたときだけ動く）。library.jsonが正本で、同期の状態はuserData/sync/にある。
@@ -978,6 +1002,12 @@ async function Start() {
   const appAssetNames = new Set(['keybindings.js', 'library-tree.js', 'home-view.js', 'library-search.js', 'tree-view.js', 'parent-picker.js', 'index.html', 'entry-view.js', 'app/01-core.js', 'app/02-add.js', 'app/03-downloads.js', 'app/04-settings.js', 'app/05-transfer.js', 'app/05-bulk.js', 'app/05-insights.js', 'app/06-navigation-menus.js', 'app/07-list-view.js', 'app.js', 'style.css', 'local.html', 'local.js', 'preview.js', 'transport-model.js', 'playlist-reader.js', 'queue-follow.js', 'queue-drag.js', 'list-artwork.js', 'browse.html', 'browse.js', 'browse.css', 'mini.html', 'mini.js', 'mini.css', 'icons.svg', 'icon.png', 'music.png']);
   protocol.handle('favecus', async request => {
     const url = new URL(request.url);
+    // Web Audio で読み取れるよう再生画面と同一オリジンでも同じ検証を通す。
+    if (url.host === 'app' && /^\/(offline|media)\//.test(url.pathname)) {
+      const [, host, ...rest] = url.pathname.split('/');
+      url.host = host;
+      url.pathname = '/' + rest.join('/');
+    }
     if (url.host === 'offline') {
       const token = url.pathname.slice(1), saved = playbackRoutes.get(url.searchParams.get('playback'))?.record;
       return saved?.token === token ? MediaResponse(request, saved.path, offline.Pin(saved)) : new Response(null, { status: 403 });
@@ -998,7 +1028,8 @@ async function Start() {
   }
   biliAccount = new BilibiliAccount((...args) => biliSession.fetch(...args));
   let lastDownloadStatus = null;
-  offline = new OfflineLibrary({ directory: path.join(process.env.FAVECUS_INSTALL_ROOT || (app.isPackaged ? path.dirname(app.getPath('exe')) : app.getAppPath()), 'downloads'), previousDirectories: process.env.FAVECUS_INSTALL_ROOT ? PreviousInstallRoots(process.env.FAVECUS_INSTALL_ROOT).map(p => path.join(p, 'downloads')) : [], settingsFile: path.join(app.getPath('userData'), 'download-settings.json'), fetch: DownloadFetch(biliSession), ffmpeg, libraryData: () => store.data, referenceData: () => WithTrashedEntries(store.SavedData()), identify: RememberVideo, diagnostic: DownloadDiagnosticLog, improveCover: ({ plan, record, file, coverData, signal }) => ImproveDownloadedThumbnail({ fetch: (...args) => net.fetch(...args), ffmpeg, analyze: data => AnalyzeImage(data, nativeImage), image: coverData, file, kind: plan.kind, height: plan.height || record.height || 0, duration: record.duration || plan.duration || 0, thumbnailVideo: plan.thumbnailVideo || null, referer: plan.url, signal }), changed: value => {
+  offline = new OfflineLibrary({ directory: path.join(process.env.FAVECUS_INSTALL_ROOT || (app.isPackaged ? path.dirname(app.getPath('exe')) : app.getAppPath()), 'downloads'), previousDirectories: process.env.FAVECUS_INSTALL_ROOT ? PreviousInstallRoots(process.env.FAVECUS_INSTALL_ROOT).map(p => path.join(p, 'downloads')) : [], settingsFile: path.join(app.getPath('userData'), 'download-settings.json'), fetch: DownloadFetch(biliSession), ffmpeg, libraryData: () => store.data, referenceData: () => WithTrashedEntries(store.SavedData()), identify: RememberVideo, diagnostic: DownloadDiagnosticLog, prepareAudio: file => { savedAudioPaths.add(path.resolve(file)); return loudness.GainFor(file); }, improveCover: ({ plan, record, file, coverData, signal }) => ImproveDownloadedThumbnail({ fetch: (...args) => net.fetch(...args), ffmpeg, analyze: data => AnalyzeImage(data, nativeImage), image: coverData, file, kind: plan.kind, height: plan.height || record.height || 0, duration: record.duration || plan.duration || 0, thumbnailVideo: plan.thumbnailVideo || null, referer: plan.url, signal }), changed: value => {
+    if (value.available && !offline.controller) void PrepareSavedAudio().catch(() => {});
     Emit('downloads', value);
     const status = value?.job?.status || null;
     if (status !== lastDownloadStatus) {
@@ -1008,7 +1039,7 @@ async function Start() {
     }
   } });
   autoDownloads = new AutoDownloadStore(path.join(app.getPath('userData'), 'auto-downloads.json'));
-  await offline.Organize(); archive = new LibraryArchive(store, offline);
+  await offline.Organize(); void PrepareSavedAudio().catch(() => {}); archive = new LibraryArchive(store, offline);
   // 再生回数：台帳は play-ledger.json。以前の play-counts.json は、変更せずに1回だけ引き継ぐ（同期は、台帳の行だけを送る）
   playCounts = new PlayCounts(path.join(app.getPath('userData'), 'play-ledger.json'), Notify, { legacyFile: path.join(app.getPath('userData'), 'play-counts.json'), aliases: () => store?.data.videoAliases || [] });
   favorites.onChange = info => { if (info?.syncable) sync?.ScheduleExtras(); };

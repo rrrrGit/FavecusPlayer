@@ -77,10 +77,10 @@ function DownloadsDialog(target = null, back = null) {
   OpenModal(target ? 'この動画のみをダウンロード' : 'プレイリストの動画・音声を保存', `${target ? '<section class="download-target"><p class="form-note">保存対象（1曲）</p><strong id="download-entry-title"></strong><p id="download-entry-meta" class="form-note"></p><p id="download-entry-saved" class="status-detail"></p></section><p class="form-note">表示名の変更はここでは保存しません。「戻る」で編集画面へ戻れます。</p>' : '<fieldset id="download-list-picker" class="download-picker"></fieldset>'}
     <label class="field">保存形式<select id="download-kind"><option value="video">動画（MP4）</option><option value="audio">音声のみ（M4A）</option></select></label>
     <label class="field">動画の画質<select id="download-height"><option value="720">標準：720p（画質と容量のバランス）</option><option value="360">小さめ：360p</option><option value="1080">高画質：1080p</option></select></label>
-    <p class="form-note">配信済みのH.264・AACを再圧縮せず保存します。音声は原則192 kbps以下の最良候補を選びます。配信内容により指定画質と異なる場合があります。</p>
+    <p class="form-note">配信済みのH.264・AACを再圧縮せず保存します。配信されたAACのうち最高ビットレートの音声を優先します。配信内容により指定画質と異なる場合があります。</p>
     ${target ? '' : '<label class="check-row"><input id="download-children" type="checkbox">子プレイリストも含める</label>'}
     <p id="download-count" class="form-note"></p><p class="form-note">保存先</p><p id="download-path" class="download-path"></p>
-    <div class="settings-actions"><button id="download-directory" type="button" class="button secondary">保存先を変更</button><button id="download-open" type="button" class="button secondary">保存先を開く</button></div>
+    <div class="settings-actions"><button id="download-directory" type="button" class="button secondary">保存先を変更</button><button id="download-open" type="button" class="button secondary">保存先を開く</button><button id="download-organize" type="button" class="button secondary">重複音声を整理</button></div>
     <p class="form-note">最大3曲を同時に保存します。容量の確認が途中でも開始でき、保存しながら容量と残り時間を更新します。この画面を閉じても保存は続き、左下に進捗を表示します。保存済み・オンラインの再生優先は、設定の「再生・表示」で選べます。</p>
     <p id="download-estimate" class="form-note download-estimate" role="status" aria-live="polite"></p><button id="download-recalculate" type="button" class="button secondary">容量・時間を再計算</button>
     <div class="settings-actions"><button id="download-start" type="button" class="button primary">保存を開始</button><button id="download-stop" type="button" class="button secondary">保存を中止</button></div>
@@ -118,6 +118,15 @@ function DownloadsDialog(target = null, back = null) {
   });
   $('download-stop').onclick = () => Run(async () => UpdateDownloads(await api.cancelDownload()));
   $('download-directory').onclick = () => Run(async () => { const result = await api.downloadDirectory(); if (valid()) { UpdateDownloads(result); await recalculate(); } });
+  $('download-organize').onclick = () => Run(async () => {
+    const button = $('download-organize');
+    button.disabled = true; button.textContent = '確認中…';
+    try {
+      const message = await api.organizeAudio();
+      if (message) Toast(message);
+      if (valid()) UpdateDownloads(await api.downloads());
+    } finally { button.disabled = false; button.textContent = '重複音声を整理'; }
+  });
   $('download-open').onclick = () => Run(() => api.openDownloads());
   UpdateDownloads(); void recalculate(); void Run(async () => { const value = await api.downloads(); if (valid() && !downloadStarting) UpdateDownloads(value); });
 }

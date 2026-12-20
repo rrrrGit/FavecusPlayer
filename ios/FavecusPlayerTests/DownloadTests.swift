@@ -914,6 +914,11 @@ final class DownloadRegressionTests: XCTestCase {
         video.bytes = Int64(videoData.count)
         try await catalog.upsert(video)
 
+        var stale = audio
+        stale.fileName = "old.m4a"
+        let replaced = try await catalog.retireAudio(after: video, expectedAudio: stale)
+        XCTAssertFalse(replaced)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: audioURL.path))
         let retiredWhileInUse = try await catalog.retireAudio(after: video, excludingInUse: [audioName])
         XCTAssertFalse(retiredWhileInUse, "使用中の旧音声は削除を延期する")
         XCTAssertTrue(FileManager.default.fileExists(atPath: audioURL.path))

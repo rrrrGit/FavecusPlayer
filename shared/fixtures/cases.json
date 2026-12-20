@@ -15428,11 +15428,11 @@
    "streams": [
     {
      "urls": [
-      "https://upos.bilivideo.com/a/30280.m4s",
-      "https://backup.bilivideo.com/a/30280.m4s"
+      "https://upos.bilivideo.com/a/30251.m4s",
+      "https://backup.bilivideo.com/a/30251.m4s"
      ],
-     "bandwidth": 192000,
-     "size": 1920000
+     "bandwidth": 320000,
+     "size": 3200000
     }
    ],
    "height": null
@@ -15537,11 +15537,11 @@
     },
     {
      "urls": [
-      "https://upos.bilivideo.com/a/30280.m4s",
-      "https://backup.bilivideo.com/a/30280.m4s"
+      "https://upos.bilivideo.com/a/30251.m4s",
+      "https://backup.bilivideo.com/a/30251.m4s"
      ],
-     "bandwidth": 192000,
-     "size": 1920000
+     "bandwidth": 320000,
+     "size": 3200000
     }
    ],
    "height": 720
@@ -15646,11 +15646,11 @@
     },
     {
      "urls": [
-      "https://upos.bilivideo.com/a/30280.m4s",
-      "https://backup.bilivideo.com/a/30280.m4s"
+      "https://upos.bilivideo.com/a/30251.m4s",
+      "https://backup.bilivideo.com/a/30251.m4s"
      ],
-     "bandwidth": 192000,
-     "size": 1920000
+     "bandwidth": 320000,
+     "size": 3200000
     }
    ],
    "height": 480
@@ -16187,11 +16187,11 @@
     "streams": [
      {
       "urls": [
-       "https://upos.bilivideo.com/a/30280.m4s",
-       "https://backup.bilivideo.com/a/30280.m4s"
+       "https://upos.bilivideo.com/a/30251.m4s",
+       "https://backup.bilivideo.com/a/30251.m4s"
       ],
-      "bandwidth": 192000,
-      "size": 1920000
+      "bandwidth": 320000,
+      "size": 3200000
      }
     ],
     "height": null,
@@ -16351,11 +16351,11 @@
     "streams": [
      {
       "urls": [
-       "https://upos.bilivideo.com/a/30280.m4s",
-       "https://backup.bilivideo.com/a/30280.m4s"
+       "https://upos.bilivideo.com/a/30251.m4s",
+       "https://backup.bilivideo.com/a/30251.m4s"
       ],
-      "bandwidth": 192000,
-      "size": 1920000
+      "bandwidth": 320000,
+      "size": 3200000
      }
     ],
     "height": null,
@@ -16522,11 +16522,11 @@
      },
      {
       "urls": [
-       "https://upos.bilivideo.com/a/30280.m4s",
-       "https://backup.bilivideo.com/a/30280.m4s"
+       "https://upos.bilivideo.com/a/30251.m4s",
+       "https://backup.bilivideo.com/a/30251.m4s"
       ],
-      "bandwidth": 192000,
-      "size": 1920000
+      "bandwidth": 320000,
+      "size": 3200000
      }
     ],
     "height": 1080,
@@ -16706,11 +16706,11 @@
     "streams": [
      {
       "urls": [
-       "https://upos.bilivideo.com/a/30280.m4s",
-       "https://backup.bilivideo.com/a/30280.m4s"
+       "https://upos.bilivideo.com/a/30251.m4s",
+       "https://backup.bilivideo.com/a/30251.m4s"
       ],
-      "bandwidth": 192000,
-      "size": 1920000
+      "bandwidth": 320000,
+      "size": 3200000
      }
     ],
     "height": null,

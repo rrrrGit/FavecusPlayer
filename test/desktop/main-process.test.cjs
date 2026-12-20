@@ -906,6 +906,29 @@ test('オフライン保存済みBilibili曲でもDiscordサムネイル有効�
   assert.equal(h.activities.at(-1)?.assets?.large_image, 'https://i0.hdslb.com/bfs/archive/fresh-cover.jpg');
 });
 
+test('保存曲の音量を測定している間も保存先を変更でき、再生中は引き続き断る', async t => {
+  const { LoudnessStore } = require('../../src/core/playback/loudness.cjs'), { Key } = require('../../src/core/downloads/offline-library.cjs');
+  const measuring = []; t.mock.method(LoudnessStore.prototype, 'GainFor', file => { measuring.push(file); return new Promise(() => {}); });
+  const h = await MainHarness(t);
+  let s = (await h.invoke('app:state')).state, id = s.activePlaylistId;
+  s = await h.invoke('library:action', { type: 'add', playlistId: id, urls: 'av123' }); const entry = s.playlists[0].entries[0];
+  const Folder = name => {
+    const directory = path.join(h.root, name); fs.mkdirSync(directory); fs.writeFileSync(path.join(directory, 'saved.mp4'), 'media');
+    fs.writeFileSync(path.join(directory, 'index.json'), JSON.stringify({ version: 1, files: [{ token: Key(entry.url, 'video') + '.mp4', kind: 'video', url: entry.url, file: 'saved.mp4', bytes: 5, height: 720 }] }));
+    return directory;
+  };
+  const Change = async directory => { h.chooseFiles([directory]); return h.invoke('downloads:directory'); };
+  const Measured = async directory => { for (let i = 0; i < 50 && measuring.at(-1) !== path.join(directory, 'saved.mp4'); i++) await new Promise(setImmediate); assert.equal(measuring.at(-1), path.join(directory, 'saved.mp4')); };
+  const first = Folder('first'), second = Folder('second');
+  await Change(first); await Measured(first);
+  assert.equal((await Change(second)).directory, second); await Measured(second);
+  await h.invoke('player:play', id, entry.id);
+  const count = measuring.length;
+  await assert.rejects(() => Change(first), /変更できません/);
+  for (let i = 0; i < 50 && measuring.length === count; i++) await new Promise(setImmediate);
+  assert.ok(measuring.length > count, '変更できなかったときは測定を再開する');
+});
+
 test('P0-7/P0-8: Bilibili保存曲のdownloads:revealが開き、再生中Bilibili曲のURL差し替えでビューが新URLへ再読込される', async t => {
   const h = await MainHarness(t);
   let s = (await h.invoke('app:state')).state, id = s.activePlaylistId;

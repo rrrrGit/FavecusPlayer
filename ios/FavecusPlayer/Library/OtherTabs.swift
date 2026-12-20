@@ -50,6 +50,8 @@ private struct DownloadsList: View {
     @State private var searchQuery = ""
     @State private var problemLimit = 10
     @State private var savedLimit = 50
+    @State private var candidates: [DownloadService.Duplicate] = []
+    @State private var confirmOrganize = false
     @State private var confirmDeleteAll = false
     @State private var pendingDeleteItem: DownloadItem?
     @State private var now = Date()
@@ -140,12 +142,27 @@ private struct DownloadsList: View {
                     .disabled(reloading)
                     .accessibilityLabel("一覧を更新")
                 }
+                Button(downloads.organizing ? "重複音声を確認中…" : "動画と重複する音声を整理") {
+                    candidates = downloads.duplicates
+                    if candidates.isEmpty { downloads.message = "重複する保存音声はありません。" }
+                    else { confirmOrganize = true }
+                }
+                .disabled(busy || downloads.organizing)
+                .confirmationDialog("候補は\(candidates.count)件です。動画の音声と長さ・音質を確認し、単独の音声ファイルだけを削除します。元に戻せません。", isPresented: $confirmOrganize, titleVisibility: .visible) {
+                    Button("確認して重複音声を削除", role: .destructive) {
+                        Task {
+                            await downloads.organize(candidates)
+                            free = downloads.freeBytes()
+                        }
+                    }
+                    Button("キャンセル", role: .cancel) {}
+                }
                 Toggle("Wi-Fi接続時のみ保存", isOn: $wifiOnly)
                 if savedCount > 0 {
                     Button(role: .destructive) { confirmDeleteAll = true } label: {
                         Label("保存済みデータをすべて削除", systemImage: "trash")
                     }
-                    .disabled(busy)
+                    .disabled(busy || downloads.organizing)
                 }
             }
             if let message = downloads.message, !message.isEmpty {
@@ -377,7 +394,9 @@ struct SettingsTab: View {
             List {
                 Section("再生・表示") {
                     NavigationLink {
-                        PlaybackDisplaySettingsView(counts: services.player?.counts)
+                        PlaybackDisplaySettingsView(counts: services.player?.counts) {
+                            if services.player?.isPlayingNow == true { services.player?.pause() }
+                        }
                     } label: {
                         SettingsRowLabel(
                             title: "再生・音量・シャッフル",
@@ -582,6 +601,7 @@ private struct TrashCountRowLabel: View {
 /// 設定 →「再生・音量・シャッフル」。音量揃えとシャッフルの重み付け・再生回数リセット。
 struct PlaybackDisplaySettingsView: View {
     let counts: PlayCountStore?
+    let pauseMusic: () -> Void
     @AppStorage("weightedShuffle") private var weighted = true
     @AppStorage("volumeLeveling") private var leveling = true
     @State private var confirmResetCounts = false
@@ -590,10 +610,11 @@ struct PlaybackDisplaySettingsView: View {
         Form {
             Section {
                 Toggle("曲ごとの音量差を自動で揃える", isOn: $leveling)
+                LevelSampleControls(pauseMusic: pauseMusic)
             } header: {
                 Text("音量")
             } footer: {
-                Text("音量が大きい曲だけを小さく揃えます（保存済み・ローカル曲が対象）。初回再生時は計測のため数秒後に反映されます。")
+                Text("小さい曲は大きく、大きい曲は小さくします。保存曲はダウンロード時、未保存の曲は再生時に測定します。")
             }
             if let counts {
                 Section {

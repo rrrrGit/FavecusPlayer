@@ -13,7 +13,7 @@ protocol PlayerBackend: AnyObject {
     var isPlaying: Bool { get }
     /// 音量（0〜1）。おやすみタイマーの終わりのフェードに使う。
     var volume: Float { get set }
-    /// 曲ごとの音量の自動調整の倍率（0〜1。1＝そのまま）。実際の音量は、volume × gain。
+    /// 曲ごとの音量の自動調整の倍率（0〜4。1＝そのまま）。実際の音量は、volume × gain。
     var gain: Float { get set }
     /// 再生速度（0.5〜2.0。1＝そのまま）。音の高さは変えない。
     var speed: Float { get set }
@@ -89,7 +89,7 @@ final class AVPlayerBackend: PlayerBackend {
 
     private var fade: Float = 1
     private var levelGain: Float = 1
-    private func applyVolume() { player.volume = fade * levelGain }
+    private func applyVolume() { player.volume = fade * min(1, levelGain) }
 
     var volume: Float {
         get { fade }
@@ -98,7 +98,24 @@ final class AVPlayerBackend: PlayerBackend {
 
     var gain: Float {
         get { levelGain }
-        set { levelGain = max(0, min(1, newValue)); applyVolume() }
+        set {
+            levelGain = max(0, min(4, newValue))
+            applyVolume()
+            guard let item = player.currentItem else { return }
+            item.audioMix = nil
+            let boost = levelGain
+            guard boost > 1 else { return }
+            Task { [weak self, weak item] in
+                guard let item,
+                      let track = try? await item.asset.loadTracks(withMediaType: .audio).first,
+                      let self, self.player.currentItem === item, self.levelGain == boost else { return }
+                let params = AVMutableAudioMixInputParameters(track: track)
+                FPSetBoost(params, boost)
+                let mix = AVMutableAudioMix()
+                mix.inputParameters = [params]
+                item.audioMix = mix
+            }
+        }
     }
 
     var position: Double {

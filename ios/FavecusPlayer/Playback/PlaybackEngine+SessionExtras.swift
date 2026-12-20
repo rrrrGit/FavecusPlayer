@@ -96,6 +96,9 @@ extension PlaybackEngine {
         guard UserDefaults.standard.object(forKey: "volumeLeveling") as? Bool ?? true else { backend.gain = 1; return }
         if let cached = loudness.cachedGain(file) { backend.gain = Float(cached); return }
         backend.gain = 1
+        // 保存曲は保存時・起動後に測る（再生時は記録を読むだけ）。
+        if let downloads = provider as? DownloadService,
+           file.deletingLastPathComponent().standardizedFileURL.path == downloads.directory.standardizedFileURL.path { return }
         let levelGen = levelingGeneration
         levelingTask = Task { [weak self] in
             guard let meanDb = await VolumeLeveling.meanDb(of: file), let self, !Task.isCancelled else { return }

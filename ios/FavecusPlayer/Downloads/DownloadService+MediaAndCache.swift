@@ -313,10 +313,12 @@ extension DownloadService {
                     try sharedArchive.extract(media, to: staged)
                 }.value
                 let duration = try await MediaProcessor.validate(file: staged, needsVideo: record.kind == "video", expectedDuration: record.duration)
+                let meanDb = await VolumeLeveling.meanDb(of: staged)
                 // 取り出している間に、同じ曲の保存が始まった・終わった場合は、重ねて記録しない
                 if covered(key: key, kind: record.kind) { continue }
                 let destination = directory.appendingPathComponent(name)
                 try FileManager.default.moveItem(at: staged, to: destination)
+                if let meanDb { LoudnessCache.shared.store(destination, meanDb: meanDb) }
                 var saved = DeviceMediaRecord(key: key, kind: record.kind, state: .completed)
                 saved.fileName = name
                 saved.quality = record.height

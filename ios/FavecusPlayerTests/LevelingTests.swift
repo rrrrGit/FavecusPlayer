@@ -63,10 +63,46 @@ final class LevelingTests: XCTestCase {
 
     /// 平均音量（dB）→ 倍率。PC版の test/playback/loudness.test.cjs と同じ表。
     func testGainTableMatchesThePCRule() {
-        let table: [(Double, Double)] = [(-30, 1), (-20, 1), (-16, 1), (-14, 0.7943), (-10, 0.5012), (-6, 0.3162), (-3, 0.25), (0, 0.25)]
+        let table: [(Double, Double)] = [(-30, 4), (-20, 1.5849), (-16, 1), (-14, 0.7943), (-10, 0.5012), (-6, 0.3162), (-3, 0.25), (0, 0.25)]
         for (db, expected) in table { XCTAssertEqual(VolumeLeveling.gain(meanDb: db), expected, accuracy: 0.001, "\(db) dB") }
         XCTAssertEqual(VolumeLeveling.gain(meanDb: .nan), 1)
         XCTAssertEqual(VolumeLeveling.gain(meanDb: -70), 1, "無音に近い曲は、変えない")
+    }
+
+    func testSampleComparesTheSamePhraseAtTwoLevels() throws {
+        for corrected in [false, true] {
+            let buffer = try XCTUnwrap(LevelSample.buffer(corrected: corrected))
+            let data = try XCTUnwrap(buffer.floatChannelData)[0]
+            let n = LevelSample.frames
+            XCTAssertEqual(Int(buffer.frameLength), 2 * n)
+            var sums = [0.0, 0.0]
+            for i in 0..<(2 * n) {
+                let sample = Double(data[i])
+                sums[i / n] += sample * sample
+            }
+            XCTAssertEqual(10 * log10(sums[1] / sums[0]), corrected ? 0 : 16, accuracy: 0.01)
+        }
+    }
+
+    func testPreparedGainSurvivesRestartWithoutChangingAudio() async throws {
+        let file = try makeTone(amplitude: 0.1, seconds: 2)
+        let before = try Data(contentsOf: file)
+        let cache = LoudnessCache(directory: directory)
+        await cache.prepare(file)
+        XCTAssertEqual(try Data(contentsOf: file), before)
+        let gain = try XCTUnwrap(LoudnessCache(directory: directory).cachedGain(file))
+        XCTAssertEqual(gain, 2.24, accuracy: 0.05)
+        let backend = AVPlayerBackend()
+        backend.load(url: file)
+        backend.gain = Float(gain)
+        for _ in 0..<100 {
+            if backend.videoPlayer?.currentItem?.audioMix != nil { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertNotNil(backend.videoPlayer?.currentItem?.audioMix)
+        backend.gain = 1
+        XCTAssertNil(backend.videoPlayer?.currentItem?.audioMix)
+        backend.stop()
     }
 
     func testMeanVolumeIsMeasuredFromTheDecodedAudio() async throws {

@@ -7,9 +7,9 @@ const { EventEmitter } = require('node:events');
 const { Gain, ParseMeanVolume, Measure, LoudnessStore } = require('../../src/core/playback/loudness.cjs');
 
 // 平均音量（dB）→ 倍率。iPhone版のテストにも、同じ表がある。
-const TABLE = [[-30, 1], [-20, 1], [-16, 1], [-14, 0.7943], [-10, 0.5012], [-6, 0.3162], [-3, 0.25], [0, 0.25]];
+const TABLE = [[-30, 4], [-20, 1.5849], [-16, 1], [-14, 0.7943], [-10, 0.5012], [-6, 0.3162], [-3, 0.25], [0, 0.25]];
 
-test('only songs louder than the target are lowered, never raised, and never below 0.25', () => {
+test('quiet and loud songs approach the target with bounded gain', () => {
   for (const [db, expected] of TABLE) assert.ok(Math.abs(Gain(db) - expected) < 0.001, `${db} dB → ${Gain(db)}`);
   assert.equal(Gain(NaN), 1);
   assert.equal(Gain(-70), 1, '無音に近い曲は、変えない');
