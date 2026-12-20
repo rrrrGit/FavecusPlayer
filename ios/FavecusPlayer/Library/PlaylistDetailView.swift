@@ -905,20 +905,18 @@ struct PlaylistDetail: View {
             guard !visible.isEmpty else { return }
             let visibleIds = visible.map(\.id)
             let startId = shuffled ? nil : visible.first(where: { player.canPlay($0) })?.id
-            if !shuffled { player.setShuffle(false) }
             let beforeSession = player.playSession
             Task {
-                await player.play(entryId: startId, scope: parentId, entryIds: visibleIds, fromStart: !shuffled && startId == nil)
+                await player.play(entryId: startId, scope: parentId, entryIds: visibleIds, fromStart: !shuffled && startId == nil, setShuffle: shuffled ? nil : false)
                 if player.playSession != beforeSession && player.current != nil {
                     OpenPlayer.request()
                 }
             }
             return
         }
-        if !shuffled { player.setShuffle(false) }
         let beforeSession = player.playSession
         Task {
-            await player.play(entryId: nil, scope: parentId, fromStart: !shuffled)
+            await player.play(entryId: nil, scope: parentId, fromStart: !shuffled, setShuffle: shuffled ? nil : false)
             if player.playSession != beforeSession && player.current != nil {
                 OpenPlayer.request()
             }

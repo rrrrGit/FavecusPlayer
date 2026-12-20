@@ -245,10 +245,9 @@ struct AutoListDetail: View {
         guard let player = services.player, !items.isEmpty else { return }
         let ids = items.map(\.id)
         let first = items.first { item in player.entry(item.id).map { player.canPlay($0) } == true }?.id ?? items[0].id
-        player.setShuffle(false)
         let beforeSession = player.playSession
         Task {
-            await player.play(entryId: first, scope: kind.scope, entryIds: ids)
+            await player.play(entryId: first, scope: kind.scope, entryIds: ids, setShuffle: false)
             if player.playSession != beforeSession && player.current != nil {
                 OpenPlayer.request(after: 0.2)
             }

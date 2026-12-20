@@ -237,15 +237,28 @@ struct VideoSurface: UIViewRepresentable {
     let player: AVPlayer?
     var videoGravity: AVLayerVideoGravity = .resizeAspect
     var pipBridge: PictureInPictureBridge? = nil
+    /// PiP 終了時に音声を継続してよいか（明示的な一時停止・停止中でないか）を問い合わせる。
+    var onShouldContinueAfterPiP: (() -> Bool)? = nil
+    /// PiP を閉じた（×・画面閉じ・サムネイル切替等）ときに再生を継続させるコールバック。
+    var onPiPStopContinuation: (() -> Void)? = nil
+    /// PiP の有効状態変化をエンジンへ伝える（背面での PiP 中の曲送り維持に使う）。
+    var onPiPActiveChanged: ((Bool) -> Void)? = nil
 
     final class LayerView: UIView, AVPictureInPictureControllerDelegate {
         weak var currentPlayer: AVPlayer?
         var isInBackground = UIApplication.shared.applicationState == .background
         var observers: [NSObjectProtocol] = []
+        var onShouldContinueAfterPiP: (() -> Bool)?
+        var onPiPStopContinuation: (() -> Void)?
+        var onPiPActiveChanged: ((Bool) -> Void)?
+        var now: () -> Date = { Date() }
         private var pipController: AVPictureInPictureController?
         private nonisolated(unsafe) var possibleObservation: NSKeyValueObservation?
+        private nonisolated(unsafe) var timeControlObservation: NSKeyValueObservation?
         private var isPiPStarting = false
         private var resumeInlineOnActivation = false
+        private var shouldContinueAfterPiPStop = false
+        private var lastActivePlaybackAt: Date?
 
         private func resumeInlineIfNeeded() {
             guard resumeInlineOnActivation, UIApplication.shared.applicationState == .active else { return }
@@ -264,6 +277,7 @@ struct VideoSurface: UIViewRepresentable {
         deinit {
             detachTask?.cancel()
             possibleObservation?.invalidate()
+            timeControlObservation?.invalidate()
             observers.forEach { NotificationCenter.default.removeObserver($0) }
         }
 
@@ -274,8 +288,48 @@ struct VideoSurface: UIViewRepresentable {
             isPiPStarting || (pipController?.isPictureInPictureActive == true)
         }
 
+        private func recordPlaybackActivity(oldStatus: AVPlayer.TimeControlStatus?, newStatus: AVPlayer.TimeControlStatus, rate: Float) {
+            if newStatus != .paused || rate > 0 || (oldStatus != nil && oldStatus != .paused) {
+                lastActivePlaybackAt = now()
+            }
+        }
+
+        /// PiP を閉じる直前に再生中だったかを判定する。
+        /// PiP 内の ⏸ ボタンやアプリ側の一時停止で既に止まっていた場合は再開しない。
+        func shouldResumeWhenPiPStops() -> Bool {
+            guard let player = currentPlayer, player.currentItem != nil else { return false }
+            if let check = onShouldContinueAfterPiP, !check() { return false }
+            if player.timeControlStatus != .paused || player.rate > 0 { return true }
+            if let lastActive = lastActivePlaybackAt, now().timeIntervalSince(lastActive) <= 0.6 { return true }
+            return false
+        }
+
         func updatePlayer(_ player: AVPlayer?) {
-            currentPlayer = player
+            if currentPlayer !== player {
+                timeControlObservation?.invalidate()
+                timeControlObservation = nil
+                lastActivePlaybackAt = nil
+                currentPlayer = player
+                if let player {
+                    if player.timeControlStatus != .paused || player.rate > 0 {
+                        lastActivePlaybackAt = now()
+                    }
+                    timeControlObservation = player.observe(\.timeControlStatus, options: [.old, .new]) { [weak self] observed, change in
+                        let oldStatus = change.oldValue
+                        let newStatus = change.newValue ?? observed.timeControlStatus
+                        let rate = observed.rate
+                        if Thread.isMainThread {
+                            MainActor.assumeIsolated {
+                                self?.recordPlaybackActivity(oldStatus: oldStatus, newStatus: newStatus, rate: rate)
+                            }
+                        } else {
+                            Task { @MainActor [weak self] in
+                                self?.recordPlaybackActivity(oldStatus: oldStatus, newStatus: newStatus, rate: rate)
+                            }
+                        }
+                    }
+                }
+            }
             if !isInBackground || isPiPActiveOrStarting {
                 if playerLayer.player !== player { playerLayer.player = player }
             }
@@ -311,6 +365,13 @@ struct VideoSurface: UIViewRepresentable {
         }
 
         func stopPictureInPicture() {
+            let wasActiveOrStarting = isPiPActiveOrStarting
+            let shouldContinue = wasActiveOrStarting && shouldResumeWhenPiPStops()
+            if shouldContinue {
+                shouldContinueAfterPiPStop = true
+                // SwiftUI が直後に VideoSurface を破棄しても、エンジン側で遅延一時停止から継続再生を守る。
+                onPiPStopContinuation?()
+            }
             if pipController?.isPictureInPictureActive == true {
                 pipController?.stopPictureInPicture()
             }
@@ -318,10 +379,28 @@ struct VideoSurface: UIViewRepresentable {
             syncBridgeState()
         }
 
+        func handleWillStopPictureInPicture() {
+            shouldContinueAfterPiPStop = shouldResumeWhenPiPStops()
+        }
+
+        func handleDidStopPictureInPicture() {
+            let shouldContinue = shouldContinueAfterPiPStop || shouldResumeWhenPiPStops()
+            shouldContinueAfterPiPStop = false
+            isPiPStarting = false
+            resumeInlineOnActivation = false
+            // 背面（ホーム画面・他アプリ）で PiP を閉じたときは、映像の層を外してから音声再生を継続する。
+            playerLayer.player = isInBackground ? nil : currentPlayer
+            syncBridgeState()
+            if shouldContinue {
+                onPiPStopContinuation?()
+            }
+        }
+
         private func syncBridgeState() {
-            guard let pipBridge else { return }
             let possible = pipController?.isPictureInPicturePossible == true || pipController?.isPictureInPictureActive == true
             let active = pipController?.isPictureInPictureActive == true
+            onPiPActiveChanged?(active)
+            guard let pipBridge else { return }
             if pipBridge.isPossible != possible { pipBridge.isPossible = possible }
             if pipBridge.isActive != active { pipBridge.isActive = active }
         }
@@ -364,6 +443,7 @@ struct VideoSurface: UIViewRepresentable {
         nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
             Task { @MainActor in
                 self.isPiPStarting = true
+                self.shouldContinueAfterPiPStop = false
                 self.detachTask?.cancel()
                 if self.playerLayer.player !== self.currentPlayer { self.playerLayer.player = self.currentPlayer }
                 self.syncBridgeState()
@@ -382,17 +462,25 @@ struct VideoSurface: UIViewRepresentable {
             Task { @MainActor in
                 self.isPiPStarting = false
                 self.resumeInlineOnActivation = false
+                self.shouldContinueAfterPiPStop = false
                 if self.isInBackground { self.playerLayer.player = nil }
                 self.syncBridgeState()
             }
         }
 
+        nonisolated func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self.handleWillStopPictureInPicture() }
+            } else {
+                Task { @MainActor in self.handleWillStopPictureInPicture() }
+            }
+        }
+
         nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-            Task { @MainActor in
-                self.isPiPStarting = false
-                self.resumeInlineOnActivation = false
-                self.playerLayer.player = self.isInBackground ? nil : self.currentPlayer
-                self.syncBridgeState()
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self.handleDidStopPictureInPicture() }
+            } else {
+                Task { @MainActor in self.handleDidStopPictureInPicture() }
             }
         }
 
@@ -421,6 +509,9 @@ struct VideoSurface: UIViewRepresentable {
         view.backgroundColor = .black
         view.playerLayer.videoGravity = videoGravity
         view.pipBridge = pipBridge
+        view.onShouldContinueAfterPiP = onShouldContinueAfterPiP
+        view.onPiPStopContinuation = onPiPStopContinuation
+        view.onPiPActiveChanged = onPiPActiveChanged
         pipBridge?.layerView = view
         view.updatePlayer(player)
         // 画面が見えなくなる間（ロック等）は、PiP 中を除き映像の層をプレイヤーから外す（音声の背面再生を保つため）。
@@ -430,6 +521,9 @@ struct VideoSurface: UIViewRepresentable {
 
     func updateUIView(_ view: LayerView, context: Context) {
         view.pipBridge = pipBridge
+        view.onShouldContinueAfterPiP = onShouldContinueAfterPiP
+        view.onPiPStopContinuation = onPiPStopContinuation
+        view.onPiPActiveChanged = onPiPActiveChanged
         pipBridge?.layerView = view
         if view.playerLayer.videoGravity != videoGravity {
             view.playerLayer.videoGravity = videoGravity

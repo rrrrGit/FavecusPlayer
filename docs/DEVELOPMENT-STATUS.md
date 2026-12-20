@@ -128,6 +128,13 @@ Windowsで自動テスト765件成功、13件スキップ。購読の開始を�
 - ビルド・CI・文書・テスト整備：`.github/workflows/ios.yml` の間接依存 18 ファイル追加、`preview.js` / `capture-pc-screenshots.cjs` モック補完、`audit-release.py` / `package-release.py` / `build-windows.py` / `fetch-ipa.cjs` / `Start.cmd` 補修、`BUILD.md` / `DISCORD.md` / `ERROR-CODES.md` / `GUIDE.md` / `DESIGN.md` 更新と HTML 再生成、`IMPROVEMENT-PLAN.md` の `docs/archive/` 移動、共通フィクスチャ 5 件追加（計 307 件）・`update-path.test.cjs` の `v0.6.6`〜`v0.7.9` 全タグ対応・`.bak` 復旧および Realtime 異常系テストを追加。
 - ローカル検証：共通 JS バンドル生成、構文検査（227 ファイル）、リリース監査（`audit-release.py`）、PC UI プレビュー撮影（24 画面・JS エラー 0 件）、Node 全テスト（803 件中 791 成功・環境依存 12 スキップ・失敗 0）を確認。iOS シミュレータービルド・XCTest は GitHub Actions `iOS build` で確認。未確認：Windows 実アプリ（Electron GUI / タスクバー実描画）、iPhone 実機（実画面 / AlarmKit / 通知 / PiP / AltStore）、Bilibili / Discord / Supabase 実通信。
 
+## release/v0.8.0 iPhone版 PiP 終了時の継続再生と曲切替開始時の停止修正（2026-12-20）
+
+- PiP 終了時の音声継続：`AVPlayerBackend` に `audiovisualBackgroundPlaybackPolicy = .continuesIfPossible` を設定し、`VideoSurface.LayerView` に `pictureInPictureControllerWillStopPictureInPicture`・`timeControlStatus` KVO・背面でのレイヤー分離後の継続通知を追加。`PlaybackEngine` 側で明示的な一時停止（`explicitlyPaused`）・PiP 内事前一時停止を尊重しつつ、PiP 終了直後および AVKit からの遅延一時停止に対して `AVAudioSession` 再有効化と継続再生を行うようにした。
+- プレイリスト途中の曲切替開始時停止の解消：`PlaybackEngine.load()` で `prefersVideo` かつ前面（または PiP 中）の場合は保存済み動画を直接 1 回で読み込み、再生開始直後の音声→動画二重ロード・未準備 `AVPlayerItem` への精密シーク・`VideoSurface`/PiP 破棄の連鎖を排除。`AVPlayerBackend` で `.readyToPlay` 前のシークを保留実行し、`.readyToPlay` 到達時および `.AVPlayerItemPlaybackStalled` からの自動復帰・即時 `timeControlStatus` 通知を追加。
+- 曲切替と同期・シャッフル・絞り込みの競合解消：`PlaybackEngine` に `transitionDepth` / `pendingResync` を導入して曲切替（`play` / `advance` / `playQueued` / `playQueuedHistory` / `load`）中の `resync()` / `onListViewChanged()` / `resyncShuffleQueue()` 割り込みによる停止やキュー上書きを防止。`PlaylistDetail` / `AutoListDetail` の通常再生開始は `play(..., setShuffle: false)` で原子的切替とし、絞り込み変化後の明示タップ曲・`restoredPending` からのキュー選択も安全に再生開始できるようにした。
+- 検証：`PlaybackTests.swift` に PiP 終了継続再生・背面レイヤー分離・事前一時停止尊重・動画直接ロード・曲切替中 `resync` 割り込み・絞り込み変化後タップ・`AVPlayerBackend` 保留シークの回帰テスト 7 件を追加し、GitHub Actions `iOS build` で検証する。iPhone 実機での PiP × ボタン終了・背面継続・実操作は未確認。
+
 ## v0.7.9 残る確認
 
 - 同期する端末を両方更新し、大きな階層や共有リストで削除ロックの範囲変更、解除を実機で確認する。

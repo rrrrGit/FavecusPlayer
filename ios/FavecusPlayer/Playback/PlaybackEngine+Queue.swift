@@ -42,13 +42,19 @@ extension PlaybackEngine {
     }
 
     private func resyncShuffleQueue(expected on: Bool) {
+        guard transitionDepth == 0 else {
+            pendingResync = true
+            return
+        }
         let mine = generation
         queueSyncSerial += 1
         let serial = queueSyncSerial
         guard playScope != nil, current != nil else { return }
         Task {
+            guard self.transitionDepth == 0 else { self.pendingResync = true; return }
             guard self.shuffle == on, mine == self.generation, serial == self.queueSyncSerial, let prepared = syncRequestWithShuffle() else { return }
             _ = await queue("QueueSync", prepared.request, shuffleSignature: prepared.signature)
+            guard self.transitionDepth == 0 else { self.pendingResync = true; return }
             guard self.shuffle == on, mine == self.generation, serial == self.queueSyncSerial else { return }
             await refreshQueue()
         }
@@ -98,6 +104,9 @@ extension PlaybackEngine {
     /// 再生キューの曲を選んだ：その曲へ移る。
     func playQueued(_ id: String) async {
         guard let canPlayEntry = entry(id), canPlay(canPlayEntry) else { return }
+        beginTransition()
+        defer { endTransition() }
+        if restoredPending { await prepareRestoredQueue() }
         failureStreak = 0
         generation += 1
         let mine = generation
@@ -109,6 +118,9 @@ extension PlaybackEngine {
     /// 再生キューの再生済み履歴から曲を選んだ：その曲へさかのぼって移る。
     func playQueuedHistory(_ id: String) async {
         guard let canPlayEntry = entry(id), canPlay(canPlayEntry) else { return }
+        beginTransition()
+        defer { endTransition() }
+        if restoredPending { await prepareRestoredQueue() }
         failureStreak = 0
         generation += 1
         let mine = generation

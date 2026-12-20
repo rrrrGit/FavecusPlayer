@@ -742,4 +742,211 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(lastFade, 1.0, accuracy: 0.001)
         timer.cancel()
     }
+
+    // MARK: PiP 終了時の継続再生・曲切替時の停止防止
+
+    func testClosingPiPContinuesPlaybackAndRecoversFromDelayedSystemPause() async throws {
+        @MainActor
+        final class CountingSystemAudio: SystemAudioHooks {
+            var activateCount = 0
+            func activate() { activateCount += 1 }
+            func update(title: String?, subtitle: String?, position: Double, duration: Double, playing: Bool, artwork: UIImage?, rate: Double, favorite: Bool?) {}
+            func clear() {}
+        }
+
+        let (store, _, _) = try await prepare()
+        let core = try SharedCore(bundle: Bundle(for: SharedCore.self))
+        let backend = FakeBackend()
+        let system = CountingSystemAudio()
+        let engine = PlaybackEngine(core: core, store: store, backend: backend, makeSystem: { _ in system })
+        engine.pipContinueDelaysNanoseconds = [20_000_000, 40_000_000]
+        let scope = try parentId(store)
+        let a = try entry(store, "ローカルA")
+
+        await engine.play(entryId: a.id, scope: scope)
+        XCTAssertTrue(backend.isPlaying)
+        let activatesBefore = system.activateCount
+
+        // PiP の × を押したときに iOS が AVPlayer を pause しても、継続再生してセッションを再有効化する
+        backend.pause()
+        engine.continuePlaybackAfterPiPStop()
+        XCTAssertTrue(backend.isPlaying, "PiP 終了直後に再生を継続する")
+        XCTAssertTrue(engine.isPlaying)
+        XCTAssertGreaterThan(system.activateCount, activatesBefore)
+
+        // AVKit から遅延して再度 pause が届いても、保護タスクが復帰させる
+        backend.pause()
+        try await waitFor { backend.isPlaying }
+        XCTAssertTrue(engine.isPlaying)
+
+        // 利用者の明示的な一時停止は絶対に上書きしない
+        engine.pause()
+        XCTAssertFalse(engine.canContinueAfterPiPStop)
+        engine.continuePlaybackAfterPiPStop()
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertFalse(backend.isPlaying, "明示的な一時停止中は PiP 終了でも勝手に再開しない")
+    }
+
+    func testVideoLayerPiPStopDetachesLayerInBackgroundAndRespectsPriorPause() async throws {
+        let (store, _, _) = try await prepare()
+        let a = try entry(store, "ローカルA")
+        let url = store.mediaDirectory.appendingPathComponent(try XCTUnwrap(a.fileName))
+        let player = AVPlayer(url: url)
+        let view = VideoSurface.LayerView()
+        var currentNow = Date(timeIntervalSince1970: 1_700_000_000)
+        view.now = { currentNow }
+        view.isInBackground = true
+        var allowContinue = true
+        var continuationCount = 0
+        view.onShouldContinueAfterPiP = { allowContinue }
+        view.onPiPStopContinuation = { continuationCount += 1 }
+        view.updatePlayer(player)
+
+        // 再生中に PiP を閉じる（willStop → AVKit による pause → didStop）
+        player.play()
+        view.handleWillStopPictureInPicture()
+        player.pause()
+        view.handleDidStopPictureInPicture()
+        XCTAssertNil(view.playerLayer.player, "背面で PiP を閉じたときは映像レイヤーを外してから継続する")
+        XCTAssertEqual(continuationCount, 1, "再生中に PiP を閉じたら継続再生コールバックを呼ぶ")
+
+        // PiP 内で事前に一時停止してから 2 秒後に閉じた場合は再開しない
+        try await Task.sleep(nanoseconds: 50_000_000)
+        currentNow = currentNow.addingTimeInterval(2.0)
+        view.handleWillStopPictureInPicture()
+        view.handleDidStopPictureInPicture()
+        XCTAssertEqual(continuationCount, 1, "事前に一時停止していた PiP を閉じても再開しない")
+
+        // アプリ側で明示的に一時停止中の場合は直後でも再開しない
+        allowContinue = false
+        player.play()
+        view.handleWillStopPictureInPicture()
+        player.pause()
+        view.handleDidStopPictureInPicture()
+        XCTAssertEqual(continuationCount, 1, "明示的な一時停止中は再開しない")
+
+        player.replaceCurrentItem(with: nil)
+    }
+
+    func testVideoModeTrackSwitchLoadsVideoDirectlyWithoutDoubleLoadOrStop() async throws {
+        let provider = FakeProvider()
+        let (store, engine, backend) = try await prepareWithProvider(provider)
+        engine.isActive = { true }
+        engine.pipContinueDelaysNanoseconds = [15_000_000, 30_000_000]
+        let audioURL = try XCTUnwrap(provider.file)
+        let videoURL = directory.appendingPathComponent("saved-video-distinct.mp4")
+        try FileManager.default.copyItem(at: audioURL, to: videoURL)
+
+        let q1 = try entry(store, "曲1"), q4 = try entry(store, "曲4"), localA = try entry(store, "ローカルA")
+        provider.videos["曲1"] = videoURL
+        provider.videos["曲4"] = videoURL
+        let scope = try parentId(store)
+
+        await engine.play(entryId: q1.id, scope: scope)
+        XCTAssertTrue(engine.videoAvailable)
+        engine.setVideoMode(true)
+        XCTAssertTrue(engine.videoMode)
+        XCTAssertTrue(engine.prefersVideo)
+
+        // 動画モードのまま別の動画あり曲へ切り替える：音声→動画の二重ロードをせず 1 回で動画を読む
+        let loadsBefore = backend.loaded.count
+        await engine.play(entryId: q4.id, scope: scope)
+        XCTAssertEqual(backend.loaded.count, loadsBefore + 1, "音声から動画への二重ロードを起こさない")
+        XCTAssertEqual(backend.loaded.last, videoURL)
+        XCTAssertTrue(engine.videoMode)
+        XCTAssertTrue(engine.videoAvailable)
+        XCTAssertTrue(backend.isPlaying)
+
+        // 動画あり曲から動画なし曲へ切り替えた直後に遅延 pause が届いても継続再生を守る
+        await engine.play(entryId: localA.id, scope: scope)
+        XCTAssertFalse(engine.videoMode)
+        XCTAssertTrue(backend.isPlaying)
+        backend.pause()
+        try await waitFor { backend.isPlaying }
+        XCTAssertEqual(engine.current?.entryId, localA.id)
+    }
+
+    func testSwitchingTrackMidPlaylistWithResyncAndShuffleChangeDoesNotAbortPlayback() async throws {
+        let provider = FakeProvider()
+        let (store, engine, backend) = try await prepareWithProvider(provider)
+        let scope = try parentId(store)
+        let localA = try entry(store, "ローカルA"), q1 = try entry(store, "曲1")
+
+        engine.setShuffle(true)
+        await engine.play(entryId: localA.id, scope: scope)
+        XCTAssertTrue(engine.shuffle)
+        XCTAssertTrue(backend.isPlaying)
+
+        // 曲1 の取得中に旧曲（ローカルA）削除による resync が割り込んでも、新曲の再生開始を止めない
+        provider.delayed = ["曲1"]
+        let switching = Task { await engine.play(entryId: q1.id, scope: scope, setShuffle: false) }
+        try await waitFor { provider.requested.contains("曲1") }
+        store.perform(["type": "remove", "playlistId": scope, "entryId": localA.id])
+        await store.waitUntilIdle()
+        await engine.resync()
+        await switching.value
+
+        XCTAssertEqual(engine.current?.entryId, q1.id)
+        XCTAssertFalse(engine.shuffle, "setShuffle: false が競合せず反映される")
+        XCTAssertTrue(backend.isPlaying, "曲切替中の resync で新曲の再生が止まらない")
+        XCTAssertTrue(engine.isPlaying)
+    }
+
+    func testTappingSongInFilteredPlaylistAfterFilterShiftStillStartsPlayback() async throws {
+        let (store, engine, backend) = try await prepare()
+        let scope = try parentId(store)
+        let b = try entry(store, "ローカルB")
+        let key = "local:" + (try XCTUnwrap(b.fileName))
+        let oldFav = engine.isFavorite(key: key)
+        let oldView = engine.listViews.view(for: scope)
+        _ = engine.favorites.set(key, false)
+        var view = EntryViewSetting()
+        view.favorite = "on"
+        engine.listViews.set(view, for: scope)
+        defer {
+            engine.listViews.set(oldView ?? EntryViewSetting(), for: scope)
+            _ = engine.favorites.set(key, oldFav)
+        }
+
+        // お気に入り絞り込み中で、直前にお気に入りが外れた曲をタップしてもキュー投入に失敗しない
+        await engine.play(entryId: b.id, scope: scope)
+        XCTAssertNil(engine.message)
+        XCTAssertEqual(engine.current?.entryId, b.id)
+        XCTAssertTrue(backend.isPlaying)
+    }
+
+    func testRealAVPlayerBackendDefersSeekUntilReadyAndSetsBackgroundPolicy() async throws {
+        let (store, _, _) = try await prepare()
+        let a = try entry(store, "ローカルA")
+        let url = store.mediaDirectory.appendingPathComponent(try XCTUnwrap(a.fileName))
+        let backend = AVPlayerBackend()
+        XCTAssertEqual(backend.videoPlayer?.audiovisualBackgroundPlaybackPolicy, .continuesIfPossible)
+        backend.load(url: url)
+        backend.seek(to: 0.4)
+        backend.play()
+        XCTAssertTrue(backend.isPlaying, "readyToPlay 待ちの保留シーク中も再生意図を保持する")
+        XCTAssertEqual(backend.position, 0.4, accuracy: 0.05)
+        try await waitFor { backend.duration > 0.5 }
+        backend.stop()
+        XCTAssertFalse(backend.isPlaying)
+    }
+
+    func testPlayQueuedStartsCleanlyFromRestoredPendingState() async throws {
+        let (store, engine, backend) = try await prepare()
+        let saved = resumeStore()
+        let scope = try parentId(store)
+        let a = try entry(store, "ローカルA"), b = try entry(store, "ローカルB")
+        saved.observe(ResumeRecord(entryId: a.id, playlistId: scope, scope: scope, position: 25, duration: 200), paused: true)
+        saved.flush()
+        engine.resumeStore = saved
+        engine.restoreLast()
+        XCTAssertTrue(engine.restoredPending)
+
+        let added = await engine.enqueue(b, listId: scope, where: "next")
+        XCTAssertTrue(added)
+        await engine.playQueued(b.id)
+        XCTAssertEqual(engine.current?.entryId, b.id)
+        XCTAssertFalse(engine.restoredPending)
+        XCTAssertTrue(backend.isPlaying)
+    }
 }

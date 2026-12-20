@@ -132,6 +132,7 @@ struct FullPlayerView: View {
             hint = nil // 切り替えたら、「動画を保存していません」の表示は消す
             if !on {
                 pip.stopIfActive()
+                player.isPictureInPictureActive = false
                 exitFullscreen()
             } // 動画でなくなったら（曲が変わった・失敗した）、PiP・最大化を閉じる
         }
@@ -140,6 +141,7 @@ struct FullPlayerView: View {
             transitionTask?.cancel()
             toggleNoteTask?.cancel()
             pip.stopIfActive()
+            player.isPictureInPictureActive = false
             if maximized || transitionBackdrop { OrientationLock.set(.portrait) }
         }
         .task(id: (player.current?.entryId ?? "") + "/" + (player.current?.playlistId ?? "")) { location = await player.location() }
@@ -169,7 +171,16 @@ struct FullPlayerView: View {
                 VideoSurface(
                     player: player.videoPlayer,
                     videoGravity: maximized && videoFillMode ? .resizeAspectFill : .resizeAspect,
-                    pipBridge: pip
+                    pipBridge: pip,
+                    onShouldContinueAfterPiP: { [weak player] in
+                        player?.canContinueAfterPiPStop == true
+                    },
+                    onPiPStopContinuation: { [weak player] in
+                        player?.continuePlaybackAfterPiPStop()
+                    },
+                    onPiPActiveChanged: { [weak player] active in
+                        player?.isPictureInPictureActive = active
+                    }
                 )
                 .allowsHitTesting(false)
 

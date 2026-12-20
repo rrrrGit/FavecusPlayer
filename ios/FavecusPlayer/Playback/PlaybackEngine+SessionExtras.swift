@@ -41,6 +41,7 @@ extension PlaybackEngine {
         playTime.flush()
         if sleepTimer.consumeEndOfSong() { // 「この曲の終わりまで」：次の曲へ進まず、ここで止める
             endedAtTail = true
+            cancelPiPContinuation()
             backend.pause()
             refresh()
             return
@@ -67,7 +68,8 @@ extension PlaybackEngine {
             backend.load(url: audio)
             loadedFile = audio
             applyLeveling(file: audio, generation: generation)
-            backend.seek(to: resume)
+            if resume > 0 { backend.seek(to: resume) }
+            system?.activate()
             backend.play()
             message = "動画を再生できませんでした。音声に戻しました。"
             refresh()
@@ -139,7 +141,7 @@ extension PlaybackEngine {
             failureStreak = 0
             await load(id: current.entryId, playlistId: current.playlistId)
         } else {
-            await play(entryId: current.entryId, scope: scope ?? "*")
+            await play(entryId: current.entryId, scope: scope ?? "*", keepResumeSeek: true)
         }
     }
 
