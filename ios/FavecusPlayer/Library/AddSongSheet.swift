@@ -18,6 +18,7 @@ struct AddSongSheet: View {
     var allowPlaylistSelection = false
     @State private var url = ""
     @State private var selectedPlaylistId = ""
+    @State private var showPlaylistPicker = false
     @State private var resolvingLink = false
     @State private var userEditedURL = false
     @State private var working = false
@@ -48,12 +49,17 @@ struct AddSongSheet: View {
                                 .font(.footnote)
                                 .foregroundStyle(Theme.warning)
                         } else {
-                            Picker("追加先", selection: $selectedPlaylistId) {
-                                ForEach(choices) { choice in
-                                    Text(choice.label).tag(choice.id)
+                            let currentName = choices.first(where: { $0.id == selectedPlaylistId })?.name ?? "プレイリストを選択"
+                            Button { showPlaylistPicker = true } label: {
+                                HStack {
+                                    Text("追加先").foregroundStyle(Theme.muted)
+                                    Spacer()
+                                    Text(currentName).foregroundStyle(Theme.text).lineLimit(1)
+                                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.faint)
                                 }
+                                .contentShape(Rectangle())
                             }
-                            .foregroundStyle(Theme.text)
+                            .buttonStyle(.plain)
                         }
                     } else {
                         Text("追加先：\(playlistName)").font(.system(size: 13)).foregroundStyle(Theme.muted)
@@ -141,6 +147,11 @@ struct AddSongSheet: View {
                     if !choices.contains(where: { $0.id == selectedPlaylistId }) {
                         selectedPlaylistId = resolveInitialPlaylistId(in: choices)
                     }
+                }
+            }
+            .sheet(isPresented: $showPlaylistPicker) {
+                SinglePlaylistPickerSheet(choices: playlistChoices, selectedId: selectedPlaylistId) { picked in
+                    selectedPlaylistId = picked
                 }
             }
         }

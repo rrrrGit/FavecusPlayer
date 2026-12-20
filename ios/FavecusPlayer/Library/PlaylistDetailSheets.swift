@@ -10,7 +10,7 @@ final class HeroScrollTracker: ObservableObject {
 
     @MainActor
     func update(heroTop: CGFloat) {
-        let next = min(1, max(0, (-heroTop - 120) / 100))
+        let next = min(1, max(0, (-heroTop - 70) / 80))
         if abs(progress - next) > 0.005 || (next == 0 && progress != 0) || (next == 1 && progress != 1) {
             progress = next
         }

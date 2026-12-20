@@ -78,8 +78,9 @@ struct FullscreenVideoOverlay: View {
                                 Image(systemName: pip.isActive ? "pip.exit" : "pip.enter")
                                     .font(.system(size: 14, weight: .bold))
                                     .foregroundStyle(.white)
-                                    .frame(width: 38, height: 36)
+                                    .frame(minWidth: 44, minHeight: 44)
                                     .background(Capsule().fill(Color.black.opacity(0.55)))
+                                    .contentShape(Rectangle())
                             }
                             .accessibilityLabel(pip.isActive ? "ピクチャ・イン・ピクチャを終了" : "ピクチャ・イン・ピクチャで再生")
                         }
@@ -89,12 +90,12 @@ struct FullscreenVideoOverlay: View {
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: fillMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                                    .font(.system(size: 12, weight: .bold))
+                                    .font(.system(size: 13, weight: .bold))
                             }
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .frame(height: 36)
+                            .frame(minWidth: 44, minHeight: 44)
                             .background(Capsule().fill(Color.black.opacity(0.55)))
+                            .contentShape(Rectangle())
                         }
                         .accessibilityLabel(fillMode ? "動画全体を表示" : "画面いっぱいに拡大")
                     }
@@ -200,6 +201,7 @@ struct FullscreenVideoOverlay: View {
                 }
         )
         .onAppear { scheduleAutoHide() }
+        .onChange(of: player.current?.entryId) { _ in scrubbing = nil }
         .onDisappear { hideTask?.cancel() }
     }
 

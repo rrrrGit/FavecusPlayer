@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: 保存
 
-/// 保存（ダウンロード）の一覧：保存中・失敗・保存済み。取り消し・もう一度・削除ができる。
+/// 保存（ダウンロード）の一覧：保存中・失敗・保存済み。検索・再生・取り消し・もう一度・削除ができる。
 struct DownloadsTab: View {
     @ObservedObject var store: LibraryStore
     let services: Services
@@ -12,7 +12,7 @@ struct DownloadsTab: View {
         NavigationStack {
             Group {
                 if let downloads = services.downloads {
-                    DownloadsList(store: store, downloads: downloads, stopPlayback: { services.player?.stop() })
+                    DownloadsList(store: store, downloads: downloads, services: services, stopPlayback: { services.player?.stop() })
                 } else {
                     VStack { Spacer(); Text("保存を使えません").foregroundStyle(.secondary); Spacer() }.frame(maxWidth: .infinity)
                 }
@@ -25,6 +25,7 @@ struct DownloadsTab: View {
 
 private struct DownloadItem: Identifiable {
     let entry: EntryItem
+    let playlistId: String
     let key: String
     let record: DeviceMediaRecord
     var id: String { record.id }
@@ -40,23 +41,38 @@ private struct DownloadListSnapshot {
 }
 
 private struct DownloadsList: View {
+    @EnvironmentObject private var observer: ServicesObserver
     @ObservedObject var store: LibraryStore
     @ObservedObject var downloads: DownloadService
+    let services: Services
     let stopPlayback: () -> Void
     @AppStorage("downloadWiFiOnly") private var wifiOnly = false
+    @State private var searchQuery = ""
+    @State private var problemLimit = 10
+    @State private var savedLimit = 50
     @State private var confirmDeleteAll = false
+    @State private var pendingDeleteItem: DownloadItem?
     @State private var now = Date()
     @State private var reloading = false
     @State private var free: Int64?
     @State private var snapshot = DownloadListSnapshot()
-    /// 一覧に出す件数の上限（超えた分は、記録だけが残り、一覧には出さない）。
-    private static let problemLimit = 10
-    private static let savedLimit = 50
 
     private func summaryText(savedBytes: Int64) -> String {
         let saved = ByteCountFormatter.string(fromByteCount: savedBytes, countStyle: .file)
         guard let free else { return "保存済み \(saved)" }
         return "保存済み \(saved)・空き \(ByteCountFormatter.string(fromByteCount: free, countStyle: .file))"
+    }
+
+    private func filtered(_ items: [DownloadItem]) -> [DownloadItem] {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return items }
+        let tokens = PlaylistEntryFilter.normalize(trimmed).split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !tokens.isEmpty else { return items }
+        return items.filter { item in
+            let kindLabel = item.record.kind == "video" ? "動画 video" : "音声 audio"
+            let hay = PlaylistEntryFilter.normalize("\(item.entry.title) \(item.entry.videoId ?? "") \(kindLabel)")
+            return tokens.allSatisfy { hay.contains($0) }
+        }
     }
 
     /// 進み具合（downloads.progress）の連続更新ごとに全プレイリスト走査・ソートを繰り返さないよう、状態変化時だけ集計する。
@@ -65,14 +81,16 @@ private struct DownloadsList: View {
         var active: [DownloadItem] = []
         var problems: [DownloadItem] = []
         var saved: [DownloadItem] = []
-        for entry in store.document?.playlists.flatMap(\.entries) ?? [] where entry.type == "bilibili" {
-            guard let key = downloads.entryKeys[entry.id] else { continue }
-            for kind in ["audio", "video"] {
-                guard let record = downloads.record(key: key, kind: kind), record.state != .notDownloaded, seen.insert(record.id).inserted else { continue }
-                let item = DownloadItem(entry: entry, key: key, record: record)
-                if record.state.inProgress { active.append(item) }
-                else if downloads.isRecentProblem(record, now: now) { problems.append(item) }
-                else if record.state == .completed { saved.append(item) }
+        for list in store.document?.playlists ?? [] {
+            for entry in list.entries where entry.type == "bilibili" {
+                guard let key = downloads.entryKeys[entry.id] else { continue }
+                for kind in ["audio", "video"] {
+                    guard let record = downloads.record(key: key, kind: kind), record.state != .notDownloaded, seen.insert(record.id).inserted else { continue }
+                    let item = DownloadItem(entry: entry, playlistId: list.id, key: key, record: record)
+                    if record.state.inProgress { active.append(item) }
+                    else if downloads.isRecentProblem(record, now: now) { problems.append(item) }
+                    else if record.state == .completed { saved.append(item) }
+                }
             }
         }
         problems.sort { $0.record.updatedAt > $1.record.updatedAt }
@@ -92,45 +110,43 @@ private struct DownloadsList: View {
     }
 
     var body: some View {
-        let active = snapshot.active
-        let problems = snapshot.problems
-        let saved = snapshot.saved
+        let _ = observer
+        let active = filtered(snapshot.active)
+        let problems = filtered(snapshot.problems)
+        let saved = filtered(snapshot.saved)
         let savedCount = snapshot.savedCount
         let savedBytes = snapshot.savedBytes
         let busy = snapshot.busy
+        let hasQuery = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return List {
             Section {
-                HStack {
+                HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(summaryText(savedBytes: savedBytes)).font(.caption).foregroundStyle(Theme.muted)
-                        if busy && savedCount > 0 { Text("保存中のものがあるため、削除できません。").font(.caption2).foregroundStyle(Theme.muted) }
+                        if busy && savedCount > 0 { Text("保存中のものがあるため、一括削除できません。").font(.caption2).foregroundStyle(Theme.muted) }
                     }
                     Spacer()
-                    // 更新ボタンの左に、すべてのオフライン用データを削除するゴミ箱を横並びで置く（押すと確認を挟む）
-                    HStack(spacing: 0) {
-                        Button { confirmDeleteAll = true } label: {
-                            Image(systemName: "trash").frame(width: 44, height: 44).contentShape(Rectangle())
+                    Button {
+                        Task {
+                            reloading = true
+                            await downloads.reload()
+                            free = downloads.freeBytes()
+                            reloading = false
                         }
-                        .buttonStyle(.borderless)
-                        .tint(.red)
-                        .disabled(busy || savedCount == 0)
-                        .accessibilityLabel("すべてのオフライン用データを削除")
-                        Button {
-                            Task {
-                                reloading = true
-                                await downloads.reload()
-                                free = downloads.freeBytes()
-                                reloading = false
-                            }
-                        } label: {
-                            Image(systemName: "arrow.clockwise").frame(width: 44, height: 44).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(reloading)
-                        .accessibilityLabel("更新")
+                    } label: {
+                        Image(systemName: "arrow.clockwise").frame(width: 44, height: 44).contentShape(Rectangle())
                     }
+                    .buttonStyle(.borderless)
+                    .disabled(reloading)
+                    .accessibilityLabel("一覧を更新")
                 }
                 Toggle("Wi-Fi接続時のみ保存", isOn: $wifiOnly)
+                if savedCount > 0 {
+                    Button(role: .destructive) { confirmDeleteAll = true } label: {
+                        Label("保存済みデータをすべて削除", systemImage: "trash")
+                    }
+                    .disabled(busy)
+                }
             }
             if let message = downloads.message, !message.isEmpty {
                 Section {
@@ -142,26 +158,37 @@ private struct DownloadsList: View {
                 }
             }
             if !active.isEmpty {
-                Section { ForEach(active) { row($0) } } header: { SectionLabel(text: "保存中") }
+                Section { ForEach(active) { row($0) } } header: { SectionLabel(text: "保存中（\(active.count)）") }
             }
             if !problems.isEmpty {
                 Section {
-                    ForEach(problems.prefix(Self.problemLimit)) { row($0) }
+                    ForEach(problems.prefix(problemLimit)) { row($0) }
+                    if problems.count > problemLimit {
+                        Button("さらに表示（残り \(problems.count - problemLimit)件）") {
+                            problemLimit += 20
+                        }
+                        .foregroundStyle(Theme.accent)
+                    }
                 } header: {
-                    SectionLabel(text: "保存できなかったもの")
-                } footer: {
-                    if problems.count > Self.problemLimit { Text("他 \(problems.count - Self.problemLimit) 件は表示していません（記録は残っています）。") }
+                    SectionLabel(text: "保存できなかったもの（\(problems.count)）")
                 }
             }
             Section {
-                if saved.isEmpty { Text("保存した曲はありません").foregroundStyle(.secondary) }
-                ForEach(saved.prefix(Self.savedLimit)) { row($0) }
+                if saved.isEmpty {
+                    Text(hasQuery ? "一致する保存済みの曲はありません" : "保存した曲はありません").foregroundStyle(.secondary)
+                }
+                ForEach(saved.prefix(savedLimit)) { row($0) }
+                if saved.count > savedLimit {
+                    Button("さらに表示（残り \(saved.count - savedLimit)件）") {
+                        savedLimit += 50
+                    }
+                    .foregroundStyle(Theme.accent)
+                }
             } header: {
-                SectionLabel(text: "保存済み")
-            } footer: {
-                if saved.count > Self.savedLimit { Text("新しい \(Self.savedLimit) 件を表示しています（他 \(saved.count - Self.savedLimit) 件は、曲のメニューから確認できます）。") }
+                SectionLabel(text: "保存済み（\(saved.count)）")
             }
         }
+        .searchable(text: $searchQuery, prompt: "曲名・動画ID・音声/動画で検索")
         .confirmationDialog(
             "保存した音声・動画 \(savedCount)件（\(ByteCountFormatter.string(fromByteCount: savedBytes, countStyle: .file))）を、この端末から削除します。曲やプレイリストは消えません。再生を停止します。元に戻せません。",
             isPresented: $confirmDeleteAll, titleVisibility: .visible
@@ -174,6 +201,22 @@ private struct DownloadsList: View {
                 }
             }
             Button("キャンセル", role: .cancel) {}
+        }
+        .confirmationDialog(
+            "「\(pendingDeleteItem?.entry.title.isEmpty == false ? (pendingDeleteItem?.entry.title ?? "") : "（無題）")」の保存データ（\(pendingDeleteItem?.record.kind == "video" ? "動画" : "音声")）を削除しますか？曲やプレイリストは消えません。",
+            isPresented: Binding(get: { pendingDeleteItem != nil }, set: { if !$0 { pendingDeleteItem = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("削除する", role: .destructive) {
+                if let target = pendingDeleteItem {
+                    Task {
+                        await downloads.remove(key: target.key, kind: target.record.kind)
+                        free = downloads.freeBytes()
+                    }
+                }
+                pendingDeleteItem = nil
+            }
+            Button("キャンセル", role: .cancel) { pendingDeleteItem = nil }
         }
         .scrollContentBackground(.hidden)
         .background(Theme.background)
@@ -197,23 +240,88 @@ private struct DownloadsList: View {
     @ViewBuilder
     private func row(_ item: DownloadItem) -> some View {
         let record = item.record
-        VStack(alignment: .leading, spacing: 4) {
-            Text(item.entry.title.isEmpty ? "（無題）" : item.entry.title).lineLimit(2)
-            HStack(spacing: 8) {
-                Text(detail(record)).font(.caption).textSelection(.enabled).foregroundStyle(record.state == .failed ? Theme.warning : Theme.muted).lineLimit(2)
-                if record.state.inProgress {
-                    if let value = downloads.progress[record.id] { ProgressView(value: value).frame(maxWidth: 80) } else { ProgressView().controlSize(.mini) }
+        let thumb = services.artwork.thumbnailImage(for: item.key)
+        HStack(spacing: 10) {
+            HStack(spacing: 10) {
+                ArtworkTile(image: thumb, side: 56, corner: 5)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.entry.title.isEmpty ? "（無題）" : item.entry.title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(2)
+                    HStack(spacing: 8) {
+                        Text(detail(record))
+                            .font(.caption)
+                            .foregroundStyle(record.state == .failed ? Theme.warning : Theme.muted)
+                            .lineLimit(2)
+                        if record.state.inProgress {
+                            if let value = downloads.progress[record.id] {
+                                ProgressView(value: value).frame(maxWidth: 80)
+                            } else {
+                                ProgressView().controlSize(.mini)
+                            }
+                        }
+                    }
                 }
+                Spacer(minLength: 0)
             }
-        }
-        .contextMenu {
-            if let text = record.message { Button { Clipboard.copy(text) } label: { Label("エラーの内容をコピー", systemImage: "doc.on.doc") } }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard record.state == .completed, let player = services.player else { return }
+                Task { await player.play(entryId: item.entry.id, scope: item.playlistId) }
+            }
+
+            Menu {
+                if record.state == .completed, let player = services.player {
+                    Button {
+                        Task { await player.play(entryId: item.entry.id, scope: item.playlistId) }
+                    } label: {
+                        Label("再生", systemImage: "play.fill")
+                    }
+                }
+                if record.state.inProgress {
+                    Button(role: .destructive) {
+                        downloads.cancel(key: item.key, kind: record.kind)
+                    } label: {
+                        Label("取り消し", systemImage: "xmark.circle")
+                    }
+                } else {
+                    if record.state != .completed {
+                        Button {
+                            downloads.save(entry: item.entry, kind: record.kind)
+                        } label: {
+                            Label("もう一度保存", systemImage: "arrow.clockwise")
+                        }
+                    }
+                    if let text = record.message, !text.isEmpty {
+                        Button { Clipboard.copy(text) } label: {
+                            Label("エラーの内容をコピー", systemImage: "doc.on.doc")
+                        }
+                    }
+                    Button(role: .destructive) {
+                        if record.state == .completed {
+                            pendingDeleteItem = item
+                        } else {
+                            Task { await downloads.remove(key: item.key, kind: record.kind) }
+                        }
+                    } label: {
+                        Label("削除", systemImage: "trash")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(Theme.muted)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("操作メニュー")
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if record.state.inProgress {
                 Button("取り消し", role: .destructive) { downloads.cancel(key: item.key, kind: record.kind) }
             } else if record.state == .completed {
-                Button("削除", role: .destructive) { Task { await downloads.remove(key: item.key, kind: record.kind) } }
+                Button("削除", role: .destructive) { pendingDeleteItem = item }
             } else {
                 Button("削除", role: .destructive) { Task { await downloads.remove(key: item.key, kind: record.kind) } }
                 Button("もう一度") { downloads.save(entry: item.entry, kind: record.kind) }.tint(.blue)
@@ -239,6 +347,7 @@ private struct DownloadsList: View {
 
 // MARK: 設定
 
+/// 設定タブ：PC版と同じ4カテゴリ（再生・表示 / アカウント・連携 / ライブラリ管理 / アプリ・ヘルプ）に整理。
 struct SettingsTab: View {
     @ObservedObject var store: LibraryStore
     let hasImporter: Bool
@@ -246,6 +355,8 @@ struct SettingsTab: View {
     let hasSync: Bool
     let hasBilibili: Bool
     let services: Services
+    var sync: SyncCoordinator? = nil
+    var bilibili: BilibiliAccount? = nil
     @Binding var showPlayer: Bool
     let openPicker: () -> Void
     let openExport: () -> Void
@@ -256,74 +367,281 @@ struct SettingsTab: View {
     @AppStorage("downloadVideoHeight") private var videoHeight = 720
     @AppStorage("weightedShuffle") private var weighted = true
     @AppStorage("volumeLeveling") private var leveling = true
-    @State private var confirmResetCounts = false
+
+    private var cleanupWordsCount: Int {
+        store.document?.settings?.titleCleanupWords?.count ?? 0
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                Section("アカウントと同期") {
-                    if hasSync { Button { openSync() } label: { Label("プレイリストの同期", systemImage: "arrow.triangle.2.circlepath") } }
-                    if hasBilibili { Button { openBilibili() } label: { Label("Bilibiliのログイン", systemImage: "person.crop.circle") } }
-                }
-                Section("データ") {
-                    if hasImporter { Button { openPicker() } label: { Label("ZIPを取り込む", systemImage: "square.and.arrow.down") } }
-                    if hasExporter { Button { openExport() } label: { Label("ZIPへ出力する", systemImage: "square.and.arrow.up") } }
-                    NavigationLink { TitleCleanupWordsView(store: store) } label: { Label("自動消去単語", systemImage: "text.badge.minus") }
-                    NavigationLink { ArtworkRefreshView(store: store, artwork: services.artwork, downloads: services.downloads) } label: { Label("サムネイルの更新・管理", systemImage: "photo.on.rectangle.angled") }
-                    NavigationLink { ShareShortcutGuideView() } label: { Label("共有シートから曲を追加", systemImage: "arrow.up.right.square") }
-                }
-                Section {
-                    Toggle("Wi-Fi接続時のみ保存", isOn: $wifiOnly)
-                    Picker("動画の画質", selection: $videoHeight) {
-                        ForEach(DownloadService.heightChoices, id: \.self) { Text("\($0)p").tag($0) }
+                Section("再生・表示") {
+                    NavigationLink {
+                        PlaybackDisplaySettingsView(counts: services.player?.counts)
+                    } label: {
+                        SettingsRowLabel(
+                            title: "再生・音量・シャッフル",
+                            icon: "slider.horizontal.3",
+                            meta: "\(weighted ? "優先オン" : "均等")・\(leveling ? "音量揃え" : "標準")"
+                        )
                     }
-                } header: {
-                    Text("保存")
-                } footer: {
-                    Text("動画を保存するときの画質です。選んだ画質がない動画は、近い画質で保存します。保存済みの動画の画質は変わりません（変えるときは、保存を削除してから保存し直します）。")
-                }
-                if let counts = services.player?.counts {
-                    Section {
-                        Toggle("最近聴いていない曲を優先する", isOn: Binding(get: { weighted }, set: { value in weighted = value; counts.setWeighted(value) }))
-                        Button("再生回数をリセット", role: .destructive) { confirmResetCounts = true }
-                    } header: {
-                        Text("シャッフル")
-                    } footer: {
-                        Text("直近に再生した曲や手動で飛ばした曲は後ろに回りやすくなります。お気に入りと再生回数も考慮します。同じ動画・パートは、別のリストでも共通の回数です。プレイリストの同期を有効にすると、Windows版とも共通になります（ローカルの曲は、この端末だけ）。リセットは、次にシャッフルを始めたときから反映されます。")
+                    NavigationLink {
+                        DownloadSettingsView()
+                    } label: {
+                        SettingsRowLabel(
+                            title: "保存・画質の設定",
+                            icon: "arrow.down.circle",
+                            meta: "\(videoHeight)p\(wifiOnly ? "・Wi-Fiのみ" : "")"
+                        )
                     }
-                }
-                Section {
-                    Toggle("曲ごとの音量差を自動で揃える", isOn: $leveling)
-                } header: {
-                    Text("音量")
-                } footer: {
-                    Text("音量が大きい曲だけを、小さくします（大きくはしません）。保存済み・ローカルの曲が対象で、初めて再生する曲は、音量を測るため、数秒だけ遅れて反映されます。測った結果は、この端末に覚えます。")
-                }
-                Section("自動リストと統計") {
                     if let autoSettings = services.player?.autoSettings {
-                        NavigationLink { AutoListSettingsView(store: autoSettings, player: services.player) } label: { Label("自動リストの設定", systemImage: "list.bullet.rectangle") }
+                        NavigationLink {
+                            AutoListSettingsView(store: autoSettings, player: services.player)
+                        } label: {
+                            SettingsRowLabel(title: "自動リストの設定", icon: "list.bullet.rectangle", meta: nil)
+                        }
                     }
-                    NavigationLink { StatsView(player: services.player) } label: { Label("再生統計", systemImage: "chart.bar.xaxis") }
-                    NavigationLink { AuditView(store: store, player: services.player) } label: { Label("ライブラリの点検", systemImage: "checklist") }
                 }
-                Section("最近削除") {
-                    NavigationLink { TrashView(store: store) } label: { Label("最近削除", systemImage: "trash.circle") }
+
+                Section("アカウント・連携") {
+                    if hasSync {
+                        Button { openSync() } label: {
+                            HStack(spacing: 8) {
+                                Label("プレイリストの同期", systemImage: "arrow.triangle.2.circlepath")
+                                    .foregroundStyle(Theme.text)
+                                Spacer(minLength: 4)
+                                if let sync {
+                                    SyncStatusBadge(sync: sync)
+                                }
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(Theme.faint)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                    }
+                    if hasBilibili {
+                        Button { openBilibili() } label: {
+                            HStack(spacing: 8) {
+                                Label("Bilibiliのログイン", systemImage: "person.crop.circle")
+                                    .foregroundStyle(Theme.text)
+                                Spacer(minLength: 4)
+                                if let bilibili {
+                                    BilibiliStatusBadge(account: bilibili)
+                                }
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(Theme.faint)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                    }
+                    NavigationLink {
+                        ShareShortcutGuideView()
+                    } label: {
+                        SettingsRowLabel(title: "共有シートから曲を追加", icon: "arrow.up.right.square", meta: nil)
+                    }
                 }
-                Section("アプリ") {
-                    Button { openDiagnostics() } label: { Label("診断", systemImage: "stethoscope") }
+
+                Section("ライブラリ管理") {
+                    if hasImporter {
+                        Button { openPicker() } label: {
+                            SettingsActionRow(title: "ZIPを取り込む", icon: "square.and.arrow.down")
+                        }
+                    }
+                    if hasExporter {
+                        Button { openExport() } label: {
+                            SettingsActionRow(title: "ZIPへ出力する", icon: "square.and.arrow.up")
+                        }
+                    }
+                    NavigationLink {
+                        TitleCleanupWordsView(store: store)
+                    } label: {
+                        SettingsRowLabel(title: "自動消去単語", icon: "text.badge.minus", meta: "\(cleanupWordsCount)語句")
+                    }
+                    NavigationLink {
+                        ArtworkRefreshView(store: store, artwork: services.artwork, downloads: services.downloads)
+                    } label: {
+                        SettingsRowLabel(title: "サムネイルの更新・管理", icon: "photo.on.rectangle.angled", meta: nil)
+                    }
+                    NavigationLink {
+                        AuditView(store: store, player: services.player)
+                    } label: {
+                        SettingsRowLabel(title: "ライブラリの点検", icon: "checklist", meta: nil)
+                    }
+                    NavigationLink {
+                        StatsView(player: services.player)
+                    } label: {
+                        SettingsRowLabel(title: "再生統計", icon: "chart.bar.xaxis", meta: nil)
+                    }
+                    NavigationLink {
+                        TrashView(store: store)
+                    } label: {
+                        TrashCountRowLabel(trash: store.trash)
+                    }
+                }
+
+                Section("アプリ・ヘルプ") {
+                    Button { openDiagnostics() } label: {
+                        SettingsActionRow(title: "診断・アプリ情報", icon: "stethoscope")
+                    }
                     LabeledContent("バージョン", value: AppInfo.versionText)
                 }
             }
-            .buttonStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             .navigationTitle("設定")
-            .confirmationDialog("再生回数をすべて0に戻します。同期している他の端末の回数も、同じように0になります。元に戻せません。", isPresented: $confirmResetCounts, titleVisibility: .visible) {
-                Button("リセットする", role: .destructive) { Task { await services.player?.counts?.reset() } }
-                Button("キャンセル", role: .cancel) {}
-            }
         }
         .miniPlayer(services, showPlayer: $showPlayer)
+    }
+}
+
+private struct SettingsRowLabel: View {
+    let title: String
+    let icon: String
+    let meta: String?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Label(title, systemImage: icon).foregroundStyle(Theme.text)
+            if let meta, !meta.isEmpty {
+                Spacer(minLength: 4)
+                Text(meta)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+            }
+        }
+    }
+}
+
+private struct SettingsActionRow: View {
+    let title: String
+    let icon: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Label(title, systemImage: icon).foregroundStyle(Theme.text)
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.faint)
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+private struct SyncStatusBadge: View {
+    @ObservedObject var sync: SyncCoordinator
+
+    var body: some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(isWarning ? Theme.warning : (sync.status.enabled ? Theme.mint : Theme.muted))
+            .lineLimit(1)
+    }
+
+    private var isWarning: Bool {
+        sync.status.state == .blocked || sync.status.state == .error
+    }
+
+    private var text: String {
+        switch sync.status.state {
+        case .blocked: return "停止中"
+        case .off: return "オフ"
+        case .syncing: return "同期中"
+        case .error: return "エラー"
+        case .idle: return "オン"
+        }
+    }
+}
+
+private struct BilibiliStatusBadge: View {
+    @ObservedObject var account: BilibiliAccount
+
+    var body: some View {
+        Text(account.profile.loggedIn ? (account.profile.name.isEmpty ? "ログイン済み" : account.profile.name) : "未ログイン")
+            .font(.footnote)
+            .foregroundStyle(account.profile.loggedIn ? Theme.mint : Theme.muted)
+            .lineLimit(1)
+    }
+}
+
+private struct TrashCountRowLabel: View {
+    @ObservedObject var trash: TrashStore
+
+    var body: some View {
+        SettingsRowLabel(
+            title: "最近削除",
+            icon: "trash.circle",
+            meta: trash.items.isEmpty ? nil : "\(trash.items.count)件"
+        )
+    }
+}
+
+/// 設定 →「再生・音量・シャッフル」。音量揃えとシャッフルの重み付け・再生回数リセット。
+struct PlaybackDisplaySettingsView: View {
+    let counts: PlayCountStore?
+    @AppStorage("weightedShuffle") private var weighted = true
+    @AppStorage("volumeLeveling") private var leveling = true
+    @State private var confirmResetCounts = false
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("曲ごとの音量差を自動で揃える", isOn: $leveling)
+            } header: {
+                Text("音量")
+            } footer: {
+                Text("音量が大きい曲だけを小さく揃えます（保存済み・ローカル曲が対象）。初回再生時は計測のため数秒後に反映されます。")
+            }
+            if let counts {
+                Section {
+                    Toggle("最近聴いていない曲を優先する", isOn: Binding(get: { weighted }, set: { value in
+                        weighted = value
+                        counts.setWeighted(value)
+                    }))
+                    Button("再生回数をリセット", role: .destructive) { confirmResetCounts = true }
+                } header: {
+                    Text("シャッフル")
+                } footer: {
+                    Text("直近に再生した曲やスキップした曲を後ろへ回し、お気に入り・再生回数も考慮します。同期オン時はPC版と共通の回数になります。")
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .navigationTitle("再生・音量・シャッフル")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("再生回数をすべて0に戻します。同期している他の端末の回数も、同じように0になります。元に戻せません。", isPresented: $confirmResetCounts, titleVisibility: .visible) {
+            Button("リセットする", role: .destructive) { Task { await counts?.reset() } }
+            Button("キャンセル", role: .cancel) {}
+        }
+    }
+}
+
+/// 設定 →「保存・画質の設定」。
+struct DownloadSettingsView: View {
+    @AppStorage("downloadWiFiOnly") private var wifiOnly = false
+    @AppStorage("downloadVideoHeight") private var videoHeight = 720
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Wi-Fi接続時のみ保存", isOn: $wifiOnly)
+                Picker("動画の画質", selection: $videoHeight) {
+                    ForEach(DownloadService.heightChoices, id: \.self) { Text("\($0)p").tag($0) }
+                }
+            } header: {
+                Text("保存の設定")
+            } footer: {
+                Text("動画を保存するときの画質です。選んだ画質がない動画は近い画質で保存します。保存済みの動画は削除して保存し直すと変更されます。")
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.background)
+        .navigationTitle("保存・画質の設定")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -386,6 +704,7 @@ struct ShareShortcutGuideView: View {
 struct TitleCleanupWordsView: View {
     @ObservedObject var store: LibraryStore
     @State private var draft = ""
+    @State private var pendingAddWord: String?
 
     private var words: [String] { store.document?.settings?.titleCleanupWords ?? [] }
 
@@ -397,8 +716,8 @@ struct TitleCleanupWordsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .submitLabel(.done)
-                        .onSubmit { addWord() }
-                    Button("追加") { addWord() }
+                        .onSubmit { requestAddWord() }
+                    Button("追加") { requestAddWord() }
                         .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || words.count >= 200)
                 }
             } header: {
@@ -415,9 +734,12 @@ struct TitleCleanupWordsView: View {
                             Text(word)
                             Spacer()
                             Button(role: .destructive) { removeWord(word) } label: {
-                                Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.muted)
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(Theme.muted)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.borderless)
                             .accessibilityLabel("\(word)を削除")
                         }
                     }
@@ -428,14 +750,29 @@ struct TitleCleanupWordsView: View {
         .background(Theme.background)
         .navigationTitle("自動消去単語")
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog(
+            "「\(pendingAddWord ?? "")」を追加しますか？既存のすべての曲名からもこの語句が取り除かれます（元に戻せません）。",
+            isPresented: Binding(get: { pendingAddWord != nil }, set: { if !$0 { pendingAddWord = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("追加して適用") {
+                if let word = pendingAddWord { commitAddWord(word) }
+                pendingAddWord = nil
+            }
+            Button("キャンセル", role: .cancel) { pendingAddWord = nil }
+        }
     }
 
-    private func addWord() {
+    private func requestAddWord() {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, words.count < 200 else { return }
         let lower = trimmed.lowercased()
         if words.contains(where: { $0.lowercased() == lower }) { draft = ""; return }
-        let next = words + [trimmed]
+        pendingAddWord = trimmed
+    }
+
+    private func commitAddWord(_ word: String) {
+        let next = words + [word]
         draft = ""
         Task { await store.applyTitleCleanupWords(next, updatedAt: Int(Date().timeIntervalSince1970 * 1000), bySync: false, applyExisting: true) }
     }
@@ -473,11 +810,17 @@ struct ArtworkRefreshView: View {
     }
 }
 
+private struct ArtworkSummaryTrigger: Equatable {
+    let revision: Int
+    let isRunning: Bool
+}
+
 private struct ArtworkRefreshContent: View {
     @ObservedObject var store: LibraryStore
     @ObservedObject var artwork: ArtworkStore
     @ObservedObject var downloads: DownloadService
     @State private var cacheSummary: (files: Int, bytes: Int64) = (0, 0)
+    @State private var loadedSummary = false
     @State private var confirmRebuild = false
 
     private var allEntries: [EntryItem] {
@@ -492,9 +835,13 @@ private struct ArtworkRefreshContent: View {
         List {
             Section {
                 LabeledContent("保存済みキャッシュ") {
-                    Text("\(cacheSummary.files)件・\(ByteCountFormatter.string(fromByteCount: cacheSummary.bytes, countStyle: .file))")
-                        .foregroundStyle(Theme.muted)
-                        .monospacedDigit()
+                    if loadedSummary {
+                        Text("\(cacheSummary.files)件・\(ByteCountFormatter.string(fromByteCount: cacheSummary.bytes, countStyle: .file))")
+                            .foregroundStyle(Theme.muted)
+                            .monospacedDigit()
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
                 }
             } header: {
                 Text("現在の状態")
@@ -563,9 +910,18 @@ private struct ArtworkRefreshContent: View {
         }
         .scrollContentBackground(.hidden)
         .background(Theme.background)
-        .onAppear { refreshSummary() }
-        .onChange(of: artwork.revision) { _ in refreshSummary() }
-        .onChange(of: downloads.artworkRefresh?.isRunning) { _ in refreshSummary() }
+        .task(id: ArtworkSummaryTrigger(revision: artwork.revision, isRunning: isRunning)) {
+            if loadedSummary && isRunning {
+                // 更新中の連続 revision 変化では毎回ディスク走査せず間引く
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                if Task.isCancelled { return }
+            }
+            let summary = await artwork.cacheSummaryAsync()
+            if !Task.isCancelled {
+                cacheSummary = summary
+                loadedSummary = true
+            }
+        }
         .confirmationDialog(
             "保存済みのサムネイル画像（古い低画質画像を含む）をすべて削除し、ライブラリ内の全曲を最新画質で取得し直します。曲・プレイリスト・保存済みの動画や音声は消えません。",
             isPresented: $confirmRebuild,
@@ -576,9 +932,5 @@ private struct ArtworkRefreshContent: View {
             }
             Button("キャンセル", role: .cancel) {}
         }
-    }
-
-    private func refreshSummary() {
-        cacheSummary = artwork.cacheSummary()
     }
 }

@@ -53,7 +53,12 @@ struct AuditView: View {
                                 HStack {
                                     Text("\(index + 1)つ目：\(entry.title.isEmpty ? "（無題）" : entry.title)").font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
                                     Spacer()
-                                    Button("外す", role: .destructive) { remove(group.playlistId, entry.id) }.font(.system(size: 12))
+                                    Button("外す", role: .destructive) { remove(group.playlistId, entry.id) }
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .padding(.horizontal, 12)
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
+                                        .buttonStyle(.borderless)
                                 }
                             }
                         }
@@ -68,7 +73,12 @@ struct AuditView: View {
                                 Text("\(item.playlistName)（\(item.fileName)）").font(.system(size: 11)).foregroundStyle(Theme.muted).lineLimit(1)
                             }
                             Spacer()
-                            Button("外す", role: .destructive) { remove(item.playlistId, item.entryId) }.font(.system(size: 12))
+                            Button("外す", role: .destructive) { remove(item.playlistId, item.entryId) }
+                                .font(.system(size: 13, weight: .semibold))
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                                .buttonStyle(.borderless)
                         }
                     }
                 } header: { Text("リンク切れ（ローカルの曲のファイルがない）") } footer: { Text("外した曲は、「最近削除」に、30日間、保管されます。") }
@@ -78,7 +88,6 @@ struct AuditView: View {
                 Text("点検できませんでした").foregroundStyle(Theme.warning)
             }
         }
-        .buttonStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .navigationTitle("ライブラリの点検")

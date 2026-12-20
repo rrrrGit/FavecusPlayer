@@ -12,6 +12,8 @@ final class LibraryStoreTests: XCTestCase {
         let c = PlaylistItem(id: "c", name: "C", childIds: [], entries: [entry])
         let doc = LibraryDocument(rootPlaylistIds: ["r"], playlists: [root, a, b, c])
         XCTAssertEqual(doc.descendantCount("r"), 2)
+        XCTAssertEqual(doc.totalSongCount("r"), 2)
+        XCTAssertEqual(doc.totalSongCount("b"), 2)
         XCTAssertEqual(doc.path(to: "c"), ["r", "b", "c"])
         XCTAssertEqual(doc.branch("r", order: "count-asc").map(\.id), ["r", "a", "c", "b"])
         XCTAssertEqual(doc.branch("r").map(\.id), ["r", "b", "c", "a"])
