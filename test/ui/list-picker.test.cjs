@@ -83,22 +83,35 @@ test('URL additions use checkboxes and keep the modal open if no destination is 
   destinations.find(x => x.value === h.a).checked = true; destinations.find(x => x.value === h.target).checked = true; if (h.node('url-load')) await h.node('url-load').onclick(); await h.submit();
   assert.equal(h.store.Playlist(h.a).entries.at(-1).title, '新曲'); assert.equal(h.store.Playlist(h.target).entries[0].title, '新曲');
 });
-test('settings shows ordered category buttons and back persists only the edited section', async t => {
+test('settings shows grouped category buttons, back discards unsaved edits, and submit saves only the edited section', async t => {
   const h = Harness(t); h.run('Settings()');
-  const buttons = h.node('settings-sections').children;
-  assert.deepEqual(buttons.map(x => x.textContent), ['プレイリストの出力›', '使い方›', '自動消去単語設定›', 'Discordアクティビティ›', 'ミニプレイヤー、タスクバー›', '再生・表示›', 'キーコンフィグ›', 'シャッフルの再生回数›', 'バージョン更新›', 'プレイリストの同期›', '自動リスト›', 'ライブラリの点検›', '出力デバイス›', '再生統計›', '最近削除›']);
+  const groups = h.node('settings-sections').children;
+  assert.deepEqual(groups.map(g => g.querySelector('h4').textContent), ['再生・表示', 'アカウント・連携', 'ライブラリ管理', 'アプリ・ヘルプ']);
+  const buttons = h.node('settings-sections').querySelectorAll('button');
+  assert.deepEqual(buttons.map(b => b.dataset.setting), [
+    'playback', 'shuffle', 'output', 'autolist', 'keys', 'taskbar',
+    'sync', 'discord',
+    'transfer', 'title-words', 'audit', 'stats', 'trash',
+    'release', 'help',
+  ]);
+  const openSetting = id => h.node('settings-sections').querySelectorAll('button').find(b => b.dataset.setting === id).click();
   assert.equal(h.node('discord-id'), undefined); assert.equal(h.node('taskbar-width'), undefined); assert.ok(h.node('master-volume')); assert.ok(h.node('bili-account-state'));
-  await buttons[3].click(); assert.equal(h.node('modal-title').textContent, 'Discordアクティビティ'); assert.equal(h.node('modal-back').classList.contains('hidden'), false);
+  await openSetting('discord'); assert.equal(h.node('modal-title').textContent, 'Discordアクティビティ'); assert.equal(h.node('modal-back').classList.contains('hidden'), false);
   h.node('discord-id').value = '123456789012345678'; h.node('discord-enabled').checked = true;
+  // 「← 戻る」は未保存の変更を破棄して設定一覧に戻る
   await h.node('modal-back').click(); assert.equal(h.node('modal-title').textContent, '設定・連携'); assert.equal(h.node('modal').open, true);
+  assert.equal(h.store.data.settings.discordEnabled, false); assert.equal(h.calls.length, 0);
+  // 「保存」ボタンで該当セクションのみ保存される
+  await openSetting('discord'); h.node('discord-id').value = '123456789012345678'; h.node('discord-enabled').checked = true;
+  await h.submit(); assert.equal(h.node('modal-title').textContent, '設定・連携'); assert.equal(h.node('modal').open, true);
   assert.equal(h.store.data.settings.discordEnabled, true); assert.equal(h.store.data.settings.taskbarWidth, 500);
   assert.deepEqual(h.calls.at(-1).settings, { discordEnabled: true, discordClientId: '123456789012345678', discordImageKey: 'favecus_player_music', hideWhenPaused: true, discordThumbnail: true, discordVideoLink: true, discordThumbnailSize: 'small' });
-  await h.node('settings-sections').children[4].click(); h.node('taskbar-width').value = '460'; if (h.node('url-load')) await h.node('url-load').onclick(); await h.submit();
+  await openSetting('taskbar'); h.node('taskbar-width').value = '460'; await h.submit();
   assert.equal(h.store.data.settings.taskbarWidth, 460); assert.equal(h.store.data.settings.discordEnabled, true); assert.equal(h.node('modal-title').textContent, '設定・連携');
 });
-test('invalid details stay editable, closing discards details, and adding a phrase applies immediately', async t => {
+test('invalid details stay editable on submit, back/close discards details, and adding a phrase applies immediately', async t => {
   const h = Harness(t); h.run('DiscordSettings()'); h.node('discord-enabled').checked = true; h.node('discord-id').value = 'invalid';
-  await h.node('modal-back').click(); assert.equal(h.node('modal-title').textContent, 'Discordアクティビティ'); assert.equal(h.store.data.settings.discordEnabled, false);
+  await h.submit(); assert.equal(h.node('modal-title').textContent, 'Discordアクティビティ'); assert.equal(h.store.data.settings.discordEnabled, false);
   assert.match(h.node('modal-notice').textContent, /Application ID/); h.run('CloseModal()'); assert.equal(h.node('modal').open, false);
   h.run('TitleWordsSettings()'); h.node('title-word-input').value = 'TEST'; await h.node('title-word-add').click();
   assert.equal(h.store.Playlist(h.source).entries[0].title, '曲A'); assert.ok(h.store.data.settings.titleCleanupWords.includes('TEST'));
@@ -108,7 +121,7 @@ test('invalid details stay editable, closing discards details, and adding a phra
 test('closing while a settings save is pending does not reopen it on completion; cancelled file selection can retry', async t => {
   const h = Harness(t); let finish;
   h.api.action = action => new Promise(resolve => { finish = () => resolve(h.store.Apply(action)); });
-  h.run('TaskbarSettings()'); h.node('taskbar-width').value = '470'; const pending = h.node('modal-back').click();
+  h.run('TaskbarSettings()'); h.node('taskbar-width').value = '470'; const pending = h.submit();
   h.run('CloseModal()'); finish(); await pending; assert.equal(h.node('modal').open, false); assert.equal(h.store.data.settings.taskbarWidth, 470);
   h.run('AddLocalFiles()'); if (h.node('url-load')) await h.node('url-load').onclick(); await h.submit(); assert.equal(h.node('modal').open, true); assert.equal(h.node('modal-submit').disabled, false);
 });
@@ -131,11 +144,12 @@ test('a late duplicate check after closing never adds rows or reopens the dialog
   h.run('CloseModal()'); await finish(); await pending;
   assert.equal(h.node('modal').open, false); assert.equal(h.store.Playlist(h.target).entries.length, 0); assert.equal(h.review.plans.size, 0);
 });
-test('playback settings append after existing categories and save only the background display preferences', async t => {
-  const h = Harness(t); h.run('Settings()'); await h.node('settings-sections').children[5].click();
+test('playback settings open from grouped settings and save only the background display preferences on submit', async t => {
+  const h = Harness(t); h.run('Settings()');
+  await h.node('settings-sections').querySelectorAll('button').find(b => b.dataset.setting === 'playback').click();
   assert.equal(h.node('modal-title').textContent, '再生・表示'); assert.equal(h.node('auto-thumbnail').checked, true); assert.equal(h.node('auto-thumbnail-minutes').value, '5');
   h.node('auto-thumbnail-minutes').value = '12'; h.node('auto-thumbnail').checked = false;
-  await h.node('modal-back').click(); assert.equal(h.node('modal-title').textContent, '設定・連携');
+  await h.submit(); assert.equal(h.node('modal-title').textContent, '設定・連携');
   assert.deepEqual(h.calls.at(-1).settings, { volumeLeveling: true, trackChangeNotice: false, autoThumbnailEnabled: false, autoThumbnailMinutes: 12 }); // 音量の自動調整：既定オン、曲変更通知：既定オフ
 });
 

@@ -803,10 +803,10 @@ async function RunCapture(outDir, chromePath) {
 
     // 12b. 再生統計（月ごとの再生時間グラフ）
     await Eval(cdp, `(() => {
-      const modal = $('modal');
-      const heading = [...modal.querySelectorAll('.stat-heading')].find(h => h.textContent.includes('再生時間'));
-      if (heading) modal.scrollTop = Math.max(0, heading.offsetTop - 90);
-      else modal.scrollTop = modal.scrollHeight / 2;
+      const body = $('modal-body');
+      const heading = [...body.querySelectorAll('.stat-heading')].find(h => h.textContent.includes('再生時間'));
+      if (heading) body.scrollTop = Math.max(0, heading.offsetTop - 20);
+      else body.scrollTop = body.scrollHeight / 2;
     })()`);
     await Snap(cdp, outDir, '12b-settings-stats-time', 250);
 

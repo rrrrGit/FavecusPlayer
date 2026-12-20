@@ -23,6 +23,12 @@ function SetTransportMenu(open) {
   const menu = $('transport-menu'), button = $('transport-more');
   const next = !!(open && menu && button);
   if (transportMenuOpen === next && (!menu || menu.classList.contains('hidden') === !next)) return;
+  if (next) {
+    if (typeof CloseExistingPopup === 'function') CloseExistingPopup();
+    if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup();
+    if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu();
+    window.FavecusHome?.CloseMenu?.($('home'));
+  }
   transportMenuOpen = next;
   menu?.classList.toggle('hidden', !next);
   button?.setAttribute('aria-expanded', String(next));
@@ -117,37 +123,47 @@ function TrashSettings() {
       listElement.append(row);
     }
   };
-  clear.addEventListener('click', () => Run(async () => { if (confirm('保管中の項目をすべて完全に削除します。元に戻せません。')) { await api.trashClear(); paint([]); } }));
+  clear.addEventListener('click', () => OpenModal('すべて完全に削除', '<p class="form-note">保管中の項目をすべて完全に削除します。元に戻せません。</p>', async () => { await api.trashClear(); Toast('最近削除をすべて削除しました。'); TrashSettings(); return false; }, 'すべて削除する', TrashSettings));
   Run(async () => paint(await api.trashList()));
 }
 // 自動リスト（ホームの、自分のプレイリストの下）。曲の選び方は main 側（共通の規則）。ここは表示と、押したときの操作だけ。
 const AUTO_LIST_KINDS = [
-  { kind: 'frequent', title: 'よく聴く曲', note: '再生回数の多い順（上位50曲）' },
-  { kind: 'recent', title: '最近追加した曲', note: '登録の新しい順（50曲）' },
-  { kind: 'unplayed', title: '未再生', note: 'まだ聴いていない曲（登録の新しい順）' },
-  { kind: 'favorites', title: 'お気に入り', note: 'お気に入りにした曲（登録の新しい順）' },
-  { kind: 'history', title: '最近聴いた曲', note: '最近再生した曲（新しい順）' }
+  { kind: 'frequent', title: 'よく聴く曲', note: s => `再生回数の多い順（上限${s?.limits?.frequent ?? 50}曲${(s?.frequentMin ?? 1) > 1 ? `・${s.frequentMin}回以上` : ''}）` },
+  { kind: 'recent', title: '最近追加した曲', note: s => `登録の新しい順（上限${s?.limits?.recent ?? 50}曲${(s?.recentDays ?? 0) > 0 ? `・${s.recentDays}日以内` : ''}）` },
+  { kind: 'unplayed', title: '未再生', note: s => `まだ聴いていない曲（上限${s?.limits?.unplayed ?? 200}曲）` },
+  { kind: 'favorites', title: 'お気に入り', note: s => `お気に入りにした曲（上限${s?.limits?.favorites ?? 200}曲）` },
+  { kind: 'history', title: '最近聴いた曲', note: s => `最近再生した曲（上限${s?.limits?.history ?? 100}曲）` }
 ];
-let autoListCounts = null;
+let cachedAutoListSettings = null;
+function AutoListNote(meta) { return typeof meta.note === 'function' ? meta.note(cachedAutoListSettings) : String(meta.note || ''); }
+let autoListCounts = null, autoListNotes = null;
 function RefreshAutoLists() {
   if (!api?.autoList || !autoListCounts || $('home')?.classList.contains('hidden')) return;
-  const targets = autoListCounts;
+  const targets = autoListCounts, noteTargets = autoListNotes;
   void api.autoList().then(result => {
     if (targets !== autoListCounts) return;
     for (const meta of AUTO_LIST_KINDS) { const el = targets.get(meta.kind); if (el) el.textContent = `${result?.[meta.kind] ?? 0}曲`; }
   }).catch(() => {});
+  if (api?.autoListSettings) {
+    void api.autoListSettings().then(settings => {
+      if (!settings) return;
+      cachedAutoListSettings = settings;
+      if (noteTargets !== autoListNotes) return;
+      for (const meta of AUTO_LIST_KINDS) { const el = noteTargets?.get(meta.kind); if (el) el.textContent = AutoListNote(meta); }
+    }).catch(() => {});
+  }
 }
 function MakeAutoLists() {
   if (!api?.autoList || !api?.autoPlay) return null;
   const section = Element('section', 'auto-lists'); section.setAttribute('aria-label', '自動リスト');
   section.append(Element('h2', '', '自動リスト'));
   const cards = Element('div', 'auto-cards'); section.append(cards);
-  const counts = new Map();
-  autoListCounts = counts;
+  const counts = new Map(), notes = new Map();
+  autoListCounts = counts; autoListNotes = notes;
   for (const meta of AUTO_LIST_KINDS) {
     const card = Element('button', 'auto-card'); card.type = 'button';
-    const name = Element('strong', '', meta.title), note = Element('span', 'auto-note', meta.note), count = Element('span', 'auto-count', '');
-    card.append(name, note, count); counts.set(meta.kind, count);
+    const name = Element('strong', '', meta.title), note = Element('span', 'auto-note', AutoListNote(meta)), count = Element('span', 'auto-count', '');
+    card.append(name, note, count); counts.set(meta.kind, count); notes.set(meta.kind, note);
     card.addEventListener('click', () => Run(() => OpenAutoList(meta)));
     cards.append(card);
   }
@@ -159,10 +175,10 @@ async function OpenAutoList(meta) {
   const rows = await api.autoList(meta.kind);
   if (epoch !== modalEpoch) return;
   OpenModal(meta.title, `<p class="form-note"></p><div class="auto-actions"></div><ol class="auto-rows"></ol>`, null);
-  const body = $('modal-body'); body.querySelector('.form-note').textContent = `${meta.note}。曲を押すと、この一覧の順で再生します。`;
+  const body = $('modal-body'); body.querySelector('.form-note').textContent = `${AutoListNote(meta)}。曲を押すと、この一覧の順で再生します。`;
   const actions = body.querySelector('.auto-actions'), list = body.querySelector('.auto-rows');
   actions.append(
-    Button('▶ 再生', 'button', async () => { CloseModal(); await PlaybackAction(() => api.autoPlay(meta.kind, null, false)); }),
+    Button('▶ 再生', 'button play-button', async () => { CloseModal(); await PlaybackAction(() => api.autoPlay(meta.kind, null, false)); }),
     Button('⤨ シャッフル再生', 'button secondary', async () => { CloseModal(); await PlaybackAction(() => api.autoPlay(meta.kind, null, true)); })
   );
   actions.querySelectorAll('button').forEach(b => { b.disabled = !rows.length; });
@@ -210,12 +226,12 @@ const searchArtwork = window.FavecusListArtwork && api?.entryThumbnail && typeof
 // 通知は、7秒以内の新しいものを、最大3件まで重ねて出す（続けて起きたエラーで、前のものが消えない）。同じ内容は、1つにまとめる。
 const toastLog = [];
 function Toast(message, options = null) {
-  const undo = options?.undo;
+  const undo = options?.undo, isError = options?.error === true;
   if (undo && typeof undo.run === 'function') {
     toastLog.length = 0;
     const toast = $('toast');
     toast.replaceChildren();
-    toast.classList.add('has-undo');
+    toast.classList.add('has-undo'); toast.classList.remove('is-error');
     toast.append(Element('span', 'toast-text', message));
     let running = false;
     const btn = Button(undo.label || '元に戻す', 'button secondary toast-undo', async () => {
@@ -229,7 +245,7 @@ function Toast(message, options = null) {
     });
     toast.append(btn);
     toast.classList.remove('hidden');
-    if ($('modal').open) { $('modal-notice').textContent = message; $('modal-notice').classList.remove('hidden'); }
+    if ($('modal').open && $('modal-notice')) { $('modal-notice').textContent = message; $('modal-notice').classList.remove('hidden', 'is-error'); }
     SendBounds();
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { toast.classList.add('hidden'); toast.classList.remove('has-undo'); $('modal-notice')?.classList.add('hidden'); SendBounds(); }, 8000);
@@ -240,13 +256,13 @@ function Toast(message, options = null) {
   const last = toastLog.at(-1);
   if (last && last.message === message) last.at = now; else toastLog.push({ message, at: now });
   const text = toastLog.map(item => item.message).join('\n');
-  if ($('modal').open) { $('modal-notice').textContent = text; $('modal-notice').classList.remove('hidden'); }
-  $('toast').classList.remove('has-undo');
+  if ($('modal').open && $('modal-notice')) { $('modal-notice').textContent = text; $('modal-notice').classList.remove('hidden'); $('modal-notice').classList.toggle('is-error', isError); }
+  $('toast').classList.remove('has-undo'); $('toast').classList.toggle?.('is-error', isError);
   $('toast').textContent = text; $('toast').classList.remove('hidden');
   SendBounds();
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').classList.add('hidden'); $('modal-notice')?.classList.add('hidden'); SendBounds(); }, 7000);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').classList.add('hidden'); $('toast').classList.remove?.('is-error'); if (!isError) $('modal-notice')?.classList.add('hidden'); SendBounds(); }, 7000);
 }
-async function Run(action) { try { return await action(); } catch (error) { Toast(error.message); return undefined; } }
+async function Run(action) { try { return await action(); } catch (error) { Toast(error.message, { error: true }); return undefined; } }
 function PlaybackAction(action) { queueFollower?.Resume(); return Run(action); }
 const List = () => state?.playlists?.find(p => p.id === state.activePlaylistId) || state?.playlists?.[0];
 const EntryTitle = entry => entry.title || entry.videoId || 'ローカルファイル';
@@ -364,7 +380,7 @@ function PrepareUndoForAction(action) {
   }
   if (['remove', 'remove-many', 'delete'].includes(type) && api?.trashList && api?.trashRestore) {
     const count = type === 'remove-many' ? (action.entryIds?.length || 0) : 1;
-    const message = type === 'delete' ? 'プレイリストを削除しました。' : count > 1 ? `${count}曲をリストから外しました。` : '曲をリストから外しました。';
+    const message = type === 'delete' ? 'プレイリストを削除しました（取り込んだ動画ファイルはPCに残ります）。' : count > 1 ? `${count}曲をリストから外しました（最近削除に30日間保管）。` : '曲をリストから外しました（最近削除に30日間保管）。';
     return { message, trash: true };
   }
   return null;
@@ -431,14 +447,17 @@ function FinishModalClose() {
 function OpenModal(title, content, submit, submitLabel = '保存', back = null) {
   CloseTransportMenu();
   queueDrag?.Cancel(); CloseExistingPopup(); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(); if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu();
+  window.FavecusHome?.CloseMenu?.($('home'));
+  if (typeof ResetPlaceArtwork === 'function') ResetPlaceArtwork();
+  ResetPickerArtworks();
   CancelModalTask(); $('modal-actions').replaceChildren(); $('modal-cancel').textContent = '閉じる';
-  modalEpoch++; modalClosed = false; $('modal-submit').disabled = false; $('modal-notice').classList.add('hidden');
+  modalEpoch++; modalClosed = false; $('modal-submit').disabled = false; $('modal-notice').classList.add('hidden'); $('modal-notice').classList.remove?.('is-error');
   $('modal-title').textContent = title;
   if (typeof Node !== 'undefined' && content instanceof Node) $('modal-body').replaceChildren(content);
   else $('modal-body').innerHTML = content;
   $('modal-submit').textContent = submitLabel; $('modal-submit').classList.toggle('hidden', !submit);
   $('modal-back').classList.toggle('hidden', !back); $('modal-back').disabled = false; $('modal-back').onclick = back ? () => PerformModal(back, false) : null;
-  submitModal = submit; if (!$('modal').open) $('modal').showModal(); $('modal').scrollTop = 0; BackgroundInteractive(false); SendBounds();
+  submitModal = submit; if (!$('modal').open) $('modal').showModal(); $('modal').scrollTop = 0; $('modal-body').scrollTop = 0; BackgroundInteractive(false); SendBounds();
   if (typeof $('modal').contains === 'function' && !$('modal').contains(document.activeElement)) { $('modal-title').tabIndex = -1; $('modal-title').focus?.({ preventScroll: true }); }
 }
 function CancelModalTask() { const cancel = cancelModal; cancelModal = null; if (cancel) void cancel().catch(() => {}); }

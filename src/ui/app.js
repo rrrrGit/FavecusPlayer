@@ -125,6 +125,7 @@ function BackgroundInteractive(enabled) {
   backgroundTitlesEnabled = enabled;
   searchArtwork?.SetEnabled(enabled && allListsView && homeSearchActive);
   homeArtwork?.SetEnabled(enabled && allListsView && !homeSearchActive);
+  timelineArtwork?.SetEnabled(enabled && !allListsView && timelineOpen);
   if (changed) {
     for (const node of document.querySelectorAll(enabled ? '[data-saved-title]' : '.sidebar [title], main [title], .transport [title]')) {
       if (enabled) { if (!node.hasAttribute('title')) node.title = node.dataset.savedTitle; delete node.dataset.savedTitle; }
@@ -148,8 +149,8 @@ document.addEventListener('pointerdown', event => {
   if (transportMenuOpen && !$('transport-menu')?.contains(event.target) && !$('transport-more')?.contains(event.target)) CloseTransportMenu();
 });
 document.addEventListener('keydown', event => { if (event.key === 'Escape') { queueDrag?.Cancel(); CloseExistingPopup(true); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(true); if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu(true); CloseTransportMenu(true); } });
-window.addEventListener?.('blur', () => { CloseExistingPopup(); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(); if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu(); CloseTransportMenu(); EndSeeking(); queueDrag?.Cancel(); queueFollower?.Release(); BackgroundInteractive(false); });
-window.addEventListener?.('resize', () => { CloseExistingPopup(); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(); if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu(); });
+window.addEventListener?.('blur', () => { CloseExistingPopup(); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(); if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu(); CloseTransportMenu(); window.FavecusHome?.CloseMenu?.($('home')); EndSeeking(); queueDrag?.Cancel(); queueFollower?.Release(); BackgroundInteractive(false); });
+window.addEventListener?.('resize', () => { CloseExistingPopup(); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(); if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu(); CloseTransportMenu(); window.FavecusHome?.CloseMenu?.($('home')); });
 window.addEventListener?.('focus', () => { if (!$('modal').open) BackgroundInteractive(true); });
 $('modal-form').addEventListener('submit', event => {
   event.preventDefault(); if (submitModal && !$('modal-submit').disabled) PerformModal(submitModal, true);
@@ -165,7 +166,7 @@ $('new-list').onclick = () => NewList(); $('list-menu').onclick = ListMenu;
 $('list-lock').onclick = () => PlaylistLockDialog(List());
 $('new-child-list').onclick = () => { const currentList = List(); if (currentList) NewList(currentList.id); };
 $('discord-status').onclick = Settings;
-$('up-next-toggle').onclick = () => { timelineOpen = !timelineOpen; timelineManual = false; RenderNext(); if (timelineOpen) RenderTimeline(true); };
+$('up-next-toggle').onclick = () => { timelineOpen = !timelineOpen; timelineManual = false; RenderNext(); if (timelineOpen) RenderTimeline(true); else timelineArtwork?.Reset(); };
 document.addEventListener('keydown', event => {
   const keys = window.FavecusKeys;
   if (!keys || event.isComposing || !foreground || $('modal').open || dragged || playlistDrag.value || event.defaultPrevented || event.isTrusted === false || keys.Editing(event.target)) return;

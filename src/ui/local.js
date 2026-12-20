@@ -38,9 +38,11 @@ $('local-fullscreen').addEventListener('click', () => bridge?.fullscreen());
 video.addEventListener('play', Wake); // キーボードや再生バーからの再生でも操作部品を隠すタイマーを動かす
 for (const event of ['play', 'pause', 'timeupdate', 'durationchange', 'loadedmetadata', 'ended', 'seeked']) video.addEventListener(event, Paint);
 video.addEventListener('loadedmetadata', () => { controls.hidden = false; Paint(); Wake(); });
+let pointerScrub = false;
+seek.addEventListener('pointerdown', () => { pointerScrub = true; });
 seek.addEventListener('input', () => { scrubbing = true; if (video.duration > 0) { video.currentTime = Number(seek.value) / 1000 * video.duration; Paint(); } });
-seek.addEventListener('change', () => { scrubbing = false; seek.blur(); });
-for (const event of ['pointerup', 'pointercancel', 'blur']) seek.addEventListener(event, () => { if (scrubbing) { scrubbing = false; Paint(); } });
+seek.addEventListener('change', () => { scrubbing = false; if (pointerScrub) { pointerScrub = false; seek.blur(); } });
+for (const event of ['pointerup', 'pointercancel', 'blur']) seek.addEventListener(event, () => { pointerScrub = false; if (scrubbing) { scrubbing = false; Paint(); } });
 for (const event of ['mousemove', 'pointerdown', 'touchstart']) document.addEventListener(event, Wake, { passive: true });
 document.addEventListener('mouseleave', () => { if (!video.paused && $('local-quality-menu').hidden) { document.body.classList.remove('is-active'); document.body.classList.add('is-idle'); } });
 
@@ -54,6 +56,7 @@ if (offline && kind === 'video' && /^\d{1,4}$/.test(height || '') && bridge) {
   $('local-quality-change').addEventListener('click', () => { close(); bridge.changeQuality(); });
   document.addEventListener('pointerdown', event => { if (!menu.hidden && !box.contains(event.target)) close(); });
   window.addEventListener('resize', close); // 拡大・解除でmainがEscを先に処理したときも、メニューを残さない
+  window.addEventListener('blur', close);
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && !menu.hidden) { close(); event.stopPropagation(); } }, true);
 }
 Paint();

@@ -43,7 +43,7 @@
         const p = map.get(id); if (!p || ancestors.has(id)) return;
         const row = node('div', 'parent-row'); row.dataset.playlistId = id; row.dataset.path = path; row.style.paddingLeft = `${Math.min(depth * 18, 180)}px`;
         row.classList.toggle('selected', selected === id); row.classList.toggle('search-match', highlighted.has(id)); row.classList.toggle('search-current', id === focusId);
-        const children = p.childIds || [], open = expanded.has(path);
+        const children = tree.Ordered(data, p.childIds || []), open = expanded.has(path);
         const arrow = button(open ? '⌄' : '›', 'tree-expand', () => { open ? expanded.delete(path) : expanded.add(path); render(); arrows.get(path)?.focus({ preventScroll: true }); });
         arrow.disabled = !children.length; arrow.setAttribute('aria-expanded', String(open)); arrow.setAttribute('aria-label', `${p.name}の子プレイリストを${open ? '閉じる' : '開く'}`);
         const name = button(p.name, 'parent-name', () => choose(id, path)); name.title = path.split('/').map(part => map.get(part)?.name || '').join('/'); name.setAttribute('aria-pressed', String(selected === id));
@@ -59,7 +59,7 @@
         choices.append(row); rows.push(row); names.set(path, name); arrows.set(path, arrow);
         if (open) for (const child of children) visit(child, `${path}/${child}`, depth + 1, new Set([...ancestors, id]));
       };
-      for (const id of tree.Roots(data)) visit(id, id, 0, new Set());
+      for (const id of tree.Ordered(data, tree.Roots(data))) visit(id, id, 0, new Set());
     }
     function jump(step) {
       if (!matches.length) return;

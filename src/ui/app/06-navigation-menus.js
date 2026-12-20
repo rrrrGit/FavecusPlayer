@@ -129,7 +129,7 @@ function CloseEntryContextMenu(restoreFocus = false) {
   if (restoreFocus) anchor?.focus?.();
 }
 function OpenEntryContextMenu(entry, x, y, anchor = null) {
-  CloseEntryContextMenu(); CloseCrumbPopup?.(); CloseExistingPopup?.(); CloseTransportMenu?.();
+  CloseEntryContextMenu(); CloseCrumbPopup?.(); CloseExistingPopup?.(); CloseTransportMenu?.(); window.FavecusHome?.CloseMenu?.($('home'));
   const ownerId = entry.playlistId || List()?.id;
   if (!ownerId) return;
   const menu = Element('div', 'entry-context-menu');
@@ -137,21 +137,26 @@ function OpenEntryContextMenu(entry, x, y, anchor = null) {
   menu.setAttribute('aria-label', `${EntryTitle(entry)}の操作`);
   entryContextMenu = menu;
   entryContextAnchor = anchor;
-  const addItem = (label, action, extraClass = '') => {
-    const item = Button(label, 'entry-context-item' + (extraClass ? ' ' + extraClass : ''), async () => {
+  const addItem = (label, action, extraClass = '', iconId = '') => {
+    const item = Button(iconId ? '' : label, 'entry-context-item' + (extraClass ? ' ' + extraClass : ''), async () => {
       CloseEntryContextMenu();
       await action();
     });
+    if (iconId) {
+      const icon = Element('span', 'entry-context-icon');
+      icon.innerHTML = `<svg aria-hidden="true"><use href="icons.svg#${iconId}"/></svg>`;
+      item.append(icon, Element('span', '', label));
+    }
     item.setAttribute('role', 'menuitem');
     menu.append(item);
     return item;
   };
   const addSep = () => menu.append(Element('div', 'entry-context-sep'));
-  addItem('▶ 今すぐ再生', () => PlayEntry(entry));
-  addItem('⏭ 次に再生', async () => {
+  addItem('今すぐ再生', () => PlayEntry(entry), '', 'play');
+  addItem('次に再生', async () => {
     const r = await api.queueInsert(ownerId, entry.id, 'next');
     Toast(r?.ok ? '次に再生します。' : r?.idle ? '再生中のときに使えます。' : '追加できませんでした。');
-  });
+  }, '', 'play-next');
   addItem('＋ キューの最後に追加', async () => {
     const r = await api.queueInsert(ownerId, entry.id, 'end');
     Toast(r?.ok ? 'キューの最後に追加しました。' : r?.idle ? '再生中のときに使えます。' : '追加できませんでした。');
@@ -173,11 +178,24 @@ function OpenEntryContextMenu(entry, x, y, anchor = null) {
   addSep();
   addItem('このリストから外す', () => Action({ type: 'remove', playlistId: ownerId, entryId: entry.id }), 'danger');
 
+  menu.addEventListener('keydown', event => {
+    const items = [...menu.querySelectorAll('.entry-context-item')].filter(node => !node.disabled);
+    if (!items.length) return;
+    const at = items.indexOf(document.activeElement);
+    if (event.key === 'ArrowDown') { event.preventDefault(); items[(at + 1) % items.length]?.focus?.({ preventScroll: true }); }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); items[(at - 1 + items.length) % items.length]?.focus?.({ preventScroll: true }); }
+    else if (event.key === 'Home') { event.preventDefault(); items[0]?.focus?.({ preventScroll: true }); }
+    else if (event.key === 'End') { event.preventDefault(); items[items.length - 1]?.focus?.({ preventScroll: true }); }
+  });
+
   (document.body || $('entries')).append(menu);
   const vw = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1200;
   const vh = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 800;
-  const left = Math.max(8, Math.min(Number(x) || 0, vw - 244));
-  const top = Math.max(8, Math.min(Number(y) || 0, vh - 320));
+  const rect = menu.getBoundingClientRect?.();
+  const mw = rect?.width > 0 ? rect.width : 236;
+  const mh = rect?.height > 0 ? rect.height : 320;
+  const left = Math.max(8, Math.min(Number(x) || 0, vw - mw - 8));
+  const top = Math.max(8, Math.min(Number(y) || 0, vh - mh - 8));
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
   if (typeof SendBounds === 'function') SendBounds();
@@ -195,7 +213,7 @@ function CloseCrumbPopup(restoreFocus = false) {
 }
 function OpenCrumbPopup(trigger, ids, currentId) {
   if (crumbPopup && crumbTrigger === trigger) { CloseCrumbPopup(true); return; }
-  CloseCrumbPopup(); CloseExistingPopup?.(); CloseTransportMenu?.();
+  CloseCrumbPopup(); CloseExistingPopup?.(); CloseTransportMenu?.(); window.FavecusHome?.CloseMenu?.($('home'));
   const menu = Element('div', 'crumb-jump-menu');
   menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', '同じ階層のプレイリスト');
@@ -277,15 +295,15 @@ function OpenCrumbPopup(trigger, ids, currentId) {
   search.addEventListener('compositionend', () => renderItems(search.value));
   const handleKeys = event => {
     if (event.isComposing) return;
-    if (event.key === 'ArrowDown') { event.preventDefault(); setActive(activeIndex + 1, true); }
-    else if (event.key === 'ArrowUp') { event.preventDefault(); setActive(activeIndex - 1, true); }
+    if (event.key === 'ArrowDown') { event.preventDefault(); event.stopPropagation?.(); setActive(activeIndex + 1, true); }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); event.stopPropagation?.(); setActive(activeIndex - 1, true); }
     else if (event.key === 'Enter' && visibleItems.length) {
-      event.preventDefault();
+      event.preventDefault(); event.stopPropagation?.();
       const targetItem = visibleItems[activeIndex >= 0 ? activeIndex : 0];
       const entry = entries.find(e => e.id === targetItem?.dataset.playlistId);
       if (entry) void Run(() => choose(entry));
     } else if (event.key === 'Escape') {
-      event.preventDefault();
+      event.preventDefault(); event.stopPropagation?.();
       CloseCrumbPopup(true);
     }
   };

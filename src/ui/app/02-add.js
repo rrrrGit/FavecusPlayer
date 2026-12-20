@@ -57,6 +57,7 @@ function AddDestinations({ exclude = [], initialIds = null } = {}) {
   };
   const render = () => {
     for (const id of excluded()) if (!revealed.has(id)) { tree.ExpandTo(state, id, expanded); revealed.add(id); }
+    choices.replaceChildren();
     picker = window.FavecusTreeView(choices, state, { checkboxes: true, expanded, selected, query: search.value, disabled: id => excluded().includes(id), ...choiceThumbs, onChange: () => { renderRecent(); inspect(); } });
     renderRecent(); inspect();
   };
@@ -81,8 +82,9 @@ function CreateNestedPlaylist(onCreated, excludeId = null) {
   const submit = Element('button', 'button primary', '作成する'); submit.type = 'submit'; footer.append(cancel, submit);
   form.append(Element('h2', '', '新規プレイリストを作成'), nameLabel, parents, notice, footer);
   dialog.append(form); document.body.append(dialog);
-  const picker = window.FavecusParentPicker(parents, state, { excludeId, ...PickerThumbOptions(parents) });
-  const close = () => { dialog.close(); dialog.remove(); };
+  const nestedThumbs = PickerThumbOptions(parents);
+  const picker = window.FavecusParentPicker(parents, state, { excludeId, ...nestedThumbs });
+  const close = () => { nestedThumbs.onBeforeRender(); dialog.close(); dialog.remove(); };
   cancel.onclick = close; dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
   form.onsubmit = async event => {
     event.preventDefault(); if (submit.disabled) return; submit.disabled = true;
@@ -150,7 +152,7 @@ async function AddSelected(action, destinationIds, onComplete) {
 }
 function AddURL(prefill = {}) {
   let destinations, resolved = null, readInput = '', request = 0;
-  OpenModal('URLから追加', `<label class="field">Bilibiliの共有文・動画URL・再生リストURL<textarea id="url-input" maxlength="8192" placeholder="https://www.bilibili.com/video/BV…/" required></textarea><small>「読み込み」で単体動画・再生リストを判定します。短縮URLは通常の動画URLへ置き換えてください。単体動画のURLは1行1件で最大100件まで読み込めます。</small></label>
+  OpenModal('URLから追加', `<label class="field">Bilibiliの共有文・動画URL・再生リストURL<textarea id="url-input" maxlength="8192" placeholder="https://www.bilibili.com/video/BV…/" required></textarea><small>「読み込み」で単体動画・再生リストを判定します。短縮URL（b23.tv等）も自動で展開します。単体動画のURLは1行1件で最大100件まで読み込めます。</small></label>
     <button id="url-load" type="button" class="button secondary">読み込み</button><p id="url-analysis" class="status-detail" role="status">URLを入力して読み込んでください。</p>
     <div id="url-single" class="hidden"><label class="field">表示する名前（任意）<input id="url-title" maxlength="180"></label><button id="url-get-title" type="button" class="button secondary">動画タイトルを取得</button></div>
     <div id="url-related" class="settings-actions hidden"></div>`, async () => {
@@ -199,11 +201,11 @@ function AddURL(prefill = {}) {
 // フォルダから追加：フォルダの中の動画・音楽（サブフォルダも。最大2000件）を、埋め込みのタグ（曲名・アーティスト）つきで、まとめて追加する。
 function AddLocalFolder() {
   let destinations;
-  OpenModal('フォルダから追加', '<p class="form-note">追加先を選んでから、フォルダを選びます。フォルダの中の動画・音楽ファイル（サブフォルダも。最大2000件）を、PC内に1回だけ取り込みます（元のファイルは変えません）。ファイルに曲名・アーティストの曲名のタグがあれば、曲名に使います。</p>', async () => {
+  OpenModal('フォルダから追加', '<p class="form-note">追加先を選んでから、フォルダを選びます。フォルダの中の動画・音楽ファイル（サブフォルダも。最大2000件）を、PC内に1回だけ取り込みます（元のファイルは変えません）。ファイルに曲名・アーティストのタグがあれば、曲名に使います。</p>', async () => {
     const epoch = modalEpoch, ids = destinations();
     Toast('フォルダの中のファイルを調べています…');
     const plan = await api.prepareFolder(ids);
-    return ReviewAddition(plan, epoch);
+    return ReviewAddition(plan ? { ...plan, destinationIds: ids } : plan, epoch);
   }, 'フォルダを選んで追加');
   destinations = AddDestinations();
 }
@@ -212,7 +214,7 @@ function AddLocalFiles() {
   OpenModal('ファイルを追加', '<p class="form-note">追加先を選んでから、動画・音楽ファイルを選択します。ファイルはPC内に1回だけ取り込み、チェックしたリストで共通のファイルを使います。</p>', async () => {
     const epoch = modalEpoch, ids = destinations();
     const plan = await api.prepareFiles(ids);
-    return ReviewAddition(plan, epoch);
+    return ReviewAddition(plan ? { ...plan, destinationIds: ids } : plan, epoch);
   }, 'ファイルを選んで追加');
   destinations = AddDestinations();
   $('modal-body').append(Button('フォルダごと追加…（サブフォルダも・タグを読む）', 'button secondary', () => { CloseModal(); AddLocalFolder(); }));
@@ -272,11 +274,27 @@ function CloseExistingPopup(restoreFocus = false) {
 }
 function ExistingMenu() {
   if (existingPopup) { CloseExistingPopup(true); return; }
+  if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup();
+  if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu();
+  CloseTransportMenu();
+  window.FavecusHome?.CloseMenu?.($('home'));
   existingPopup = Element('div', 'existing-popup'); existingPopup.setAttribute('role', 'menu');
-  existingPopup.append(Button('既存のプレイリストから楽曲を追加', 'popup-item', () => { CloseExistingPopup(); ExistingTracks(); }), Button('プレイリスト単位で取り込む', 'popup-item', () => { CloseExistingPopup(); AttachPlaylists(); }));
+  const first = Button('既存のプレイリストから楽曲を追加', 'popup-item', () => { CloseExistingPopup(); ExistingTracks(); });
+  const second = Button('プレイリスト単位で取り込む', 'popup-item', () => { CloseExistingPopup(); AttachPlaylists(); });
+  first.setAttribute('role', 'menuitem'); second.setAttribute('role', 'menuitem');
+  existingPopup.append(first, second);
+  existingPopup.addEventListener('keydown', event => {
+    const items = [first, second];
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const idx = items.indexOf(document.activeElement);
+      items[(idx + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus();
+    }
+  });
   $('add-existing').parentElement.append(existingPopup); const bounds = $('add-existing').getBoundingClientRect();
   existingPopup.style.top = `${bounds.bottom + 6}px`; existingPopup.style.left = `${Math.max(8, Math.min(bounds.left, window.innerWidth - 300))}px`;
   if (typeof SendBounds === 'function') SendBounds();
+  first.focus?.({ preventScroll: true });
 }
 function AttachPlaylists() {
   const parent = List(), expanded = new Set(); tree.ExpandTo(state, parent.id, expanded); let picker;
@@ -329,27 +347,38 @@ function PlaylistLockDialog(p, back = null) {
 }
 function ListMenu() {
   const p = List();
+  let autoDlLoaded = false;
   OpenModal('プレイリストを編集', '<label class="field">名前<input id="name-input" maxlength="60" required></label><label class="check-row"><input id="include-in-all" type="checkbox">全体再生・全体シャッフルに含める</label><p class="form-note">オフにするとこのリストと配下を全体再生から外します。個別に選んだリストは再生できます。</p><section class="settings-block"><h3>自動オフライン保存（このPCのみ）</h3><label class="field">自動保存の形式<select id="auto-dl-mode"><option value="off">オフ</option><option value="audio">音声を自動保存（m4a）</option><option value="video:360">動画を自動保存（360p）</option><option value="video:720">動画を自動保存（720p）</option><option value="video:1080">動画を自動保存（1080p）</option></select></label><label class="check-row"><input id="auto-dl-children" type="checkbox">子のプレイリストも自動保存に含める</label><p class="form-note">起動時・曲追加時・同期時に未保存のBilibili曲だけを自動で保存します。オフにしても保存済みファイルは消えません。</p></section><div id="list-delete-area"></div>', async () => {
     const mode = $('auto-dl-mode')?.value || 'off';
     const includeChildren = $('auto-dl-children')?.checked === true;
     const rule = mode === 'off' ? null : mode === 'audio' ? { kind: 'audio', height: 720, includeChildren } : { kind: 'video', height: Number(mode.split(':')[1]) || 720, includeChildren };
     await Action({ type: 'playlist-properties', playlistId: p.id, name: $('name-input').value, includeInAll: $('include-in-all').checked });
-    if (api.autoDownloadsSet) await api.autoDownloadsSet(p.id, rule);
+    if (autoDlLoaded && api.autoDownloadsSet) await api.autoDownloadsSet(p.id, rule);
   });
   $('name-input').value = p.name;
   $('include-in-all').checked = p.includeInAll !== false;
-  const syncAutoInputs = () => { if ($('auto-dl-children')) $('auto-dl-children').disabled = ($('auto-dl-mode')?.value || 'off') === 'off'; };
+  const syncAutoInputs = () => { if ($('auto-dl-children')) $('auto-dl-children').disabled = !autoDlLoaded || ($('auto-dl-mode')?.value || 'off') === 'off'; };
   if ($('auto-dl-mode')) {
-    $('auto-dl-mode').onchange = syncAutoInputs;
-    syncAutoInputs();
-    const epoch = modalEpoch;
-    api.autoDownloadsGet?.().then(rules => {
-      if (epoch !== modalEpoch || !$('modal').open || !$('auto-dl-mode')) return;
-      const rule = rules?.[p.id];
-      $('auto-dl-mode').value = !rule ? 'off' : rule.kind === 'video' ? `video:${rule.height || 720}` : 'audio';
-      $('auto-dl-children').checked = rule?.includeChildren === true;
+    if (api.autoDownloadsGet) {
+      $('auto-dl-mode').disabled = true;
       syncAutoInputs();
-    }).catch(() => {});
+      const epoch = modalEpoch;
+      api.autoDownloadsGet().then(rules => {
+        if (epoch !== modalEpoch || !$('modal').open || !$('auto-dl-mode')) return;
+        const rule = rules?.[p.id];
+        $('auto-dl-mode').value = !rule ? 'off' : rule.kind === 'video' ? `video:${rule.height || 720}` : 'audio';
+        $('auto-dl-children').checked = rule?.includeChildren === true;
+        autoDlLoaded = true;
+        $('auto-dl-mode').disabled = false;
+        syncAutoInputs();
+      }).catch(() => {
+        if (epoch === modalEpoch && $('auto-dl-mode')) { autoDlLoaded = true; $('auto-dl-mode').disabled = false; syncAutoInputs(); }
+      });
+    } else {
+      autoDlLoaded = true;
+      syncAutoInputs();
+    }
+    $('auto-dl-mode').onchange = syncAutoInputs;
   }
   $('list-delete-area').append(Button('プレイリストを移動', 'button secondary', () => MovePlaylist(p.id)));
   $('list-delete-area').append(Button('このプレイリストの動画・音声を保存', 'button secondary', DownloadsDialog));
@@ -357,7 +386,7 @@ function ListMenu() {
   $('list-delete-area').append(Button('削除ロックの設定', 'button secondary', () => PlaylistLockDialog(p, ListMenu)));
   if (state.playlists.length > 1 && !p.locked && !inherited) $('list-delete-area').append(Button('このプレイリストを削除', 'button secondary danger', () => {
     CloseModal();
-    OpenModal('プレイリストを削除', '<p class="form-note" id="delete-note"></p><label class="check-row"><input type="checkbox" id="delete-children">子孫もまとめて削除（他の親にも属する子は残す）</label>', async () => { await Action({ type: 'delete', playlistId: p.id, includeChildren: $('delete-children').checked }); Toast('プレイリストを削除しました。取り込んだ動画ファイルはPCに残ります。'); }, '削除する');
+    OpenModal('プレイリストを削除', '<p class="form-note" id="delete-note"></p><label class="check-row"><input type="checkbox" id="delete-children">子孫もまとめて削除（他の親にも属する子は残す）</label>', async () => { await Action({ type: 'delete', playlistId: p.id, includeChildren: $('delete-children').checked }); }, '削除する');
     $('delete-children').parentElement.hidden = !p.childIds?.length;
     $('delete-note').textContent = `「${p.name}」を削除します。登録した一覧が失われます。`;
   }));
