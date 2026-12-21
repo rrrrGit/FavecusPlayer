@@ -427,11 +427,15 @@ function PlaybackSettings() {
 }
 function DownloadSettings() {
   const s = state.settings;
-  const save = () => SaveSettingsSection({ mergeAudioVideo: $('merge-audio-video').checked });
+  const save = () => SaveSettingsSection({ mergeAudioVideo: $('merge-audio-video').checked, audioForStillVideo: $('audio-for-still-video').checked });
   OpenModal('保存・データ統合', `
     <section class="settings-block"><h3>音声と動画のデータ統合</h3>
       <label class="check-row"><input id="merge-audio-video" type="checkbox">音声と動画のデータを統合する</label>
       <p class="form-note">オンにすると、動画をダウンロードするときに保存済みの音声（M4A）があれば再利用して通信量を抑え、動画保存の完了後に重複する単独音声を自動で整理します。動画のみの保存でも曲モードやバックグラウンド再生時は動画内の音声を再生します。</p>
+    </section>
+    <section class="settings-block"><h3>1枚絵（静止画）動画の判別</h3>
+      <label class="check-row"><input id="audio-for-still-video" type="checkbox">動画保存時に完全な1枚絵のみの動画は音声のみで保存する（既定）</label>
+      <p class="form-note">プレイリスト単位の動画保存や自動動画保存で、サウンドトラック等の静止画のみの動画を自動判別して音声（M4A）で保存し容量を抑えます。1曲指定の個別ダウンロードでは常に指定どおり動画で保存できます。</p>
     </section>
     <section class="settings-block"><h3>保存済みの重複音声を削除して容量を軽くする</h3>
       <p id="settings-dup-status" class="status-detail" role="status" aria-live="polite">重複候補を確認しています…</p>
@@ -439,6 +443,7 @@ function DownloadSettings() {
       <p class="form-note">すでに動画と音声の両方が保存されている曲について、動画ファイルに破損のない映像・音声が含まれることをFFmpegで確認できた場合のみ単独音声を削除します。再生中のファイルや破損の疑いがある場合は削除しません。</p>
     </section>`, save, '保存して戻る', Settings);
   $('merge-audio-video').checked = s.mergeAudioVideo !== false;
+  $('audio-for-still-video').checked = s.audioForStillVideo !== false;
   const epoch = modalEpoch;
   const refreshSummary = async () => {
     const status = $('settings-dup-status'), btn = $('settings-organize-audio');

@@ -32,8 +32,8 @@ function ShouldRetryDownload(error, stage = '') {
 function AtomicJSON(file, value) { const encoded = JSON.stringify(value, null, 2), tmp = `${file}.${randomUUID()}.tmp`; try { fs.writeFileSync(tmp, encoded, { flag: 'wx' }); fs.renameSync(tmp, file); return encoded; } finally { try { fs.rmSync(tmp, { force: true }); } catch {} } }
 function ReadJSON(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return fallback; throw e; } }
 class OfflineLibrary {
-  constructor({ directory, previousDirectories = [], settingsFile, fetch, ffmpeg, changed = () => {}, diagnostic = () => {}, libraryData = () => null, identify = () => {}, referenceData, resolve, cover, thumbnail = RemoteImage, improveCover = null, prepareAudio = null, assemble = Assemble, transfer = DownloadStream, maxRetries = DEFAULT_MAX_RETRIES, retryDelayMs = DEFAULT_RETRY_DELAY_MS }) {
-    Object.assign(this, { settingsFile, fetch, ffmpeg, changed, diagnostic, libraryData, assemble, transfer, thumbnail, improveCover, prepareAudio, maxRetries: Math.max(0, Number(maxRetries) || 0), retryDelayMs: Math.max(0, Number(retryDelayMs) || 0) }); this.active = new Map();
+  constructor({ directory, previousDirectories = [], settingsFile, fetch, ffmpeg, changed = () => {}, diagnostic = () => {}, libraryData = () => null, identify = () => {}, referenceData, resolve, cover, thumbnail = RemoteImage, improveCover = null, prepareAudio = null, detectStillImage = null, stillImageCache = null, assemble = Assemble, transfer = DownloadStream, maxRetries = DEFAULT_MAX_RETRIES, retryDelayMs = DEFAULT_RETRY_DELAY_MS }) {
+    Object.assign(this, { settingsFile, fetch, ffmpeg, changed, diagnostic, libraryData, assemble, transfer, thumbnail, improveCover, prepareAudio, detectStillImage, stillImageCache, maxRetries: Math.max(0, Number(maxRetries) || 0), retryDelayMs: Math.max(0, Number(retryDelayMs) || 0) }); this.active = new Map();
     this.cover = cover || ((...args) => new BilibiliDownloadSource(fetch, identify).Cover(...args));
     this.resolve = resolve || ((...args) => new BilibiliDownloadSource(fetch, identify).Resolve(...args)); this.job = null; this.controller = null; this.done = Promise.resolve();
     let settings = {}; try { settings = ReadJSON(settingsFile, {}); } catch { this.warning = '保存先の設定を読み込めません。標準の保存先を使用します。'; }
@@ -167,6 +167,9 @@ class OfflineLibrary {
     const encoded = AtomicJSON(path.join(this.directory, 'index.json'), value); this.records = new Map(records); this.recordIndex = null; this.cleanupRecords = cleanup; this.indexBytes = encoded;
   }
   MergeAudioVideoEnabled() { return this.libraryData()?.settings?.mergeAudioVideo !== false; }
+  StillCacheKey(entry) {
+    try { return this.KeyOf()(entry) || ParseBilibili(entry.url).url; } catch { return String(entry?.url || ''); }
+  }
   DuplicateAudioSummary() { return DuplicateAudioSummary(this); }
   OrganizeAudio(confirm) { return OrganizeAudio(this, confirm); }
   ScheduleCleanup() { this.cleanup.Request(); }
@@ -237,7 +240,7 @@ class OfflineLibrary {
     }).finally(() => { this.importing = false; this.migrationDone = null; this.ScheduleCleanup(); });
     return this.migrationDone;
   }
-  Start(entries, { kind, height = 720, playlistId, playlistName, estimateId, entryId, entryURL }) {
+  Start(entries, { kind, height = 720, playlistId, playlistName, estimateId, entryId, entryURL, audioForStillVideo = false }) {
     if (this.controller || this.importing) throw new Error('別の保存・取り込み処理が進行中です。');
     const selected = DownloadSelection(entries, { kind, height });
     const estimate = this.estimate?.key === EstimateKey(selected, { kind, height }, this.directory) ? this.estimate : null;
@@ -249,7 +252,8 @@ class OfflineLibrary {
     if (fs.existsSync(partial)) for (const name of fs.readdirSync(partial)) if (/^favecus-[a-f0-9-]{36}$/.test(name)) { const old = this.ResolvePath(`.partial/${name}`); if (!fs.lstatSync(old).isSymbolicLink()) fs.rmSync(old, { recursive: true, force: true }); }
     const data = this.libraryData(), layoutData = data ? structuredClone(data) : null;
     this.CancelEstimate(); this.controller = new AbortController(); this.cancelRequested = false; this.active.clear(); this.layoutData = layoutData;
-    this.job = { id: randomUUID(), playlistId, playlistName, ...(entryId ? { entryId, entryURL } : {}), kind, height, status: 'running', concurrency: 3, startedAt: Date.now(), downloadedBytes: 0, estimate, total: selected.length, completed: 0, skipped: 0, failed: 0, finished: 0, title: '', phase: '準備中', bytes: 0, totalBytes: 0, failures: [], warnings: [], thumbnailFailed: 0 };
+    const stillFallback = kind === 'video' && !entryId && !!audioForStillVideo;
+    this.job = { id: randomUUID(), playlistId, playlistName, ...(entryId ? { entryId, entryURL } : {}), kind, height, audioForStillVideo: stillFallback, stillAudioCount: 0, status: 'running', concurrency: 3, startedAt: Date.now(), downloadedBytes: 0, estimate, total: selected.length, completed: 0, skipped: 0, failed: 0, finished: 0, title: '', phase: '準備中', bytes: 0, totalBytes: 0, failures: [], warnings: [], thumbnailFailed: 0 };
     this.liveEstimate = estimate ? null : new LiveEstimate(selected, { kind, height }, this.directory);
     this.Notify(); this.done = this.Run(selected, this.controller.signal); return this.Snapshot();
   }
@@ -270,7 +274,7 @@ class OfflineLibrary {
   async Run(entries, signal) {
     let next = 0, fatal = null, fatalDetails = null; const locks = new Map();
     const stop = (error, details) => { if (!signal.aborted) { fatal = error; fatalDetails = details; this.controller.abort(error); } };
-    const eligible = cached => cached && (this.job.kind === 'audio' || cached.requestedHeight === this.job.height);
+    const eligible = (cached, kind = this.job.kind) => cached && (kind === 'audio' || cached.requestedHeight === this.job.height);
     const worker = async () => {
       while (!signal.aborted && next < entries.length) {
         const entry = entries[next++], task = { title: entry.title || entry.videoId, phase: '動画情報を取得中', stage: 'metadata', bytes: 0, totalBytes: 0 };
@@ -283,7 +287,16 @@ class OfflineLibrary {
             this.Notify();
             try {
               const cached = this.Find(entry, this.job.kind, this.job.kind !== 'audio'); let plan = null;
-              if (!eligible(cached)) {
+              let effectiveKind = this.job.kind, usedStillFallback = false;
+              const stillKey = this.job.audioForStillVideo ? this.StillCacheKey(entry) : '';
+              let stillState = this.job.audioForStillVideo && stillKey ? this.stillImageCache?.Get(stillKey) ?? null : null;
+              // すでに1枚絵判定済みかつ音声保存済みなら、API照会せずスキップする。
+              let preReused = eligible(cached, this.job.kind) ? cached : null;
+              if (!preReused && this.job.audioForStillVideo && stillState === true) {
+                const savedAudio = this.Find(entry, 'audio', false);
+                if (savedAudio) { preReused = savedAudio; effectiveKind = 'audio'; usedStillFallback = true; }
+              }
+              if (!preReused) {
                 plan = await this.resolve(entry, this.job.kind, signal, { height: this.job.height }); signal.throwIfAborted();
                 const part = ParseBilibili(entry.url).part;
                 const aliases = [...new Set([entry.url, plan.url, ...(plan.aliases || [])].map(url => {
@@ -293,17 +306,35 @@ class OfflineLibrary {
                 }))];
                 if (aliases.length > 2) throw new Error('動画の別表記情報が正しくありません。');
                 plan = { ...plan, aliases };
+                if (this.job.audioForStillVideo && plan.layout === 'dash' && plan.streams.length === 2) {
+                  if (stillState === null && this.detectStillImage && plan.probeVideo) {
+                    task.stage = 'probe';
+                    task.phase = '1枚絵動画か判定中';
+                    this.Notify();
+                    const judged = await this.detectStillImage({ entry, plan, signal });
+                    signal.throwIfAborted();
+                    if (typeof judged === 'boolean') {
+                      stillState = judged;
+                      if (stillKey) this.stillImageCache?.Set(stillKey, judged);
+                    }
+                  }
+                  if (stillState === true) {
+                    effectiveKind = 'audio';
+                    usedStillFallback = true;
+                    plan = { ...plan, kind: 'audio', height: null, streams: [plan.streams[1]] };
+                  }
+                }
                 this.liveEstimate?.Observe(entry, plan); this.Notify();
               }
-              const urls = [...new Set([entry.url, cached?.url, ...(cached?.aliases || []), ...(plan?.aliases || [])].filter(Boolean).map(url => ParseBilibili(url).url))];
+              const urls = [...new Set([entry.url, preReused?.url, cached?.url, ...(cached?.aliases || []), ...(plan?.aliases || [])].filter(Boolean).map(url => ParseBilibili(url).url))];
               const keyOf = LibraryMediaKey(this.libraryData()?.videoAliases);
-              const keys = [...new Set(urls.flatMap(url => [url, keyOf({ type: 'bilibili', url })]).map(key => `${key}\n${this.job.kind}`))];
+              const keys = [...new Set(urls.flatMap(url => [url, keyOf({ type: 'bilibili', url })]).map(key => `${key}\n${effectiveKind}`))];
               const previous = keys.map(key => locks.get(key)).filter(Boolean); let unlock;
               const lock = new Promise(resolve => { unlock = resolve; });
               for (const key of keys) locks.set(key, lock);
               try {
                 await Promise.all(previous); signal.throwIfAborted();
-                const reused = urls.map(url => this.Find({ type: 'bilibili', url }, this.job.kind, this.job.kind !== 'audio')).find(eligible);
+                const reused = urls.map(url => this.Find({ type: 'bilibili', url }, effectiveKind, effectiveKind !== 'audio')).find(c => eligible(c, effectiveKind));
                 if (reused) await this.Reuse(entry, reused, signal, task);
                 else {
                   if (!plan) throw new Error('保存済みデータが変更されました。保存を再実行してください。');
@@ -311,6 +342,7 @@ class OfflineLibrary {
                   if (this.liveEstimate) this.liveEstimate.freeBytes = free;
                   if (free !== null && bytes !== null && free < bytes * 3.03 + (plan.thumbnailURL ? 3 * 1024 * 1024 : 0)) throw Object.assign(new Error('空き容量が不足しています。'), { code: 'ENOSPC' });
                   await this.SaveEntry(entry, plan, signal, task); this.job.completed++;
+                  if (usedStillFallback) this.job.stillAudioCount++;
                 }
               } finally {
                 unlock(); for (const key of keys) if (locks.get(key) === lock) locks.delete(key);

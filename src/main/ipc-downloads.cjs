@@ -32,7 +32,7 @@ module.exports = function RegisterDownloads(ctx) {
   });
   const downloadTarget = options => {
     if (!options || typeof options.includeChildren !== 'boolean') throw new Error('保存対象を指定してください。');
-    const list = S.store.Playlist(options.playlistId), selected = { kind: options.kind, height: options.height, playlistId: list.id, playlistName: list.name, estimateId: options.estimateId };
+    const list = S.store.Playlist(options.playlistId), selected = { kind: options.kind, height: options.height, audioForStillVideo: options.audioForStillVideo === true, playlistId: list.id, playlistName: list.name, estimateId: options.estimateId };
     if (Object.hasOwn(options, 'entryId') || Object.hasOwn(options, 'entryURL')) {
       if (options.includeChildren || typeof options.entryId !== 'string' || typeof options.entryURL !== 'string') throw new Error('保存する1曲を指定してください。');
       const entry = S.store.Entry(list.id, options.entryId);

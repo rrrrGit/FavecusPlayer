@@ -8,10 +8,16 @@ struct AutoDownloadRule: Codable, Equatable {
     var kind: String
     /// 子のプレイリストも含めるか
     var includeChildren: Bool
+    /// 動画自動保存時に完全な1枚絵のみの動画は音声のみで保存するか
+    var audioForStillVideo: Bool? = nil
+
+    var useAudioForStillVideo: Bool {
+        kind == "video" && audioForStillVideo == true
+    }
 
     var normalized: AutoDownloadRule? {
         guard kind == "audio" || kind == "video" else { return nil }
-        return AutoDownloadRule(kind: kind, includeChildren: includeChildren)
+        return AutoDownloadRule(kind: kind, includeChildren: includeChildren, audioForStillVideo: kind == "video" && audioForStillVideo == true ? true : nil)
     }
 }
 
@@ -58,35 +64,37 @@ final class AutoDownloadStore: ObservableObject {
         return true
     }
 
-    /// 現在のルールから未保存の Bilibili 曲を形式（"audio" / "video"）ごとに抽出する。
+    /// 現在のルールから未保存の Bilibili 曲を (kind, audioForStillVideo) ごとに抽出する。
     func collectPending(
         document: LibraryDocument?,
-        isSaved: (EntryItem, String) -> Bool,
+        isSaved: (EntryItem, String, Bool) -> Bool,
         attempted: Set<String>
-    ) -> [(kind: String, entries: [EntryItem], attemptKeys: [String])] {
+    ) -> [(kind: String, audioForStillVideo: Bool, entries: [EntryItem], attemptKeys: [String])] {
         guard let document, !rules.isEmpty else { return [] }
-        var byKind: [String: (entries: [EntryItem], attemptKeys: [String], seen: Set<String>)] = [:]
+        var buckets: [String: (kind: String, audioForStillVideo: Bool, entries: [EntryItem], attemptKeys: [String], seen: Set<String>)] = [:]
 
         for (playlistId, rule) in rules.sorted(by: { $0.key < $1.key }) {
             let entries = Self.entries(in: playlistId, includeChildren: rule.includeChildren, document: document)
+            let stillAudio = rule.useAudioForStillVideo
+            let bucketKey = "\(rule.kind)|\(stillAudio ? 1 : 0)"
             for entry in entries {
                 guard entry.type == "bilibili", let url = entry.url, !url.isEmpty else { continue }
-                let attemptKey = "\(url)|\(rule.kind)"
+                let attemptKey = "\(url)|\(rule.kind)|\(stillAudio ? 1 : 0)"
                 if attempted.contains(attemptKey) { continue }
-                if isSaved(entry, rule.kind) { continue }
-                var bucket = byKind[rule.kind] ?? ([], [], [])
+                if isSaved(entry, rule.kind, stillAudio) { continue }
+                var bucket = buckets[bucketKey] ?? (rule.kind, stillAudio, [], [], [])
                 if bucket.seen.insert(attemptKey).inserted {
                     bucket.entries.append(entry)
                     bucket.attemptKeys.append(attemptKey)
-                    byKind[rule.kind] = bucket
+                    buckets[bucketKey] = bucket
                 }
             }
         }
 
-        var result: [(kind: String, entries: [EntryItem], attemptKeys: [String])] = []
-        for kind in ["audio", "video"] {
-            if let bucket = byKind[kind], !bucket.entries.isEmpty {
-                result.append((kind: kind, entries: bucket.entries, attemptKeys: bucket.attemptKeys))
+        var result: [(kind: String, audioForStillVideo: Bool, entries: [EntryItem], attemptKeys: [String])] = []
+        for key in ["audio|0", "video|0", "video|1"] {
+            if let bucket = buckets[key], !bucket.entries.isEmpty {
+                result.append((kind: bucket.kind, audioForStillVideo: bucket.audioForStillVideo, entries: bucket.entries, attemptKeys: bucket.attemptKeys))
             }
         }
         return result
@@ -166,6 +174,7 @@ struct PlaylistAutoDownloadSheet: View {
 
     @State private var mode: String
     @State private var includeChildren: Bool
+    @State private var audioForStillVideo: Bool
 
     init(playlistId: String, playlistName: String, store: AutoDownloadStore, onSaved: @escaping (AutoDownloadRule?) -> Void) {
         self.playlistId = playlistId
@@ -175,6 +184,7 @@ struct PlaylistAutoDownloadSheet: View {
         let current = store.rule(for: playlistId)
         _mode = State(initialValue: current?.kind ?? "off")
         _includeChildren = State(initialValue: current?.includeChildren ?? false)
+        _audioForStillVideo = State(initialValue: current?.kind == "video" ? (current?.audioForStillVideo == true) : DownloadService.defaultAudioForStillVideo)
     }
 
     var body: some View {
@@ -185,6 +195,9 @@ struct PlaylistAutoDownloadSheet: View {
                         Text("オフ").tag("off")
                         Text("音声を自動保存（m4a）").tag("audio")
                         Text("動画を自動保存（\(DownloadService.preferredHeight)p）").tag("video")
+                    }
+                    if mode == "video" {
+                        Toggle("1枚絵のみの動画は音声のみで保存", isOn: $audioForStillVideo)
                     }
                     Toggle("子のプレイリストも含める", isOn: $includeChildren)
                         .disabled(mode == "off")
@@ -203,7 +216,7 @@ struct PlaylistAutoDownloadSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        let next: AutoDownloadRule? = mode == "off" ? nil : AutoDownloadRule(kind: mode, includeChildren: includeChildren)
+                        let next: AutoDownloadRule? = mode == "off" ? nil : AutoDownloadRule(kind: mode, includeChildren: includeChildren, audioForStillVideo: mode == "video" && audioForStillVideo ? true : nil)
                         store.setRule(next, for: playlistId)
                         onSaved(next)
                         dismiss()

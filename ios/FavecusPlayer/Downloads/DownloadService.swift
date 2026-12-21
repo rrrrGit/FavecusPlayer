@@ -67,6 +67,10 @@ final class DownloadService: ObservableObject, MediaProvider {
     @Published private(set) var batch: (done: Int, total: Int)?
     /// プレイリスト単位の自動オフライン保存（端末内専用）。
     var autoDownloads: AutoDownloadStore?
+    /// 1枚絵（ほぼ静止画）動画の判定結果キャッシュ（端末内専用）。
+    let stillImageCache: StillImageCache
+    /// 1枚絵判定コールバック（テスト差し替え用。既定は StillImageDetector.detect）。
+    var stillImageDetector: (@Sendable (ThumbnailVideoStream, Double, String?) async throws -> Bool?)?
     private var autoDownloadAttempted: Set<String> = []
     private var autoDownloadPaused = false
     private var autoDownloadTask: Task<Void, Never>?
@@ -87,6 +91,7 @@ final class DownloadService: ObservableObject, MediaProvider {
         self.core = core
         self.directory = directory
         self.cacheDirectory = cacheDirectory
+        self.stillImageCache = StillImageCache(directory: directory.deletingLastPathComponent())
         self.aliasesProvider = aliasesProvider
         self.maxRetries = max(0, maxRetries)
         self.retryDelayNanoseconds = retryDelayNanoseconds
@@ -156,6 +161,12 @@ final class DownloadService: ObservableObject, MediaProvider {
     nonisolated static var mergeAudioVideoEnabled: Bool {
         if UserDefaults.standard.object(forKey: "mergeAudioVideo") == nil { return true }
         return UserDefaults.standard.bool(forKey: "mergeAudioVideo")
+    }
+
+    /// 動画保存時に完全な1枚絵のみの動画を音声のみで保存する既定設定（既定オン）。
+    nonisolated static var defaultAudioForStillVideo: Bool {
+        if UserDefaults.standard.object(forKey: "audioForStillVideo") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "audioForStillVideo")
     }
 
     /// 保存したオフライン用データ（音声・動画のファイル）をすべて削除する。曲・プレイリスト・同一性は消さない。
@@ -337,18 +348,19 @@ final class DownloadService: ObservableObject, MediaProvider {
     // MARK: 保存
 
     /// kind：audio（既定）または video。同じキー・形式が進行中なら、重ねて始めない。
-    func save(entry: EntryItem, kind: String = "audio", height: Int = DownloadService.preferredHeight) {
+    func save(entry: EntryItem, kind: String = "audio", height: Int = DownloadService.preferredHeight, audioForStillVideo: Bool = false) {
         guard entry.type == "bilibili", let url = entry.url, !removingAll else { return }
         let height = kind == "video" ? height : 720 // 音声には画質を使わない
+        let stillFallback = kind == "video" && audioForStillVideo
         let previous = chain
         let task = Task { [weak self] in
             await previous?.value
             guard let self, !self.removingAll, !Task.isCancelled, let key = await self.cachedOrResolvedKey(for: entry) else { return }
             guard !self.removingAll else { return }
-            if self.covered(key: key, kind: kind) { return }
+            if self.covered(key: key, kind: kind, audioForStillVideo: stillFallback) { return }
             let recordId = "\(key)|\(kind)"
             let token = UUID()
-            let task = Task { await self.begin(key: key, kind: kind, url: url, title: entry.title, height: height) }
+            let task = Task { await self.begin(key: key, kind: kind, url: url, title: entry.title, height: height, audioForStillVideo: stillFallback) }
             self.running[recordId] = RunningEntry(token: token, task: task)
             await task.value
             if self.running[recordId]?.token == token { self.running[recordId] = nil }
@@ -358,10 +370,11 @@ final class DownloadService: ObservableObject, MediaProvider {
 
     /// プレイリスト単位の保存：曲を1つずつ、間隔をあけて始める（続けて大量の要求を送らない）。すでに保存済み・保存中の曲は飛ばす。
     /// 拒否・制限（ログイン要・混雑・配信先の拒否）が出たら、そこで止めて知らせる（回避しない）。
-    func saveAll(entries: [EntryItem], kind: String, height: Int = DownloadService.preferredHeight) {
+    func saveAll(entries: [EntryItem], kind: String, height: Int = DownloadService.preferredHeight, audioForStillVideo: Bool = false) {
         batchTask?.cancel()
         let targets = entries.filter { $0.type == "bilibili" && $0.url != nil }
         guard !targets.isEmpty else { return }
+        let stillFallback = kind == "video" && audioForStillVideo
         batchStopped = false
         batchID += 1
         let mine = batchID
@@ -375,8 +388,8 @@ final class DownloadService: ObservableObject, MediaProvider {
                 self.batch = (index, targets.count)
                 guard let key = await self.cachedOrResolvedKey(for: entry) else { continue }
                 if Task.isCancelled || self.batchStopped || self.batchID != mine { break }
-                if self.covered(key: key, kind: kind) { continue }
-                self.save(entry: entry, kind: kind, height: height)
+                if self.covered(key: key, kind: kind, audioForStillVideo: stillFallback) { continue }
+                self.save(entry: entry, kind: kind, height: height, audioForStillVideo: stillFallback)
                 await self.chain?.value
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
@@ -419,15 +432,15 @@ final class DownloadService: ObservableObject, MediaProvider {
             store.prune(validPlaylistIds: Set(doc.playlists.map(\.id)))
             let pending = store.collectPending(
                 document: doc,
-                isSaved: { [weak self] entry, kind in
+                isSaved: { [weak self] entry, kind, audioForStill in
                     guard let self, let key = self.entryKeys[entry.id] else { return false }
-                return self.covered(key: key, kind: kind)
+                    return self.covered(key: key, kind: kind, audioForStillVideo: audioForStill)
                 },
                 attempted: self.autoDownloadAttempted
             )
             guard let first = pending.first, !first.entries.isEmpty else { return }
             self.autoDownloadAttempted.formUnion(first.attemptKeys)
-            self.saveAll(entries: first.entries, kind: first.kind)
+            self.saveAll(entries: first.entries, kind: first.kind, audioForStillVideo: first.audioForStillVideo)
         }
     }
 
@@ -625,13 +638,17 @@ final class DownloadService: ObservableObject, MediaProvider {
     }
 
     /// 準備：配信先を決め、空き容量を確認し、取得（背面でも続く）を始める。HTTP 403・5xx・一時通信障害は待機して上限回数まで再試行する。
-    func covered(key: String, kind: String) -> Bool {
+    func covered(key: String, kind: String, audioForStillVideo: Bool = false) -> Bool {
         if kind == "audio", savedFile(key: key, kind: "video") != nil || record(key: key, kind: "video")?.state.inProgress == true { return true }
+        if kind == "video", audioForStillVideo, stillImageCache.value(for: key) == true {
+            if savedFile(key: key, kind: "audio") != nil || record(key: key, kind: "audio")?.state.inProgress == true { return true }
+        }
         return record(key: key, kind: kind)?.state.inProgress == true || savedFile(key: key, kind: kind) != nil
     }
 
-    private func begin(key: String, kind: String, url: String, title: String, height: Int = 720, attempt: Int = 0, reuseAudio: Bool = true) async {
-        let id = "\(key)|\(kind)"
+    private func begin(key: String, kind: String, url: String, title: String, height: Int = 720, attempt: Int = 0, reuseAudio: Bool = true, audioForStillVideo: Bool = false) async {
+        let initialId = "\(key)|\(kind)"
+        var effectiveKind = kind
         var record = DeviceMediaRecord(key: key, kind: kind, state: .preparing)
         record.message = attempt > 0 ? "再試行中（\(attempt)/\(maxRetries)回目）" : nil
         await update(record)
@@ -666,31 +683,72 @@ final class DownloadService: ObservableObject, MediaProvider {
             try Task.checkCancellation()
             Task { if await self.ensureFrame(key: key, url: url, coverURL: media.thumbnailURL) { self.batchStopped = true } }
             guard media.layout == "dash" || media.layout == "muxed" else { throw DownloadError.message("この形式（分割された配信）は、保存に対応していません。") }
+
+            // 1枚絵（ほぼ静止画）動画の自動判別：該当すれば映像を省き音声のみ（M4A）で保存する。
+            var chosenStreams = media.streams
+            var chosenHeight = media.height ?? 0
+            if kind == "video", audioForStillVideo, media.layout == "dash", media.streams.count == 2 {
+                var isStill = stillImageCache.value(for: key)
+                if isStill == nil, let probe = media.probeVideo {
+                    record.message = "1枚絵動画か判定中"
+                    await update(record)
+                    let detector = stillImageDetector
+                    let duration = media.duration
+                    let config = artwork?.configuration ?? .ephemeral
+                    let judged: Bool?
+                    if let detector {
+                        judged = try await detector(probe, duration, url)
+                    } else {
+                        judged = try await Task.detached(priority: .utility) {
+                            try await StillImageDetector.detect(stream: probe, duration: duration, referer: url, configuration: config)
+                        }.value
+                    }
+                    try Task.checkCancellation()
+                    if let judged {
+                        isStill = judged
+                        stillImageCache.set(judged, for: key)
+                    }
+                }
+                if isStill == true {
+                    try? await catalog.remove(key: key, kind: "video")
+                    await publish()
+                    if savedFile(key: key, kind: "audio") != nil || self.record(key: key, kind: "audio")?.state.inProgress == true {
+                        return
+                    }
+                    effectiveKind = "audio"
+                    chosenStreams = [media.streams[1]]
+                    chosenHeight = 0
+                    record = DeviceMediaRecord(key: key, kind: "audio", state: .preparing)
+                    await update(record)
+                }
+            }
+
             var useLocalAudio = false
-            if Self.mergeAudioVideoEnabled, reuseAudio, kind == "video", media.layout == "dash", media.streams.count == 2, media.duration > 0,
+            if Self.mergeAudioVideoEnabled, reuseAudio, effectiveKind == "video", media.layout == "dash", chosenStreams.count == 2, media.duration > 0,
                let audio = savedFile(key: key), audio.pathExtension == "m4a",
                let length = try? await MediaProcessor.validate(file: audio, needsVideo: false, expectedDuration: media.duration),
                let bytes = self.record(key: key, kind: "audio")?.bytes, length > 0, bytes > 0 {
                 useLocalAudio = abs(length - media.duration) <= max(1, media.duration * 0.005)
             }
-            let wanted = useLocalAudio ? Array(media.streams.prefix(1)) : media.streams
+            let wanted = useLocalAudio ? Array(chosenStreams.prefix(1)) : chosenStreams
             let expected = wanted.reduce(0) { $0 + $1.size }
             try Self.ensureSpace(for: Int64(expected), at: directory)
             record.state = .downloading
-            record.quality = media.height ?? 0
+            record.quality = chosenHeight
             record.message = nil
             await update(record)
             let streams = wanted.enumerated().map { index, stream in
-                JobStream(urls: stream.urls, size: stream.size, ext: media.layout == "dash" && media.streams.count == 2 && index == 1 ? "m4a" : "mp4")
+                JobStream(urls: stream.urls, size: stream.size, ext: effectiveKind == "audio" || (media.layout == "dash" && chosenStreams.count == 2 && index == 1) ? "m4a" : "mp4")
             }
             try Task.checkCancellation() // ここから先は、ジョブを作って取得を始める
-            let made = DownloadJob(id: UUID().uuidString.lowercased(), key: key, kind: kind, title: title, quality: media.height ?? 0, duration: media.duration, layout: useLocalAudio ? "dash-local" : media.layout, streams: streams, createdAt: Date().timeIntervalSince1970, referer: url, thumbnailURL: media.thumbnailURL, thumbnailVideo: media.thumbnailVideo, retryCount: currentAttempt, requestedHeight: height)
+            let made = DownloadJob(id: UUID().uuidString.lowercased(), key: key, kind: effectiveKind, title: title, quality: chosenHeight, duration: media.duration, layout: useLocalAudio ? "dash-local" : media.layout, streams: streams, createdAt: Date().timeIntervalSince1970, referer: url, thumbnailURL: media.thumbnailURL, thumbnailVideo: media.thumbnailVideo, retryCount: currentAttempt, requestedHeight: effectiveKind == "video" ? height : 720)
             job = made
             jobRecords[made.id] = made.recordId
             try transfers.start(made)
         } catch {
             if let job { await transfers.cancel(job.id); transfers.remove(job.id) }
-            progress[id] = nil
+            progress[initialId] = nil
+            progress["\(key)|\(effectiveKind)"] = nil
             // ログインが必要・リスク制御・混雑・配信先の拒否・容量不足/権限エラーは、続けて次の曲を要求せず、まとめての保存を止める
             if (error as? BilibiliError)?.stopBatch == true || (error as? DownloadError)?.isRefusal == true || Self.isFatalStorageError(error) {
                 batchStopped = true

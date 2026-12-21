@@ -24,6 +24,8 @@ const { ExpandShortBilibiliURLs } = require('./core/bilibili/short-url.cjs');
 const { ThumbarController } = require('./core/desktop/thumbar.cjs');
 const { TrackNotice } = require('./core/desktop/track-notice.cjs');
 const { AutoDownloadStore } = require('./core/downloads/auto-downloads.cjs');
+const { StillImageCache } = require('./core/downloads/still-image-cache.cjs');
+const { DetectStillImageVideo } = require('./core/media/still-image.cjs');
 const { BilibiliBrowser } = require('./core/bilibili/bilibili-browser.cjs');
 const { PlayerRecovery } = require('./core/playback/player-recovery.cjs');
 const { StartCrashDiagnostics } = require('./core/desktop/crash-diagnostics.cjs');
@@ -61,7 +63,7 @@ const { APP_ID, ConfigureTaskbar, PreviousInstallRoots } = require('./core/deskt
 protocol.registerSchemesAsPrivileged([{ scheme: 'favecus', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 app.setName('Favecus Player');
 const isSmoke = process.argv.includes('--smoke-test');
-let win, store, presence, remoteView, mini, volumeSaveTimer, backgroundMode, sync, thumbar, trackNotice, autoDownloads, autoDownloadTimer = null, autoDownloadPaused = false;
+let win, store, presence, remoteView, mini, volumeSaveTimer, backgroundMode, sync, thumbar, trackNotice, autoDownloads, stillImageCache, autoDownloadTimer = null, autoDownloadPaused = false;
 const autoDownloadAttempted = new Set();
 let viewVisible = false;
 let current = null, playback = null;
@@ -438,10 +440,10 @@ function ScheduleAutoDownload(reason = 'auto', delayMs = 1500, resetPause = fals
     if (isSmoke || quitting || autoDownloadPaused || !autoDownloads || !offline || !store) return;
     if (offline.controller || offline.estimateController) return;
     autoDownloads.Prune(store.data.playlists.map(p => p.id));
-    const batch = autoDownloads.NextPendingBatch(store, offline, autoDownloadAttempted);
+    const batch = autoDownloads.NextPendingBatch(store, offline, autoDownloadAttempted, stillImageCache);
     if (!batch || !batch.entries.length) return;
     try {
-      offline.Start(batch.entries, { kind: batch.kind, height: batch.height, playlistId: batch.playlistId, playlistName: `自動保存：${batch.playlistName}` });
+      offline.Start(batch.entries, { kind: batch.kind, height: batch.height, audioForStillVideo: batch.audioForStillVideo === true, playlistId: batch.playlistId, playlistName: `自動保存：${batch.playlistName}` });
       for (const key of batch.attemptKeys) autoDownloadAttempted.add(key);
     } catch { /* 手動保存の直後や競合時は次トリガーへ委ねる */ }
   }, Math.max(100, delayMs));
@@ -1027,8 +1029,9 @@ async function Start() {
     try { biliSession.preconnect({ url, numSockets: 1 }); } catch {}
   }
   biliAccount = new BilibiliAccount((...args) => biliSession.fetch(...args));
+  stillImageCache = new StillImageCache(path.join(app.getPath('userData'), 'still-image-cache.json'));
   let lastDownloadStatus = null;
-  offline = new OfflineLibrary({ directory: path.join(process.env.FAVECUS_INSTALL_ROOT || (app.isPackaged ? path.dirname(app.getPath('exe')) : app.getAppPath()), 'downloads'), previousDirectories: process.env.FAVECUS_INSTALL_ROOT ? PreviousInstallRoots(process.env.FAVECUS_INSTALL_ROOT).map(p => path.join(p, 'downloads')) : [], settingsFile: path.join(app.getPath('userData'), 'download-settings.json'), fetch: DownloadFetch(biliSession), ffmpeg, libraryData: () => store.data, referenceData: () => WithTrashedEntries(store.SavedData()), identify: RememberVideo, diagnostic: DownloadDiagnosticLog, prepareAudio: file => { savedAudioPaths.add(path.resolve(file)); return loudness.GainFor(file); }, improveCover: ({ plan, record, file, coverData, signal }) => ImproveDownloadedThumbnail({ fetch: (...args) => net.fetch(...args), ffmpeg, analyze: data => AnalyzeImage(data, nativeImage), image: coverData, file, kind: plan.kind, height: plan.height || record.height || 0, duration: record.duration || plan.duration || 0, thumbnailVideo: plan.thumbnailVideo || null, referer: plan.url, signal }), changed: value => {
+  offline = new OfflineLibrary({ directory: path.join(process.env.FAVECUS_INSTALL_ROOT || (app.isPackaged ? path.dirname(app.getPath('exe')) : app.getAppPath()), 'downloads'), previousDirectories: process.env.FAVECUS_INSTALL_ROOT ? PreviousInstallRoots(process.env.FAVECUS_INSTALL_ROOT).map(p => path.join(p, 'downloads')) : [], settingsFile: path.join(app.getPath('userData'), 'download-settings.json'), fetch: DownloadFetch(biliSession), ffmpeg, libraryData: () => store.data, referenceData: () => WithTrashedEntries(store.SavedData()), identify: RememberVideo, diagnostic: DownloadDiagnosticLog, stillImageCache, detectStillImage: ({ plan, signal }) => DetectStillImageVideo({ fetch: (...args) => net.fetch(...args), ffmpeg, stream: plan.probeVideo, duration: plan.duration || 0, referer: plan.url, signal }), prepareAudio: file => { savedAudioPaths.add(path.resolve(file)); return loudness.GainFor(file); }, improveCover: ({ plan, record, file, coverData, signal }) => ImproveDownloadedThumbnail({ fetch: (...args) => net.fetch(...args), ffmpeg, analyze: data => AnalyzeImage(data, nativeImage), image: coverData, file, kind: plan.kind, height: plan.height || record.height || 0, duration: record.duration || plan.duration || 0, thumbnailVideo: plan.thumbnailVideo || null, referer: plan.url, signal }), changed: value => {
     if (value.available && !offline.controller) void PrepareSavedAudio().catch(() => {});
     Emit('downloads', value);
     const status = value?.job?.status || null;

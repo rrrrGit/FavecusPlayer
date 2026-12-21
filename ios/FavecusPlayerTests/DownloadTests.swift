@@ -940,4 +940,62 @@ final class DownloadRegressionTests: XCTestCase {
         XCTAssertNil(MediaHeaders.contentRangeTotal("bytes 50-98/100", allowNonZeroStart: true), "末尾不足は拒否する")
         XCTAssertNil(MediaHeaders.contentRangeTotal("bytes 100-99/100", allowNonZeroStart: true))
     }
+
+    func testStillImageVideoFallsBackToAudioAndCachesResultWhileSingleVideoSaveBypasses() async throws {
+        let audio = try makeAudio(seconds: 3)
+        let video = try await makeVideo(seconds: 3)
+        let (service, _) = try environment(Fixture(audio: audio, video: video, duration: 120))
+        let view: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "duration": 120, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 120]]]]
+        let play: [String: Any] = [
+            "code": 0,
+            "data": [
+                "dash": [
+                    "audio": [["id": 30280, "bandwidth": 64000, "codecs": "mp4a.40.2", "baseUrl": "https://upos.bilivideo.com/a/30280.m4s", "size": audio.count]],
+                    "video": [
+                        ["id": 16, "height": 360, "bandwidth": 200000, "codecs": "avc1.64001e", "baseUrl": "https://upos.bilivideo.com/v/360.m4s", "size": video.count, "segment_base": ["initialization": "0-100", "index_range": "101-200"]],
+                        ["id": 64, "height": 720, "bandwidth": 500000, "codecs": "avc1.640028", "baseUrl": "https://upos.bilivideo.com/v/64.m4s", "size": video.count, "segment_base": ["initialization": "0-100", "index_range": "101-200"]]
+                    ]
+                ],
+                "timelength": 120000
+            ]
+        ]
+        StubProtocol.install { request in
+            switch (request.url?.host, request.url?.path ?? "") {
+            case ("api.bilibili.com", "/x/web-interface/view"): return (200, try! JSONSerialization.data(withJSONObject: view))
+            case ("api.bilibili.com", "/x/player/playurl"): return (200, try! JSONSerialization.data(withJSONObject: play))
+            case ("upos.bilivideo.com", let media) where media.hasPrefix("/a/"): return (200, audio)
+            case ("upos.bilivideo.com", let media) where media.hasPrefix("/v/"): return (200, video)
+            default: return (404, Data())
+            }
+        }
+
+        let lock = NSLock()
+        nonisolated(unsafe) var detectorCalls = 0
+        service.stillImageDetector = { probe, _, _ in
+            XCTAssertEqual(probe.height, 360, "最低画質（360p）の probeVideo を判定に使う")
+            lock.withLock { detectorCalls += 1 }
+            return true
+        }
+
+        await service.start()
+        let key = try await requireKey(service)
+        // 1) 一括・自動保存相当（audioForStillVideo: true）→ 1枚絵判定で音声（M4A）にフォールバック
+        service.saveAll(entries: [entry], kind: "video", height: 720, audioForStillVideo: true)
+        let audioRec = try await wait(service, key: key, kind: "audio", [.completed, .failed])
+        XCTAssertEqual(audioRec.state, .completed, audioRec.message ?? "")
+        XCTAssertNil(service.savedFile(key: key, kind: "video"), "映像はダウンロードされない")
+        XCTAssertNotNil(service.savedFile(key: key, kind: "audio"), "音声（M4A）で保存される")
+        XCTAssertEqual(service.stillImageCache.value(for: key), true)
+        XCTAssertEqual(lock.withLock { detectorCalls }, 1)
+        XCTAssertTrue(service.covered(key: key, kind: "video", audioForStillVideo: true), "キャッシュ済み1枚絵＋音声保存済みはカバー済み")
+        XCTAssertFalse(service.covered(key: key, kind: "video", audioForStillVideo: false), "個別動画保存ではカバー済み扱いにしない")
+        XCTAssertFalse(StubProtocol.requests.contains { ($0.url?.path ?? "").hasPrefix("/v/") }, "1枚絵判定時は映像本体を取得しない")
+
+        // 2) 個別1曲の動画保存（audioForStillVideo: false）→ 1枚絵でも判定をバイパスして動画保存可能
+        service.save(entry: entry, kind: "video", height: 720, audioForStillVideo: false)
+        let videoRec = try await wait(service, key: key, kind: "video", [.completed, .failed])
+        XCTAssertEqual(videoRec.state, .completed, videoRec.message ?? "")
+        XCTAssertNotNil(service.savedFile(key: key, kind: "video"))
+        XCTAssertEqual(lock.withLock { detectorCalls }, 1, "個別保存では1枚絵判定を呼ばない")
+    }
 }

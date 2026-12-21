@@ -647,6 +647,7 @@ struct DownloadSettingsView: View {
     @AppStorage("downloadWiFiOnly") private var wifiOnly = false
     @AppStorage("downloadVideoHeight") private var videoHeight = 720
     @AppStorage("mergeAudioVideo") private var mergeAudioVideo = true
+    @AppStorage("audioForStillVideo") private var audioForStillVideo = true
 
     var body: some View {
         Form {
@@ -655,10 +656,11 @@ struct DownloadSettingsView: View {
                 Picker("動画の画質", selection: $videoHeight) {
                     ForEach(DownloadService.heightChoices, id: \.self) { Text("\($0)p").tag($0) }
                 }
+                Toggle("1枚絵のみの動画は音声のみで保存（既定）", isOn: $audioForStillVideo)
             } header: {
                 Text("保存の設定")
             } footer: {
-                Text("動画を保存するときの画質です。選んだ画質がない動画は近い画質で保存します。保存済みの動画は削除して保存し直すと変更されます。")
+                Text("動画を保存するときの画質と既定の動作です。1枚絵のみの動画をオンにすると、プレイリスト動画保存・自動動画保存で静止画のみの楽曲を自動で音声（M4A）として保存します。1曲ずつの個別保存では常に動画で保存できます。")
             }
             Section {
                 Toggle("音声と動画のデータを統合する", isOn: $mergeAudioVideo)

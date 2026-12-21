@@ -397,4 +397,66 @@ final class ArtworkTests: XCTestCase {
         XCTAssertFalse(artwork.hasKnownImage(for: key))
         XCTAssertNil(artwork.thumbnailImage(for: key))
     }
+
+    func testStillImageDetectorStagesComparisonAndCachePersistence() throws {
+        let shortStages = StillImageDetector.probeStages(duration: 3.5)
+        XCTAssertTrue(shortStages.stage1.isEmpty)
+        XCTAssertTrue(shortStages.stage2.isEmpty)
+
+        let normalStages = StillImageDetector.probeStages(duration: 200)
+        XCTAssertEqual(normalStages.stage1, [50, 140])
+        XCTAssertEqual(normalStages.stage2, [20, 100, 180])
+
+        let w = 160, h = 90
+        var base = [UInt8](repeating: 0, count: w * h * 4)
+        for y in 0..<h {
+            for x in 0..<w {
+                let o = (y * w + x) * 4
+                base[o] = UInt8((x * 255) / w)
+                base[o + 1] = UInt8((y * 255) / h)
+                base[o + 2] = 128
+                base[o + 3] = 255
+            }
+        }
+        // 完全一致および微小な圧縮ノイズのみ → 静止画一致
+        var noisy = base
+        for i in stride(from: 0, to: noisy.count, by: 4) {
+            noisy[i] = UInt8(min(255, Int(noisy[i]) + 2))
+        }
+        XCTAssertTrue(StillImageDetector.compareFrames(rgbaA: base, rgbaB: base, width: w, height: h).same)
+        XCTAssertTrue(StillImageDetector.compareFrames(rgbaA: base, rgbaB: noisy, width: w, height: h).same)
+
+        // 下部の字幕領域のみ大きく変化 → 局所ブロック平均差分で不一致
+        var subtitle = base
+        for y in 76..<88 {
+            for x in 20..<140 {
+                let o = (y * w + x) * 4
+                subtitle[o] = 255
+                subtitle[o + 1] = 255
+                subtitle[o + 2] = 255
+            }
+        }
+        let subCmp = StillImageDetector.compareFrames(rgbaA: base, rgbaB: subtitle, width: w, height: h)
+        XCTAssertFalse(subCmp.same)
+        XCTAssertGreaterThan(subCmp.maxBlockMad, StillImageDetector.maxBlockMadThreshold)
+
+        // StillImageCache 永続化・再読込・破損退避
+        let cache = StillImageCache(directory: directory)
+        XCTAssertNil(cache.value(for: "bili:BV1stilltest:p1"))
+        cache.set(true, for: "bili:BV1stilltest:p1")
+        cache.set(false, for: "bili:BV1motion:p1")
+
+        let reloaded = StillImageCache(directory: directory)
+        XCTAssertEqual(reloaded.value(for: "bili:BV1stilltest:p1"), true)
+        XCTAssertEqual(reloaded.value(for: "bili:BV1motion:p1"), false)
+
+        let cacheFile = directory.appendingPathComponent("still-image-cache.json")
+        let bakFile = directory.appendingPathComponent("still-image-cache.json.bak")
+        try? FileManager.default.removeItem(at: bakFile)
+        try Data("{broken".utf8).write(to: cacheFile)
+        let recovered = StillImageCache(directory: directory)
+        XCTAssertNil(recovered.value(for: "bili:BV1stilltest:p1"))
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertTrue(names.contains { $0.hasPrefix("still-image-cache.json.broken-") })
+    }
 }
