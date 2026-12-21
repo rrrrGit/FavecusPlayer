@@ -784,13 +784,13 @@ struct PlaylistDetail: View {
         .frame(maxWidth: .infinity)
     }
 
-    /// 子のプレイリスト：幅いっぱいのカード（≡・4分割コラージュ/サムネイル・名前・曲数・›）。長押しでつかんで並べ替える。
+    /// 子のプレイリスト：幅いっぱいのカード（≡・サムネイル・名前・曲数・›）。長押しでつかんで並べ替える。
     @ViewBuilder
     private func childCard(_ list: PlaylistItem, siblingIds: [String]) -> some View {
-        let covers = coverCollageInfo(of: list, document: store.document, services: services)
+        let cover = firstCoverInfo(of: list, document: store.document, services: services)
         let card = HStack(spacing: 12) {
             if viewSetting == nil { Image(systemName: "line.3.horizontal").font(.system(size: 14)).foregroundStyle(Theme.accent.opacity(0.85)) }
-            CollageCover(covers: covers, aspectRatio: 1, placeholderSize: 18)
+            SquareCover(image: cover?.image, focus: cover?.focus, aspectRatio: 1, placeholderSize: 18)
                 .frame(width: 48, height: 48)
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.coverLine, lineWidth: 1))

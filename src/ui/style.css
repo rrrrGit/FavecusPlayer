@@ -2003,13 +2003,6 @@ body {
   border: 1px solid #353950;
 }
 
-.playlist-entry-cover.cover-collage {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  grid-template-rows: 1fr 1fr;
-  overflow: hidden;
-}
-
 .playlist-entry-expand {
   flex-shrink: 0;
 }
@@ -3011,24 +3004,6 @@ main {
   border-radius: 10px;
   background: #242332;
   border: 1px solid #373344;
-}
-
-.home-cover-collage,.cover-collage {
-  display: grid;
-  grid-template-columns: repeat(2,1fr);
-  grid-template-rows: repeat(2,1fr);
-  gap: 1px;
-  overflow: hidden;
-  background: #171a26;
-}
-
-.home-cover-tile,.cover-collage-tile {
-  width: 100%;
-  height: 100%;
-  min-width: 0;
-  min-height: 0;
-  display: block;
-  object-fit: cover;
 }
 
 .home-card-count {
