@@ -148,7 +148,7 @@ private struct DownloadsList: View {
                     else { confirmOrganize = true }
                 }
                 .disabled(busy || downloads.organizing)
-                .confirmationDialog("候補は\(candidates.count)件です。動画の音声と長さ・音質を確認し、単独の音声ファイルだけを削除します。元に戻せません。", isPresented: $confirmOrganize, titleVisibility: .visible) {
+                .confirmationDialog("候補は\(candidates.count)件です。動画に破損のない映像・音声があることを確認し、単独の音声ファイルだけを削除します。再生中・検証失敗の曲は残します。元に戻せません。", isPresented: $confirmOrganize, titleVisibility: .visible) {
                     Button("確認して重複音声を削除", role: .destructive) {
                         Task {
                             await downloads.organize(candidates)
@@ -405,10 +405,10 @@ struct SettingsTab: View {
                         )
                     }
                     NavigationLink {
-                        DownloadSettingsView()
+                        DownloadSettingsView(downloads: services.downloads)
                     } label: {
                         SettingsRowLabel(
-                            title: "保存・画質の設定",
+                            title: "保存・画質・データ統合",
                             icon: "arrow.down.circle",
                             meta: "\(videoHeight)p\(wifiOnly ? "・Wi-Fiのみ" : "")"
                         )
@@ -641,10 +641,12 @@ struct PlaybackDisplaySettingsView: View {
     }
 }
 
-/// 設定 →「保存・画質の設定」。
+/// 設定 →「保存・画質・データ統合」。
 struct DownloadSettingsView: View {
+    var downloads: DownloadService? = nil
     @AppStorage("downloadWiFiOnly") private var wifiOnly = false
     @AppStorage("downloadVideoHeight") private var videoHeight = 720
+    @AppStorage("mergeAudioVideo") private var mergeAudioVideo = true
 
     var body: some View {
         Form {
@@ -658,11 +660,74 @@ struct DownloadSettingsView: View {
             } footer: {
                 Text("動画を保存するときの画質です。選んだ画質がない動画は近い画質で保存します。保存済みの動画は削除して保存し直すと変更されます。")
             }
+            Section {
+                Toggle("音声と動画のデータを統合する", isOn: $mergeAudioVideo)
+                if let downloads {
+                    DuplicateAudioOrganizeRow(downloads: downloads)
+                }
+            } header: {
+                Text("音声・動画データの統合")
+            } footer: {
+                Text("オンにすると、動画をダウンロードするときに保存済みの音声があれば再利用し、完了後は重複する単独音声を自動で整理します。動画のみの保存でも曲モード・背面再生では動画内の音声を再生します。")
+            }
         }
         .scrollContentBackground(.hidden)
         .background(Theme.background)
-        .navigationTitle("保存・画質の設定")
+        .navigationTitle("保存・画質・データ統合")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct DuplicateAudioOrganizeRow: View {
+    @ObservedObject var downloads: DownloadService
+    @State private var candidates: [DownloadService.Duplicate] = []
+    @State private var confirmOrganize = false
+    @State private var resultMessage: String?
+
+    private var busy: Bool {
+        downloads.batch != nil || downloads.records.values.contains { $0.state.inProgress }
+    }
+
+    var body: some View {
+        let currentDuplicates = downloads.duplicates
+        let bytes = currentDuplicates.reduce(Int64(0)) { $0 + $1.audio.bytes }
+        VStack(alignment: .leading, spacing: 6) {
+            Button(downloads.organizing ? "重複音声を確認・整理中…" : "重複する音声を削除して軽量化") {
+                candidates = downloads.duplicates
+                resultMessage = nil
+                if candidates.isEmpty {
+                    resultMessage = "重複している保存音声はありません。"
+                } else {
+                    confirmOrganize = true
+                }
+            }
+            .disabled(busy || downloads.organizing || currentDuplicates.isEmpty)
+            Text(
+                currentDuplicates.isEmpty
+                    ? "現在、動画と重複する保存音声はありません。"
+                    : "候補：\(currentDuplicates.count)件（最大 約\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) を削減可能）"
+            )
+            .font(.caption)
+            .foregroundStyle(Theme.muted)
+            if let resultMessage, !resultMessage.isEmpty {
+                Text(resultMessage)
+                    .font(.caption)
+                    .foregroundStyle(Theme.accent)
+            }
+        }
+        .confirmationDialog(
+            "候補は\(candidates.count)件です。動画に破損のない映像・音声があることを確認できた曲だけ単独音声を削除します。再生中・検証失敗の曲は残します。元に戻せません。",
+            isPresented: $confirmOrganize,
+            titleVisibility: .visible
+        ) {
+            Button("確認して重複音声を削除", role: .destructive) {
+                Task {
+                    await downloads.organize(candidates)
+                    resultMessage = downloads.message
+                }
+            }
+            Button("キャンセル", role: .cancel) {}
+        }
     }
 }
 

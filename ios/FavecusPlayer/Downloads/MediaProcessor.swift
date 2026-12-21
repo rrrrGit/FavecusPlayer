@@ -34,6 +34,30 @@ enum MediaProcessor {
             return b > 0 && a >= b * 0.98
         } catch { return false }
     }
+
+    /// 動画ファイルに破損のない映像・音声トラックが存在し、音声サンプルを実際に読み出せることを検証する。
+    static func verifyVideoAudioIntact(video: URL) async -> Bool {
+        do {
+            let asset = AVURLAsset(url: video)
+            guard try await asset.load(.isPlayable) else { return false }
+            let videoTracks = try await asset.loadTracks(withMediaType: .video)
+            let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+            guard !videoTracks.isEmpty, let audioTrack = audioTracks.first else { return false }
+            let rate = (try? await audioTrack.load(.estimatedDataRate)) ?? 0
+            guard rate > 0 else { return false }
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+            output.alwaysCopiesSampleData = false
+            guard reader.canAdd(output) else { return false }
+            reader.add(output)
+            guard reader.startReading() else { return false }
+            defer { reader.cancelReading() }
+            guard let sample = output.copyNextSampleBuffer() else { return false }
+            return CMSampleBufferIsValid(sample) && CMSampleBufferGetNumSamples(sample) > 0
+        } catch {
+            return false
+        }
+    }
     /// 音声：配信の音声ファイルを .m4a として置き、読み込めること・音声トラックがあること・長さがAPIの値に近いことを確認する。戻り値：長さ（秒）。
     static func finalizeAudio(input: URL, output: URL, expectedDuration: Double) async throws -> Double {
         let manager = FileManager.default

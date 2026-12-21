@@ -5,15 +5,17 @@ module.exports = function RegisterDownloads(ctx) {
   const S = ctx;
   const { Handle, ParseBilibili, ScheduleAutoDownload, SetDownloadDirectory, dialog, fs, path, shell } = ctx;
   let organizing = false;
+  Handle('downloads:duplicate-summary', () => S.offline.DuplicateAudioSummary());
   Handle('downloads:organize-audio', async () => {
     if (organizing) throw new Error('重複音声を確認中です。');
     organizing = true;
     try {
-      return await S.offline.OrganizeAudio(async count => {
+      return await S.offline.OrganizeAudio(async (count, totalBytes = 0) => {
+        const sizeText = totalBytes >= 1073741824 ? `${(totalBytes / 1073741824).toFixed(2)} GB` : `${(totalBytes / 1048576).toFixed(1)} MB`;
         const answer = await dialog.showMessageBox(S.win, {
           type: 'warning', buttons: ['キャンセル', '確認して整理'], defaultId: 0, cancelId: 0,
-          message: '重複音声の候補が' + count + '件あります。',
-          detail: '動画内の音声と一致する単独の音声ファイルだけを削除します。使用中のものは残します。元に戻せません。'
+          message: `重複音声の候補が${count}件（約${sizeText}）あります。`,
+          detail: '動画ファイルに破損のない映像・音声が含まれることをFFmpegで確認できた曲だけ、重複する単独の音声ファイルを削除して容量を軽くします。再生中・検証失敗のものは残します。元に戻せません。'
         });
         return answer.response === 1;
       });

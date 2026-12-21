@@ -38,6 +38,7 @@ function Settings() {
       title: '再生・表示',
       items: [
         ['playback', '再生・表示', PlaybackSettings, downloadInfo.preferSaved === false ? 'オンライン優先' : '保存優先'],
+        ['downloads', '保存・データ統合', DownloadSettings, s.mergeAudioVideo !== false ? '音声・動画統合 オン' : '統合 オフ'],
         ['shuffle', 'シャッフルの再生回数', ShuffleSettings, s.weightedShuffle !== false ? '優先オン' : '均等'],
         ['output', '出力デバイス', OutputSettings, ''],
         ['autolist', '自動リスト', AutoListSettings, ''],
@@ -423,6 +424,57 @@ function PlaybackSettings() {
   $('sidebar-width').oninput = () => { const width = Number($('sidebar-width').value); $('sidebar-width-value').textContent = `${width}px`; document.body.style.setProperty('--sidebar-width', `${width}px`); };
   $('sidebar-width').onchange = () => { const width = Number($('sidebar-width').value); Run(() => Action({ type: 'settings', settings: { sidebarWidth: width } })); };
   $('auto-thumbnail').checked = s.autoThumbnailEnabled; $('auto-thumbnail-minutes').value = s.autoThumbnailMinutes;
+}
+function DownloadSettings() {
+  const s = state.settings;
+  const save = () => SaveSettingsSection({ mergeAudioVideo: $('merge-audio-video').checked });
+  OpenModal('保存・データ統合', `
+    <section class="settings-block"><h3>音声と動画のデータ統合</h3>
+      <label class="check-row"><input id="merge-audio-video" type="checkbox">音声と動画のデータを統合する</label>
+      <p class="form-note">オンにすると、動画をダウンロードするときに保存済みの音声（M4A）があれば再利用して通信量を抑え、動画保存の完了後に重複する単独音声を自動で整理します。動画のみの保存でも曲モードやバックグラウンド再生時は動画内の音声を再生します。</p>
+    </section>
+    <section class="settings-block"><h3>保存済みの重複音声を削除して容量を軽くする</h3>
+      <p id="settings-dup-status" class="status-detail" role="status" aria-live="polite">重複候補を確認しています…</p>
+      <div class="settings-actions"><button type="button" class="button secondary" id="settings-organize-audio">重複する音声を削除して軽量化</button></div>
+      <p class="form-note">すでに動画と音声の両方が保存されている曲について、動画ファイルに破損のない映像・音声が含まれることをFFmpegで確認できた場合のみ単独音声を削除します。再生中のファイルや破損の疑いがある場合は削除しません。</p>
+    </section>`, save, '保存して戻る', Settings);
+  $('merge-audio-video').checked = s.mergeAudioVideo !== false;
+  const epoch = modalEpoch;
+  const refreshSummary = async () => {
+    const status = $('settings-dup-status'), btn = $('settings-organize-audio');
+    if (!status || !api.duplicateAudioSummary) {
+      if (status) status.textContent = '動画と音声の両方がある曲の単独音声を安全に確認して整理します。';
+      return;
+    }
+    try {
+      const info = await api.duplicateAudioSummary();
+      if (epoch !== modalEpoch || !$('modal').open) return;
+      status.textContent = info.count > 0
+        ? `重複音声の候補：${info.count}件（最大 約${DownloadBytes(info.bytes)} を削減可能）`
+        : '重複している保存音声はありません。';
+      if (btn) btn.disabled = info.count === 0;
+    } catch {
+      if (epoch === modalEpoch && $('modal').open) status.textContent = '重複候補を確認できませんでした。';
+    }
+  };
+  $('settings-organize-audio').onclick = () => Run(async () => {
+    const btn = $('settings-organize-audio');
+    btn.disabled = true; btn.textContent = '確認・整理中…';
+    try {
+      const message = await api.organizeAudio();
+      if (message) Toast(message);
+      if (epoch === modalEpoch && $('modal').open) {
+        UpdateDownloads(await api.downloads());
+        await refreshSummary();
+      }
+    } finally {
+      if (epoch === modalEpoch && $('modal').open && $('settings-organize-audio')) {
+        $('settings-organize-audio').textContent = '重複する音声を削除して軽量化';
+        await refreshSummary();
+      }
+    }
+  });
+  void refreshSummary();
 }
 function Favorites() {
   const selected = new Map(); let page = 1, hasMore = true, request = 0, destinations;

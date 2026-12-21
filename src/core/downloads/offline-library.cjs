@@ -14,7 +14,7 @@ const { DownloadSelection, EstimateKey, EstimateDownloads, LiveEstimate, PlanByt
 const { SafeName, SharedFolder, TrackFile } = require('./offline-layout.cjs');
 const { DownloadDiagnostic, IsStopBatchError } = require('./download-errors.cjs');
 const { MigrateShared } = require('./offline-migration.cjs');
-const { OrganizeAudio } = require('./duplicate-audio.cjs');
+const { OrganizeAudio, DuplicateAudioSummary } = require('./duplicate-audio.cjs');
 const { OfflineCleanup, ValidateCleanup } = require('./offline-cleanup.cjs');
 const Token = /^[a-f0-9]{64}\.(mp4|m4a)$/;
 const DEFAULT_MAX_RETRIES = 4;
@@ -166,6 +166,8 @@ class OfflineLibrary {
     const value = this.IndexValue(records, cleanup);
     const encoded = AtomicJSON(path.join(this.directory, 'index.json'), value); this.records = new Map(records); this.recordIndex = null; this.cleanupRecords = cleanup; this.indexBytes = encoded;
   }
+  MergeAudioVideoEnabled() { return this.libraryData()?.settings?.mergeAudioVideo !== false; }
+  DuplicateAudioSummary() { return DuplicateAudioSummary(this); }
   OrganizeAudio(confirm) { return OrganizeAudio(this, confirm); }
   ScheduleCleanup() { this.cleanup.Request(); }
   FlushCleanup() { this.cleanup.Flush(); }
@@ -355,11 +357,11 @@ class OfflineLibrary {
     let finalFile = null, coverFile = null, committed = false, releaseAudio = null;
     try {
       const files = []; task.phase = 'ダウンロード中'; task.stage = 'transfer'; let offset = 0, lastNotify = 0;
-      const audio = plan.kind === 'video' ? this.Find(entry, 'audio', true) : null;
-      const reuseAudio = audio && plan.layout === 'dash' && plan.streams.length === 2 &&
-        audio.path.endsWith('.m4a') && plan.duration > 0 && audio.duration > 0 &&
-        audio.bytes * 8 / audio.duration >= (plan.streams[1].bandwidth || 0) &&
-        Math.abs(audio.duration - plan.duration) <= Math.max(1, plan.duration * .005);
+      const mergeEnabled = this.MergeAudioVideoEnabled();
+      const audio = mergeEnabled && plan.kind === 'video' ? this.Find(entry, 'audio', true) : null;
+      const reuseAudio = !!(audio && plan.layout === 'dash' && plan.streams.length === 2 &&
+        audio.path.endsWith('.m4a') && plan.duration > 0 && audio.duration > 0 && audio.bytes > 0 &&
+        Math.abs(audio.duration - plan.duration) <= Math.max(1, plan.duration * .005));
       // 合成入力に使う既存音声は、作業完了まで削除待ち整理から保護する。
       if (reuseAudio) releaseAudio = this.Pin(audio);
       const transfer = async (i, stream) => {
@@ -444,7 +446,7 @@ class OfflineLibrary {
         task.phase = '音量を測定中'; this.Notify();
         try { await this.prepareAudio(finalFile); } catch { /* 測定失敗でも保存を続ける */ }
       }
-      signal.throwIfAborted(); releaseAudio?.(); releaseAudio = null; const previous = this.records.get(token); this.CommitRecord(record, audio); committed = true; await this.CleanupRecord(previous, record);
+      signal.throwIfAborted(); releaseAudio?.(); releaseAudio = null; const previous = this.records.get(token); this.CommitRecord(record, mergeEnabled ? audio : null); committed = true; await this.CleanupRecord(previous, record);
       this.liveEstimate?.Completed(entry, record.bytes, !!record.thumbnail);
     } finally {
       releaseAudio?.();

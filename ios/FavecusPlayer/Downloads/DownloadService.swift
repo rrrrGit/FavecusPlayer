@@ -152,6 +152,12 @@ final class DownloadService: ObservableObject, MediaProvider {
         return heightChoices.contains(value) ? value : 720
     }
 
+    /// 音声と動画のデータ統合設定（既定オン：動画DL時に既存音声を再利用し、動画完了後は重複単独音声を自動整理する）。
+    nonisolated static var mergeAudioVideoEnabled: Bool {
+        if UserDefaults.standard.object(forKey: "mergeAudioVideo") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "mergeAudioVideo")
+    }
+
     /// 保存したオフライン用データ（音声・動画のファイル）をすべて削除する。曲・プレイリスト・同一性は消さない。
     /// 保存中のものがあるときは何もしない（nil）。削除するのは、保存の記録が指すファイルだけ（アプリが管理していないファイルには触れない）。
     /// ファイルを先に消し、消せなかったものの記録は残す。戻り値：削除した件数と容量。
@@ -505,6 +511,10 @@ final class DownloadService: ObservableObject, MediaProvider {
         }
     }
 
+    var duplicateAudioBytes: Int64 {
+        duplicates.reduce(0) { $0 + $1.audio.bytes }
+    }
+
     @Published private(set) var organizing = false
 
     func organize(_ candidates: [Duplicate]) async {
@@ -512,22 +522,27 @@ final class DownloadService: ObservableObject, MediaProvider {
         organizing = true
         defer { organizing = false }
         var removed = 0
+        var freedBytes: Int64 = 0
         for pair in candidates {
             guard !Task.isCancelled, !removingAll else { break }
             guard let file = savedFile(key: pair.id, kind: "video"),
-                  let audioFile = savedFile(key: pair.id),
+                  savedFile(key: pair.id) != nil,
                   let duration = try? await MediaProcessor.validate(file: file, needsVideo: true, expectedDuration: pair.audio.duration),
                   abs(duration - pair.audio.duration) <= max(1, pair.audio.duration * 0.005),
-                  await MediaProcessor.comparableAudio(video: file, audio: audioFile),
+                  await MediaProcessor.verifyVideoAudioIntact(video: file),
                   !Task.isCancelled, !transfers.jobs().contains(where: { $0.key == pair.id })
             else { continue }
             do {
                 let done = try await catalog.retireAudio(after: pair.video, excludingInUse: inUseFileNames?() ?? [], expectedAudio: pair.audio)
-                if done, await catalog.record(key: pair.id, kind: "audio") == nil { removed += 1 }
+                if done, await catalog.record(key: pair.id, kind: "audio") == nil {
+                    removed += 1
+                    freedBytes += pair.audio.bytes
+                }
             } catch { continue }
         }
         await publish()
-        message = "重複音声を\(removed)件整理しました。見送り \(candidates.count - removed)件（使用中・音質差・検証失敗など）。"
+        let freedText = ByteCountFormatter.string(fromByteCount: freedBytes, countStyle: .file)
+        message = "重複音声を\(removed)件整理しました（約\(freedText)削減）。見送り \(candidates.count - removed)件（使用中・検証失敗など）。"
     }
 
     private func attemptRetireAudio(after video: DeviceMediaRecord) async {
@@ -571,12 +586,13 @@ final class DownloadService: ObservableObject, MediaProvider {
         var saved = true
         do {
             try await catalog.upsert(record)
-            if record.state == .completed {
+            if record.state == .completed, Self.mergeAudioVideoEnabled {
                 if record.kind == "video" {
                     await attemptRetireAudio(after: record)
                 } else if let video = await catalog.record(key: record.key, kind: "video"), video.state == .completed,
                           let file = savedFile(key: record.key, kind: "video"),
-                          (try? await MediaProcessor.validate(file: file, needsVideo: true, expectedDuration: video.duration)) != nil {
+                          (try? await MediaProcessor.validate(file: file, needsVideo: true, expectedDuration: video.duration)) != nil,
+                          await MediaProcessor.verifyVideoAudioIntact(video: file) {
                     await attemptRetireAudio(after: video)
                 }
             }
@@ -651,11 +667,10 @@ final class DownloadService: ObservableObject, MediaProvider {
             Task { if await self.ensureFrame(key: key, url: url, coverURL: media.thumbnailURL) { self.batchStopped = true } }
             guard media.layout == "dash" || media.layout == "muxed" else { throw DownloadError.message("この形式（分割された配信）は、保存に対応していません。") }
             var useLocalAudio = false
-            if reuseAudio, kind == "video", media.layout == "dash", media.streams.count == 2, media.duration > 0,
+            if Self.mergeAudioVideoEnabled, reuseAudio, kind == "video", media.layout == "dash", media.streams.count == 2, media.duration > 0,
                let audio = savedFile(key: key), audio.pathExtension == "m4a",
                let length = try? await MediaProcessor.validate(file: audio, needsVideo: false, expectedDuration: media.duration),
-               let bytes = self.record(key: key, kind: "audio")?.bytes, length > 0,
-               Double(bytes) * 8 / length >= Double(media.streams[1].bandwidth) {
+               let bytes = self.record(key: key, kind: "audio")?.bytes, length > 0, bytes > 0 {
                 useLocalAudio = abs(length - media.duration) <= max(1, media.duration * 0.005)
             }
             let wanted = useLocalAudio ? Array(media.streams.prefix(1)) : media.streams
