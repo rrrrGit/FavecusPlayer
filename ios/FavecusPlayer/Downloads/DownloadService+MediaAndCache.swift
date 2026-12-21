@@ -24,7 +24,7 @@ extension DownloadService {
         guard let artwork else { return false }
         let savedVideo = savedFile(key: key, kind: "video")
         if savedVideo == nil, artwork.hasCover(for: key) { return false }
-        if savedVideo != nil, (artwork.hasCover(for: key) || artwork.hasVideoFrame(for: key)), artwork.hasFocus(for: key) { return false }
+        if savedVideo != nil, artwork.isVideoArtworkReady(for: key) { return false }
         // 取得に失敗した動画は、60秒のあいだ同じ要求を繰り返さない
         if let failedAt = frameFailures[key], Date().timeIntervalSince(failedAt) < 60 { return false }
         var resolvedCover = coverURL
@@ -54,7 +54,7 @@ extension DownloadService {
             guard let url = entry.url, let key = entryKeys[entry.id] else { continue }
             let savedVideo = savedFile(key: key, kind: "video")
             if savedVideo == nil, artwork.hasCover(for: key) { continue }
-            if savedVideo != nil, (artwork.hasCover(for: key) || artwork.hasVideoFrame(for: key)), artwork.hasFocus(for: key) { continue }
+            if savedVideo != nil, artwork.isVideoArtworkReady(for: key) { continue }
             if await ensureFrame(key: key, url: url, coverURL: nil) {
                 message = "サムネイルの取得を止めました：Bilibiliから制限の応答がありました。時間を置いてください。"
                 return
@@ -113,7 +113,7 @@ extension DownloadService {
                     if !clearExisting {
                         let savedVideo = self.savedFile(key: key, kind: "video")
                         if savedVideo == nil, artwork.hasCover(for: key) { continue }
-                        if savedVideo != nil, (artwork.hasCover(for: key) || artwork.hasVideoFrame(for: key)), artwork.hasFocus(for: key) { continue }
+                        if savedVideo != nil, artwork.isVideoArtworkReady(for: key) { continue }
                     }
                     targets.append((key, entry))
                 } else if entry.type == "local", let name = entry.fileName {
@@ -121,7 +121,7 @@ extension DownloadService {
                     guard seenKeys.insert(key).inserted else { continue }
                     let file = mediaDirectory.appendingPathComponent(name)
                     guard FileManager.default.fileExists(atPath: file.path) else { continue }
-                    if !clearExisting, (artwork.hasVideoFrame(for: key) && artwork.hasFocus(for: key)) || artwork.knownWithoutFrame(key) { continue }
+                    if !clearExisting, artwork.isVideoArtworkReady(for: key) || artwork.knownWithoutFrame(key) { continue }
                     targets.append((key, entry))
                 }
             }
@@ -238,7 +238,7 @@ extension DownloadService {
                 guard let name = entry.fileName else { continue }
                 let key = "local:" + name
                 let file = mediaDirectory.appendingPathComponent(name)
-                if (artwork.hasVideoFrame(for: key) && artwork.hasFocus(for: key)) || artwork.knownWithoutFrame(key) || !FileManager.default.fileExists(atPath: file.path) { continue }
+                if artwork.isVideoArtworkReady(for: key) || artwork.knownWithoutFrame(key) || !FileManager.default.fileExists(atPath: file.path) { continue }
                 _ = await artwork.makeFrame(fromFile: file, key: key)
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }

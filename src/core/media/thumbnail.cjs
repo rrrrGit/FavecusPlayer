@@ -4,8 +4,10 @@ const { spawn } = require('node:child_process');
 const LIMIT = 3 * 1024 * 1024;
 
 const { ImageURL } = require('../bilibili/bilibili-resolve.cjs'); // サムネイルの配信先の検査は共通
-const { DetectAnimeFaces, DetectCenterPillarbox, FaceBonus, FaceFocus } = require('./anime-face.cjs');
+const { DetectAnimeFaces, DetectCenterPillarbox, FaceBonus, DetectPortraitHint } = require('./anime-face.cjs');
 const COVER_BONUS = 15; // 正常な既存表紙の高画質アドバンテージ（顔なし風景動画で360pコマへの不要な差し替えを防ぐ）
+const STRONG_FACE_THRESHOLD = 42;
+const LIST_PREVIEW_MAX_SIDE = 320;
 function ImageData(bytes) {
   if (!bytes.length || bytes.length > LIMIT) throw new Error('サムネイルのサイズが正しくありません。');
   let type;
@@ -68,55 +70,30 @@ function LocalImage(executable, file, seconds = 0, options = {}) {
     if (signal?.aborted) onAbort();
   });
 }
-function SmallImage(data, nativeImage) {
+// 一覧・カード共通の縮小プレビュー画像（元アスペクト比のまま長辺上限320px）。1曲1系統のみキャッシュし、1:1枠は表示側CSSで中央切り抜きする。
+function SmallImage(data, nativeImage, options = {}) {
   const image = nativeImage.createFromDataURL(data);
   if (image.isEmpty()) return null;
-  const { width, height } = image.getSize(), scale = Math.min(128 / width, 72 / height, 1);
-  if (!Number.isFinite(scale) || scale <= 0) return null;
-  return ImageData(image.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: 'good' }).toPNG());
+  const { width, height } = image.getSize();
+  const maxSide = Number.isFinite(options?.maxSide) && options.maxSide > 0 ? Math.round(options.maxSide) : LIST_PREVIEW_MAX_SIDE;
+  const scale = Math.min(maxSide / Math.max(width, height, 1), 1);
+  if (!Number.isFinite(scale) || scale <= 0 || width <= 0 || height <= 0) return null;
+  const resized = image.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: 'good' });
+  const bytes = typeof resized.toJPEG === 'function' ? resized.toJPEG(84) : resized.toPNG();
+  return ImageData(bytes);
 }
-// 正方形カード用。通常は中央切り抜き、options.smart=true（ダウンロード済み／ローカル動画）のときは中央ジャケット保護→アニメ顔検出→正方形窓注目点で切り抜く（最大300px JPEG）。
-function CoverImage(data, nativeImage, options = {}) {
+// 1:1切り抜きが必要な互換呼び出し向け。常に中央の一定座標を切り抜く（スマートクロップは行わない）。
+function CoverImage(data, nativeImage) {
   const image = nativeImage.createFromDataURL(data);
   if (image.isEmpty()) return null;
   const { width, height } = image.getSize(), side = Math.min(width, height);
   if (!Number.isFinite(side) || side <= 0) return null;
-  let focus = null;
-  if (options.smart === true && width !== height && typeof image.resize === 'function') {
-    const fScale = Math.min(256 / Math.max(width, height), 1);
-    const fw = Math.max(4, Math.round(width * fScale)), fh = Math.max(4, Math.round(height * fScale));
-    const med = image.resize({ width: fw, height: fh, quality: 'good' });
-    const medBmp = med && typeof med.toBitmap === 'function' ? med.toBitmap() : null;
-    if (medBmp && DetectCenterPillarbox(medBmp, fw, fh)) {
-      focus = { fx: 0.5, fy: 0.5 };
-    } else if (medBmp) {
-      const faces = DetectAnimeFaces(medBmp, fw, fh);
-      if (faces.length) focus = FaceFocus(faces, width, height);
-    }
-    if (!focus) {
-      const scale = Math.min(64 / Math.max(width, height), 1);
-      const sw = Math.max(4, Math.round(width * scale)), sh = Math.max(4, Math.round(height * scale));
-      const baseImg = med && typeof med.resize === 'function' ? med : image;
-      const tiny = baseImg.resize({ width: sw, height: sh, quality: 'good' });
-      if (tiny && typeof tiny.toBitmap === 'function') focus = SmartFocus(tiny.toBitmap(), sw, sh);
-    }
-  }
-  const square = image.crop(CropRectForFocus(width, height, focus)), out = Math.min(300, side);
+  const square = image.crop(CropRectForFocus(width, height, null)), out = Math.min(300, side);
   return ImageData(square.resize({ width: out, height: out, quality: 'good' }).toJPEG(82));
 }
-function CropRectForFocus(width, height, focus = null) {
+function CropRectForFocus(width, height) {
   const side = Math.min(width, height);
-  if (!focus || !Number.isFinite(focus.fx) || !Number.isFinite(focus.fy)) {
-    return { x: Math.floor((width - side) / 2), y: Math.floor((height - side) / 2), width: side, height: side };
-  }
-  const cx = Math.round(Math.max(0, Math.min(1, focus.fx)) * width);
-  const cy = Math.round(Math.max(0, Math.min(1, focus.fy)) * height);
-  return {
-    x: Math.max(0, Math.min(width - side, cx - Math.floor(side / 2))),
-    y: Math.max(0, Math.min(height - side, cy - Math.floor(side / 2))),
-    width: side,
-    height: side
-  };
+  return { x: Math.floor((width - side) / 2), y: Math.floor((height - side) / 2), width: side, height: side };
 }
 // 縮小BGRAビットマップから、実際の正方形クロップ枠全体の注目度（エッジ・彩度・肌色近似・四隅ロゴ減点・上部バイアス）を比較して焦点(fx, fy)を算出する。
 // 中央にすでに主役がある構図を崩さないよう、中央スコアを有意（+12%超）に上回る偏りがあるときだけシフトする。
@@ -229,8 +206,8 @@ function FrameQuality(bitmap, width = 64, height = 36) {
     const base = FlatScore(bitmap);
     return { ...base, interiorEdge: 255, sharpRatio: 1, centerStd: 255, centerEdge: 255, flat: IsPoorScore(base), score: 0 };
   }
-  const n = width * height, luma = new Float32Array(n);
-  let sum = 0, sum2 = 0, min = 255, max = 0, satSum = 0, edgeSum = 0;
+  const n = width * height, luma = new Float32Array(n), satArr = new Float32Array(n);
+  let sum = 0, sum2 = 0, min = 255, max = 0, satSum = 0, edgeSum = 0, darkCount = 0, brightCount = 0;
   for (let i = 0; i < n; i++) {
     const o = i * 4, b = bitmap[o], g = bitmap[o + 1], r = bitmap[o + 2];
     const l = .114 * b + .587 * g + .299 * r;
@@ -238,7 +215,11 @@ function FrameQuality(bitmap, width = 64, height = 36) {
     sum += l; sum2 += l * l;
     if (l < min) min = l;
     if (l > max) max = l;
-    satSum += (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
+    if (l < 30) darkCount++;
+    if (l > 210) brightCount++;
+    const sat = (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
+    satArr[i] = sat;
+    satSum += sat;
   }
   const mean = sum / n, base = { std: Math.sqrt(Math.max(0, sum2 / n - mean * mean)), range: max - min, mean };
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
@@ -247,13 +228,15 @@ function FrameQuality(bitmap, width = 64, height = 36) {
     const dy = y + 1 < height ? Math.abs(luma[i + width] - luma[i]) : 0;
     edgeSum += (dx + dy) / 510;
   }
-  // 隅のロゴ・透かしを除いた内側エリアの輪郭密度と、中央本編エリアの無地判定を1パスで集計する
+  // 隅のロゴ・透かしを除いた内側エリアの輪郭密度と、中央1:1本編エリアの無地・鮮明度・彩度を1パスで集計する
   const x0 = Math.max(1, Math.floor(width * 0.10)), x1 = Math.min(width - 1, Math.ceil(width * 0.90));
   const y0 = Math.max(1, Math.floor(height * 0.15)), y1 = Math.min(height - 1, Math.ceil(height * 0.88));
   const cx0 = Math.max(1, Math.floor(width * 0.18)), cx1 = Math.min(width - 1, Math.ceil(width * 0.82));
   const cy0 = Math.max(1, Math.floor(height * 0.15)), cy1 = Math.min(height - 1, Math.ceil(height * 0.85));
+  const sq0 = Math.max(1, Math.floor(width * 0.22)), sq1 = Math.min(width - 1, Math.ceil(width * 0.78));
   let innerEdgeSum = 0, sharpCount = 0, innerCount = 0;
   let cSum = 0, cSum2 = 0, cEdge = 0, cCnt = 0;
+  let sqSharp = 0, sqSat = 0, sqCnt = 0;
   for (let y = y0; y < y1; y++) {
     const inCy = y >= cy0 && y < cy1;
     for (let x = x0; x < x1; x++) {
@@ -266,6 +249,11 @@ function FrameQuality(bitmap, width = 64, height = 36) {
         const l = luma[i];
         cSum += l; cSum2 += l * l; cEdge += g; cCnt++;
       }
+      if (x >= sq0 && x < sq1) {
+        if (g >= 15) sqSharp++;
+        sqSat += satArr[i];
+        sqCnt++;
+      }
     }
   }
   const interiorEdge = innerCount ? innerEdgeSum / innerCount : 255;
@@ -273,11 +261,36 @@ function FrameQuality(bitmap, width = 64, height = 36) {
   const cMean = cCnt ? cSum / cCnt : 128;
   const centerStd = cCnt ? Math.sqrt(Math.max(0, cSum2 / cCnt - cMean * cMean)) : 255;
   const centerEdge = cCnt ? cEdge / cCnt : 255;
+  const centerSharpRatio = sqCnt ? sqSharp / sqCnt : sharpRatio;
+  const centerSat = sqCnt ? sqSat / sqCnt : (satSum / n);
 
-  const metrics = { ...base, interiorEdge, sharpRatio, centerStd, centerEdge };
+  // 上下レターボックス（黒帯）の検出
+  const bandRows = Math.max(2, Math.floor(height * 0.14));
+  let topSum = 0, topSum2 = 0, botSum = 0, botSum2 = 0, bandCnt = bandRows * width;
+  for (let y = 0; y < bandRows; y++) {
+    const tRow = y * width, bRow = (height - 1 - y) * width;
+    for (let x = 0; x < width; x++) {
+      const tl = luma[tRow + x], bl = luma[bRow + x];
+      topSum += tl; topSum2 += tl * tl;
+      botSum += bl; botSum2 += bl * bl;
+    }
+  }
+  const topMean = topSum / bandCnt, botMean = botSum / bandCnt;
+  const topStd = Math.sqrt(Math.max(0, topSum2 / bandCnt - topMean * topMean));
+  const botStd = Math.sqrt(Math.max(0, botSum2 / bandCnt - botMean * botMean));
+  const letterbox = topMean < 16 && botMean < 16 && topStd < 10 && botStd < 10;
+
+  const avgSat = satSum / n, darkRatio = darkCount / n, brightRatio = brightCount / n;
+  // 黒背景＋白文字のクレジット・歌詞画面はエッジが高く出やすいため大幅に減点する
+  const creditLike = avgSat < 0.09 && darkRatio > 0.55 && brightRatio > 0.02 && brightRatio < 0.35;
+
+  const metrics = { ...base, interiorEdge, sharpRatio, centerStd, centerEdge, letterbox, creditLike };
   if (IsPoorScore(metrics)) return { ...metrics, flat: true, score: 0 };
   const bright = base.mean < 45 ? Math.max(0.2, base.mean / 45) : base.mean > 210 ? Math.max(0.2, (255 - base.mean) / 45) : 1;
-  const score = ((edgeSum / n) * 140 + (satSum / n) * 45 + Math.min(base.std, 65) * 0.8) * bright;
+  const sharpFactor = Math.min(1, Math.max(0.55, sharpRatio / 0.12));
+  const centerBonus = Math.min(14, centerSharpRatio * 24 + centerSat * 18);
+  const penalty = (letterbox ? 0.78 : 1) * (creditLike ? 0.35 : 1);
+  const score = (((edgeSum / n) * 140 + avgSat * 45 + Math.min(base.std, 65) * 0.8) * sharpFactor + centerBonus) * bright * penalty;
   if (score < 12) return { ...metrics, flat: true, score: 0 };
   return { ...metrics, flat: false, score };
 }
@@ -307,17 +320,22 @@ function CandidateSeconds(duration) {
 }
 function AnalyzeImage(data, nativeImage) {
   const image = nativeImage.createFromDataURL(data);
-  if (image.isEmpty()) return { flat: true, score: 0, baseScore: 0, faceBonus: 0, hasFace: false, pillarbox: false, faces: [] };
+  if (image.isEmpty()) return { flat: true, score: 0, baseScore: 0, faceBonus: 0, hasFace: false, strongFace: false, pillarbox: false, faces: [] };
   const quality = FrameQuality(image.resize({ width: 64, height: 36, quality: 'good' }).toBitmap(), 64, 36);
-  if (quality.flat) return { flat: true, score: 0, baseScore: 0, faceBonus: 0, hasFace: false, pillarbox: false, faces: [] };
+  if (quality.flat) return { flat: true, score: 0, baseScore: 0, faceBonus: 0, hasFace: false, strongFace: false, pillarbox: false, faces: [] };
   const { width, height } = image.getSize();
-  const fScale = Math.min(256 / Math.max(width, height, 1), 1);
+  const fScale = Math.min(320 / Math.max(width, height, 1), 1);
   const fw = Math.max(32, Math.round(width * fScale)), fh = Math.max(32, Math.round(height * fScale));
   const medBmp = image.resize({ width: fw, height: fh, quality: 'good' }).toBitmap();
   const pillarbox = DetectCenterPillarbox(medBmp, fw, fh);
   const faces = DetectAnimeFaces(medBmp, fw, fh);
-  const faceBonus = FaceBonus(faces);
-  return { flat: false, score: quality.score + faceBonus, baseScore: quality.score, faceBonus, hasFace: faces.length > 0, pillarbox, faces };
+  let faceBonus = FaceBonus(faces);
+  const hasFace = faces.length > 0;
+  if (!hasFace && !pillarbox && !quality.creditLike) {
+    faceBonus = DetectPortraitHint(medBmp, fw, fh);
+  }
+  const strongFace = hasFace && faceBonus >= STRONG_FACE_THRESHOLD;
+  return { flat: false, score: quality.score + faceBonus, baseScore: quality.score, faceBonus, hasFace, strongFace, pillarbox, faces };
 }
 function FlatImage(data, nativeImage) {
   const image = nativeImage.createFromDataURL(data);
@@ -333,15 +351,27 @@ class Thumbnails {
     this.account = account; this.fetch = fetch; this.executable = executable; this.media = media;
     this.cache = new Map(); this.pending = new Map(); this.previews = new Map(); this.resize = options.resize; this.resizeCover = options.resizeCover; this.flat = options.flat; this.score = options.score; this.analyze = options.analyze; this.extract = options.extract; this.improved = new Map(); this.now = options.now || Date.now;
   }
-  async GetPreview(entry, isActive = () => true, variant = 'small') {
-    const resize = variant === 'cover' ? this.resizeCover : this.resize;
-    if (!isActive() || !resize) return null;
-    const key = variant === 'cover' ? `${ImageKey(entry)}|cover` : ImageKey(entry), cached = this.previews.get(key);
+  // 画像キャッシュは1曲1系統のみ保持する（1:1切り抜きは表示側CSSで中央固定にする）。
+  PreviewFromData(cacheKey, data) {
+    if (!cacheKey || !this.resize) return null;
+    const cached = this.previews.get(cacheKey);
+    if (cached && cached.expires > this.now()) {
+      this.previews.delete(cacheKey); this.previews.set(cacheKey, cached); return cached.image;
+    }
+    let image = null;
+    try { if (data) image = this.resize(data); } catch {}
+    this.previews.delete(cacheKey); this.previews.set(cacheKey, { image, expires: image ? Infinity : this.now() + 60000 });
+    while (this.previews.size > 96) this.previews.delete(this.previews.keys().next().value);
+    return image;
+  }
+  async GetPreview(entry, isActive = () => true) {
+    if (!isActive() || !this.resize) return null;
+    const key = ImageKey(entry), cached = this.previews.get(key);
     if (cached && cached.expires > this.now()) {
       this.previews.delete(key); this.previews.set(key, cached); return cached.image;
     }
     let image = null;
-    try { const original = await this.Get(entry, isActive); if (original) image = variant === 'cover' ? resize(original, { smart: entry.type === 'local' }) : resize(original); } catch {}
+    try { const original = await this.Get(entry, isActive); if (original) image = this.resize(original); } catch {}
     if (!isActive()) return null;
     this.previews.delete(key); this.previews.set(key, { image, expires: image ? Infinity : this.now() + 60000 });
     while (this.previews.size > 96) this.previews.delete(this.previews.keys().next().value);
@@ -352,7 +382,7 @@ class Thumbnails {
     const custom = !!this.extract;
     const extract = this.extract || ((targetFile, seconds) => LocalImage(this.executable, targetFile, seconds, { maxSide: 720, format: 'jpeg' }));
     const { stage1, stage2 } = CandidateStages(Number(entry.duration));
-    let best = null, foundFace = false;
+    let best = null, foundStrongFace = false;
     const evaluate = async list => {
       for (const seconds of list) {
         let image = null;
@@ -361,7 +391,7 @@ class Thumbnails {
         if (this.analyze) {
           const info = this.analyze(image);
           if (!info || info.flat) continue;
-          if (info.hasFace) foundFace = true;
+          if (info.strongFace ?? info.hasFace) foundStrongFace = true;
           if (!best || info.score > best.score) best = { image, score: info.score, hasFace: !!info.hasFace, seconds };
         } else {
           if (this.flat?.(image)) continue;
@@ -373,7 +403,7 @@ class Thumbnails {
       return null;
     };
     const early = await evaluate(stage1);
-    const chosen = early || (this.analyze && !foundFace && stage2.length ? (await evaluate(stage2), best) : best);
+    const chosen = early || (this.analyze && !foundStrongFace && stage2.length ? (await evaluate(stage2), best) : best);
     if (!chosen) return null;
     if (!custom && this.executable && Number.isFinite(chosen.seconds)) {
       try {
@@ -401,7 +431,7 @@ class Thumbnails {
     try {
       if (this.analyze) {
         const existing = image ? this.analyze(image) : null;
-        const keepExisting = !!(existing && !existing.flat && (existing.hasFace || existing.pillarbox));
+        const keepExisting = !!(existing && !existing.flat && ((existing.strongFace ?? existing.hasFace) || existing.pillarbox));
         if (!keepExisting) {
           const picked = await this._pickBestFrame(entry, source);
           if (!existing || existing.flat) {
@@ -450,4 +480,4 @@ class Thumbnails {
     this.pending.set(key, task); return task;
   }
 }
-module.exports = { Thumbnails, ImageURL, ImageData, RemoteImage, LocalImage, SmallImage, CoverImage, CropRectForFocus, SmartFocus, FlatScore, IsFlatScore, IsPoorScore, FrameQuality, CandidateStages, CandidateSeconds, AnalyzeImage, FlatImage, ScoreImage, COVER_BONUS };
+module.exports = { Thumbnails, ImageURL, ImageData, RemoteImage, LocalImage, SmallImage, CoverImage, CropRectForFocus, SmartFocus, FlatScore, IsFlatScore, IsPoorScore, FrameQuality, CandidateStages, CandidateSeconds, AnalyzeImage, FlatImage, ScoreImage, COVER_BONUS, STRONG_FACE_THRESHOLD, LIST_PREVIEW_MAX_SIDE };

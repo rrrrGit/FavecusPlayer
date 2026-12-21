@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { ListArtwork } = require('../../src/ui/list-artwork.js');
 const { Thumbnails, SmallImage, CoverImage, CropRectForFocus, SmartFocus, FlatScore, IsFlatScore, IsPoorScore, FrameQuality, CandidateStages, CandidateSeconds, COVER_BONUS } = require('../../src/core/media/thumbnail.cjs');
-const { LoadCascade, DetectAnimeFaces, DetectCenterPillarbox, FaceBonus, FaceFocus } = require('../../src/core/media/anime-face.cjs');
+const { LoadCascade, DetectAnimeFaces, DetectCenterPillarbox, FaceBonus, FaceFocus, DetectPortraitHint } = require('../../src/core/media/anime-face.cjs');
 const flush = () => new Promise(setImmediate);
 const png = fs.readFileSync(path.join(__dirname, '../../build/music.png'));
 const art = 'data:image/png;base64,aWNvbg==';
@@ -29,13 +29,14 @@ test('reset and background changes discard stale artwork and resume only current
   h.list.SetEnabled(true); await flush(); assert.equal(h.requested.at(-1), 'new');
   h.pending.shift()('https://untrusted.test/image.png'); await flush(); assert.equal(h.images[0].src, 'music.png');
 });
-test('small artwork keeps image proportions within 128 by 72 and handles an undecodable image', () => {
+test('small artwork keeps image proportions within 320px and handles an undecodable image', () => {
   let resized;
-  const native = { createFromDataURL: () => ({ isEmpty: () => false, getSize: () => ({ width: 1600, height: 900 }), resize: options => { resized = options; return { toPNG: () => png }; } }) };
-  assert.ok(SmallImage(art, native).startsWith('data:image/png;base64,')); assert.equal(resized.width, 128); assert.equal(resized.height, 72);
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+  const native = { createFromDataURL: () => ({ isEmpty: () => false, getSize: () => ({ width: 1600, height: 900 }), resize: options => { resized = options; return { toJPEG: () => jpeg, toPNG: () => png }; } }) };
+  assert.ok(SmallImage(art, native).startsWith('data:image/jpeg;base64,')); assert.equal(resized.width, 320); assert.equal(resized.height, 180);
   assert.equal(SmallImage(art, { createFromDataURL: () => ({ isEmpty: () => true }) }), null);
 });
-test('home cover art is a centered square JPEG of at most 300 pixels, cached separately from the small preview', async () => {
+test('cover art always crops fixed center square and Thumbnails caches a single preview per track', async () => {
   const calls = [], jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
   const native = { createFromDataURL: () => ({ isEmpty: () => false, getSize: () => ({ width: 1920, height: 1080 }),
     crop: rect => { calls.push(['crop', rect]); return { resize: options => { calls.push(['resize', options]); return { toJPEG: quality => { calls.push(['jpeg', quality]); return jpeg; } }; } }; } }) };
@@ -45,12 +46,18 @@ test('home cover art is a centered square JPEG of at most 300 pixels, cached sep
   assert.equal(CoverImage(art, { createFromDataURL: () => ({ isEmpty: () => false, getSize: () => ({ width: 0, height: 0 }) }) }), null);
   const small = { createFromDataURL: () => ({ isEmpty: () => false, getSize: () => ({ width: 100, height: 100 }), crop: () => ({ resize: o => { calls.push(['small', o]); return { toJPEG: () => jpeg }; } }) }) };
   CoverImage(art, small); assert.equal(calls.at(-1)[1].width, 100, '元より大きくしない');
-  let resizedSmall = 0, resizedCover = 0;
-  const thumbs = new Thumbnails({ Details: async () => ({ pic: 'https://i0.hdslb.com/a.png' }) }, async () => new Response(png), '', '', { resize: () => { resizedSmall++; return 'small'; }, resizeCover: () => { resizedCover++; return 'cover'; } });
+  let resizedCount = 0;
+  const thumbs = new Thumbnails({ Details: async () => ({ pic: 'https://i0.hdslb.com/a.png' }) }, async () => new Response(png), '', '', { resize: () => { resizedCount++; return 'preview-single'; } });
   const entry = { type: 'bilibili', videoId: 'BV1xx411c7mD' };
-  assert.equal(await thumbs.GetPreview(entry), 'small'); assert.equal(await thumbs.GetPreview(entry, () => true, 'cover'), 'cover');
-  assert.equal(await thumbs.GetPreview(entry), 'small'); assert.equal(await thumbs.GetPreview(entry, () => true, 'cover'), 'cover'); assert.deepEqual([resizedSmall, resizedCover], [1, 1], '種類ごとにキャッシュする');
-  assert.equal(await new Thumbnails({}, async () => new Response(png), '', '', {}).GetPreview(entry, () => true, 'cover'), null, '変換が無ければ取得しない');
+  assert.equal(await thumbs.GetPreview(entry), 'preview-single');
+  assert.equal(await thumbs.GetPreview(entry, () => true, 'cover'), 'preview-single');
+  assert.equal(await thumbs.GetPreview(entry), 'preview-single');
+  assert.equal(resizedCount, 1, '1曲につき1系統のプレビューだけを生成・キャッシュする');
+  assert.equal(thumbs.previews.size, 1);
+  assert.equal(thumbs.PreviewFromData('saved:k1', 'raw'), 'preview-single');
+  assert.equal(thumbs.PreviewFromData('saved:k1', 'raw'), 'preview-single');
+  assert.equal(resizedCount, 2, '保存済み曲のプレビューもキャッシュされる');
+  assert.equal(await new Thumbnails({}, async () => new Response(png), '', '', {}).GetPreview(entry, () => true), null, '変換が無ければ取得しない');
 });
 function Bitmap(pixel) { const b = Buffer.alloc(32 * 18 * 4); for (let i = 0; i < 32 * 18; i++) { const [blue, green, red] = pixel(i); b[i * 4] = blue; b[i * 4 + 1] = green; b[i * 4 + 2] = red; b[i * 4 + 3] = 255; } return b; }
 test('flat (single-colour) images are detected, but real pictures and pictures with a small logo are not', () => {
@@ -62,7 +69,7 @@ test('flat (single-colour) images are detected, but real pictures and pictures w
   assert.equal(flat(i => i < 32 * 18 / 2 ? [200, 200, 200] : [40, 40, 40]), false, '明暗が2分された画像');
   assert.equal(IsFlatScore(FlatScore(Buffer.alloc(0))), false, '空の入力は一色とみなさない');
 });
-test('smart crop shifts square cover toward high-detail/skin region only when smart=true', () => {
+test('1:1 cover crop stays fixed at center even when off-center subject exists', () => {
   const w = 64, h = 36;
   const makePattern = side => {
     const b = Buffer.alloc(w * h * 4);
@@ -79,14 +86,8 @@ test('smart crop shifts square cover toward high-detail/skin region only when sm
     }
     return b;
   };
-  const leftFocus = SmartFocus(makePattern('left'), w, h);
-  const rightFocus = SmartFocus(makePattern('right'), w, h);
-  assert.ok(leftFocus.fx < 0.35, `左寄り注目点が検出される: ${leftFocus.fx}`);
-  assert.ok(rightFocus.fx > 0.65, `右寄り注目点が検出される: ${rightFocus.fx}`);
-  const leftRect = CropRectForFocus(1920, 1080, leftFocus);
-  const rightRect = CropRectForFocus(1920, 1080, rightFocus);
-  assert.ok(leftRect.x < 200 && leftRect.width === 1080 && leftRect.height === 1080);
-  assert.ok(rightRect.x > 640 && rightRect.width === 1080 && rightRect.height === 1080);
+  const rect = CropRectForFocus(1920, 1080);
+  assert.deepEqual(rect, { x: 420, y: 0, width: 1080, height: 1080 });
   const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
   const calls = [];
   const makeNative = bitmap => ({
@@ -94,13 +95,64 @@ test('smart crop shifts square cover toward high-detail/skin region only when sm
       isEmpty: () => false,
       getSize: () => ({ width: 1920, height: 1080 }),
       resize: () => ({ toBitmap: () => bitmap }),
-      crop: rect => { calls.push(rect); return { resize: () => ({ toJPEG: () => jpeg }) }; }
+      crop: r => { calls.push(r); return { resize: () => ({ toJPEG: () => jpeg }) }; }
     })
   });
   CoverImage(art, makeNative(makePattern('right')), { smart: false });
-  assert.equal(calls.at(-1).x, 420, '未ダウンロード曲（smart=false）は中央クロップを維持');
+  assert.equal(calls.at(-1).x, 420, '常に中央座標を切り抜く');
   CoverImage(art, makeNative(makePattern('right')), { smart: true });
-  assert.ok(calls.at(-1).x > 640, 'ダウンロード済み動画（smart=true）は注目点寄りへクロップ');
+  assert.equal(calls.at(-1).x, 420, 'smart 指定があっても中央の一定座標を切り抜く');
+});
+
+test('frame scoring penalizes credit screens and letterbox, prefers centered faces and detects portrait hint', () => {
+  // 黒背景＋白文字のスタッフロール様フレームは鮮明な通常フレームより大幅減点される
+  const credit = Buffer.alloc(64 * 36 * 4);
+  const scene = Buffer.alloc(64 * 36 * 4);
+  for (let y = 0; y < 36; y++) for (let x = 0; x < 64; x++) {
+    const o = (y * 64 + x) * 4;
+    const isText = y >= 10 && y <= 26 && x >= 14 && x <= 50 && (y % 4 === 0) && ((x + y) % 2 === 0);
+    const v = isText ? 245 : 8;
+    credit[o] = v; credit[o + 1] = v; credit[o + 2] = v; credit[o + 3] = 255;
+    scene[o] = (x * 13 + y * 5) % 220 + 20;
+    scene[o + 1] = (y * 17 + x * 3) % 200 + 30;
+    scene[o + 2] = ((x + y) * 19) % 210 + 35;
+    scene[o + 3] = 255;
+  }
+  const qCredit = FrameQuality(credit, 64, 36);
+  const qScene = FrameQuality(scene, 64, 36);
+  assert.equal(qCredit.creditLike, true);
+  assert.ok(qScene.score > qCredit.score * 2, 'カラー本編フレームがクレジット画面を大きく上回る');
+
+  // 上下黒帯レターボックスは同絵柄フルフレームより減点される
+  const letterbox = Buffer.from(scene);
+  for (let y = 0; y < 6; y++) for (let x = 0; x < 64; x++) {
+    for (const ry of [y, 35 - y]) {
+      const o = (ry * 64 + x) * 4;
+      letterbox[o] = 4; letterbox[o + 1] = 4; letterbox[o + 2] = 4;
+    }
+  }
+  const qBox = FrameQuality(letterbox, 64, 36);
+  assert.equal(qBox.letterbox, true);
+  assert.ok(qScene.score > qBox.score, 'フルフレームがレターボックス付きより高評価');
+
+  // 中央1:1枠に収まる顔は端で見切れる顔より高評価
+  const centered = FaceBonus([{ w: 0.22, cx: 0.50, neighbors: 12, clarity: 1.0 }]);
+  const edgeFace = FaceBonus([{ w: 0.22, cx: 0.90, neighbors: 12, clarity: 1.0 }]);
+  assert.ok(centered > edgeFace * 1.4, '中央の顔が端で見切れる顔より大きく優遇される');
+
+  // 実写人物ヒント：中央の肌色＋輪郭には反応し、単色画像には0を返す
+  const portrait = Buffer.alloc(160 * 90 * 4);
+  for (let y = 0; y < 90; y++) for (let x = 0; x < 160; x++) {
+    const o = (y * 160 + x) * 4;
+    if (x >= 60 && x < 100 && y >= 18 && y < 58) {
+      const shade = ((x + y) % 2 === 0) ? 0 : -38;
+      portrait[o] = 135 + shade; portrait[o + 1] = 175 + shade; portrait[o + 2] = 225 + shade; portrait[o + 3] = 255;
+    } else {
+      portrait[o] = 35; portrait[o + 1] = 40; portrait[o + 2] = 55; portrait[o + 3] = 255;
+    }
+  }
+  assert.ok(DetectPortraitHint(portrait, 160, 90) > 5);
+  assert.equal(DetectPortraitHint(Buffer.alloc(160 * 90 * 4, 180), 160, 90), 0);
 });
 test('downloaded video improves only poor/missing covers by picking the highest-scoring frame, while online songs keep cover without videoshot', async () => {
   const extracted = [];

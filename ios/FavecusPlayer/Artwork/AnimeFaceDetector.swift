@@ -99,7 +99,7 @@ enum AnimeFaceDetector {
     }
 
     /// CGImage を長辺 maxSide 以下に縮小し RGBA 配列を返す（R, G, B, A の順）。
-    static func renderRGBA(cgImage: CGImage, maxSide: Int = 256) -> (rgba: [UInt8], width: Int, height: Int)? {
+    static func renderRGBA(cgImage: CGImage, maxSide: Int = 320) -> (rgba: [UInt8], width: Int, height: Int)? {
         let longest = max(cgImage.width, cgImage.height)
         guard longest > 0 else { return nil }
         let scale = min(Double(maxSide) / Double(longest), 1.0)
@@ -124,7 +124,7 @@ enum AnimeFaceDetector {
     }
 
     /// RGBA バッファからアニメ顔を検出し、鮮明度計測＋誤検出フィルタ後の顔配列を返す。
-    static func detectFaces(rgba: [UInt8], width: Int, height: Int, scaleFactor: Double = 1.1, minNeighbors: Int = 3, minSize: Int = 24) -> [Face] {
+    static func detectFaces(rgba: [UInt8], width: Int, height: Int, scaleFactor: Double = 1.1, minNeighbors: Int = 3, minSize: Int = 20) -> [Face] {
         guard let cascade = cachedCascade,
               width >= cascade.width, height >= cascade.height,
               rgba.count >= width * height * 4 else { return [] }
@@ -234,7 +234,7 @@ enum AnimeFaceDetector {
     }
 
     static func detectFaces(in cgImage: CGImage) -> [Face] {
-        guard let rendered = renderRGBA(cgImage: cgImage, maxSide: 256) else { return [] }
+        guard let rendered = renderRGBA(cgImage: cgImage, maxSide: 320) else { return [] }
         return detectFaces(rgba: rendered.rgba, width: rendered.width, height: rendered.height)
     }
 
@@ -304,8 +304,11 @@ enum AnimeFaceDetector {
                 ? min(16.0, max(0.0, (f.width - 0.04) * 54.0))
                 : max(9.0, 16.0 - (f.width - 0.34) * 80.0)
             let confBonus = min(15.0, log2(Double(max(1, f.neighbors))) * 2.5)
-            var total = (35.0 + sizeBonus + confBonus) * f.clarity
-            if f.neighbors >= 20 { total = max(54.0, total) }
+            // 1:1切り抜きは中央固定のため、中央枠（x:0.22〜0.78）に収まる顔を優遇し端で見切れる顔を減点する。
+            let dx = abs(f.cx - 0.5)
+            let centerWeight: Double = dx <= 0.24 ? 1.10 : (dx <= 0.32 ? 1.0 : 0.70)
+            var total = (35.0 + sizeBonus + confBonus) * f.clarity * centerWeight
+            if f.neighbors >= 20 && dx <= 0.30 { total = max(54.0, total) }
             if total > best { best = total }
         }
         return best
@@ -517,6 +520,7 @@ enum AnimeFaceDetector {
             let mean = sum / dCount
             let faceStd = max(0.0, sum2 / dCount - mean * mean).squareRoot()
             let faceEdge = edge / dCount
+            if f.w < 0.09 && f.neighbors < 4 { continue }
             if f.neighbors <= 5 && faceEdge < 19.5 { continue }
             if f.neighbors <= 4 && (f.y + f.h) > 0.91 { continue }
             if faceEdge < 12.0 || faceStd < 16.0 { continue }

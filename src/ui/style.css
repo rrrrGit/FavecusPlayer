@@ -1999,6 +1999,7 @@ body {
   flex-shrink: 0;
   border-radius: 6px;
   object-fit: cover;
+  object-position: center;
   background: #171a26;
   border: 1px solid #353950;
 }
@@ -3001,6 +3002,7 @@ main {
   width: 100%;
   aspect-ratio: 1;
   object-fit: cover;
+  object-position: center;
   border-radius: 10px;
   background: #242332;
   border: 1px solid #373344;
@@ -3119,6 +3121,7 @@ main {
   width: 56px;
   height: 56px;
   object-fit: cover;
+  object-position: center;
   display: block;
   border-radius: 6px;
   background: #242332;
@@ -3773,6 +3776,7 @@ main {
   flex-shrink: 0;
   border-radius: 6px;
   object-fit: cover;
+  object-position: center;
   background: #171a26;
   border: 1px solid #353950;
 }
@@ -3863,6 +3867,7 @@ main {
   flex-shrink: 0;
   border-radius: 5px;
   object-fit: cover;
+  object-position: center;
   background: #171a26;
   border: 1px solid #353950;
 }
@@ -4000,6 +4005,7 @@ main {
   flex-shrink: 0;
   border-radius: 6px;
   object-fit: cover;
+  object-position: center;
   background: #171a26;
   border: 1px solid #353950;
 }

@@ -804,7 +804,7 @@ struct TitleCleanupWordsView: View {
     }
 }
 
-/// 古いサムネイルキャッシュを一括削除して全曲を最新画質（最大1920px＋スマートクロップ焦点）で再取得・再生成する管理画面。
+/// 古いサムネイルキャッシュを一括削除して全曲を最新画質（最大1920px・1曲1枚）で再取得・再生成する管理画面。
 struct ArtworkRefreshView: View {
     @ObservedObject var store: LibraryStore
     @ObservedObject var artwork: ArtworkStore
@@ -926,7 +926,7 @@ private struct ArtworkRefreshContent: View {
             } header: {
                 Text("操作")
             } footer: {
-                Text("「古いサムネイルを削除してすべて更新」は、古い低画質画像をすべて削除したあと、ライブラリ内の全曲を最新画質（最大1920px・スマートクロップ対応）で取得し直します。途中で中止した場合や制限がかかった場合は、「未取得のサムネイルのみ取得」から続きを再開できます。")
+                Text("「古いサムネイルを削除してすべて更新」は、古い低画質画像をすべて削除したあと、ライブラリ内の全曲を最新画質（最大1920px・1曲1枚保存）で取得し直します。1:1枠は常に中央を切り抜きます。途中で中止した場合や制限がかかった場合は、「未取得のサムネイルのみ取得」から続きを再開できます。")
             }
         }
         .scrollContentBackground(.hidden)

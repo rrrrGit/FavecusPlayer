@@ -12,26 +12,27 @@ struct ArtworkFocus: Codable, Equatable, Sendable {
     static let center = ArtworkFocus(x: 0.5, y: 0.5)
 }
 
-/// 曲のサムネイル（表紙優先・PC版と統一）。
-/// ・通常／未ダウンロード／音声のみ保存：高解像度の表紙（covers/）を使用（低解像度 videoshot 通信は行わない）。
-/// ・ダウンロード済み動画／ローカル動画（条件A）：表紙が未取得・単色・暗転のときだけ動画の複数時点から最良の高画質 1 コマ（video-frames/）を採用し、
-///   正方形・ヒーロー枠向けの顔／注目点フォーカス（focus/）を Vision＋軽量スマートクロップで算出して保存する。
-/// ・旧版で保存した frames/ は削除せず、表紙がないときのフォールバックとして残す。
+/// 曲のサムネイル（表紙優先・1曲1枚キャッシュ統一・PC版と統一）。
+/// ・採用したサムネイルは1曲につき covers/ の1枚（最大1920px JPEG）のみ保存し、1:1枠は表示時に中央の一定座標で切り抜く。
+/// ・ダウンロード済み動画／ローカル動画（条件A）：表紙が未取得・単色・暗転・弱い構図のとき動画の複数時点から最良の1コマを採用し、covers/ の1枚へ上書き統合する。
+/// ・旧版で残った video-frames/・frames/・focus/ は安全に整理・統合し、曲本体やメディアファイルには触れない。
 @MainActor
 final class ArtworkStore: ObservableObject {
-    /// 画像・焦点が増えたときに増える（画面の再描画用）。
+    /// 画像が変わったときに増える（画面の再描画用）。
     @Published var revision = 0
-    let covers: URL      // 高画質の表紙画像（基本）
-    private let videoFrames: URL // ダウンロード済み動画・ローカル動画から条件Aで採用した高画質フレーム
-    private let frames: URL      // 旧版（videoshot 等）の保存先（フォールバック読取のみ維持）
-    private let focuses: URL     // ダウンロード済み動画・ローカル動画のスマートクロップ焦点（JSON）
+    let covers: URL      // 採用済みサムネイル画像（1曲1枚の正本）
+    private let videoFrames: URL // 旧版の動画フレーム保存先（移行・フォールバック読取と .none マーカー用）
+    private let frames: URL      // 旧版（videoshot 等）の保存先（フォールバック読取・整理用）
+    private let focuses: URL     // 旧版のスマートクロップ焦点保存先（整理・削除用）
+    private let stateFile: URL   // 動画サムネイル評価済みキーを集約する単一メタデータ（曲別ファイルを作らない）
+    private var improvedKeys: Set<String> = []
+    private var legacyConsolidated = false
     let configuration: URLSessionConfiguration
     var inFlight: [String: Task<Void, Never>] = [:]
     private let cache = NSCache<NSString, UIImage>()
     private let thumbnailCache = NSCache<NSString, UIImage>()
     var existingImageKeys: Set<String> = []
     private var missingImageKeys: Set<String> = []
-    private var focusCache: [String: ArtworkFocus?] = [:]
     private var thumbnailInFlight: Set<String> = []
     private var thumbnailReloadNeeded: Set<String> = []
     private var thumbnailPendingQueue: [String] = []
@@ -44,14 +45,16 @@ final class ArtworkStore: ObservableObject {
     nonisolated static let maxSavedSide: CGFloat = 1920
     nonisolated static let listThumbnailMaxPixel: CGFloat = 320
     nonisolated static let limit = 4 * 1024 * 1024
+    nonisolated static let strongFaceThreshold: Double = 42.0
 
-    /// directory：表紙の保存先（従来の場所）。派生キャッシュはその隣に保存する。
+    /// directory：採用済みサムネイルの保存先。旧版フォルダのフォールバック参照・統合にも使う。
     init(directory: URL, configuration: URLSessionConfiguration = .ephemeral) {
         covers = directory
         let base = directory.deletingLastPathComponent()
         videoFrames = base.appendingPathComponent("video-frames", isDirectory: true)
         frames = base.appendingPathComponent("frames", isDirectory: true)
         focuses = base.appendingPathComponent("focus", isDirectory: true)
+        stateFile = base.appendingPathComponent("artwork-state.json")
         let copy = configuration.copy() as? URLSessionConfiguration ?? .ephemeral
         copy.httpCookieStorage = nil
         copy.httpShouldSetCookies = false
@@ -62,6 +65,44 @@ final class ArtworkStore: ObservableObject {
         cache.totalCostLimit = 64 * 1024 * 1024 // 1920px デコード画像のメモリ上限（64 MB）
         thumbnailCache.countLimit = 400
         thumbnailCache.totalCostLimit = 24 * 1024 * 1024 // 一覧用の縮小サムネイル上限（24 MB）
+        improvedKeys = Self.loadImprovedKeys(from: stateFile)
+    }
+
+    private struct StateDocument: Codable {
+        var version: Int
+        var improvedKeys: [String]
+    }
+
+    private static func loadImprovedKeys(from url: URL) -> Set<String> {
+        guard let data = try? Data(contentsOf: url),
+              let doc = try? JSONDecoder().decode(StateDocument.self, from: data),
+              doc.version == 1 else { return [] }
+        return Set(doc.improvedKeys)
+    }
+
+    private func persistImprovedKeys() {
+        let keys = Array(improvedKeys).sorted()
+        let url = stateFile
+        Task.detached(priority: .utility) {
+            guard let data = try? JSONEncoder().encode(StateDocument(version: 1, improvedKeys: keys)) else { return }
+            try? Self.ensureDirectory(url.deletingLastPathComponent())
+            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+
+    func markVideoImproved(for key: String) {
+        if improvedKeys.insert(key).inserted {
+            persistImprovedKeys()
+        }
+    }
+
+    /// ダウンロード済み動画またはローカル動画のサムネイル判別・保存が完了しているか。
+    func isVideoArtworkReady(for key: String?) -> Bool {
+        guard let key else { return false }
+        if key.hasPrefix("local:") {
+            return hasCover(for: key) || hasVideoFrame(for: key)
+        }
+        return (hasCover(for: key) || hasVideoFrame(for: key)) && improvedKeys.contains(key)
     }
 
     /// 配信先（サムネイル）として許可するURL（PC版 thumbnail.cjs と一致）。
@@ -98,9 +139,62 @@ final class ArtworkStore: ObservableObject {
     }
 
     func hasFocus(for key: String?) -> Bool {
-        guard let key else { return false }
-        if let cached = focusCache[key] { return cached != nil }
-        return FileManager.default.fileExists(atPath: focusFile(key).path)
+        isVideoArtworkReady(for: key)
+    }
+
+    /// 旧版で別フォルダへ二重保存されていた video-frames/*.jpg・重複 frames/*.jpg・不要な focus/*.json を
+    /// 安全に covers/ の1枚へ統合整理する（アプリ管理下の通常ファイルのみ対象。曲やメディアには一切触れない）。
+    func consolidateLegacyCaches() async {
+        guard !legacyConsolidated else { return }
+        legacyConsolidated = true
+        let coversDir = covers, videoDir = videoFrames, legacyDir = frames, focusDir = focuses
+        let changed = await Task.detached(priority: .utility) { () -> Bool in
+            let fm = FileManager.default
+            var didChange = false
+            // 1) video-frames/*.jpg は優先画像のため covers/ へ移動統合して重複を解消
+            if let items = try? fm.contentsOfDirectory(at: videoDir, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: []) {
+                for url in items where url.pathExtension.lowercased() == "jpg" {
+                    guard let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                          vals.isRegularFile == true, vals.isSymbolicLink != true else { continue }
+                    let dest = coversDir.appendingPathComponent(url.lastPathComponent)
+                    try? Self.ensureDirectory(coversDir)
+                    if let data = try? Data(contentsOf: url), !data.isEmpty {
+                        if (try? data.write(to: dest, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil {
+                            try? fm.removeItem(at: url)
+                            didChange = true
+                        }
+                    }
+                }
+            }
+            // 2) すでに covers/ に正本があるキーの旧 frames/*.jpg は重複のため削除
+            if let items = try? fm.contentsOfDirectory(at: legacyDir, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: []) {
+                for url in items where url.pathExtension.lowercased() == "jpg" {
+                    guard let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                          vals.isRegularFile == true, vals.isSymbolicLink != true else { continue }
+                    if fm.fileExists(atPath: coversDir.appendingPathComponent(url.lastPathComponent).path) {
+                        if (try? fm.removeItem(at: url)) != nil { didChange = true }
+                    }
+                }
+            }
+            // 3) 1:1中央切り抜き固定化に伴い不要になった focus/*.json を削除
+            if let items = try? fm.contentsOfDirectory(at: focusDir, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey], options: []) {
+                for url in items where url.pathExtension.lowercased() == "json" {
+                    guard let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                          vals.isRegularFile == true, vals.isSymbolicLink != true else { continue }
+                    if (try? fm.removeItem(at: url)) != nil { didChange = true }
+                }
+            }
+            return didChange
+        }.value
+        if changed {
+            cacheEpoch += 1
+            keyEpochs.removeAll()
+            cache.removeAllObjects()
+            thumbnailCache.removeAllObjects()
+            existingImageKeys.removeAll()
+            missingImageKeys.removeAll()
+            revision += 1
+        }
     }
 
     /// 映像がないことが分かっているもの（音声だけのファイル）。何度も調べ直さない。
@@ -114,21 +208,22 @@ final class ArtworkStore: ObservableObject {
         return hasVideoFrame(for: key) || hasCover(for: key) || FileManager.default.fileExists(atPath: frameFile(key).path)
     }
 
-    /// アプリ管理下のサムネイルキャッシュ（covers / video-frames / 旧 frames / focus）の件数と合計容量を返す。
+    /// アプリ管理下のサムネイル画像キャッシュ件数と合計容量を返す（重複なしの採用画像ベース）。
     func cacheSummary() -> (files: Int, bytes: Int64) {
-        Self.computeCacheSummary(directories: [covers, videoFrames, frames, focuses])
+        Self.computeCacheSummary(directories: [covers, videoFrames, frames])
     }
 
     /// メインスレッドを塞がずバックグラウンドでキャッシュ件数・容量を集計する（P1-27）。
     func cacheSummaryAsync() async -> (files: Int, bytes: Int64) {
-        let dirs = [covers, videoFrames, frames, focuses]
+        await consolidateLegacyCaches()
+        let dirs = [covers, videoFrames, frames]
         return await Task.detached(priority: .utility) {
             Self.computeCacheSummary(directories: dirs)
         }.value
     }
 
     nonisolated private static func computeCacheSummary(directories: [URL]) -> (files: Int, bytes: Int64) {
-        let allowedExtensions: Set<String> = ["jpg", "json", "none"]
+        let allowedExtensions: Set<String> = ["jpg"]
         let manager = FileManager.default
         var files = 0
         var bytes: Int64 = 0
@@ -162,7 +257,7 @@ final class ArtworkStore: ObservableObject {
             try? FileManager.default.removeItem(at: file)
         }
         invalidateMemoryCache(for: key)
-        focusCache.removeValue(forKey: key)
+        if improvedKeys.remove(key) != nil { persistImprovedKeys() }
         revision += 1
     }
 
@@ -212,7 +307,10 @@ final class ArtworkStore: ObservableObject {
         thumbnailCache.removeAllObjects()
         existingImageKeys.removeAll()
         missingImageKeys.removeAll()
-        focusCache.removeAll()
+        if !improvedKeys.isEmpty {
+            improvedKeys.removeAll()
+            try? manager.removeItem(at: stateFile)
+        }
         thumbnailPendingQueue.removeAll()
         thumbnailPendingSet.removeAll()
         thumbnailReloadNeeded.removeAll()
@@ -340,20 +438,9 @@ final class ArtworkStore: ObservableObject {
         return nil
     }
 
-    /// ダウンロード済み動画・ローカル動画について算出済みのスマートクロップ焦点（未対象・未計算なら nil＝中央）。
+    /// 1:1切り抜きは中央の一定座標へ統一したため、常に nil（中央）を返す。
     func focus(for key: String?) -> ArtworkFocus? {
-        guard let key else { return nil }
-        if let cached = focusCache[key] { return cached }
-        guard let data = try? Data(contentsOf: focusFile(key)),
-              let decoded = try? JSONDecoder().decode(ArtworkFocus.self, from: data),
-              decoded.x.isFinite, decoded.y.isFinite else {
-            // Optional 値辞書で subscript = nil はキー削除になるため updateValue(nil, forKey:) でネガティブキャッシュする（P1-24）。
-            focusCache.updateValue(nil, forKey: key)
-            return nil
-        }
-        let clamped = ArtworkFocus(x: min(0.95, max(0.05, decoded.x)), y: min(0.95, max(0.05, decoded.y)))
-        focusCache[key] = clamped
-        return clamped
+        nil
     }
 
     /// 正常な既存表紙の高画質アドバンテージ（PC版 COVER_BONUS と同値）。
@@ -365,19 +452,18 @@ final class ArtworkStore: ObservableObject {
         var faceBonus: Double
         var totalScore: Double
         var hasFace: Bool
+        var strongFace: Bool
         var isPillarbox: Bool
-        var focus: ArtworkFocus
     }
 
-    // MARK: ダウンロード済み動画・ローカル動画の判定（案A：表紙評価＋2段階探索＋スマートクロップ焦点）
+    // MARK: ダウンロード済み動画・ローカル動画の判定（案A：表紙評価＋2段階探索＋1枚キャッシュ統一）
 
     /// 案A（ダウンロード済み動画・PC版と同一方針）：
-    /// 1) 表紙が未取得なら coverURL から高画質表紙（1920px上限）を取得
-    /// 2) 既存表紙を評価し、正常かつ「アニメ顔あり」または「中央1:1ジャケット」なら動画探索せず既存表紙と焦点を維持
-    /// 3) 表紙なし・不良・または「顔なし＆非ジャケット表紙」なら動画の2段階探索（6→12候補）で最良の秒数 t を決定し、
-    ///    既存表紙（正常時は高画質ボーナス+15）と点数勝負する。
+    /// 1) 表紙が未取得なら coverURL から高画質表紙（1920px上限）を covers/ へ取得
+    /// 2) 既存表紙を評価し、正常かつ「中央寄りの鮮明な顔あり」または「中央1:1ジャケット」なら動画探索せず既存表紙を維持
+    /// 3) それ以外は動画の2段階探索（6→12候補）で最良の秒数 t を決定し、既存表紙（正常時は高画質ボーナス+15）と点数勝負する。
     /// 4) 動画のコマが勝った場合、保存画質より高画質な DASH ストリーム（最大1080p）があれば
-    ///    その t 秒の 1 セグメントだけを Range 取得して 1920px 上限で保存する（不可時はローカル動画フレームへフォールバック）。
+    ///    その t 秒の 1 セグメントだけを Range 取得して再検証後、covers/ の1枚へ上書き保存する（重複ファイルを残さない）。
     func prepareForDownloadedVideo(
         file: URL,
         key: String,
@@ -395,8 +481,8 @@ final class ArtworkStore: ObservableObject {
             guard let existingCover = UIImage(contentsOfFile: coverPath) else { return nil }
             return Self.analyzeImage(existingCover)
         }.value
-        if let coverAnalysis, !coverAnalysis.flat, (coverAnalysis.hasFace || coverAnalysis.isPillarbox) {
-            await saveFocus(coverAnalysis.focus, key: key)
+        if let coverAnalysis, !coverAnalysis.flat, (coverAnalysis.strongFace || coverAnalysis.isPillarbox) {
+            markVideoImproved(for: key)
             return
         }
 
@@ -405,7 +491,7 @@ final class ArtworkStore: ObservableObject {
         if let coverAnalysis, !coverAnalysis.flat {
             winsCover = picked.map { $0.analysis.totalScore > coverAnalysis.totalScore + Self.coverBonus } ?? false
             if !winsCover {
-                await saveFocus(coverAnalysis.focus, key: key)
+                markVideoImproved(for: key)
                 return
             }
         } else {
@@ -413,34 +499,35 @@ final class ArtworkStore: ObservableObject {
         }
 
         guard winsCover, let picked else {
-            if let coverAnalysis { await saveFocus(coverAnalysis.focus, key: key) }
+            if coverAnalysis != nil { markVideoImproved(for: key) }
             return
         }
 
         var chosenImage = picked.image
-        var chosenFocus = picked.analysis.focus
         if let tv = thumbnailVideo, tv.height > videoHeight {
             let config = configuration
             let targetSec = picked.seconds
-            let upgraded = await Task.detached(priority: .utility) { () -> (UIImage, ArtworkFocus)? in
+            let coverScore = (coverAnalysis != nil && coverAnalysis?.flat == false) ? coverAnalysis?.totalScore : nil
+            let upgraded = await Task.detached(priority: .utility) { () -> UIImage? in
                 guard let hiRes = await DashFrameFetcher.fetchFrame(stream: tv, referer: referer, seconds: targetSec, maxSide: Self.maxSavedSide, configuration: config) else { return nil }
                 let info = Self.analyzeImage(hiRes)
-                return info.flat ? nil : (hiRes, info.focus)
+                guard !info.flat else { return nil }
+                if let coverScore, !(info.totalScore > coverScore + Self.coverBonus) { return nil }
+                return hiRes
             }.value
             if let upgraded {
-                chosenImage = upgraded.0
-                chosenFocus = upgraded.1
+                chosenImage = upgraded
             }
         }
-        if await storeVideoFrame(chosenImage, key: key) {
-            await saveFocus(chosenFocus, key: key)
+        if await storeCanonicalImage(chosenImage, key: key) {
+            markVideoImproved(for: key)
         }
     }
 
     /// 案2（音声のみ保存・PC版と同一方針）：
     /// 1) 表紙が未取得なら coverURL から高画質表紙（1920px上限）を取得
-    /// 2) 既存表紙が正常（!flat）なら追加通信ゼロで表紙と焦点を維持
-    /// 3) 表紙が未取得・不良（単色・暗転・白飛び等）のときだけ、代表 3 時点を 1080p DASH から Range 取得して最良 1 コマを保存する。
+    /// 2) 既存表紙が正常（!flat）なら追加通信ゼロで表紙を維持
+    /// 3) 表紙が未取得・不良（単色・暗転・白飛び等）のときだけ、代表 3 時点を 1080p DASH から Range 取得して最良 1 コマを covers/ へ上書き保存する。
     func prepareForDownloadedAudio(
         key: String,
         coverURL: String? = nil,
@@ -457,12 +544,12 @@ final class ArtworkStore: ObservableObject {
             return Self.analyzeImage(existingCover)
         }.value
         if let coverAnalysis, !coverAnalysis.flat {
-            await saveFocus(coverAnalysis.focus, key: key)
+            markVideoImproved(for: key)
             return
         }
         guard let tv = thumbnailVideo else { return }
         let config = configuration
-        let picked = await Task.detached(priority: .utility) { () -> (UIImage, ArtworkFocus)? in
+        let picked = await Task.detached(priority: .utility) { () -> UIImage? in
             let times = DashFrameFetcher.representativeSeconds(duration: duration)
             let frames = await DashFrameFetcher.fetchFrames(stream: tv, referer: referer, secondsList: times, maxSide: Self.maxSavedSide, configuration: config)
             var best: (image: UIImage, analysis: ImageAnalysis)?
@@ -473,25 +560,17 @@ final class ArtworkStore: ObservableObject {
                     best = (item.image, info)
                 }
             }
-            return best.map { ($0.image, $0.analysis.focus) }
+            return best?.image
         }.value
-        if let picked, await storeVideoFrame(picked.0, key: key) {
-            await saveFocus(picked.1, key: key)
+        if let picked, await storeCanonicalImage(picked, key: key) {
+            markVideoImproved(for: key)
         }
     }
 
-    /// ローカル動画ファイルから、2段階探索の最良 1 コマを作って残し、スマートクロップ焦点も保存する。
+    /// ローカル動画ファイルから、2段階探索の最良 1 コマを作って covers/ に 1 枚だけ保存する。
     @discardableResult
     func makeFrame(fromFile file: URL, key: String, duration: Double = 0, force: Bool = false) async -> Bool {
-        if !force, hasVideoFrame(for: key) {
-            if !hasFocus(for: key) {
-                let framePath = videoFrameFile(key).path
-                let computed = await Task.detached(priority: .utility) { () -> ArtworkFocus? in
-                    guard let cg = UIImage(contentsOfFile: framePath)?.cgImage else { return nil }
-                    return Self.detectFocus(for: cg)
-                }.value
-                if let computed { await saveFocus(computed, key: key) }
-            }
+        if !force, hasCover(for: key) || hasVideoFrame(for: key) {
             return true
         }
         if !force, knownWithoutFrame(key) { return false }
@@ -499,26 +578,7 @@ final class ArtworkStore: ObservableObject {
             if let tracks = try? await AVURLAsset(url: file).loadTracks(withMediaType: .video), tracks.isEmpty { markNoFrame(key) }
             return false
         }
-        let ok = await storeVideoFrame(picked.image, key: key)
-        if ok { await saveFocus(picked.analysis.focus, key: key) }
-        return ok
-    }
-
-    private func saveFocus(_ focus: ArtworkFocus, key: String) async {
-        let target = focusFile(key)
-        let folder = focuses
-        let ok = await Task.detached(priority: .utility) { () -> Bool in
-            guard let data = try? JSONEncoder().encode(focus) else { return false }
-            do {
-                try Self.ensureDirectory(folder)
-                try data.write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-                return true
-            } catch { return false }
-        }.value
-        if ok {
-            focusCache[key] = focus
-            revision += 1
-        }
+        return await storeCanonicalImage(picked.image, key: key)
     }
 
     private func markNoFrame(_ key: String) {
@@ -526,11 +586,20 @@ final class ArtworkStore: ObservableObject {
         FileManager.default.createFile(atPath: noFrameMarker(key).path, contents: Data())
     }
 
-    private func storeVideoFrame(_ image: UIImage, key: String) async -> Bool {
-        let target = videoFrameFile(key)
-        let folder = videoFrames
-        let ok = await Task.detached(priority: .utility) {
-            Self.writeJPEG(image, side: Self.maxSavedSide, to: target, directory: folder)
+    /// 採用したサムネイル 1 枚だけを covers/ に保存し、重複する旧 video-frames / frames / focus ファイルを掃除する。
+    private func storeCanonicalImage(_ image: UIImage, key: String) async -> Bool {
+        let target = coverFile(key)
+        let folder = covers
+        let obsolete = [videoFrameFile(key), frameFile(key), focusFile(key)]
+        let ok = await Task.detached(priority: .utility) { () -> Bool in
+            guard Self.writeJPEG(image, side: Self.maxSavedSide, to: target, directory: folder) else { return false }
+            let fm = FileManager.default
+            for old in obsolete {
+                guard let values = try? old.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                      values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+                try? fm.removeItem(at: old)
+            }
+            return true
         }.value
         guard ok else { return false }
         invalidateMemoryCache(for: key)

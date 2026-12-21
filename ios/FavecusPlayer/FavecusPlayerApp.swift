@@ -98,6 +98,7 @@ final class AppEnvironment: ObservableObject {
         libraryReady = true
         await alarms.resync()
         await playPendingAlarm()
+        Task(priority: .utility) { await artwork.consolidateLegacyCaches() }
         downloads?.scheduleAutoDownload(delayNanoseconds: 2_500_000_000)
     }
 

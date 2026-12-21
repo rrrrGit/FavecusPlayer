@@ -116,10 +116,27 @@ final class ArtworkTests: XCTestCase {
         XCTAssertEqual(flatFocus, .center)
 
         let detected = ArtworkStore.detectFocus(for: right.cgImage!)
-        XCTAssertGreaterThanOrEqual(detected.x, 0.05)
-        XCTAssertLessThanOrEqual(detected.x, 0.95)
-        XCTAssertGreaterThanOrEqual(detected.y, 0.05)
-        XCTAssertLessThanOrEqual(detected.y, 0.95)
+        XCTAssertEqual(detected, .center, "1:1切り抜きは常に中央の一定座標に固定する")
+
+        // 中央1:1枠に収まる顔は端で見切れる顔より高評価
+        let centered = AnimeFaceDetector.faceBonus(for: [
+            AnimeFaceDetector.Face(x: 0.39, y: 0.2, width: 0.22, height: 0.35, cx: 0.50, cy: 0.37, neighbors: 12, areaRatio: 0.08, faceStd: 45, faceEdge: 26, clarity: 1.0)
+        ])
+        let edgeFace = AnimeFaceDetector.faceBonus(for: [
+            AnimeFaceDetector.Face(x: 0.79, y: 0.2, width: 0.22, height: 0.35, cx: 0.90, cy: 0.37, neighbors: 12, areaRatio: 0.08, faceStd: 45, faceEdge: 26, clarity: 1.0)
+        ])
+        XCTAssertGreaterThan(centered, edgeFace * 1.4)
+
+        // 黒背景＋白文字クレジット画面はカラー本編より大幅に減点される
+        let credit = makeImage(width: 64, height: 36) { x, y in
+            let isText = y >= 10 && y <= 26 && x >= 14 && x <= 50 && (y % 4 == 0) && ((x + y) % 2 == 0)
+            let v: UInt8 = isText ? 245 : 8
+            return (v, v, v)
+        }
+        let scene = makeImage(width: 64, height: 36) { x, y in
+            (UInt8(((x + y) * 19) % 210 + 35), UInt8((y * 17 + x * 3) % 200 + 30), UInt8((x * 13 + y * 5) % 220 + 20))
+        }
+        XCTAssertGreaterThan(ArtworkStore.frameQuality(scene).score, ArtworkStore.frameQuality(credit).score * 2.0)
     }
 
     func testCoverTakesPriorityOverLegacyVideoshotFrameAndFocusIsNilForUncalculated() throws {
@@ -201,7 +218,7 @@ final class ArtworkTests: XCTestCase {
         XCTAssertNil(decoded.referer)
     }
 
-    func testClearAllRemovesManagedArtworkCachesAndPreservesOtherFiles() throws {
+    func testClearAllAndLegacyConsolidationKeepSingleImagePerTrackAndPreserveOtherFiles() async throws {
         let coversDir = directory.appendingPathComponent("thumbnails", isDirectory: true)
         let videoFramesDir = directory.appendingPathComponent("video-frames", isDirectory: true)
         let framesDir = directory.appendingPathComponent("frames", isDirectory: true)
@@ -211,13 +228,14 @@ final class ArtworkTests: XCTestCase {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
 
-        let jpg = makeImage(width: 32, height: 18) { _, _ in (120, 140, 200) }.jpegData(compressionQuality: 0.8)!
+        let coverJpg = makeImage(width: 32, height: 18) { _, _ in (120, 140, 200) }.jpegData(compressionQuality: 0.8)!
+        let frameJpg = makeImage(width: 64, height: 36) { _, _ in (220, 120, 80) }.jpegData(compressionQuality: 0.85)!
         let key = "bili:BV1xx411c7mD:p1"
         let safe = "bili_BV1xx411c7mD_p1"
-        try jpg.write(to: coversDir.appendingPathComponent(safe + ".jpg"))
-        try jpg.write(to: videoFramesDir.appendingPathComponent(safe + ".jpg"))
+        try coverJpg.write(to: coversDir.appendingPathComponent(safe + ".jpg"))
+        try frameJpg.write(to: videoFramesDir.appendingPathComponent(safe + ".jpg"))
         try Data().write(to: videoFramesDir.appendingPathComponent("local_a_mp3.none"))
-        try jpg.write(to: framesDir.appendingPathComponent(safe + ".jpg"))
+        try coverJpg.write(to: framesDir.appendingPathComponent(safe + ".jpg"))
         try Data(#"{"x":0.4,"y":0.5}"#.utf8).write(to: focusDir.appendingPathComponent(safe + ".json"))
         // 非管理ファイル・保存済みメディアは削除対象外
         let unmanaged = coversDir.appendingPathComponent("keep.txt")
@@ -227,18 +245,26 @@ final class ArtworkTests: XCTestCase {
 
         let store = ArtworkStore(directory: coversDir)
         XCTAssertNotNil(store.image(for: key))
-        XCTAssertNotNil(store.focus(for: key))
+        XCTAssertNil(store.focus(for: key), "1:1切り抜きは常に中央固定のため focus は常に nil")
         let before = store.cacheSummary()
-        XCTAssertEqual(before.files, 5)
-        XCTAssertGreaterThan(before.bytes, 0)
+        XCTAssertEqual(before.files, 3, "統合前は重複 jpg 3枚が数えられる（focus/.none は含めない）")
+
+        // 旧版の重複キャッシュを1曲1枚へ安全に統合する
+        await store.consolidateLegacyCaches()
+        let consolidated = store.cacheSummary()
+        XCTAssertEqual(consolidated.files, 1, "統合後は covers/ の採用画像1枚のみになる")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: videoFramesDir.appendingPathComponent(safe + ".jpg").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: framesDir.appendingPathComponent(safe + ".jpg").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: focusDir.appendingPathComponent(safe + ".json").path))
+        let mergedImage = try XCTUnwrap(store.image(for: key))
+        XCTAssertEqual(Int(mergedImage.size.width), 64, "優先されていた video-frames 側が正本へ引き継がれる")
 
         let revBefore = store.revision
         let cleared = store.clearAll()
-        XCTAssertEqual(cleared.files, 5)
+        XCTAssertEqual(cleared.files, 2, "採用画像1枚と .none マーカーを削除")
         XCTAssertEqual(store.cacheSummary().files, 0)
         XCTAssertGreaterThan(store.revision, revBefore)
         XCTAssertNil(store.image(for: key))
-        XCTAssertNil(store.focus(for: key))
         XCTAssertFalse(store.hasImage(for: key))
         XCTAssertTrue(FileManager.default.fileExists(atPath: unmanaged.path), "管理外の拡張子ファイルは消さない")
         XCTAssertTrue(FileManager.default.fileExists(atPath: mediaFile.path), "保存済みメディアファイルは消さない")

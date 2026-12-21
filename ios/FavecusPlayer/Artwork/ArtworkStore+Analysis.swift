@@ -48,7 +48,7 @@ extension ArtworkStore {
 
         let stages = candidateStages(duration: length)
         var best: (image: UIImage, analysis: ImageAnalysis, seconds: Double)?
-        var foundFace = false
+        var foundStrongFace = false
 
         func evaluate(_ list: [Double]) async {
             for seconds in list {
@@ -57,7 +57,7 @@ extension ArtworkStore {
                 let image = UIImage(cgImage: result.image)
                 let analysis = analyzeImage(image)
                 guard !analysis.flat else { continue }
-                if analysis.hasFace { foundFace = true }
+                if analysis.strongFace { foundStrongFace = true }
                 if best == nil || analysis.totalScore > best!.analysis.totalScore {
                     best = (image, analysis, seconds)
                 }
@@ -65,7 +65,7 @@ extension ArtworkStore {
         }
 
         await evaluate(stages.stage1)
-        if !foundFace, !stages.stage2.isEmpty {
+        if !foundStrongFace, !stages.stage2.isEmpty {
             await evaluate(stages.stage2)
         }
         guard var chosen = best else { return nil }
@@ -86,43 +86,73 @@ extension ArtworkStore {
         await bestFrame(from: file, duration: duration)?.image
     }
 
-    /// 1枚の画像を PC 版 AnalyzeImage と同一基準で解析する（基本品質・中央ジャケット保護・LBPアニメ顔・焦点）。
+    /// 1枚の画像を PC 版 AnalyzeImage と同一基準で解析する（基本品質・中央ジャケット保護・320px LBPアニメ顔・実写顔スコア）。
     nonisolated static func analyzeImage(_ image: UIImage) -> ImageAnalysis {
-        let quality = frameQuality(image)
+        let quality = frameQualityDetail(image)
         guard !quality.flat, let cg = image.cgImage else {
-            return ImageAnalysis(flat: true, baseScore: 0, faceBonus: 0, totalScore: 0, hasFace: false, isPillarbox: false, focus: .center)
+            return ImageAnalysis(flat: true, baseScore: 0, faceBonus: 0, totalScore: 0, hasFace: false, strongFace: false, isPillarbox: false)
         }
-        guard let rendered = AnimeFaceDetector.renderRGBA(cgImage: cg, maxSide: 256) else {
-            let fallbackFocus = detectFocus(for: cg)
-            return ImageAnalysis(flat: false, baseScore: quality.score, faceBonus: 0, totalScore: quality.score, hasFace: false, isPillarbox: false, focus: fallbackFocus)
+        guard let rendered = AnimeFaceDetector.renderRGBA(cgImage: cg, maxSide: 320) else {
+            return ImageAnalysis(flat: false, baseScore: quality.score, faceBonus: 0, totalScore: quality.score, hasFace: false, strongFace: false, isPillarbox: false)
         }
         let isPillarbox = AnimeFaceDetector.detectCenterPillarbox(rgba: rendered.rgba, width: rendered.width, height: rendered.height)
         let faces = AnimeFaceDetector.detectFaces(rgba: rendered.rgba, width: rendered.width, height: rendered.height)
-        let faceBonus = AnimeFaceDetector.faceBonus(for: faces)
-        let focus: ArtworkFocus
-        if isPillarbox {
-            focus = .center
-        } else if let ff = AnimeFaceDetector.faceFocus(for: faces, imgWidth: cg.width, imgHeight: cg.height) {
-            focus = ff
-        } else if let vf = visionFaceFocus(for: cg) {
-            focus = vf
-        } else {
-            focus = heuristicFocus(for: cg)
+        var faceBonus = AnimeFaceDetector.faceBonus(for: faces)
+        var hasFace = !faces.isEmpty
+        if !hasFace && !isPillarbox && !quality.creditLike {
+            let visionBonus = visionFaceBonus(for: cg)
+            if visionBonus > 0 {
+                faceBonus = visionBonus
+                hasFace = true
+            }
         }
+        let strongFace = hasFace && faceBonus >= Self.strongFaceThreshold
         return ImageAnalysis(
             flat: false,
             baseScore: quality.score,
             faceBonus: faceBonus,
             totalScore: quality.score + faceBonus,
-            hasFace: !faces.isEmpty,
-            isPillarbox: isPillarbox,
-            focus: focus
+            hasFace: hasFace,
+            strongFace: strongFace,
+            isPillarbox: isPillarbox
         )
     }
 
-    /// 一色・極端な暗転・白飛び・ぼかしグラデーション・中央本編無地か判定し、見栄えのスコアも返す（PC版 FrameQuality と同じ規則）。
+    /// 実写MV・ライブ映像向け：アニメ顔未検出時に Vision 実写顔検出から中央1:1適合込みの顔ボーナスを算出する。
+    nonisolated private static func visionFaceBonus(for cgImage: CGImage) -> Double {
+        let faceRequest = VNDetectFaceRectanglesRequest()
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        do {
+            try handler.perform([faceRequest])
+        } catch {
+            return 0
+        }
+        guard let faces = faceRequest.results, !faces.isEmpty else { return 0 }
+        var best = 0.0
+        for face in faces {
+            let box = face.boundingBox
+            let w = Double(box.width)
+            let cx = Double(box.midX)
+            guard w >= 0.05 else { continue }
+            let sizeBonus = w <= 0.34
+                ? min(16.0, max(0.0, (w - 0.04) * 54.0))
+                : max(8.0, 16.0 - (w - 0.34) * 70.0)
+            let dx = abs(cx - 0.5)
+            let centerWeight: Double = dx <= 0.24 ? 1.10 : (dx <= 0.32 ? 1.0 : 0.70)
+            let total = (34.0 + sizeBonus) * centerWeight
+            if total > best { best = total }
+        }
+        return best
+    }
+
+    /// 一色・極端な暗転・白飛び・ぼかし・クレジット画面・レターボックスを考慮した見栄えスコア（PC版 FrameQuality と同一規則）。
     nonisolated static func frameQuality(_ image: UIImage) -> (flat: Bool, score: Double) {
-        guard let cg = image.cgImage else { return (true, 0) }
+        let detail = frameQualityDetail(image)
+        return (detail.flat, detail.score)
+    }
+
+    nonisolated private static func frameQualityDetail(_ image: UIImage) -> (flat: Bool, score: Double, creditLike: Bool) {
+        guard let cg = image.cgImage else { return (true, 0, false) }
         let width = 64, height = 36
         var rgba = [UInt8](repeating: 0, count: width * height * 4)
         let drawn = rgba.withUnsafeMutableBytes { buffer -> Bool in
@@ -139,10 +169,12 @@ extension ArtworkStore {
             context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
             return true
         }
-        guard drawn else { return (true, 0) }
+        guard drawn else { return (true, 0, false) }
         let count = width * height
         var luma = [Double](repeating: 0, count: count)
+        var satArr = [Double](repeating: 0, count: count)
         var sum = 0.0, sum2 = 0.0, minL = 255.0, maxL = 0.0, satSum = 0.0
+        var darkCount = 0, brightCount = 0
         for i in 0..<count {
             let o = i * 4
             let r = Double(rgba[o]), g = Double(rgba[o + 1]), b = Double(rgba[o + 2])
@@ -151,46 +183,77 @@ extension ArtworkStore {
             sum += l; sum2 += l * l
             if l < minL { minL = l }
             if l > maxL { maxL = l }
-            satSum += (max(r, max(g, b)) - min(r, min(g, b))) / 255.0
+            if l < 30.0 { darkCount += 1 }
+            if l > 210.0 { brightCount += 1 }
+            let sat = (max(r, max(g, b)) - min(r, min(g, b))) / 255.0
+            satArr[i] = sat
+            satSum += sat
         }
         let mean = sum / Double(count)
         let std = max(0.0, sum2 / Double(count) - mean * mean).squareRoot()
         let range = maxL - minL
-        // 隅のロゴ・透かしを除いた内側エリアの輪郭密度（ぼかし・白フェード表紙の検出用）
+        // 隅のロゴ・透かしを除いた内側エリアの輪郭密度と中央1:1本編エリアの鮮明度・彩度を集計
         let x0 = max(1, Int(floor(Double(width) * 0.10)))
         let x1 = min(width - 1, Int(ceil(Double(width) * 0.90)))
         let y0 = max(1, Int(floor(Double(height) * 0.15)))
         let y1 = min(height - 1, Int(ceil(Double(height) * 0.88)))
+        let cx0 = max(1, Int(floor(Double(width) * 0.18)))
+        let cx1 = min(width - 1, Int(ceil(Double(width) * 0.82)))
+        let cy0 = max(1, Int(floor(Double(height) * 0.15)))
+        let cy1 = min(height - 1, Int(ceil(Double(height) * 0.85)))
+        let sq0 = max(1, Int(floor(Double(width) * 0.22)))
+        let sq1 = min(width - 1, Int(ceil(Double(width) * 0.78)))
         var innerEdgeSum = 0.0, sharpCount = 0, innerCount = 0
+        var cSum = 0.0, cSum2 = 0.0, cEdge = 0.0, cCnt = 0
+        var sqSharp = 0, sqSat = 0.0, sqCnt = 0
         for y in y0..<y1 {
+            let inCy = y >= cy0 && y < cy1
             for x in x0..<x1 {
                 let i = y * width + x
                 let g = abs(luma[i + 1] - luma[i - 1]) * 0.5 + abs(luma[i + width] - luma[i - width]) * 0.5
                 innerEdgeSum += g
                 if g >= 15.0 { sharpCount += 1 }
                 innerCount += 1
+                if inCy && x >= cx0 && x < cx1 {
+                    let l = luma[i]
+                    cSum += l; cSum2 += l * l; cEdge += g; cCnt += 1
+                }
+                if x >= sq0 && x < sq1 {
+                    if g >= 15.0 { sqSharp += 1 }
+                    sqSat += satArr[i]
+                    sqCnt += 1
+                }
             }
         }
         let interiorEdge = innerCount > 0 ? innerEdgeSum / Double(innerCount) : 255.0
         let sharpRatio = innerCount > 0 ? Double(sharpCount) / Double(innerCount) : 1.0
-        // 左右4:3黒帯・装飾帯を除いた中央本編エリア（x:18%..82%, y:15%..85%）の無地判定
-        let cx0 = max(1, Int(floor(Double(width) * 0.18)))
-        let cx1 = min(width - 1, Int(ceil(Double(width) * 0.82)))
-        let cy0 = max(1, Int(floor(Double(height) * 0.15)))
-        let cy1 = min(height - 1, Int(ceil(Double(height) * 0.85)))
-        var cSum = 0.0, cSum2 = 0.0, cEdge = 0.0, cCnt = 0
-        for y in cy0..<cy1 {
-            for x in cx0..<cx1 {
-                let i = y * width + x
-                let l = luma[i]
-                cSum += l; cSum2 += l * l
-                cEdge += abs(luma[i + 1] - luma[i - 1]) * 0.5 + abs(luma[i + width] - luma[i - width]) * 0.5
-                cCnt += 1
-            }
-        }
         let cMean = cCnt > 0 ? cSum / Double(cCnt) : 128.0
         let centerStd = cCnt > 0 ? max(0.0, cSum2 / Double(cCnt) - cMean * cMean).squareRoot() : 255.0
         let centerEdge = cCnt > 0 ? cEdge / Double(cCnt) : 255.0
+        let avgSat = satSum / Double(count)
+        let centerSharpRatio = sqCnt > 0 ? Double(sqSharp) / Double(sqCnt) : sharpRatio
+        let centerSat = sqCnt > 0 ? sqSat / Double(sqCnt) : avgSat
+
+        // 上下レターボックス（黒帯）の検出
+        let bandRows = max(2, Int(floor(Double(height) * 0.14)))
+        var topSum = 0.0, topSum2 = 0.0, botSum = 0.0, botSum2 = 0.0
+        let bandCnt = Double(bandRows * width)
+        for y in 0..<bandRows {
+            let tRow = y * width, bRow = (height - 1 - y) * width
+            for x in 0..<width {
+                let tl = luma[tRow + x], bl = luma[bRow + x]
+                topSum += tl; topSum2 += tl * tl
+                botSum += bl; botSum2 += bl * bl
+            }
+        }
+        let topMean = topSum / bandCnt, botMean = botSum / bandCnt
+        let topStd = max(0.0, topSum2 / bandCnt - topMean * topMean).squareRoot()
+        let botStd = max(0.0, botSum2 / bandCnt - botMean * botMean).squareRoot()
+        let letterbox = topMean < 16.0 && botMean < 16.0 && topStd < 10.0 && botStd < 10.0
+
+        let darkRatio = Double(darkCount) / Double(count)
+        let brightRatio = Double(brightCount) / Double(count)
+        let creditLike = avgSat < 0.09 && darkRatio > 0.55 && brightRatio > 0.02 && brightRatio < 0.35
 
         let poor = (std < 6 && range < 48)
             || (mean < 18 && std < 32)
@@ -199,7 +262,7 @@ extension ArtworkStore {
             || centerEdge < 2.0
             || (interiorEdge < 5.0 && sharpRatio < 0.03)
             || ((mean > 200 || mean < 50) && interiorEdge < 7.0 && sharpRatio < 0.09)
-        if poor { return (true, 0) }
+        if poor { return (true, 0, creditLike) }
         var edgeSum = 0.0
         for y in 0..<height {
             for x in 0..<width {
@@ -210,9 +273,12 @@ extension ArtworkStore {
             }
         }
         let bright = mean < 45 ? max(0.2, mean / 45.0) : (mean > 210 ? max(0.2, (255.0 - mean) / 45.0) : 1.0)
-        let score = ((edgeSum / Double(count)) * 140.0 + (satSum / Double(count)) * 45.0 + min(std, 65.0) * 0.8) * bright
-        if score < 12.0 { return (true, 0) }
-        return (false, score)
+        let sharpFactor = min(1.0, max(0.55, sharpRatio / 0.12))
+        let centerBonus = min(14.0, centerSharpRatio * 24.0 + centerSat * 18.0)
+        let penalty = (letterbox ? 0.78 : 1.0) * (creditLike ? 0.35 : 1.0)
+        let score = (((edgeSum / Double(count)) * 140.0 + avgSat * 45.0 + min(std, 65.0) * 0.8) * sharpFactor + centerBonus) * bright * penalty
+        if score < 12.0 { return (true, 0, creditLike) }
+        return (false, score, creditLike)
     }
 
     /// 一色・暗転・白飛びの画像か（何の動画か分からない場面を避ける）。
@@ -222,22 +288,9 @@ extension ArtworkStore {
 
     // MARK: 顔・注目点スマートクロップ（PC版と共通のLBPアニメ顔検出＋中央ジャケット保護＋フォールバック）
 
-    /// 優先順（PC版と統一）：
-    /// 1) 中央1:1ジャケット＋左右ぼかし帯なら中央維持
-    /// 2) 共通 lbpcascade_animeface.json によるLBPアニメ顔検出
-    /// 3) アニメ顔0件時のみ Vision 実写顔検出 → PC版と同一の正方形窓ヒューリスティック
+    /// 1:1切り抜きは中央の一定座標へ統一したため、常に中央を返す。
     nonisolated static func detectFocus(for cgImage: CGImage) -> ArtworkFocus {
-        if let rendered = AnimeFaceDetector.renderRGBA(cgImage: cgImage, maxSide: 256) {
-            if AnimeFaceDetector.detectCenterPillarbox(rgba: rendered.rgba, width: rendered.width, height: rendered.height) {
-                return .center
-            }
-            let faces = AnimeFaceDetector.detectFaces(rgba: rendered.rgba, width: rendered.width, height: rendered.height)
-            if let focus = AnimeFaceDetector.faceFocus(for: faces, imgWidth: cgImage.width, imgHeight: cgImage.height) {
-                return focus
-            }
-        }
-        if let visionFace = visionFaceFocus(for: cgImage) { return visionFace }
-        return heuristicFocus(for: cgImage)
+        .center
     }
 
     /// 実写写真向け補助フォールバック（アニメ顔が0件のときのみ使用）。

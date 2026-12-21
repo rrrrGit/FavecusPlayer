@@ -163,13 +163,13 @@ async function ImproveDownloadedThumbnail({ fetch, ffmpeg, analyze, image, file,
   const existing = image ? analyze(image) : null;
 
   if (kind === 'video') {
-    if (existing && !existing.flat && (existing.hasFace || existing.pillarbox)) {
+    if (existing && !existing.flat && ((existing.strongFace ?? existing.hasFace) || existing.pillarbox)) {
       return { image, improved: true, source: 'cover' };
     }
     if (!file) return { image: image || null, improved: false, source: 'cover' };
     const extract = localExtract || ((target, seconds, opts) => LocalImage(ffmpeg, target, seconds, opts));
     const { stage1, stage2 } = CandidateStages(Number(duration));
-    let best = null, foundFace = false;
+    let best = null, foundStrongFace = false;
     const scan = async list => {
       for (const seconds of list) {
         signal?.throwIfAborted?.();
@@ -178,12 +178,12 @@ async function ImproveDownloadedThumbnail({ fetch, ffmpeg, analyze, image, file,
         if (!frame) continue;
         const info = analyze(frame);
         if (!info || info.flat) continue;
-        if (info.hasFace) foundFace = true;
+        if (info.strongFace ?? info.hasFace) foundStrongFace = true;
         if (!best || info.score > best.score) best = { image: frame, score: info.score, hasFace: !!info.hasFace, seconds };
       }
     };
     await scan(stage1);
-    if (!foundFace && stage2.length) await scan(stage2);
+    if (!foundStrongFace && stage2.length) await scan(stage2);
     if (!best) return { image: image || null, improved: false, source: 'cover' };
 
     const wins = !existing || existing.flat || best.score > existing.score + COVER_BONUS;

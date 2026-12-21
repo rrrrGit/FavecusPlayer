@@ -52,7 +52,7 @@ struct ArtworkTile: View {
     }
 }
 
-/// 焦点（focus）があればそこを中心に、なければ中央を基準に scaledToFill で切り抜く共通画像ビュー。
+/// 常に画像の中央の一定座標を基準に scaledToFill で切り抜く共通画像ビュー。
 /// clipped() は見た目だけを切り抜き当たり判定を切らないため、拡大画像本体は hit-testing を無効化し枠内へ限定する。
 struct FocusedCoverImage: View {
     let image: UIImage
@@ -62,29 +62,12 @@ struct FocusedCoverImage: View {
         GeometryReader { proxy in
             let w = proxy.size.width
             let h = proxy.size.height
-            if let focus, image.size.width > 0, image.size.height > 0, w > 0, h > 0 {
-                let scale = max(w / image.size.width, h / image.size.height)
-                let drawW = image.size.width * scale
-                let drawH = image.size.height * scale
-                let maxDX = max(0, (drawW - w) / 2)
-                let maxDY = max(0, (drawH - h) / 2)
-                let dx = min(maxDX, max(-maxDX, (0.5 - focus.x) * drawW))
-                let dy = min(maxDY, max(-maxDY, (0.5 - focus.y) * drawH))
-                Image(uiImage: image)
-                    .resizable()
-                    .frame(width: drawW, height: drawH)
-                    .offset(x: dx, y: dy)
-                    .frame(width: w, height: h)
-                    .clipped()
-                    .allowsHitTesting(false)
-            } else {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: w, height: h)
-                    .clipped()
-                    .allowsHitTesting(false)
-            }
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: w, height: h)
+                .clipped()
+                .allowsHitTesting(false)
         }
         .clipped()
         .contentShape(Rectangle())
