@@ -82,8 +82,8 @@ function DownloadsDialog(target = null, back = null) {
     ${target ? '' : '<label class="check-row"><input id="download-audio-for-still" type="checkbox">完全な1枚絵（静止画）のみの動画は音声のみで保存する</label>'}
     ${target ? '' : '<label class="check-row"><input id="download-children" type="checkbox">子プレイリストも含める</label>'}
     <p id="download-count" class="form-note"></p><p class="form-note">保存先</p><p id="download-path" class="download-path"></p>
-    <div class="settings-actions"><button id="download-directory" type="button" class="button secondary">保存先を変更</button><button id="download-open" type="button" class="button secondary">保存先を開く</button><button id="download-organize" type="button" class="button secondary">重複音声を整理</button></div>
-    <p class="form-note">最大5曲を同時に保存します。容量の確認が途中でも開始でき、保存しながら容量と残り時間を更新します。この画面を閉じても保存は続き、左下に進捗を表示します。保存済み・オンラインの再生優先は、設定の「再生・表示」で選べます。</p>
+    <div class="settings-actions"><button id="download-directory" type="button" class="button secondary">保存先を変更</button><button id="download-open" type="button" class="button secondary">保存先を開く</button></div>
+    <p class="form-note">最大5曲を同時に保存します。容量の確認が途中でも開始でき、保存しながら容量と残り時間を更新します。この画面を閉じても保存は続き、左下に進捗を表示します。保存済み・オンラインの再生優先は、設定の「再生・表示」で選べます。動画と重複する保存音声の整理は、設定の「保存・データ統合」で行えます。</p>
     <p id="download-estimate" class="form-note download-estimate" role="status" aria-live="polite"></p><button id="download-recalculate" type="button" class="button secondary">容量・時間を再計算</button>
     <div class="settings-actions"><button id="download-start" type="button" class="button primary">保存を開始</button><button id="download-stop" type="button" class="button secondary">保存を中止</button></div>
     <p id="download-progress" class="status-detail download-progress" role="status" aria-live="polite"></p><div id="download-errors" class="download-errors"></div>`, null, '保存', back);
@@ -120,15 +120,6 @@ function DownloadsDialog(target = null, back = null) {
   });
   $('download-stop').onclick = () => Run(async () => UpdateDownloads(await api.cancelDownload()));
   $('download-directory').onclick = () => Run(async () => { const result = await api.downloadDirectory(); if (valid()) { UpdateDownloads(result); await recalculate(); } });
-  $('download-organize').onclick = () => Run(async () => {
-    const button = $('download-organize');
-    button.disabled = true; button.textContent = '確認中…';
-    try {
-      const message = await api.organizeAudio();
-      if (message) Toast(message);
-      if (valid()) UpdateDownloads(await api.downloads());
-    } finally { button.disabled = false; button.textContent = '重複音声を整理'; }
-  });
   $('download-open').onclick = () => Run(() => api.openDownloads());
   UpdateDownloads(); void recalculate(); void Run(async () => { const value = await api.downloads(); if (valid() && !downloadStarting) UpdateDownloads(value); });
 }

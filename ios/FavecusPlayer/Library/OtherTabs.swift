@@ -50,8 +50,6 @@ private struct DownloadsList: View {
     @State private var searchQuery = ""
     @State private var problemLimit = 10
     @State private var savedLimit = 50
-    @State private var candidates: [DownloadService.Duplicate] = []
-    @State private var confirmOrganize = false
     @State private var confirmDeleteAll = false
     @State private var pendingDeleteItem: DownloadItem?
     @State private var now = Date()
@@ -142,22 +140,8 @@ private struct DownloadsList: View {
                     .disabled(reloading)
                     .accessibilityLabel("一覧を更新")
                 }
-                Button(downloads.organizing ? "重複音声を確認中…" : "動画と重複する音声を整理") {
-                    candidates = downloads.duplicates
-                    if candidates.isEmpty { downloads.message = "重複する保存音声はありません。" }
-                    else { confirmOrganize = true }
-                }
-                .disabled(busy || downloads.organizing)
-                .confirmationDialog("候補は\(candidates.count)件です。動画に破損のない映像・音声があることを確認し、単独の音声ファイルだけを削除します。再生中・検証失敗の曲は残します。元に戻せません。", isPresented: $confirmOrganize, titleVisibility: .visible) {
-                    Button("確認して重複音声を削除", role: .destructive) {
-                        Task {
-                            await downloads.organize(candidates)
-                            free = downloads.freeBytes()
-                        }
-                    }
-                    Button("キャンセル", role: .cancel) {}
-                }
                 Toggle("Wi-Fi接続時のみ保存", isOn: $wifiOnly)
+                Text("動画と重複する保存音声の整理は、設定の「保存・画質・データ統合」で行えます。").font(.caption).foregroundStyle(Theme.muted)
                 if savedCount > 0 {
                     Button(role: .destructive) { confirmDeleteAll = true } label: {
                         Label("保存済みデータをすべて削除", systemImage: "trash")
@@ -703,7 +687,7 @@ private struct DuplicateAudioOrganizeRow: View {
                     confirmOrganize = true
                 }
             }
-            .disabled(busy || downloads.organizing || currentDuplicates.isEmpty)
+            .disabled(busy || downloads.organizing)
             Text(
                 currentDuplicates.isEmpty
                     ? "現在、動画と重複する保存音声はありません。"

@@ -457,7 +457,6 @@ function DownloadSettings() {
       status.textContent = info.count > 0
         ? `重複音声の候補：${info.count}件（最大 約${DownloadBytes(info.bytes)} を削減可能）`
         : '重複している保存音声はありません。';
-      if (btn) btn.disabled = info.count === 0;
     } catch {
       if (epoch === modalEpoch && $('modal').open) status.textContent = '重複候補を確認できませんでした。';
     }
@@ -474,6 +473,7 @@ function DownloadSettings() {
       }
     } finally {
       if (epoch === modalEpoch && $('modal').open && $('settings-organize-audio')) {
+        $('settings-organize-audio').disabled = false;
         $('settings-organize-audio').textContent = '重複する音声を削除して軽量化';
         await refreshSummary();
       }
