@@ -459,4 +459,31 @@ final class ArtworkTests: XCTestCase {
         let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
         XCTAssertTrue(names.contains { $0.hasPrefix("still-image-cache.json.broken-") })
     }
+
+    func testAudioCoverIsPreservedWhenVideoIsAddedLaterWithoutDuplicateFiles() async throws {
+        let coversDir = directory.appendingPathComponent("covers", isDirectory: true)
+        try FileManager.default.createDirectory(at: coversDir, withIntermediateDirectories: true)
+        let key = "bili:BV1samecover:p1"
+        let audioCover = makeImage(width: 640, height: 360) { x, y in
+            (UInt8((x * 255) / 640), UInt8((y * 255) / 360), 160)
+        }
+        let coverData = try XCTUnwrap(audioCover.jpegData(compressionQuality: 0.9))
+        let coverFile = coversDir.appendingPathComponent("bili_BV1samecover_p1.jpg")
+        try coverData.write(to: coverFile)
+
+        let store = ArtworkStore(directory: coversDir)
+        // 1) 音声のみ保存時に正常表紙を確定
+        await store.prepareForDownloadedAudio(key: key, duration: 120)
+        XCTAssertTrue(store.isVideoArtworkReady(for: key))
+        let bytesAfterAudio = try Data(contentsOf: coverFile)
+
+        // 2) 後から動画を追加保存しても、音声時に確定したサムネイルがそのまま維持され画像ファイルも増えない
+        let dummyVideo = directory.appendingPathComponent("dummy.mp4")
+        try Data("not-needed".utf8).write(to: dummyVideo)
+        await store.prepareForDownloadedVideo(file: dummyVideo, key: key, duration: 120, videoHeight: 720)
+
+        let bytesAfterVideo = try Data(contentsOf: coverFile)
+        XCTAssertEqual(bytesAfterVideo, bytesAfterAudio, "動画追加DL後も音声時の表紙バイトが1バイトも変わらない")
+        XCTAssertEqual(store.cacheSummary().files, 1, "キャッシュ画像は1曲1枚のまま膨れない")
+    }
 }

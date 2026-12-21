@@ -129,9 +129,10 @@ class OfflineLibrary {
   }
   async SaveCover(record, rawURL, signal) {
     signal.throwIfAborted();
-    if (record.layout === 4) for (const kind of ['video', 'audio']) {
+    // 同じ曲の既存レコード（先に音声のみ保存済み等）に有効なサムネイルがあれば、別画像を作らず必ず共有する。
+    for (const kind of ['audio', 'video']) {
       const other = this.Find({ type: 'bilibili', url: record.url }, kind, true);
-      if (other?.layout === 4 && path.posix.dirname(other.file) === path.posix.dirname(record.file) && this.Cover(other.token)) {
+      if (other?.thumbnail?.file && this.Cover(other.token)) {
         return { ...record, thumbnailURL: other.thumbnailURL || rawURL, thumbnail: other.thumbnail, ...(other.thumbnailImproved ? { thumbnailImproved: true } : {}) };
       }
     }
@@ -147,18 +148,38 @@ class OfflineLibrary {
   CoverWarning(entry, error) { this.job.thumbnailFailed++; const failure = this.Failure(entry, error, 'cover'); if (this.job.warnings.length < 200) this.job.warnings.push({ ...failure, message: `サムネイルを保存できませんでした。動画・音声は利用できます。${failure.message}` }); }
   CommitRecord(record, replacedAudio = null) {
     const { path: _localPath, ...saved } = record, next = new Map(this.records), previous = next.get(saved.token);
+    const retiredCovers = [];
     let cleanup = this.cleanup?.enabled && previous && (previous.file !== saved.file || previous.thumbnail?.file !== saved.thumbnail?.file) ? this.cleanup.Retire(this.cleanupRecords, previous) : this.cleanupRecords;
+    const keyOf = this.KeyOf(), savedKey = keyOf({ type: 'bilibili', url: saved.url });
     if (this.cleanup?.enabled && replacedAudio && saved.kind === 'video' && saved.duration > 0 &&
         next.get(replacedAudio.token)?.file === replacedAudio.file && this.File(replacedAudio.token) &&
         replacedAudio.kind === 'audio' && replacedAudio.layout === 4 && replacedAudio.file.endsWith('.m4a') &&
-        this.KeyOf()({ type: 'bilibili', url: replacedAudio.url }) === this.KeyOf()({ type: 'bilibili', url: saved.url })) {
+        keyOf({ type: 'bilibili', url: replacedAudio.url }) === savedKey) {
       const item = this.cleanup.BuildRetireItem(replacedAudio);
       if (item.files.every(f => !f.blocked)) {
         cleanup = this.cleanup.Retire(cleanup, replacedAudio);
         next.delete(replacedAudio.token);
       }
     }
+    // 同じ曲の音声・動画レコードが両方残る場合でも、サムネイル参照を常に1枚へ統一して重複キャッシュを防ぐ。
+    if (saved.thumbnail?.file && savedKey) {
+      for (const [otherToken, other] of next) {
+        if (otherToken === saved.token || other.thumbnail?.file === saved.thumbnail.file) continue;
+        if (keyOf({ type: 'bilibili', url: other.url }) !== savedKey) continue;
+        if (other.thumbnail?.file) {
+          if (this.cleanup?.enabled) cleanup = this.cleanup.Retire(cleanup, other);
+          else retiredCovers.push(other.thumbnail.file);
+        }
+        next.set(otherToken, {
+          ...other,
+          thumbnailURL: saved.thumbnailURL || other.thumbnailURL || null,
+          thumbnail: saved.thumbnail,
+          ...(saved.thumbnailImproved ? { thumbnailImproved: true } : {})
+        });
+      }
+    }
     next.set(saved.token, saved); this.CommitRecords(next, { cleanup });
+    return retiredCovers;
   }
   IndexValue(records = this.records, cleanup = this.cleanupRecords) { return { version: 1, files: [...records.values()], ...(cleanup.length ? { cleanupVersion: 1, cleanup } : {}) }; }
   CommitRecords(records, { cleanup = this.cleanupRecords } = {}) {
@@ -224,7 +245,50 @@ class OfflineLibrary {
   }
   async Organize() {
     if (this.controller || this.importing || this.indexError) return;
-    await this.ReconcileLayout(this.libraryData()); this.FlushCleanup();
+    await this.ReconcileLayout(this.libraryData());
+    await this.DeduplicateCovers();
+    this.FlushCleanup();
+  }
+  async DeduplicateCovers() {
+    if (this.controller || this.importing || this.indexError) return 0;
+    const keyOf = this.KeyOf(), groups = new Map();
+    for (const record of this.records.values()) {
+      if (!record.url) continue;
+      const key = keyOf({ type: 'bilibili', url: record.url });
+      if (!key) continue;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(record);
+    }
+    const next = new Map(this.records);
+    let cleanup = this.cleanupRecords;
+    const retiredCovers = [];
+    let changed = 0;
+    for (const records of groups.values()) {
+      if (records.length < 2) continue;
+      const valid = records.filter(r => r.thumbnail?.file && this.Cover(r.token));
+      if (!valid.length) continue;
+      const files = new Set(valid.map(r => r.thumbnail.file));
+      if (files.size <= 1 && records.every(r => r.thumbnail?.file === valid[0].thumbnail.file)) continue;
+      const canonical = valid.find(r => r.kind === 'video') || valid[0];
+      for (const record of records) {
+        if (record.token === canonical.token || record.thumbnail?.file === canonical.thumbnail.file) continue;
+        if (record.thumbnail?.file) {
+          if (this.cleanup?.enabled) cleanup = this.cleanup.Retire(cleanup, record);
+          else retiredCovers.push(record.thumbnail.file);
+        }
+        next.set(record.token, {
+          ...record,
+          thumbnailURL: canonical.thumbnailURL || record.thumbnailURL || null,
+          thumbnail: canonical.thumbnail,
+          ...(canonical.thumbnailImproved ? { thumbnailImproved: true } : {})
+        });
+        changed++;
+      }
+    }
+    if (!changed) return 0;
+    this.CommitRecords(next, { cleanup });
+    for (const oldThumb of retiredCovers) await this.CleanupRecord({ file: oldThumb }, null);
+    return changed;
   }
   async ReconcileLayout(data, signal) {
     if (this.migrationDone) return this.migrationDone;
@@ -431,7 +495,8 @@ class OfflineLibrary {
       await fs.promises.copyFile(output, destination, fs.constants.COPYFILE_EXCL); finalFile = destination; signal.throwIfAborted(); const bytes = (await fs.promises.stat(finalFile)).size; if (!bytes) throw new Error('保存されたファイルが空です。');
       let record = { token, file: relative, layout: 4, playlistId: ownerId, url: recordURL, aliases: [...new Set([recordURL, ...(plan.aliases || [])])], thumbnailURL: plan.thumbnailURL || null, kind: plan.kind, bytes, duration, height: plan.height, requestedHeight: this.job.height, savedAt: new Date().toISOString() };
       let createdCoverFile = null;
-      if (plan.thumbnailURL) {
+      const hasExistingCover = !!(this.Find(entry, 'audio', true)?.thumbnail?.file || this.Find(entry, 'video', true)?.thumbnail?.file);
+      if (plan.thumbnailURL || hasExistingCover) {
         task.phase = 'サムネイルを保存中'; task.stage = 'cover'; this.Notify();
         try {
           const beforeThumb = record.thumbnail?.file || null;
@@ -478,7 +543,8 @@ class OfflineLibrary {
         task.phase = '音量を測定中'; this.Notify();
         try { await this.prepareAudio(finalFile); } catch { /* 測定失敗でも保存を続ける */ }
       }
-      signal.throwIfAborted(); releaseAudio?.(); releaseAudio = null; const previous = this.records.get(token); this.CommitRecord(record, mergeEnabled ? audio : null); committed = true; await this.CleanupRecord(previous, record);
+      signal.throwIfAborted(); releaseAudio?.(); releaseAudio = null; const previous = this.records.get(token); const retiredCovers = this.CommitRecord(record, mergeEnabled ? audio : null) || []; committed = true; await this.CleanupRecord(previous, record);
+      for (const oldThumb of retiredCovers) await this.CleanupRecord({ file: oldThumb }, record);
       this.liveEstimate?.Completed(entry, record.bytes, !!record.thumbnail);
     } finally {
       releaseAudio?.();

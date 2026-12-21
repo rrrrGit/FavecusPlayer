@@ -22,9 +22,9 @@ extension DownloadService {
     @discardableResult
     func ensureFrame(key: String, url: String, coverURL: String?) async -> Bool {
         guard let artwork else { return false }
+        if artwork.isVideoArtworkReady(for: key), artwork.hasCover(for: key) { return false }
         let savedVideo = savedFile(key: key, kind: "video")
         if savedVideo == nil, artwork.hasCover(for: key) { return false }
-        if savedVideo != nil, artwork.isVideoArtworkReady(for: key) { return false }
         // 取得に失敗した動画は、60秒のあいだ同じ要求を繰り返さない
         if let failedAt = frameFailures[key], Date().timeIntervalSince(failedAt) < 60 { return false }
         var resolvedCover = coverURL

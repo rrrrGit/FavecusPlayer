@@ -418,9 +418,9 @@ class Thumbnails {
     if (!source) return null;
     return (await this._pickBestFrame(entry, source))?.image || null;
   }
-  // 案A：ダウンロード済み動画（またはローカル動画）に対して、
-  // 1) 既存表紙が正常かつ「アニメ顔あり」または「中央1:1ジャケット」なら高画質な既存表紙を維持（動画抽出しない）
-  // 2) 表紙なし・不良表紙・または「顔なし＆非ジャケット表紙」のときは動画内から2段階探索し、既存表紙（正常時は高画質ボーナス+15）と点数勝負で最良の1枚を採用する。
+  // ダウンロード済み動画（またはローカル動画）に対するサムネイル補完：
+  // 1) 既存表紙が正常（!flat）なら高画質な公式表紙をそのまま維持する（音声のみ保存時と動画保存時でサムネイルを変えない）
+  // 2) 表紙なし・不良表紙（暗転・白飛び・単色等）のときだけ動画内から2段階探索（6→12候補）して最良の1枚を採用する。
   async Improve(entry, image, file = '') {
     const source = file || (entry.type === 'local' && entry.fileName ? path.join(this.media, entry.fileName) : '');
     if (!source) return image || null;
@@ -431,14 +431,9 @@ class Thumbnails {
     try {
       if (this.analyze) {
         const existing = image ? this.analyze(image) : null;
-        const keepExisting = !!(existing && !existing.flat && ((existing.strongFace ?? existing.hasFace) || existing.pillarbox));
-        if (!keepExisting) {
+        if (!existing || existing.flat) {
           const picked = await this._pickBestFrame(entry, source);
-          if (!existing || existing.flat) {
-            if (picked) value = picked.image; else keep = this.now() + 60000;
-          } else if (picked && picked.score > existing.score + COVER_BONUS) {
-            value = picked.image;
-          }
+          if (picked) value = picked.image; else keep = this.now() + 60000;
         }
       } else if (!image || this.flat(image)) {
         const alternative = await this.Frame(entry, source);

@@ -456,14 +456,14 @@ final class ArtworkStore: ObservableObject {
         var isPillarbox: Bool
     }
 
-    // MARK: ダウンロード済み動画・ローカル動画の判定（案A：表紙評価＋2段階探索＋1枚キャッシュ統一）
+    // MARK: ダウンロード済み動画・音声・ローカル動画の判定（音声・動画共通方針＋1枚キャッシュ統一）
 
-    /// 案A（ダウンロード済み動画・PC版と同一方針）：
-    /// 1) 表紙が未取得なら coverURL から高画質表紙（1920px上限）を covers/ へ取得
-    /// 2) 既存表紙を評価し、正常かつ「中央寄りの鮮明な顔あり」または「中央1:1ジャケット」なら動画探索せず既存表紙を維持
-    /// 3) それ以外は動画の2段階探索（6→12候補）で最良の秒数 t を決定し、既存表紙（正常時は高画質ボーナス+15）と点数勝負する。
-    /// 4) 動画のコマが勝った場合、保存画質より高画質な DASH ストリーム（最大1080p）があれば
-    ///    その t 秒の 1 セグメントだけを Range 取得して再検証後、covers/ の1枚へ上書き保存する（重複ファイルを残さない）。
+    /// ダウンロード済み動画のサムネイル確定（音声のみ保存と同一基準・PC版と統一）：
+    /// 1) すでに確定済み（音声保存時等）かつ covers/ に画像がある場合は再判定せずそのまま維持する
+    /// 2) 表紙が未取得なら coverURL から高画質表紙（1920px上限）を covers/ へ取得
+    /// 3) 既存表紙が正常（!flat）なら追加探索せず公式表紙を維持する（音声のみ保存時とサムネイルが変わらない）
+    /// 4) 表紙が未取得・不良（暗転・白飛び・単色等）のときだけ動画の2段階探索（6→12候補）で最良の秒数 t を決定し、
+    ///    保存画質より高画質な DASH ストリーム（最大1080p）があれば t 秒の 1 セグメントを Range 取得して covers/ の1枚へ保存する。
     func prepareForDownloadedVideo(
         file: URL,
         key: String,
@@ -473,6 +473,9 @@ final class ArtworkStore: ObservableObject {
         thumbnailVideo: ThumbnailVideoStream? = nil,
         referer: String? = nil
     ) async {
+        if isVideoArtworkReady(for: key), hasCover(for: key) {
+            return
+        }
         if !hasCover(for: key), let coverURL {
             await fetch(key: key, urlString: coverURL)
         }
@@ -481,24 +484,13 @@ final class ArtworkStore: ObservableObject {
             guard let existingCover = UIImage(contentsOfFile: coverPath) else { return nil }
             return Self.analyzeImage(existingCover)
         }.value
-        if let coverAnalysis, !coverAnalysis.flat, (coverAnalysis.strongFace || coverAnalysis.isPillarbox) {
+        if let coverAnalysis, !coverAnalysis.flat {
             markVideoImproved(for: key)
             return
         }
 
         let picked = await Self.bestFrame(from: file, duration: duration)
-        let winsCover: Bool
-        if let coverAnalysis, !coverAnalysis.flat {
-            winsCover = picked.map { $0.analysis.totalScore > coverAnalysis.totalScore + Self.coverBonus } ?? false
-            if !winsCover {
-                markVideoImproved(for: key)
-                return
-            }
-        } else {
-            winsCover = picked != nil
-        }
-
-        guard winsCover, let picked else {
+        guard let picked else {
             if coverAnalysis != nil { markVideoImproved(for: key) }
             return
         }
@@ -507,12 +499,10 @@ final class ArtworkStore: ObservableObject {
         if let tv = thumbnailVideo, tv.height > videoHeight {
             let config = configuration
             let targetSec = picked.seconds
-            let coverScore = (coverAnalysis != nil && coverAnalysis?.flat == false) ? coverAnalysis?.totalScore : nil
             let upgraded = await Task.detached(priority: .utility) { () -> UIImage? in
                 guard let hiRes = await DashFrameFetcher.fetchFrame(stream: tv, referer: referer, seconds: targetSec, maxSide: Self.maxSavedSide, configuration: config) else { return nil }
                 let info = Self.analyzeImage(hiRes)
                 guard !info.flat else { return nil }
-                if let coverScore, !(info.totalScore > coverScore + Self.coverBonus) { return nil }
                 return hiRes
             }.value
             if let upgraded {
@@ -524,10 +514,11 @@ final class ArtworkStore: ObservableObject {
         }
     }
 
-    /// 案2（音声のみ保存・PC版と同一方針）：
-    /// 1) 表紙が未取得なら coverURL から高画質表紙（1920px上限）を取得
-    /// 2) 既存表紙が正常（!flat）なら追加通信ゼロで表紙を維持
-    /// 3) 表紙が未取得・不良（単色・暗転・白飛び等）のときだけ、代表 3 時点を 1080p DASH から Range 取得して最良 1 コマを covers/ へ上書き保存する。
+    /// 音声のみ保存のサムネイル確定（動画保存と同一基準・PC版と統一）：
+    /// 1) すでに確定済みかつ covers/ に画像がある場合は再処理せず維持
+    /// 2) 表紙が未取得なら coverURL から高画質表紙（1920px上限）を取得
+    /// 3) 既存表紙が正常（!flat）なら追加通信ゼロで表紙を維持
+    /// 4) 表紙が未取得・不良（単色・暗転・白飛び等）のときだけ、代表 3 時点を 1080p DASH から Range 取得して最良 1 コマを covers/ へ上書き保存する。
     func prepareForDownloadedAudio(
         key: String,
         coverURL: String? = nil,
@@ -535,6 +526,9 @@ final class ArtworkStore: ObservableObject {
         thumbnailVideo: ThumbnailVideoStream? = nil,
         referer: String? = nil
     ) async {
+        if isVideoArtworkReady(for: key), hasCover(for: key) {
+            return
+        }
         if !hasCover(for: key), let coverURL {
             await fetch(key: key, urlString: coverURL)
         }

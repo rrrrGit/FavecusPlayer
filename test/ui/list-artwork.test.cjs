@@ -192,33 +192,32 @@ test('downloaded video improves only poor/missing covers by picking the highest-
   assert.equal(extracted.length, 0, '顔あり表紙は動画抽出しない');
   assert.equal(await makeAnalyze({ coverPillar: { flat: false, score: 50, hasFace: false, pillarbox: true } }).Improve(entry, 'coverPillar', '/dl/v2.mp4'), 'coverPillar');
   assert.equal(extracted.length, 0, '中央1:1ジャケット表紙は動画抽出しない');
-  // 案A：顔なし＆非ジャケット表紙 → 第1段階で顔が見つかれば6候補で終了して動画コマ採用
+  // 音声・動画共通方針：顔のない正常表紙でもそのまま公式表紙を維持し、音声のみ時とサムネイルが変わらないようにする
   extracted.length = 0;
   assert.equal(await makeAnalyze({
-    skyCover: { flat: false, score: 42, hasFace: false, pillarbox: false },
+    scenicCover: { flat: false, score: 55, hasFace: false, pillarbox: false },
+    'f-56': { flat: false, score: 118, hasFace: true, pillarbox: false }
+  }).Improve(entry, 'scenicCover', '/dl/v3.mp4'), 'scenicCover');
+  assert.equal(extracted.length, 0, '正常な公式表紙は動画コマへ勝手に上書きしない');
+  // 不良表紙（flat）のとき：第1段階で強い顔が見つかれば6候補で終了して動画コマ採用
+  extracted.length = 0;
+  assert.equal(await makeAnalyze({
+    badCover1: { flat: true, score: 0, hasFace: false, pillarbox: false },
     'f-30': { flat: false, score: 40, hasFace: false, pillarbox: false },
-    'f-56': { flat: false, score: 118, hasFace: true, pillarbox: false },
+    'f-56': { flat: false, score: 118, hasFace: true, strongFace: true, pillarbox: false },
     'f-82': { flat: false, score: 50, hasFace: false, pillarbox: false },
     'f-108': { flat: false, score: 45, hasFace: false, pillarbox: false },
     'f-134': { flat: false, score: 48, hasFace: false, pillarbox: false },
     'f-160': { flat: false, score: 44, hasFace: false, pillarbox: false }
-  }).Improve(entry, 'skyCover', '/dl/v3.mp4'), 'f-56');
-  assert.equal(extracted.length, 6, '第1段階で顔検出成功のため6候補で終了');
-  // 案A：顔なし＆非ジャケット表紙 → 第1段階で顔0件なら第2段階（計12候補）へ進み、顔なし風景なら高画質ボーナス(+15)で表紙維持
-  extracted.length = 0;
-  assert.equal(await makeAnalyze({
-    scenicCover: { flat: false, score: 55, hasFace: false, pillarbox: false },
-    'f-30': { flat: false, score: 62, hasFace: false, pillarbox: false },
-    'f-42': { flat: false, score: 65, hasFace: false, pillarbox: false }
-  }).Improve(entry, 'scenicCover', '/dl/v4.mp4'), 'scenicCover');
-  assert.equal(extracted.length, 12, '第1段階で顔0件のため第2段階まで計12候補を探索');
+  }).Improve(entry, 'badCover1', '/dl/v4.mp4'), 'f-56');
+  assert.equal(extracted.length, 6, '第1段階で強い顔検出成功のため6候補で終了');
   assert.equal(COVER_BONUS, 15);
-  // 案A：第2段階で顔が見つかった場合は第2段階の顔コマを採用
+  // 不良表紙（flat）で第1段階に強い顔がない場合：第2段階（計12候補）まで探索して最良コマを採用
   extracted.length = 0;
   assert.equal(await makeAnalyze({
     poorCover: { flat: true, score: 0, hasFace: false, pillarbox: false },
     'f-30': { flat: false, score: 55, hasFace: false, pillarbox: false },
-    'f-68': { flat: false, score: 112, hasFace: true, pillarbox: false }
+    'f-68': { flat: false, score: 112, hasFace: true, strongFace: true, pillarbox: false }
   }).Improve(entry, 'poorCover', '/dl/v5.mp4'), 'f-68');
   assert.equal(extracted.length, 12);
 

@@ -8,7 +8,7 @@ module.exports = function RegisterLibrary(ctx) {
     const entry = structuredClone(S.store.Entry(playlistId, entryId));
     const saved = S.offline.Find(entry);
     if (saved) {
-      const cacheKey = `saved:${saved.token}:${saved.thumbnail?.file || ''}:${saved.thumbnailImproved ? 1 : 0}`;
+      const cacheKey = `saved:${saved.thumbnail?.file || saved.token}:${saved.thumbnailImproved ? 1 : 0}`;
       const cachedPreview = S.thumbnails.previews?.get(cacheKey);
       if (cachedPreview && cachedPreview.expires > (S.thumbnails.now ? S.thumbnails.now() : Date.now())) {
         return cachedPreview.image;

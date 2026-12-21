@@ -193,6 +193,13 @@ test('ImproveDownloadedThumbnail upgrades winning 360p timestamp via 1080p DASH 
   assert.equal(localCalls.length, 0);
   assert.equal(dashCalls.length, 0);
 
+  // 1b) 360p video + normal cover without face -> keeps cover identically to audio save
+  const r1b = await ImproveDownloadedThumbnail({ analyze, image: 'coverNormal', file: '/v.mp4', kind: 'video', height: 360, duration: 200, thumbnailVideo: thumb1080, localExtract: fakeLocal, dashExtractor: fakeDash });
+  assert.equal(r1b.image, 'coverNormal');
+  assert.equal(r1b.improved, true);
+  assert.equal(localCalls.length, 0);
+  assert.equal(dashCalls.length, 0);
+
   // 2) 360p video + flat cover -> scans local 360p, picks t=82, fetches ONLY t=82 at 1080p
   const r2 = await ImproveDownloadedThumbnail({ analyze, image: 'coverFlat', file: '/v.mp4', kind: 'video', height: 360, duration: 200, thumbnailVideo: thumb1080, localExtract: fakeLocal, dashExtractor: fakeDash });
   assert.equal(r2.source, 'dash-1080');
@@ -269,4 +276,77 @@ test('OfflineLibrary SaveEntry stores upgraded 1080p thumbnail and marks thumbna
   const thumbs = fs.readdirSync(folder).filter(n => n.includes('.thumbnail-'));
   assert.equal(thumbs.length, 1);
   assert.ok(thumbs[0].endsWith('.jpeg'));
+});
+
+test('Adding video after audio preserves the exact same cover image and keeps a single thumbnail file on disk', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-same-cover-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fakeFfmpeg = path.join(dir, 'ffmpeg.exe');
+  fs.writeFileSync(fakeFfmpeg, 'stub');
+
+  let coverFetchCount = 0;
+  let improveCalls = 0;
+  const lib = new OfflineLibrary({
+    directory: path.join(dir, 'dl'),
+    settingsFile: path.join(dir, 'settings.json'),
+    libraryData: () => ({ settings: { mergeAudioVideo: false }, playlists: [{ id: 'p1', name: 'List', entries: [] }], videoAliases: [] }),
+    fetch: async () => new Response(PNG_1X1),
+    ffmpeg: fakeFfmpeg,
+    resolve: async (_entry, kind, _signal, { height = 720 } = {}) => ({
+      layout: 'dash',
+      kind,
+      height: kind === 'video' ? height : null,
+      duration: 120,
+      url: 'https://www.bilibili.com/video/BV1xx411c7mD/',
+      aliases: ['https://www.bilibili.com/video/BV1xx411c7mD/'],
+      thumbnailURL: 'https://i0.hdslb.com/cover.png',
+      streams: kind === 'video'
+        ? [{ urls: ['https://upos.bilivideo.com/v.m4s'], size: 100 }, { urls: ['https://upos.bilivideo.com/a.m4s'], size: 50 }]
+        : [{ urls: ['https://upos.bilivideo.com/a.m4s'], size: 50 }]
+    }),
+    transfer: async (_fetch, _stream, file) => { fs.writeFileSync(file, 'media-bytes'); return 11; },
+    assemble: async (_ffmpeg, _plan, _files, output) => { fs.writeFileSync(output, 'assembled'); return 120; },
+    thumbnail: async () => { coverFetchCount++; return PNG_DATA_URL; },
+    improveCover: async ({ coverData }) => {
+      improveCalls++;
+      return { image: coverData, improved: true, source: 'cover' };
+    }
+  });
+
+  const entry = { id: 'e1', type: 'bilibili', title: 'Test', url: 'https://www.bilibili.com/video/BV1xx411c7mD/', videoId: 'BV1xx411c7mD', part: 1, playlistId: 'p1' };
+  // 1) 先に音声のみ保存
+  lib.Start([entry], { kind: 'audio', height: 720, playlistId: 'p1', playlistName: 'List' });
+  await lib.done;
+  const audioSaved = lib.Find(entry, 'audio', true);
+  assert.ok(audioSaved?.thumbnail?.file);
+  assert.equal(audioSaved.thumbnailImproved, true);
+  assert.equal(coverFetchCount, 1);
+  assert.equal(improveCalls, 1);
+
+  // 2) 後から動画を追加保存しても表紙を再取得・差し替えせず、同一ファイル参照を共有する
+  lib.Start([entry], { kind: 'video', height: 720, playlistId: 'p1', playlistName: 'List' });
+  await lib.done;
+  const videoSaved = lib.Find(entry, 'video', true);
+  assert.ok(videoSaved);
+  assert.equal(videoSaved.thumbnail.file, audioSaved.thumbnail.file, '音声と動画で同一のサムネイルファイルを共有する');
+  assert.equal(lib.Cover(videoSaved.token), lib.Cover(audioSaved.token), '表示されるサムネイル画像が変わらない');
+  assert.equal(coverFetchCount, 1, '表紙を再ダウンロードしない');
+  assert.equal(improveCalls, 1, '確定済みサムネイルを再判定しない');
+
+  const folder = path.dirname(videoSaved.path);
+  const thumbs = fs.readdirSync(folder).filter(n => n.includes('.thumbnail-'));
+  assert.equal(thumbs.length, 1, 'ディスク上のサムネイルキャッシュは1曲1枚のみ');
+
+  // 3) 既存の別ファイル重複（旧版データ想定）も DeduplicateCovers で1枚へ統合・掃除される
+  const dupRel = `${audioSaved.file.slice(0, audioSaved.file.lastIndexOf('.'))}.thumbnail-deadbeef.png`;
+  fs.writeFileSync(lib.ResolvePath(dupRel), PNG_1X1);
+  const mutated = new Map(lib.records);
+  mutated.set(audioSaved.token, { ...mutated.get(audioSaved.token), thumbnail: { file: dupRel, bytes: PNG_1X1.length } });
+  lib.CommitRecords(mutated);
+  assert.equal(fs.readdirSync(folder).filter(n => n.includes('.thumbnail-')).length, 2);
+
+  const deduped = await lib.DeduplicateCovers();
+  assert.equal(deduped, 1);
+  assert.equal(lib.Find(entry, 'audio', true).thumbnail.file, videoSaved.thumbnail.file);
+  assert.equal(fs.readdirSync(folder).filter(n => n.includes('.thumbnail-')).length, 1, '重複サムネイルファイルが削除されている');
 });
