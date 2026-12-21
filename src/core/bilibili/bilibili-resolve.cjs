@@ -101,15 +101,45 @@ function SelectThumbnailVideo(info) {
   }
   return null;
 }
+function SelectProbeVideo(info) {
+  const size = v => Number(v.height) || ({ 16: 360, 32: 480, 64: 720, 80: 1080 }[v.id]) || 9999;
+  const candidates = [];
+  for (const v of info?.dash?.video || []) {
+    if (!/^avc1/i.test(v?.codecs || '') || v.drm) continue;
+    const base = v.segment_base || v.SegmentBase;
+    const initRange = ParseByteRange(base?.initialization ?? base?.Initialization, 64 * 1024);
+    const indexRange = ParseByteRange(base?.index_range ?? base?.indexRange, 256 * 1024);
+    if (!initRange || !indexRange) continue;
+    candidates.push({
+      raw: v,
+      height: size(v),
+      bandwidth: Number.isSafeInteger(v.bandwidth) && v.bandwidth > 0 ? v.bandwidth : 0,
+      initStart: initRange.start,
+      initEnd: initRange.end,
+      indexStart: indexRange.start,
+      indexEnd: indexRange.end
+    });
+  }
+  if (!candidates.length) return null;
+  // 静止画判定の通信量を最小化するため、最低解像度（360p等）・最小ビットレートを優先する。
+  candidates.sort((a, b) => a.height - b.height || a.bandwidth - b.bandwidth);
+  for (const cand of candidates) {
+    let stream;
+    try { stream = Stream(cand.raw); } catch { continue; }
+    return { urls: stream.urls, height: cand.height, initStart: cand.initStart, initEnd: cand.initEnd, indexStart: cand.indexStart, indexEnd: cand.indexEnd };
+  }
+  return null;
+}
 function SelectStreams(info, kind, height = 720) {
   if (!['video', 'audio'].includes(kind)) throw new Error('保存形式が正しくありません。');
   if (!info || Number(info.is_preview) > 0 || Number(info.is_drm) > 0 || Number(info.drm_tech_type) > 0) throw new Error('試聴用・保護された動画は保存できません。');
-  const audios = (info.dash?.audio || []).filter(a => /^mp4a/i.test(a.codecs || '') && !a.drm).sort((a, b) => (a.bandwidth > 192000) - (b.bandwidth > 192000) || (a.bandwidth > 192000 ? a.bandwidth - b.bandwidth : b.bandwidth - a.bandwidth));
+  const audios = (info.dash?.audio || []).filter(a => /^mp4a/i.test(a.codecs || '') && !a.drm).sort((a, b) => (Number(b.bandwidth) || 0) - (Number(a.bandwidth) || 0));
   const size = v => Number(v.height) || ({ 16: 360, 32: 480, 64: 720, 80: 1080 }[v.id]) || 9999;
   const videos = (info.dash?.video || []).filter(v => /^avc1/i.test(v.codecs || '') && !v.drm).sort((a, b) => (size(a) > height) - (size(b) > height) || (size(a) > height ? size(a) - size(b) : size(b) - size(a)) || (a.bandwidth || 0) - (b.bandwidth || 0));
   if (audios.length && (kind === 'audio' || videos.length)) {
     const thumbnailVideo = SelectThumbnailVideo(info);
-    return { layout: 'dash', streams: (kind === 'audio' ? [audios[0]] : [videos[0], audios[0]]).map(Stream), height: kind === 'video' ? size(videos[0]) : null, ...(thumbnailVideo ? { thumbnailVideo } : {}) };
+    const probeVideo = kind === 'video' ? SelectProbeVideo(info) : null;
+    return { layout: 'dash', streams: (kind === 'audio' ? [audios[0]] : [videos[0], audios[0]]).map(Stream), height: kind === 'video' ? size(videos[0]) : null, ...(thumbnailVideo ? { thumbnailVideo } : {}), ...(probeVideo ? { probeVideo } : {}) };
   }
   if (Array.isArray(info.durl) && info.durl.length && info.durl.length <= 100) return { layout: info.durl.length === 1 ? 'muxed' : 'segments', streams: info.durl.map(Stream), height: Number(info.quality) === 16 ? 360 : null };
   throw new Error('対応するH.264動画・AAC音声を取得できません。ログイン状態と動画の公開範囲を確認してください。');
@@ -173,4 +203,4 @@ function ShotCell(shot, target, duration) {
   let url; try { url = ImageURL(sheet); } catch { return null; }
   return { sheet: url, x: (position % columns) * width, y: Math.floor(position / columns) * height, width, height, time: times[best] };
 }
-module.exports = { FrameTarget, ShotCell, Md5, ImageURL, SignQuery, MediaURL, Stream, SelectStreams, ApiData, ViewQuery, PlayQuery, ResolveSteps, ResolveWith, ResolveEntry };
+module.exports = { FrameTarget, ShotCell, Md5, ImageURL, SignQuery, MediaURL, Stream, SelectStreams, SelectThumbnailVideo, SelectProbeVideo, ApiData, ViewQuery, PlayQuery, ResolveSteps, ResolveWith, ResolveEntry };

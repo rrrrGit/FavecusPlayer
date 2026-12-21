@@ -52,6 +52,8 @@ if (!window.favecusApp && location.hostname === '127.0.0.1' && location.search =
     trashClear: async () => [],
     autoDownloadsGet: async () => ({ ...previewAutoRules }),
     autoDownloadsSet: async (playlistId, rule) => { if (rule) previewAutoRules[playlistId] = rule; else delete previewAutoRules[playlistId]; return { ...previewAutoRules }; },
+    duplicateAudioSummary: async () => ({ count: 0, bytes: 0 }),
+    organizeAudio: async () => '重複音声の候補はありません。',
     saveSelected: async () => ({}),
     moveTracks: async () => ({ state: (await send('state')).state, mappings: [] }),
     speed: async value => { listeners.forEach(cb => cb({ type: 'speed', value })); return value; },

@@ -4,18 +4,23 @@
 module.exports = function RegisterLibrary(ctx) {
   const S = ctx;
   const { fs, ScanFolder, ReadTags, AcceptPlayback, Configure, CoverImage, Emit, ExpandShortBilibiliURLs, FavoriteIds, Handle, LoadEntry, LoadThumbnail, LocalDuration, MEDIA_EXTENSIONS, RefreshLeveling, RefreshVideo, ScheduleAutoDownload, ShareMode, SmallImage, SyncPlayingQueue, SyncShortcuts, ViewBounds, dialog, nativeImage, path } = ctx;
-  Handle('library:thumbnail', async (playlistId, entryId, scope = S.store.data.activePlaylistId, variant = 'small') => {
-    const entry = structuredClone(S.store.Entry(playlistId, entryId)); variant = variant === 'cover' ? 'cover' : 'small';
+  Handle('library:thumbnail', async (playlistId, entryId, scope = S.store.data.activePlaylistId) => {
+    const entry = structuredClone(S.store.Entry(playlistId, entryId));
     const saved = S.offline.Find(entry);
     if (saved) {
+      const cacheKey = `saved:${saved.thumbnail?.file || saved.token}:${saved.thumbnailImproved ? 1 : 0}`;
+      const cachedPreview = S.thumbnails.previews?.get(cacheKey);
+      if (cachedPreview && cachedPreview.expires > (S.thumbnails.now ? S.thumbnails.now() : Date.now())) {
+        return cachedPreview.image;
+      }
       const isSavedVideo = saved.kind === 'video';
       let cover = S.offline.Cover(entry);
-      // 条件A：ダウンロード済み動画のみ、表紙が未取得・単色・暗転のとき動画のベストコマへ差し替える（保存時に1080p取得済みなら上書きしない）。
+      // 条件A：ダウンロード済み動画のみ、表紙が未取得・単色・暗転等のとき動画のベストコマへ差し替える（保存時に確定済みなら上書きしない）。
       if (isSavedVideo && !saved.thumbnailImproved) cover = await S.thumbnails.Improve(entry, cover, saved.path);
-      return cover ? (variant === 'cover' ? CoverImage(cover, nativeImage, { smart: isSavedVideo }) : SmallImage(cover, nativeImage)) : null;
+      return cover ? (S.thumbnails.PreviewFromData ? S.thumbnails.PreviewFromData(cacheKey, cover) : SmallImage(cover, nativeImage)) : null;
     }
     const active = () => !!S.win && !S.win.isDestroyed() && (scope === '*' || scope === S.store.data.activePlaylistId && S.store.Entries(scope).some(e => e.id === entryId)) && !!S.store.data.playlists.find(p => p.id === playlistId)?.entries.some(e => e.id === entryId);
-    return S.thumbnails.GetPreview(entry, active, variant);
+    return S.thumbnails.GetPreview(entry, active);
   });
   Handle('library:action', async action => {
     let state = S.store.Apply(action);

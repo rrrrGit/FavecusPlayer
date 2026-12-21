@@ -348,16 +348,22 @@ function PlaylistLockDialog(p, back = null) {
 function ListMenu() {
   const p = List();
   let autoDlLoaded = false;
-  OpenModal('プレイリストを編集', '<label class="field">名前<input id="name-input" maxlength="60" required></label><label class="check-row"><input id="include-in-all" type="checkbox">全体再生・全体シャッフルに含める</label><p class="form-note">オフにするとこのリストと配下を全体再生から外します。個別に選んだリストは再生できます。</p><section class="settings-block"><h3>自動オフライン保存（このPCのみ）</h3><label class="field">自動保存の形式<select id="auto-dl-mode"><option value="off">オフ</option><option value="audio">音声を自動保存（m4a）</option><option value="video:360">動画を自動保存（360p）</option><option value="video:720">動画を自動保存（720p）</option><option value="video:1080">動画を自動保存（1080p）</option></select></label><label class="check-row"><input id="auto-dl-children" type="checkbox">子のプレイリストも自動保存に含める</label><p class="form-note">起動時・曲追加時・同期時に未保存のBilibili曲だけを自動で保存します。オフにしても保存済みファイルは消えません。</p></section><div id="list-delete-area"></div>', async () => {
+  OpenModal('プレイリストを編集', '<label class="field">名前<input id="name-input" maxlength="60" required></label><label class="check-row"><input id="include-in-all" type="checkbox">全体再生・全体シャッフルに含める</label><p class="form-note">オフにするとこのリストと配下を全体再生から外します。個別に選んだリストは再生できます。</p><section class="settings-block"><h3>自動オフライン保存（このPCのみ）</h3><label class="field">自動保存の形式<select id="auto-dl-mode"><option value="off">オフ</option><option value="audio">音声を自動保存（m4a）</option><option value="video:360">動画を自動保存（360p）</option><option value="video:720">動画を自動保存（720p）</option><option value="video:1080">動画を自動保存（1080p）</option></select></label><label class="check-row"><input id="auto-dl-still-audio" type="checkbox">完全な1枚絵のみの動画は音声のみで保存する</label><label class="check-row"><input id="auto-dl-children" type="checkbox">子のプレイリストも自動保存に含める</label><p class="form-note">起動時・曲追加時・同期時に未保存のBilibili曲だけを自動で保存します。オフにしても保存済みファイルは消えません。</p></section><div id="list-delete-area"></div>', async () => {
     const mode = $('auto-dl-mode')?.value || 'off';
     const includeChildren = $('auto-dl-children')?.checked === true;
-    const rule = mode === 'off' ? null : mode === 'audio' ? { kind: 'audio', height: 720, includeChildren } : { kind: 'video', height: Number(mode.split(':')[1]) || 720, includeChildren };
+    const audioForStillVideo = $('auto-dl-still-audio')?.checked === true;
+    const rule = mode === 'off' ? null : mode === 'audio' ? { kind: 'audio', height: 720, includeChildren } : { kind: 'video', height: Number(mode.split(':')[1]) || 720, includeChildren, ...(audioForStillVideo ? { audioForStillVideo: true } : {}) };
     await Action({ type: 'playlist-properties', playlistId: p.id, name: $('name-input').value, includeInAll: $('include-in-all').checked });
     if (autoDlLoaded && api.autoDownloadsSet) await api.autoDownloadsSet(p.id, rule);
   });
   $('name-input').value = p.name;
   $('include-in-all').checked = p.includeInAll !== false;
-  const syncAutoInputs = () => { if ($('auto-dl-children')) $('auto-dl-children').disabled = !autoDlLoaded || ($('auto-dl-mode')?.value || 'off') === 'off'; };
+  if ($('auto-dl-still-audio')) $('auto-dl-still-audio').checked = state.settings.audioForStillVideo !== false;
+  const syncAutoInputs = () => {
+    const mode = $('auto-dl-mode')?.value || 'off';
+    if ($('auto-dl-children')) $('auto-dl-children').disabled = !autoDlLoaded || mode === 'off';
+    if ($('auto-dl-still-audio')) $('auto-dl-still-audio').disabled = !autoDlLoaded || !mode.startsWith('video:');
+  };
   if ($('auto-dl-mode')) {
     if (api.autoDownloadsGet) {
       $('auto-dl-mode').disabled = true;
@@ -368,6 +374,7 @@ function ListMenu() {
         const rule = rules?.[p.id];
         $('auto-dl-mode').value = !rule ? 'off' : rule.kind === 'video' ? `video:${rule.height || 720}` : 'audio';
         $('auto-dl-children').checked = rule?.includeChildren === true;
+        if ($('auto-dl-still-audio')) $('auto-dl-still-audio').checked = rule && rule.kind === 'video' ? rule.audioForStillVideo === true : state.settings.audioForStillVideo !== false;
         autoDlLoaded = true;
         $('auto-dl-mode').disabled = false;
         syncAutoInputs();

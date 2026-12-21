@@ -97,7 +97,8 @@ actor DownloadCatalog {
     /// 動画の台帳を確定してから、同じキーに属する専用の旧音声だけを整理する。
     /// 再生中など使用中のファイルは消さずに false を返し、後続のタイミングで整理する。
     @discardableResult
-    func retireAudio(after video: DeviceMediaRecord, excludingInUse: Set<String> = []) throws -> Bool {
+    func retireAudio(after video: DeviceMediaRecord, excludingInUse: Set<String> = [], expectedAudio: DeviceMediaRecord? = nil) throws -> Bool {
+        if let expectedAudio, records[video.id] != video || records[expectedAudio.id] != expectedAudio { return false }
         guard video.kind == "video", video.state == .completed, video.duration > 0,
               records[video.id]?.fileName == video.fileName, records[video.id]?.state == .completed,
               let videoName = video.fileName, video.bytes > 0,

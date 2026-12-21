@@ -116,10 +116,27 @@ final class ArtworkTests: XCTestCase {
         XCTAssertEqual(flatFocus, .center)
 
         let detected = ArtworkStore.detectFocus(for: right.cgImage!)
-        XCTAssertGreaterThanOrEqual(detected.x, 0.05)
-        XCTAssertLessThanOrEqual(detected.x, 0.95)
-        XCTAssertGreaterThanOrEqual(detected.y, 0.05)
-        XCTAssertLessThanOrEqual(detected.y, 0.95)
+        XCTAssertEqual(detected, .center, "1:1切り抜きは常に中央の一定座標に固定する")
+
+        // 中央1:1枠に収まる顔は端で見切れる顔より高評価
+        let centered = AnimeFaceDetector.faceBonus(for: [
+            AnimeFaceDetector.Face(x: 0.39, y: 0.2, width: 0.22, height: 0.35, cx: 0.50, cy: 0.37, neighbors: 12, areaRatio: 0.08, faceStd: 45, faceEdge: 26, clarity: 1.0)
+        ])
+        let edgeFace = AnimeFaceDetector.faceBonus(for: [
+            AnimeFaceDetector.Face(x: 0.79, y: 0.2, width: 0.22, height: 0.35, cx: 0.90, cy: 0.37, neighbors: 12, areaRatio: 0.08, faceStd: 45, faceEdge: 26, clarity: 1.0)
+        ])
+        XCTAssertGreaterThan(centered, edgeFace * 1.4)
+
+        // 黒背景＋白文字クレジット画面はカラー本編より大幅に減点される
+        let credit = makeImage(width: 64, height: 36) { x, y in
+            let isText = y >= 10 && y <= 26 && x >= 14 && x <= 50 && (y % 4 == 0) && ((x + y) % 2 == 0)
+            let v: UInt8 = isText ? 245 : 8
+            return (v, v, v)
+        }
+        let scene = makeImage(width: 64, height: 36) { x, y in
+            (UInt8(((x + y) * 19) % 210 + 35), UInt8((y * 17 + x * 3) % 200 + 30), UInt8((x * 13 + y * 5) % 220 + 20))
+        }
+        XCTAssertGreaterThan(ArtworkStore.frameQuality(scene).score, ArtworkStore.frameQuality(credit).score * 2.0)
     }
 
     func testCoverTakesPriorityOverLegacyVideoshotFrameAndFocusIsNilForUncalculated() throws {
@@ -201,7 +218,7 @@ final class ArtworkTests: XCTestCase {
         XCTAssertNil(decoded.referer)
     }
 
-    func testClearAllRemovesManagedArtworkCachesAndPreservesOtherFiles() throws {
+    func testClearAllAndLegacyConsolidationKeepSingleImagePerTrackAndPreserveOtherFiles() async throws {
         let coversDir = directory.appendingPathComponent("thumbnails", isDirectory: true)
         let videoFramesDir = directory.appendingPathComponent("video-frames", isDirectory: true)
         let framesDir = directory.appendingPathComponent("frames", isDirectory: true)
@@ -211,13 +228,14 @@ final class ArtworkTests: XCTestCase {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
 
-        let jpg = makeImage(width: 32, height: 18) { _, _ in (120, 140, 200) }.jpegData(compressionQuality: 0.8)!
+        let coverJpg = makeImage(width: 32, height: 18) { _, _ in (120, 140, 200) }.jpegData(compressionQuality: 0.8)!
+        let frameJpg = makeImage(width: 64, height: 36) { _, _ in (220, 120, 80) }.jpegData(compressionQuality: 0.85)!
         let key = "bili:BV1xx411c7mD:p1"
         let safe = "bili_BV1xx411c7mD_p1"
-        try jpg.write(to: coversDir.appendingPathComponent(safe + ".jpg"))
-        try jpg.write(to: videoFramesDir.appendingPathComponent(safe + ".jpg"))
+        try coverJpg.write(to: coversDir.appendingPathComponent(safe + ".jpg"))
+        try frameJpg.write(to: videoFramesDir.appendingPathComponent(safe + ".jpg"))
         try Data().write(to: videoFramesDir.appendingPathComponent("local_a_mp3.none"))
-        try jpg.write(to: framesDir.appendingPathComponent(safe + ".jpg"))
+        try coverJpg.write(to: framesDir.appendingPathComponent(safe + ".jpg"))
         try Data(#"{"x":0.4,"y":0.5}"#.utf8).write(to: focusDir.appendingPathComponent(safe + ".json"))
         // 非管理ファイル・保存済みメディアは削除対象外
         let unmanaged = coversDir.appendingPathComponent("keep.txt")
@@ -227,18 +245,26 @@ final class ArtworkTests: XCTestCase {
 
         let store = ArtworkStore(directory: coversDir)
         XCTAssertNotNil(store.image(for: key))
-        XCTAssertNotNil(store.focus(for: key))
+        XCTAssertNil(store.focus(for: key), "1:1切り抜きは常に中央固定のため focus は常に nil")
         let before = store.cacheSummary()
-        XCTAssertEqual(before.files, 5)
-        XCTAssertGreaterThan(before.bytes, 0)
+        XCTAssertEqual(before.files, 3, "統合前は重複 jpg 3枚が数えられる（focus/.none は含めない）")
+
+        // 旧版の重複キャッシュを1曲1枚へ安全に統合する
+        await store.consolidateLegacyCaches()
+        let consolidated = store.cacheSummary()
+        XCTAssertEqual(consolidated.files, 1, "統合後は covers/ の採用画像1枚のみになる")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: videoFramesDir.appendingPathComponent(safe + ".jpg").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: framesDir.appendingPathComponent(safe + ".jpg").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: focusDir.appendingPathComponent(safe + ".json").path))
+        let mergedImage = try XCTUnwrap(store.image(for: key))
+        XCTAssertEqual(Int(mergedImage.size.width), 64, "優先されていた video-frames 側が正本へ引き継がれる")
 
         let revBefore = store.revision
         let cleared = store.clearAll()
-        XCTAssertEqual(cleared.files, 5)
+        XCTAssertEqual(cleared.files, 2, "採用画像1枚と .none マーカーを削除")
         XCTAssertEqual(store.cacheSummary().files, 0)
         XCTAssertGreaterThan(store.revision, revBefore)
         XCTAssertNil(store.image(for: key))
-        XCTAssertNil(store.focus(for: key))
         XCTAssertFalse(store.hasImage(for: key))
         XCTAssertTrue(FileManager.default.fileExists(atPath: unmanaged.path), "管理外の拡張子ファイルは消さない")
         XCTAssertTrue(FileManager.default.fileExists(atPath: mediaFile.path), "保存済みメディアファイルは消さない")
@@ -372,13 +398,92 @@ final class ArtworkTests: XCTestCase {
         XCTAssertNil(artwork.thumbnailImage(for: key))
     }
 
-    func testCollageCover2x2KeepsBoundsWithWide16x9Images() {
-        let wide = makeImage(width: 1920, height: 1080) { _, _ in (100, 140, 200) }
-        let tiles = (0..<4).map { _ in CoverTileInfo(image: wide, focus: ArtworkFocus(x: 0.65, y: 0.45)) }
-        let view = CollageCover(covers: tiles, aspectRatio: 16 / 10).frame(width: 160)
-        let host = UIHostingController(rootView: view)
-        let size = host.sizeThatFits(in: CGSize(width: 160, height: 300))
-        XCTAssertEqual(size.width, 160, accuracy: 1.0)
-        XCTAssertEqual(size.height, 100, accuracy: 1.0, "4分割コラージュでも16:10比率で枠内に収まり横膨張しないこと")
+    func testStillImageDetectorStagesComparisonAndCachePersistence() throws {
+        let shortStages = StillImageDetector.probeStages(duration: 3.5)
+        XCTAssertTrue(shortStages.stage1.isEmpty)
+        XCTAssertTrue(shortStages.stage2.isEmpty)
+
+        let normalStages = StillImageDetector.probeStages(duration: 200)
+        XCTAssertEqual(normalStages.stage1, [50, 140])
+        XCTAssertEqual(normalStages.stage2, [20, 100, 180])
+
+        let w = 160, h = 90
+        var base = [UInt8](repeating: 0, count: w * h * 4)
+        for y in 0..<h {
+            for x in 0..<w {
+                let o = (y * w + x) * 4
+                base[o] = UInt8((x * 255) / w)
+                base[o + 1] = UInt8((y * 255) / h)
+                base[o + 2] = 128
+                base[o + 3] = 255
+            }
+        }
+        // 完全一致および微小な圧縮ノイズのみ → 静止画一致
+        var noisy = base
+        for i in stride(from: 0, to: noisy.count, by: 4) {
+            noisy[i] = UInt8(min(255, Int(noisy[i]) + 2))
+        }
+        XCTAssertTrue(StillImageDetector.compareFrames(rgbaA: base, rgbaB: base, width: w, height: h).same)
+        XCTAssertTrue(StillImageDetector.compareFrames(rgbaA: base, rgbaB: noisy, width: w, height: h).same)
+
+        // 下部の字幕領域のみ大きく変化 → 局所ブロック平均差分で不一致
+        var subtitle = base
+        for y in 76..<88 {
+            for x in 20..<140 {
+                let o = (y * w + x) * 4
+                subtitle[o] = 255
+                subtitle[o + 1] = 255
+                subtitle[o + 2] = 255
+            }
+        }
+        let subCmp = StillImageDetector.compareFrames(rgbaA: base, rgbaB: subtitle, width: w, height: h)
+        XCTAssertFalse(subCmp.same)
+        XCTAssertGreaterThan(subCmp.maxBlockMad, StillImageDetector.maxBlockMadThreshold)
+
+        // StillImageCache 永続化・再読込・破損退避
+        let cache = StillImageCache(directory: directory)
+        XCTAssertNil(cache.value(for: "bili:BV1stilltest:p1"))
+        cache.set(true, for: "bili:BV1stilltest:p1")
+        cache.set(false, for: "bili:BV1motion:p1")
+
+        let reloaded = StillImageCache(directory: directory)
+        XCTAssertEqual(reloaded.value(for: "bili:BV1stilltest:p1"), true)
+        XCTAssertEqual(reloaded.value(for: "bili:BV1motion:p1"), false)
+
+        let cacheFile = directory.appendingPathComponent("still-image-cache.json")
+        let bakFile = directory.appendingPathComponent("still-image-cache.json.bak")
+        try? FileManager.default.removeItem(at: bakFile)
+        try Data("{broken".utf8).write(to: cacheFile)
+        let recovered = StillImageCache(directory: directory)
+        XCTAssertNil(recovered.value(for: "bili:BV1stilltest:p1"))
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertTrue(names.contains { $0.hasPrefix("still-image-cache.json.broken-") })
+    }
+
+    func testAudioCoverIsPreservedWhenVideoIsAddedLaterWithoutDuplicateFiles() async throws {
+        let coversDir = directory.appendingPathComponent("covers", isDirectory: true)
+        try FileManager.default.createDirectory(at: coversDir, withIntermediateDirectories: true)
+        let key = "bili:BV1samecover:p1"
+        let audioCover = makeImage(width: 640, height: 360) { x, y in
+            (UInt8((x * 255) / 640), UInt8((y * 255) / 360), 160)
+        }
+        let coverData = try XCTUnwrap(audioCover.jpegData(compressionQuality: 0.9))
+        let coverFile = coversDir.appendingPathComponent("bili_BV1samecover_p1.jpg")
+        try coverData.write(to: coverFile)
+
+        let store = ArtworkStore(directory: coversDir)
+        // 1) 音声のみ保存時に正常表紙を確定
+        await store.prepareForDownloadedAudio(key: key, duration: 120)
+        XCTAssertTrue(store.isVideoArtworkReady(for: key))
+        let bytesAfterAudio = try Data(contentsOf: coverFile)
+
+        // 2) 後から動画を追加保存しても、音声時に確定したサムネイルがそのまま維持され画像ファイルも増えない
+        let dummyVideo = directory.appendingPathComponent("dummy.mp4")
+        try Data("not-needed".utf8).write(to: dummyVideo)
+        await store.prepareForDownloadedVideo(file: dummyVideo, key: key, duration: 120, videoHeight: 720)
+
+        let bytesAfterVideo = try Data(contentsOf: coverFile)
+        XCTAssertEqual(bytesAfterVideo, bytesAfterAudio, "動画追加DL後も音声時の表紙バイトが1バイトも変わらない")
+        XCTAssertEqual(store.cacheSummary().files, 1, "キャッシュ画像は1曲1枚のまま膨れない")
     }
 }

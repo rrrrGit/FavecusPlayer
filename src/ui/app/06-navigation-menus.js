@@ -1,5 +1,5 @@
 'use strict';
-// 画面（app.js）を、読み込み順に分けたもの：曲の所在・再生中ジャンプ・代表画像コラージュ・右クリックメニュー・パンくず遷移。
+// 画面（app.js）を、読み込み順に分けたもの：曲の所在・再生中ジャンプ・代表画像・右クリックメニュー・パンくず遷移。
 // 2つ以上のリストにある曲の所在（状態ごとに1回だけ作る。規則は ui/library-search.js）。
 let placesState = null, places = new Map();
 function PlacesOf(entry) {
@@ -64,27 +64,10 @@ function PlaylistCoverRef(playlistId) {
   }
   return null;
 }
-function PlaylistCoverRefs(playlistId, max = 4) {
-  if (window.FavecusHome?.CollectCovers) {
-    const map = new Map(state.playlists.map(p => [p.id, p]));
-    return window.FavecusHome.CollectCovers(state, playlistId, map, max);
-  }
-  const first = PlaylistCoverRef(playlistId);
-  return first ? [first] : [];
-}
 function CreateCoverVisual(playlistId, className, artworkLoader) {
-  const covers = PlaylistCoverRefs(playlistId, 4);
-  if (covers.length >= 4) {
-    const box = Element('span', `${className} cover-collage`);
-    for (const ref of covers.slice(0, 4)) {
-      const tile = Element('img', 'cover-collage-tile'); tile.src = 'music.png'; tile.alt = ''; tile.draggable = false;
-      artworkLoader?.Add(tile, ref.playlistId, ref.entryId);
-      box.append(tile);
-    }
-    return box;
-  }
+  const cover = PlaylistCoverRef(playlistId);
   const thumb = Element('img', className); thumb.src = 'music.png'; thumb.alt = ''; thumb.draggable = false;
-  if (covers[0]) artworkLoader?.Add(thumb, covers[0].playlistId, covers[0].entryId);
+  if (cover) artworkLoader?.Add(thumb, cover.playlistId, cover.entryId);
   return thumb;
 }
 let placeArtwork = null;

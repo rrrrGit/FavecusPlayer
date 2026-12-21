@@ -15,7 +15,7 @@ function NormalizeRule(input) {
   const kind = input.kind;
   const rawHeight = Number(input.height);
   const height = ALLOWED_HEIGHTS.has(rawHeight) ? rawHeight : 720;
-  return { kind, height, includeChildren: input.includeChildren === true };
+  return { kind, height, includeChildren: input.includeChildren === true, ...(kind === 'video' && input.audioForStillVideo === true ? { audioForStillVideo: true } : {}) };
 }
 
 class AutoDownloadStore {
@@ -118,8 +118,8 @@ class AutoDownloadStore {
     return changed;
   }
 
-  // 未保存の Bilibili 曲を (kind, height) ごとにまとめて最初の 1 バッチだけ返す。
-  NextPendingBatch(store, offline, attempted = new Set()) {
+  // 未保存の Bilibili 曲を (kind, height, audioForStillVideo) ごとにまとめて最初の 1 バッチだけ返す。
+  NextPendingBatch(store, offline, attempted = new Set(), stillCache = null) {
     const playlists = store?.data?.playlists || [];
     if (!playlists.length) return null;
     const byId = new Map(playlists.map(p => [p.id, p]));
@@ -132,21 +132,28 @@ class AutoDownloadStore {
       const entries = rule.includeChildren
         ? store.Entries(playlistId)
         : playlist.entries.map(e => ({ ...e, playlistId }));
-      const groupKey = `${rule.kind}|${rule.kind === 'video' ? rule.height : 0}`;
+      const audioForStill = rule.kind === 'video' && rule.audioForStillVideo === true;
+      const groupKey = `${rule.kind}|${rule.kind === 'video' ? rule.height : 0}|${audioForStill ? 1 : 0}`;
       if (!seenPerGroup.has(groupKey)) seenPerGroup.set(groupKey, new Set());
       const seen = seenPerGroup.get(groupKey);
       for (const entry of entries) {
         if (entry.type !== 'bilibili' || !entry.url) continue;
-        const attemptKey = `${entry.url}|${rule.kind}|${rule.kind === 'video' ? rule.height : 0}`;
+        const attemptKey = `${entry.url}|${rule.kind}|${rule.kind === 'video' ? rule.height : 0}|${audioForStill ? 1 : 0}`;
         if (seen.has(attemptKey) || attempted.has(attemptKey)) continue;
-        // すでに保存済み（動画の場合は指定画質以上、または既存レコードが利用可能）ならスキップ
+        // すでに保存済み（動画の場合は指定画質以上、または1枚絵判定済みで音声保存済み）ならスキップ
         const cached = offline.Find(entry, rule.kind, rule.kind !== 'audio');
         if (cached && (rule.kind === 'audio' || (cached.requestedHeight || cached.height || 0) >= rule.height || cached.height >= rule.height)) {
           continue;
         }
+        if (audioForStill && stillCache) {
+          const mediaKey = typeof offline.StillCacheKey === 'function' ? offline.StillCacheKey(entry) : entry.url;
+          if (stillCache.Get(mediaKey) === true && offline.Find(entry, 'audio', false)) {
+            continue;
+          }
+        }
         seen.add(attemptKey);
         if (!groups.has(groupKey)) {
-          groups.set(groupKey, { kind: rule.kind, height: rule.height, playlistId, playlistName: playlist.name, entries: [], attemptKeys: [] });
+          groups.set(groupKey, { kind: rule.kind, height: rule.height, audioForStillVideo: audioForStill, playlistId, playlistName: playlist.name, entries: [], attemptKeys: [] });
         }
         const g = groups.get(groupKey);
         g.entries.push(entry);

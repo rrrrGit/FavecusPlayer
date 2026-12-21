@@ -42,27 +42,27 @@ test('065 tree rows start collapsed at roots and deep search retains the full an
   assert.equal(found.at(-1).entry.videoId, 'av999'); assert.deepEqual([...expanded], ['*/A']);
   assert.equal(Tree.Parent(data, 'C'), 'B'); assert.equal(Tree.Parent(data, 'A'), null);
 });
-test('065 three workers download concurrently, aggregate progress and drain before completion', async t => {
+test('065 five workers download concurrently, aggregate progress and drain before completion', async t => {
   let running = 0, peak = 0, releases = [], released = false;
-  const entries = Array.from({ length: 5 }, (_, n) => Entry(200 + n));
+  const entries = Array.from({ length: 7 }, (_, n) => Entry(200 + n));
   const h = Manager(t, { libraryData: () => Data(entries), transfer: async (_fetch, _stream, file, _url, _signal, progress) => {
     running++; peak = Math.max(peak, running); progress(1, 3);
     if (!released) await new Promise(resolve => releases.push(resolve));
     fs.writeFileSync(file, 'raw'); progress(3, 3); running--; return 3;
   } });
-  h.library.Start(entries, Options); await Until(() => releases.length === 3);
-  assert.equal(h.library.Snapshot().job.active.length, 3); assert.equal(h.library.Snapshot().job.bytes, 3);
+  h.library.Start(entries, Options); await Until(() => releases.length === 5);
+  assert.equal(h.library.Snapshot().job.active.length, 5); assert.equal(h.library.Snapshot().job.bytes, 5);
   released = true; releases.forEach(resolve => resolve()); await h.library.done;
   const job = h.library.Snapshot().job;
-  assert.equal(peak, 3); assert.equal(running, 0); assert.equal(job.status, 'completed'); assert.equal(job.completed, 5); assert.equal(job.downloadedBytes, 15); assert.equal(job.active.length, 0);
-  assert.equal(h.library.records.size, 5); assert.ok([...h.library.records.values()].every(r => r.file.startsWith(`media/${ParseBilibili(r.url).videoId}-p1/`)));
+  assert.equal(peak, 5); assert.equal(running, 0); assert.equal(job.status, 'completed'); assert.equal(job.completed, 7); assert.equal(job.downloadedBytes, 21); assert.equal(job.active.length, 0);
+  assert.equal(h.library.records.size, 7); assert.ok([...h.library.records.values()].every(r => r.file.startsWith(`media/${ParseBilibili(r.url).videoId}-p1/`)));
 });
 test('065 cancelling waits for every worker and leaves neither saved records nor partial files', async t => {
   let running = 0;
   const h = Manager(t, { transfer: async (_fetch, _stream, _file, _url, signal) => {
     running++; try { await new Promise((resolve, reject) => { signal.addEventListener('abort', () => reject(signal.reason), { once: true }); if (signal.aborted) reject(signal.reason); }); } finally { running--; }
   } });
-  h.library.Start([Entry(301), Entry(302), Entry(303), Entry(304)], Options); await Until(() => running === 3); h.library.Cancel(); await h.library.done;
+  h.library.Start([Entry(301), Entry(302), Entry(303), Entry(304), Entry(305), Entry(306)], Options); await Until(() => running === 5); h.library.Cancel(); await h.library.done;
   assert.equal(running, 0); assert.equal(h.library.controller, null); assert.equal(h.library.Snapshot().job.status, 'cancelled'); assert.equal(h.library.records.size, 0);
   assert.deepEqual(fs.readdirSync(path.join(h.directory, '.partial')), []); assert.equal(h.diagnostics.length, 0);
 });
@@ -76,8 +76,8 @@ test('067 editing the playlist hierarchy during a running save leaves its shared
 test('065 a rate limit stops peer workers and reports one coded fatal failure', async t => {
   let requests = 0;
   const h = Manager(t, { transfer: async () => { requests++; throw Object.assign(new Error('SECRET signed-url'), { httpStatus: 429, stopBatch: true }); } });
-  h.library.Start([Entry(401), Entry(402), Entry(403), Entry(404)], Options); await h.library.done;
-  assert.ok(requests <= 3); assert.equal(h.library.controller, null); const job = h.library.Snapshot().job;
+  h.library.Start([Entry(401), Entry(402), Entry(403), Entry(404), Entry(405), Entry(406)], Options); await h.library.done;
+  assert.ok(requests <= 5); assert.equal(h.library.controller, null); const job = h.library.Snapshot().job;
   assert.equal(job.status, 'failed'); assert.equal(job.failures[0].code, 'FP-DOWNLOAD-LIMIT'); assert.match(job.message, /FP-DOWNLOAD-LIMIT/);
   assert.doesNotMatch(JSON.stringify(h.diagnostics), /SECRET|signed-url/);
 });

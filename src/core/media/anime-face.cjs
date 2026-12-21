@@ -223,6 +223,7 @@ function filterAndEnrichFaces(faces, bgra, width, height) {
     const mean = sum / Math.max(1, count);
     const faceStd = Math.sqrt(Math.max(0, sum2 / Math.max(1, count) - mean * mean));
     const faceEdge = edge / Math.max(1, count);
+    if (f.w < 0.09 && f.neighbors < 4) continue;
     if (f.neighbors <= 5 && faceEdge < 19.5) continue;
     if (f.neighbors <= 4 && (f.y + f.h) > 0.91) continue;
     if (faceEdge < 12 || faceStd < 16) continue;
@@ -241,7 +242,7 @@ function DetectAnimeFaces(bgra, width, height, options = {}) {
   if (!cascade || !bgra || width < cascade.w || height < cascade.h || bgra.length < width * height * 4) return [];
   const scaleFactor = options.scaleFactor || 1.1;
   const minNeighbors = options.minNeighbors ?? 3;
-  const minSize = options.minSize || 24;
+  const minSize = options.minSize || 20;
   let baseGray = bgraToGray(bgra, width, height);
   if (options.equalize !== false) baseGray = equalizeHist(baseGray);
 
@@ -379,11 +380,49 @@ function FaceBonus(faces) {
       ? Math.min(16, Math.max(0, (f.w - 0.04) * 54))
       : Math.max(9, 16 - (f.w - 0.34) * 80);
     const confBonus = Math.min(15, Math.log2(Math.max(1, f.neighbors)) * 2.5);
-    let total = (35 + sizeBonus + confBonus) * (f.clarity ?? 1);
-    if (f.neighbors >= 20) total = Math.max(54, total);
+    // 1:1切り抜きは中央固定のため、中央枠（x:0.22〜0.78）へ収まる顔を優遇し端で見切れる顔を減点する。
+    const dx = Math.abs((Number.isFinite(f.cx) ? f.cx : 0.5) - 0.5);
+    const centerWeight = dx <= 0.24 ? 1.10 : dx <= 0.32 ? 1.0 : 0.70;
+    let total = (35 + sizeBonus + confBonus) * (f.clarity ?? 1) * centerWeight;
+    if (f.neighbors >= 20 && dx <= 0.30) total = Math.max(54, total);
     if (total > best) best = total;
   }
   return best;
+}
+
+// アニメ顔が未検出の実写MV・ライブ映像向け：中央1:1エリア内の人物肌色クラスタ＋局所輪郭から穏やかな補助点を算出する。
+function DetectPortraitHint(bgra, width, height) {
+  if (!bgra || width < 32 || height < 24 || bgra.length < width * height * 4) return 0;
+  const x0 = Math.max(1, Math.floor(width * 0.24)), x1 = Math.min(width - 2, Math.ceil(width * 0.76));
+  const y0 = Math.max(1, Math.floor(height * 0.12)), y1 = Math.min(height - 2, Math.ceil(height * 0.74));
+  let total = 0, skinCount = 0, edgeSum = 0, lumaSum = 0, lumaSum2 = 0;
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const o = (y * width + x) * 4;
+      const b = bgra[o], g = bgra[o + 1], r = bgra[o + 2];
+      total++;
+      if (r >= 115 && r > g && g > b && (r - b) >= 16 && (r - b) <= 125 && g >= r * 0.50 && g <= r * 0.92 && b >= r * 0.28) {
+        skinCount++;
+        const l = 0.114 * b + 0.587 * g + 0.299 * r;
+        const oR = o + 4, oD = o + width * 4;
+        const lR = 0.114 * bgra[oR] + 0.587 * bgra[oR + 1] + 0.299 * bgra[oR + 2];
+        const lD = 0.114 * bgra[oD] + 0.587 * bgra[oD + 1] + 0.299 * bgra[oD + 2];
+        edgeSum += (Math.abs(lR - l) + Math.abs(lD - l)) * 0.5;
+        lumaSum += l;
+        lumaSum2 += l * l;
+      }
+    }
+  }
+  if (!total || skinCount < 16) return 0;
+  const ratio = skinCount / total;
+  if (ratio < 0.045 || ratio > 0.48) return 0;
+  const avgEdge = edgeSum / skinCount;
+  const mean = lumaSum / skinCount;
+  const std = Math.sqrt(Math.max(0, lumaSum2 / skinCount - mean * mean));
+  if (avgEdge < 9 || std < 12) return 0;
+  const ratioFactor = ratio <= 0.24 ? Math.min(1, ratio / 0.14) : Math.max(0.35, 1 - (ratio - 0.24) * 2.5);
+  const detailFactor = Math.min(1, avgEdge / 22);
+  return Math.min(18, 18 * ratioFactor * detailFactor);
 }
 
 function FaceFocus(faces, imgW, imgH) {
@@ -422,4 +461,4 @@ function FaceFocus(faces, imgW, imgH) {
   return { fx: Math.max(0.05, Math.min(0.95, fx)), fy: Math.max(0.05, Math.min(0.95, fy)) };
 }
 
-module.exports = { LoadCascade, DetectAnimeFaces, DetectCenterPillarbox, FaceBonus, FaceFocus };
+module.exports = { LoadCascade, DetectAnimeFaces, DetectCenterPillarbox, FaceBonus, FaceFocus, DetectPortraitHint };

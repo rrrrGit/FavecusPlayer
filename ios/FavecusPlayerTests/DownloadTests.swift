@@ -750,6 +750,134 @@ final class DownloadTests: XCTestCase {
         XCTAssertNotNil(service.record(key: "k2", kind: "audio"), "失敗の記録など、保存済み以外は触れない")
         XCTAssertEqual(service.savedBytes, 0)
     }
+
+    func testStillImageVideoFallsBackToAudioAndCachesResultWhileSingleVideoSaveBypasses() async throws {
+        let audio = try makeAudio(seconds: 4)
+        let video = try await makeVideo(seconds: 4)
+        let (service, _) = try environment(Fixture(audio: audio, video: video, duration: 4))
+        let view: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "duration": 4, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 4]]]]
+        let play: [String: Any] = [
+            "code": 0,
+            "data": [
+                "dash": [
+                    "audio": [["id": 30280, "bandwidth": 64000, "codecs": "mp4a.40.2", "baseUrl": "https://upos.bilivideo.com/a/30280.m4s", "size": audio.count]],
+                    "video": [
+                        ["id": 16, "height": 360, "bandwidth": 200000, "codecs": "avc1.64001e", "baseUrl": "https://upos.bilivideo.com/v/360.m4s", "size": video.count, "segment_base": ["initialization": "0-100", "index_range": "101-200"]],
+                        ["id": 64, "height": 720, "bandwidth": 500000, "codecs": "avc1.640028", "baseUrl": "https://upos.bilivideo.com/v/64.m4s", "size": video.count, "segment_base": ["initialization": "0-100", "index_range": "101-200"]]
+                    ]
+                ],
+                "timelength": 4000
+            ]
+        ]
+        StubProtocol.install { request in
+            switch (request.url?.host, request.url?.path ?? "") {
+            case ("api.bilibili.com", "/x/web-interface/view"): return (200, try! JSONSerialization.data(withJSONObject: view))
+            case ("api.bilibili.com", "/x/player/playurl"): return (200, try! JSONSerialization.data(withJSONObject: play))
+            case ("upos.bilivideo.com", let media) where media.hasPrefix("/a/"): return (200, audio)
+            case ("upos.bilivideo.com", let media) where media.hasPrefix("/v/"): return (200, video)
+            default: return (404, Data())
+            }
+        }
+
+        let lock = NSLock()
+        nonisolated(unsafe) var detectorCalls = 0
+        nonisolated(unsafe) var observedHeight = 0
+        service.stillImageDetector = { probe, _, _ in
+            lock.withLock {
+                detectorCalls += 1
+                observedHeight = probe.height
+            }
+            return true
+        }
+
+        await service.start()
+        let key = try await requireKey(service)
+        // 1) 一括・自動保存相当（audioForStillVideo: true）→ 1枚絵判定で音声（M4A）にフォールバック
+        service.saveAll(entries: [entry], kind: "video", height: 720, audioForStillVideo: true)
+        let audioRec = try await wait(service, key: key, kind: "audio", [.completed, .failed])
+        XCTAssertEqual(audioRec.state, .completed, audioRec.message ?? "")
+        XCTAssertNil(service.savedFile(key: key, kind: "video"), "映像はダウンロードされない")
+        XCTAssertNotNil(service.savedFile(key: key, kind: "audio"), "音声（M4A）で保存される")
+        XCTAssertEqual(service.stillImageCache.value(for: key), true)
+        XCTAssertEqual(lock.withLock { detectorCalls }, 1)
+        XCTAssertEqual(lock.withLock { observedHeight }, 360, "最低画質（360p）の probeVideo を判定に使う")
+        XCTAssertTrue(service.covered(key: key, kind: "video", audioForStillVideo: true), "キャッシュ済み1枚絵＋音声保存済みはカバー済み")
+        XCTAssertFalse(service.covered(key: key, kind: "video", audioForStillVideo: false), "個別動画保存ではカバー済み扱いにしない")
+        XCTAssertFalse(StubProtocol.requests.contains { ($0.url?.path ?? "").hasPrefix("/v/") }, "1枚絵判定時は映像本体を取得しない")
+
+        // 2) 個別1曲の動画保存（audioForStillVideo: false）→ 1枚絵でも判定をバイパスして動画保存可能
+        service.save(entry: entry, kind: "video", height: 720, audioForStillVideo: false)
+        let videoRec = try await wait(service, key: key, kind: "video", [.completed, .failed])
+        XCTAssertEqual(videoRec.state, .completed, videoRec.message ?? "")
+        XCTAssertNotNil(service.savedFile(key: key, kind: "video"))
+        XCTAssertEqual(lock.withLock { detectorCalls }, 1, "個別保存では1枚絵判定を呼ばない")
+    }
+
+    func testFiftyQueuedDownloadsRespectBoundedConcurrencyAndAcceptMidFlightAdditions() async throws {
+        let audio = try makeAudio(seconds: 1)
+        let (service, _) = try environment(Fixture(audio: audio, duration: 1))
+        service.maxConcurrentDownloads = 4
+        service.interStartDelayNanoseconds = 0
+        service.stallWatchdogIntervalNanoseconds = 0
+
+        let entries: [EntryItem] = (1...50).map { i in
+            let bvid = String(format: "BV1q%08d", i)
+            return EntryItem(id: "e-\(i)", title: "曲\(i)", type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/\(bvid)/")
+        }
+        let lock = NSLock()
+        nonisolated(unsafe) var currentMedia = 0
+        nonisolated(unsafe) var peakMedia = 0
+
+        StubProtocol.install { request in
+            let path = request.url?.path ?? ""
+            let query = request.url?.query ?? ""
+            switch (request.url?.host, path) {
+            case ("api.bilibili.com", "/x/web-interface/view"):
+                let bvid = query.split(separator: "&").first(where: { $0.hasPrefix("bvid=") }).map { String($0.dropFirst(5)) } ?? "BV1q00000001"
+                let view: [String: Any] = ["code": 0, "data": ["bvid": bvid, "aid": 1, "duration": 1, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 1]]]]
+                return (200, try! JSONSerialization.data(withJSONObject: view))
+            case ("api.bilibili.com", "/x/player/playurl"):
+                let bvid = query.split(separator: "&").first(where: { $0.hasPrefix("bvid=") }).map { String($0.dropFirst(5)) } ?? "BV1q00000001"
+                let play: [String: Any] = ["code": 0, "data": ["dash": ["audio": [["id": 30280, "bandwidth": 64000, "codecs": "mp4a.40.2", "baseUrl": "https://upos.bilivideo.com/a/\(bvid).m4s", "size": audio.count]], "video": [Any]()], "timelength": 1000]]
+                return (200, try! JSONSerialization.data(withJSONObject: play))
+            case ("upos.bilivideo.com", let media) where media.hasPrefix("/a/"):
+                lock.withLock {
+                    currentMedia += 1
+                    if currentMedia > peakMedia { peakMedia = currentMedia }
+                }
+                Thread.sleep(forTimeInterval: 0.015)
+                lock.withLock { currentMedia -= 1 }
+                return (200, audio)
+            default:
+                return (404, Data())
+            }
+        }
+
+        await service.start()
+        _ = await service.refreshKeys(entries: entries)
+        // 先に30曲を投入し、進行中に追加20曲がなだれ込んでくる状況を再現
+        service.saveAll(entries: Array(entries.prefix(30)), kind: "audio")
+        try await Task.sleep(nanoseconds: 20_000_000)
+        service.saveAll(entries: Array(entries.dropFirst(30)), kind: "audio")
+
+        let deadline = Date().addingTimeInterval(60)
+        var maxObservedActive = 0
+        while Date() < deadline {
+            maxObservedActive = max(maxObservedActive, service.activeDownloadCount)
+            let doneCount = entries.filter { service.savedFile(key: "bili:\(String(format: "BV1q%08d", Int($0.id.dropFirst(2)) ?? 0)):p1", kind: "audio") != nil }.count
+            if doneCount == 50 && service.batch == nil && service.queuedDownloadCount == 0 { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        for i in 1...50 {
+            let key = "bili:\(String(format: "BV1q%08d", i)):p1"
+            XCTAssertNotNil(service.savedFile(key: key, kind: "audio"), "曲\(i) が取りこぼされず完了していること")
+        }
+        XCTAssertLessThanOrEqual(maxObservedActive, 4, "同時進行数は上限4曲を超えない")
+        XCTAssertLessThanOrEqual(lock.withLock { peakMedia }, 4, "配信先への同時ストリームも上限内に収まる")
+        XCTAssertNil(service.batch)
+        XCTAssertEqual(service.queuedDownloadCount, 0)
+    }
 }
 
 /// v0.7.2 A3：プレイリスト単位の削除の対象。ほかのリストの曲が同じ動画を使っているときは、対象に含めない。
@@ -914,6 +1042,11 @@ final class DownloadRegressionTests: XCTestCase {
         video.bytes = Int64(videoData.count)
         try await catalog.upsert(video)
 
+        var stale = audio
+        stale.fileName = "old.m4a"
+        let replaced = try await catalog.retireAudio(after: video, expectedAudio: stale)
+        XCTAssertFalse(replaced)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: audioURL.path))
         let retiredWhileInUse = try await catalog.retireAudio(after: video, excludingInUse: [audioName])
         XCTAssertFalse(retiredWhileInUse, "使用中の旧音声は削除を延期する")
         XCTAssertTrue(FileManager.default.fileExists(atPath: audioURL.path))

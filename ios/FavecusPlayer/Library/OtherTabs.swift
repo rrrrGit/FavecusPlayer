@@ -141,11 +141,12 @@ private struct DownloadsList: View {
                     .accessibilityLabel("一覧を更新")
                 }
                 Toggle("Wi-Fi接続時のみ保存", isOn: $wifiOnly)
+                Text("動画と重複する保存音声の整理は、設定の「保存・画質・データ統合」で行えます。").font(.caption).foregroundStyle(Theme.muted)
                 if savedCount > 0 {
                     Button(role: .destructive) { confirmDeleteAll = true } label: {
                         Label("保存済みデータをすべて削除", systemImage: "trash")
                     }
-                    .disabled(busy)
+                    .disabled(busy || downloads.organizing)
                 }
             }
             if let message = downloads.message, !message.isEmpty {
@@ -377,7 +378,9 @@ struct SettingsTab: View {
             List {
                 Section("再生・表示") {
                     NavigationLink {
-                        PlaybackDisplaySettingsView(counts: services.player?.counts)
+                        PlaybackDisplaySettingsView(counts: services.player?.counts) {
+                            if services.player?.isPlayingNow == true { services.player?.pause() }
+                        }
                     } label: {
                         SettingsRowLabel(
                             title: "再生・音量・シャッフル",
@@ -386,10 +389,10 @@ struct SettingsTab: View {
                         )
                     }
                     NavigationLink {
-                        DownloadSettingsView()
+                        DownloadSettingsView(downloads: services.downloads)
                     } label: {
                         SettingsRowLabel(
-                            title: "保存・画質の設定",
+                            title: "保存・画質・データ統合",
                             icon: "arrow.down.circle",
                             meta: "\(videoHeight)p\(wifiOnly ? "・Wi-Fiのみ" : "")"
                         )
@@ -582,6 +585,7 @@ private struct TrashCountRowLabel: View {
 /// 設定 →「再生・音量・シャッフル」。音量揃えとシャッフルの重み付け・再生回数リセット。
 struct PlaybackDisplaySettingsView: View {
     let counts: PlayCountStore?
+    let pauseMusic: () -> Void
     @AppStorage("weightedShuffle") private var weighted = true
     @AppStorage("volumeLeveling") private var leveling = true
     @State private var confirmResetCounts = false
@@ -590,10 +594,11 @@ struct PlaybackDisplaySettingsView: View {
         Form {
             Section {
                 Toggle("曲ごとの音量差を自動で揃える", isOn: $leveling)
+                LevelSampleControls(pauseMusic: pauseMusic)
             } header: {
                 Text("音量")
             } footer: {
-                Text("音量が大きい曲だけを小さく揃えます（保存済み・ローカル曲が対象）。初回再生時は計測のため数秒後に反映されます。")
+                Text("小さい曲は大きく、大きい曲は小さくします。保存曲はダウンロード時、未保存の曲は再生時に測定します。")
             }
             if let counts {
                 Section {
@@ -620,10 +625,13 @@ struct PlaybackDisplaySettingsView: View {
     }
 }
 
-/// 設定 →「保存・画質の設定」。
+/// 設定 →「保存・画質・データ統合」。
 struct DownloadSettingsView: View {
+    var downloads: DownloadService? = nil
     @AppStorage("downloadWiFiOnly") private var wifiOnly = false
     @AppStorage("downloadVideoHeight") private var videoHeight = 720
+    @AppStorage("mergeAudioVideo") private var mergeAudioVideo = true
+    @AppStorage("audioForStillVideo") private var audioForStillVideo = true
 
     var body: some View {
         Form {
@@ -632,16 +640,80 @@ struct DownloadSettingsView: View {
                 Picker("動画の画質", selection: $videoHeight) {
                     ForEach(DownloadService.heightChoices, id: \.self) { Text("\($0)p").tag($0) }
                 }
+                Toggle("1枚絵のみの動画は音声のみで保存（既定）", isOn: $audioForStillVideo)
             } header: {
                 Text("保存の設定")
             } footer: {
-                Text("動画を保存するときの画質です。選んだ画質がない動画は近い画質で保存します。保存済みの動画は削除して保存し直すと変更されます。")
+                Text("動画を保存するときの画質と既定の動作です。1枚絵のみの動画をオンにすると、プレイリスト動画保存・自動動画保存で静止画のみの楽曲を自動で音声（M4A）として保存します。1曲ずつの個別保存では常に動画で保存できます。")
+            }
+            Section {
+                Toggle("音声と動画のデータを統合する", isOn: $mergeAudioVideo)
+                if let downloads {
+                    DuplicateAudioOrganizeRow(downloads: downloads)
+                }
+            } header: {
+                Text("音声・動画データの統合")
+            } footer: {
+                Text("オンにすると、動画をダウンロードするときに保存済みの音声があれば再利用し、完了後は重複する単独音声を自動で整理します。動画のみの保存でも曲モード・背面再生では動画内の音声を再生します。")
             }
         }
         .scrollContentBackground(.hidden)
         .background(Theme.background)
-        .navigationTitle("保存・画質の設定")
+        .navigationTitle("保存・画質・データ統合")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct DuplicateAudioOrganizeRow: View {
+    @ObservedObject var downloads: DownloadService
+    @State private var candidates: [DownloadService.Duplicate] = []
+    @State private var confirmOrganize = false
+    @State private var resultMessage: String?
+
+    private var busy: Bool {
+        downloads.batch != nil || downloads.records.values.contains { $0.state.inProgress }
+    }
+
+    var body: some View {
+        let currentDuplicates = downloads.duplicates
+        let bytes = currentDuplicates.reduce(Int64(0)) { $0 + $1.audio.bytes }
+        VStack(alignment: .leading, spacing: 6) {
+            Button(downloads.organizing ? "重複音声を確認・整理中…" : "重複する音声を削除して軽量化") {
+                candidates = downloads.duplicates
+                resultMessage = nil
+                if candidates.isEmpty {
+                    resultMessage = "重複している保存音声はありません。"
+                } else {
+                    confirmOrganize = true
+                }
+            }
+            .disabled(busy || downloads.organizing)
+            Text(
+                currentDuplicates.isEmpty
+                    ? "現在、動画と重複する保存音声はありません。"
+                    : "候補：\(currentDuplicates.count)件（最大 約\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) を削減可能）"
+            )
+            .font(.caption)
+            .foregroundStyle(Theme.muted)
+            if let resultMessage, !resultMessage.isEmpty {
+                Text(resultMessage)
+                    .font(.caption)
+                    .foregroundStyle(Theme.accent)
+            }
+        }
+        .confirmationDialog(
+            "候補は\(candidates.count)件です。動画に破損のない映像・音声があることを確認できた曲だけ単独音声を削除します。再生中・検証失敗の曲は残します。元に戻せません。",
+            isPresented: $confirmOrganize,
+            titleVisibility: .visible
+        ) {
+            Button("確認して重複音声を削除", role: .destructive) {
+                Task {
+                    await downloads.organize(candidates)
+                    resultMessage = downloads.message
+                }
+            }
+            Button("キャンセル", role: .cancel) {}
+        }
     }
 }
 
@@ -783,7 +855,7 @@ struct TitleCleanupWordsView: View {
     }
 }
 
-/// 古いサムネイルキャッシュを一括削除して全曲を最新画質（最大1920px＋スマートクロップ焦点）で再取得・再生成する管理画面。
+/// 古いサムネイルキャッシュを一括削除して全曲を最新画質（最大1920px・1曲1枚）で再取得・再生成する管理画面。
 struct ArtworkRefreshView: View {
     @ObservedObject var store: LibraryStore
     @ObservedObject var artwork: ArtworkStore
@@ -905,7 +977,7 @@ private struct ArtworkRefreshContent: View {
             } header: {
                 Text("操作")
             } footer: {
-                Text("「古いサムネイルを削除してすべて更新」は、古い低画質画像をすべて削除したあと、ライブラリ内の全曲を最新画質（最大1920px・スマートクロップ対応）で取得し直します。途中で中止した場合や制限がかかった場合は、「未取得のサムネイルのみ取得」から続きを再開できます。")
+                Text("「古いサムネイルを削除してすべて更新」は、古い低画質画像をすべて削除したあと、ライブラリ内の全曲を最新画質（最大1920px・1曲1枚保存）で取得し直します。1:1枠は常に中央を切り抜きます。途中で中止した場合や制限がかかった場合は、「未取得のサムネイルのみ取得」から続きを再開できます。")
             }
         }
         .scrollContentBackground(.hidden)

@@ -129,4 +129,68 @@ function RepresentativeSeconds(duration) {
   return out;
 }
 
-module.exports = { ParseByteRange, ParseSidx, PickSegment, RepresentativeSeconds };
+// 完全な1枚絵（ほぼ静止画）動画の判別に使う2段階サンプリング時点（PC版・iPhone版で共通規則）。
+// 冒頭・末尾のフェードを避け、第1段階（25%, 70%）で動きがあれば即打ち切る。
+function StillImageProbeStages(duration) {
+  const length = Number(duration);
+  if (!Number.isFinite(length) || length < 4) return { stage1: [], stage2: [] };
+  const minSecond = Math.min(2, Math.max(1, Math.floor(length * 0.05)));
+  const maxSecond = Math.max(minSecond, Math.floor(length) - 2);
+  const seen = new Set();
+  const pick = ratios => {
+    const out = [];
+    for (const ratio of ratios) {
+      const sec = Math.max(minSecond, Math.min(maxSecond, Math.floor(length * ratio)));
+      if (!seen.has(sec)) { seen.add(sec); out.push(sec); }
+    }
+    return out;
+  };
+  return {
+    stage1: pick([0.25, 0.70]),
+    stage2: pick([0.10, 0.50, 0.90])
+  };
+}
+
+// 縮小ビットマップ（RGB/RGBA/BGRA）同士の差分を比較し、完全な1枚絵（圧縮ノイズのみ）か判定する（PC/iOS共通閾値）。
+// 8x6 ブロックごとの最大平均差を見ることで、下部字幕や端の波形だけ動く動画も「動画あり」として見抜く。
+const STILL_THRESHOLDS = { mad: 2.5, changedRatio: 0.015, pixelDiff: 16, maxBlockMad: 10.0, cols: 8, rows: 6 };
+function CompareFrameBitmaps(bufA, bufB, width, height, channels = 4) {
+  const n = width * height;
+  if (!bufA || !bufB || width < 8 || height < 6 || channels < 3 || bufA.length < n * channels || bufB.length < n * channels) {
+    return { same: false, mad: 255, changedRatio: 1, maxBlockMad: 255 };
+  }
+  const { cols, rows, pixelDiff } = STILL_THRESHOLDS;
+  const blockSum = new Float64Array(cols * rows);
+  const blockCnt = new Int32Array(cols * rows);
+  let totalDiff = 0, changed = 0;
+  for (let y = 0; y < height; y++) {
+    const by = Math.min(rows - 1, Math.floor((y * rows) / height));
+    const rowOff = y * width;
+    for (let x = 0; x < width; x++) {
+      const bx = Math.min(cols - 1, Math.floor((x * cols) / width));
+      const o = (rowOff + x) * channels;
+      const d0 = Math.abs(bufA[o] - bufB[o]);
+      const d1 = Math.abs(bufA[o + 1] - bufB[o + 1]);
+      const d2 = Math.abs(bufA[o + 2] - bufB[o + 2]);
+      const d = d0 >= d1 ? (d0 >= d2 ? d0 : d2) : (d1 >= d2 ? d1 : d2);
+      totalDiff += d;
+      if (d >= pixelDiff) changed++;
+      const bi = by * cols + bx;
+      blockSum[bi] += d;
+      blockCnt[bi]++;
+    }
+  }
+  const mad = totalDiff / n;
+  const changedRatio = changed / n;
+  let maxBlockMad = 0;
+  for (let i = 0; i < blockSum.length; i++) {
+    if (blockCnt[i] > 0) {
+      const bm = blockSum[i] / blockCnt[i];
+      if (bm > maxBlockMad) maxBlockMad = bm;
+    }
+  }
+  const same = mad <= STILL_THRESHOLDS.mad && changedRatio <= STILL_THRESHOLDS.changedRatio && maxBlockMad <= STILL_THRESHOLDS.maxBlockMad;
+  return { same, mad, changedRatio, maxBlockMad };
+}
+
+module.exports = { ParseByteRange, ParseSidx, PickSegment, RepresentativeSeconds, StillImageProbeStages, CompareFrameBitmaps, STILL_THRESHOLDS };

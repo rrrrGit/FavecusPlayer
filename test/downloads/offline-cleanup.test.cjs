@@ -28,6 +28,66 @@ function Fixture(t, extra = {}) {
   const restart = () => { library.cleanup.Dispose(); const next = new OfflineLibrary(options); libraries.push(next); return next; };
   return { root, store, library, options, add, seed, restart, remove: entry => store.Apply({ type: 'remove', playlistId: entry.playlistId || store.data.activePlaylistId, entryId: entry.id }) };
 }
+test('重複音声の整理は確認・動画健全性・使用状況を検証し、再起動後も動画とサムネイルを保持する', async t => {
+  const { OrganizeAudio, DuplicateAudioSummary } = require('../../src/core/downloads/duplicate-audio.cjs');
+  const h = Fixture(t), lib = h.library;
+  h.add();
+  const video = h.seed(), audio = h.seed('av123', 'audio', 1, video.thumbnail.file);
+  for (const r of [video, audio]) lib.CommitRecord({ ...r, duration: 120 });
+  assert.deepEqual(DuplicateAudioSummary(lib), { count: 1, bytes: 5 });
+  const yes = async (n, bytes) => { assert.equal(n, 1); assert.equal(bytes, 5); return true; };
+  // 確認キャンセル時は何もしない
+  await OrganizeAudio(lib, async () => false, async () => true);
+  assert.ok(lib.File(audio.token));
+  // 動画破損・検証失敗時は削除せず見送る
+  await OrganizeAudio(lib, yes, async () => false);
+  assert.ok(lib.File(audio.token));
+  // 再生中（ピン留め中）は見送る
+  const release = lib.Pin(audio);
+  await OrganizeAudio(lib, yes, async () => true);
+  assert.ok(lib.File(audio.token));
+  release();
+  // 健全な動画と確認できた場合だけ単独音声を整理対象へ登録する
+  const summary = await OrganizeAudio(lib, yes, async () => true);
+  assert.match(summary, /整理対象に登録 1件/);
+  lib.FlushCleanup();
+  const restarted = h.restart();
+  assert.ok(restarted.File(video.token));
+  assert.ok(restarted.Cover(video.token));
+  assert.equal(restarted.File(audio.token), null);
+  assert.equal(fs.existsSync(lib.ResolvePath(audio.file)), false);
+});
+test('mergeAudioVideo設定オフ時は既存音声を再利用・削除せず、オン時は再利用して統合する', async t => {
+  for (const merge of [false, true]) {
+    let transferredStreams = [];
+    const h = Fixture(t, {
+      resolve: async (entry, kind) => ({
+        kind, layout: 'dash', url: entry.url, duration: 120,
+        streams: [{ urls: ['https://upos.bilivideo.com/v.m4s'], bandwidth: 500000 }, { urls: ['https://upos.bilivideo.com/a.m4s'], bandwidth: 128000 }]
+      }),
+      transfer: async (_f, stream, file) => { transferredStreams.push(stream.urls[0]); fs.writeFileSync(file, 'raw'); return 3; },
+      assemble: async (_f, _p, _i, file) => { fs.writeFileSync(file, 'media'); return 120; }
+    });
+    h.store.Apply({ type: 'settings', settings: { mergeAudioVideo: merge } });
+    const entry = h.add();
+    const audio = h.seed('av123', 'audio', 1);
+    const bigAudio = Buffer.alloc(600000, 1);
+    fs.writeFileSync(h.library.ResolvePath(audio.file), bigAudio);
+    h.library.CommitRecord({ ...audio, bytes: bigAudio.length, duration: 120 });
+
+    h.library.Start([entry], { kind: 'video', height: 720, playlistId: entry.playlistId, playlistName: 'List' });
+    await h.library.done;
+    assert.equal(h.library.job.status, 'completed');
+    h.library.FlushCleanup();
+    if (merge) {
+      assert.deepEqual(transferredStreams, ['https://upos.bilivideo.com/v.m4s'], 'オン時は既存音声を再利用し映像のみDLする');
+      assert.equal(h.library.File(audio.token), null, 'オン時は完了後に重複音声を整理する');
+    } else {
+      assert.deepEqual(transferredStreams, ['https://upos.bilivideo.com/v.m4s', 'https://upos.bilivideo.com/a.m4s'], 'オフ時は音声も独立DLする');
+      assert.ok(h.library.File(audio.token), 'オフ時は既存の単独音声を保持する');
+    }
+  }
+});
 test('video, audio and their shared cover survive until the final registration is removed', t => {
   const h = Fixture(t), first = h.store.data.activePlaylistId, a = h.add();
   h.store.Apply({ type: 'create', parentId: first, name: '子' }); const child = h.store.data.activePlaylistId, b = h.add();

@@ -53,21 +53,34 @@ final class AutoDownloadTests: XCTestCase {
         let store = AutoDownloadStore(directory: directory)
         store.setRule(AutoDownloadRule(kind: "audio", includeChildren: false), for: "p-root")
 
-        let pending1 = store.collectPending(document: doc, isSaved: { entry, kind in entry.id == "e1" && kind == "audio" }, attempted: [])
+        let pending1 = store.collectPending(document: doc, isSaved: { entry, kind, _ in entry.id == "e1" && kind == "audio" }, attempted: [])
         XCTAssertEqual(pending1.count, 1)
         XCTAssertEqual(pending1[0].kind, "audio")
         XCTAssertEqual(pending1[0].entries.map(\.id), ["e2"])
 
         // 子リストあり（循環参照があっても安全に1回だけ走査）
         store.setRule(AutoDownloadRule(kind: "video", includeChildren: true), for: "p-root")
-        let pending2 = store.collectPending(document: doc, isSaved: { _, _ in false }, attempted: [])
+        let pending2 = store.collectPending(document: doc, isSaved: { _, _, _ in false }, attempted: [])
         XCTAssertEqual(pending2.count, 1)
         XCTAssertEqual(pending2[0].kind, "video")
+        XCTAssertEqual(pending2[0].audioForStillVideo, false)
         XCTAssertEqual(pending2[0].entries.map(\.id), ["e1", "e2", "e4"])
 
+        // 1枚絵のみ音声保存ルール（audioForStillVideo: true）が保持・抽出され、判定済み＋音声保存済みの曲はスキップされる
+        store.setRule(AutoDownloadRule(kind: "video", includeChildren: false, audioForStillVideo: true), for: "p-root")
+        let reloaded = AutoDownloadStore(directory: directory)
+        XCTAssertEqual(reloaded.rule(for: "p-root")?.useAudioForStillVideo, true)
+        let pendingStill = reloaded.collectPending(document: doc, isSaved: { entry, kind, audioForStill in
+            kind == "video" && audioForStill && entry.id == "e1"
+        }, attempted: [])
+        XCTAssertEqual(pendingStill.count, 1)
+        XCTAssertEqual(pendingStill[0].audioForStillVideo, true)
+        XCTAssertEqual(pendingStill[0].entries.map(\.id), ["e2"])
+
         // 試行済みキーはスキップされる
+        store.setRule(AutoDownloadRule(kind: "video", includeChildren: true), for: "p-root")
         let attempted = Set(pending2[0].attemptKeys)
-        let pending3 = store.collectPending(document: doc, isSaved: { _, _ in false }, attempted: attempted)
+        let pending3 = store.collectPending(document: doc, isSaved: { _, _, _ in false }, attempted: attempted)
         XCTAssertTrue(pending3.isEmpty)
     }
 }

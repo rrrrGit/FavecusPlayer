@@ -206,7 +206,36 @@ test('BackgroundMode ignores cancelled callbacks, reports save failures, and cla
   assert.equal(ValidateSettings({ autoThumbnailMinutes: 500 }).autoThumbnailMinutes, 120);
 });
 
-function mediaPreloadHarness(argv = ['--favecus-quality-360p']) {
+test('保存曲の増幅と配信の実測を分け、設定オフ・無音・過大ピークを扱う', () => {
+  let gain, curve, reads = 0;
+  const node = { connect(target) { return target; } };
+  class AudioContext {
+    createGain() { return { ...node, gain: { setTargetAtTime(value) { gain = value * 4; } } }; }
+    createWaveShaper() { return { ...node, set curve(value) { curve = value; } }; }
+    createAnalyser() { return { ...node, getFloatTimeDomainData(data) { reads++; data.fill(.04); } }; }
+    createMediaElementSource() { return node; }
+  }
+  const local = mediaPreloadHarness([], AudioContext, 'favecus:');
+  local.media.currentSrc = 'favecus://app/offline/test.mp4';
+  local.command({ type: 'volume', value: 3, onlineLeveling: true });
+  assert.equal(gain, 3);
+  assert.ok(Math.max(...curve) <= 1 && Math.min(...curve) >= -1);
+  local.media.paused = false;
+  local.tick(2000);
+  assert.equal(reads, 0);
+  local.command({ type: 'volume', value: 0 });
+  assert.equal(local.media.muted, true);
+  const online = mediaPreloadHarness([], AudioContext);
+  online.media.paused = false;
+  online.media.currentSrc = 'blob:https://www.bilibili.com/example';
+  online.command({ type: 'volume', value: .5, onlineLeveling: true });
+  for (let i = 1; i <= 5; ++i) online.tick(i * 2000);
+  assert.ok(reads >= 4 && gain > 1.9);
+  online.command({ type: 'volume', value: .5, onlineLeveling: false });
+  assert.equal(gain, .5);
+});
+
+function mediaPreloadHarness(argv = ['--favecus-quality-360p'], AudioContext, protocol = 'https:') {
   let now = 0, items = [], clicked = 0, style;
   const windowEvents = {}, events = {}, commands = {}, messages = [], intervals = [];
   const media = { readyState: 2, duration: 200, currentTime: 20, paused: true, ended: false, volume: 1, playbackRate: 1, play() { this.paused = false; return Promise.resolve(); }, pause() { this.paused = true; } };
@@ -215,7 +244,7 @@ function mediaPreloadHarness(argv = ['--favecus-quality-360p']) {
   const context = {
     process: { argv },
     require: () => ({ ipcRenderer: { on: (k, f) => { commands[k] = f; }, send: (...a) => messages.push(a) } }),
-    location: { protocol: 'https:', href: 'https://www.bilibili.com/video/av123/?p=2' },
+    AudioContext, location: { protocol, origin: 'https://www.bilibili.com', href: 'https://www.bilibili.com/video/av123/?p=2' },
     document: {
       querySelectorAll: q => q === 'video, audio' ? [media] : items,
       querySelector: q => q === '#bilibili-player' ? player : null,

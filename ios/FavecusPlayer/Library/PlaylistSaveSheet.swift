@@ -10,6 +10,7 @@ struct PlaylistSaveSheet: View {
     @Binding var isPresented: Bool
     @State private var kind = "audio"
     @AppStorage("downloadVideoHeight") private var videoHeight = 720
+    @AppStorage("audioForStillVideo") private var audioForStillVideo = true
     @State private var includeChildren = false
 
     private var document: LibraryDocument? { store.document }
@@ -30,7 +31,7 @@ struct PlaylistSaveSheet: View {
 
     private func isSaved(_ entry: EntryItem) -> Bool {
         guard let key = downloads.entryKeys[entry.id] else { return false }
-        return downloads.covered(key: key, kind: kind)
+        return downloads.covered(key: key, kind: kind, audioForStillVideo: kind == "video" && audioForStillVideo)
     }
 
     var body: some View {
@@ -52,7 +53,11 @@ struct PlaylistSaveSheet: View {
                         }
                         .pickerStyle(.segmented)
                         .disabled(downloads.batch != nil)
-                        Text("選んだ画質がない動画は、近い画質で保存します。").font(.system(size: 11)).foregroundStyle(Theme.muted)
+                        Toggle("1枚絵のみの動画は音声のみで保存", isOn: $audioForStillVideo)
+                            .tint(Theme.accent)
+                            .foregroundStyle(Theme.text)
+                            .disabled(downloads.batch != nil)
+                        Text("選んだ画質がない動画は、近い画質で保存します。静止画のみの楽曲は自動で音声（M4A）として保存します。").font(.system(size: 11)).foregroundStyle(Theme.muted)
                     }
                     if hasChildren {
                         Toggle("子のプレイリストの曲も含める", isOn: $includeChildren).tint(Theme.accent).foregroundStyle(Theme.text)
@@ -71,7 +76,7 @@ struct PlaylistSaveSheet: View {
                         }
                         Button("まとめての保存を取り消す") { downloads.cancelAll() }.buttonStyle(SecondaryButtonStyle())
                     } else {
-                        Button { downloads.saveAll(entries: pending, kind: kind, height: DownloadService.heightChoices.contains(videoHeight) ? videoHeight : 720) } label: {
+                        Button { downloads.saveAll(entries: pending, kind: kind, height: DownloadService.heightChoices.contains(videoHeight) ? videoHeight : 720, audioForStillVideo: kind == "video" && audioForStillVideo) } label: {
                             Label(kind == "video" ? "動画を保存する（\(pending.count)曲）" : "音声を保存する（\(pending.count)曲）", systemImage: "arrow.down.circle").frame(maxWidth: .infinity)
                         }
                         .buttonStyle(PrimaryButtonStyle())

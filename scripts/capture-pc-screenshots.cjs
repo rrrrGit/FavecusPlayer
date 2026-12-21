@@ -364,6 +364,8 @@ function MakeMockPreviewJs(demoIds) {
     downloadDirectory: async () => post('downloads'),
     openDownloads: async () => {},
     revealSavedFile: async () => true,
+    duplicateAudioSummary: async () => ({ count: 2, bytes: 8.4 * 1048576 }),
+    organizeAudio: async () => ({ candidates: 2, removed: 2, skipped: 0, freedBytes: 8.4 * 1048576 }),
     autoDownloadsGet: async () => ({}),
     autoDownloadsSet: async () => ({}),
     resolveURL: async url => ({
@@ -823,6 +825,7 @@ async function RunCapture(outDir, chromePath) {
     // 13-24. その他の設定モーダル一式
     const modals = [
       ['13-settings-playback', 'PlaybackSettings()', `$('modal').open && !!$('playback-source')`, 250],
+      ['13b-settings-downloads', 'DownloadSettings()', `$('modal').open && !!$('merge-audio-video')`, 250],
       ['14-settings-discord', 'DiscordSettings()', `$('modal').open && !!$('discord-enabled')`, 250],
       ['15-settings-taskbar', 'TaskbarSettings()', `$('modal').open && !!$('taskbar-embed')`, 250],
       ['16-settings-sync', 'SyncSettings()', `$('modal').open && ($('sync-state')?.textContent || '').includes('同期：')`, 250],

@@ -64,18 +64,65 @@ class LiveEstimate {
     return { ...value, checked: this.results.size, projected, knownMediaBytes: mediaBytes, key: EstimateKey(this.entries, this.options, this.directory), createdAt: Date.now() };
   }
 }
-async function EstimateDownloads(entries, options, { directory, resolve, cached, cover, signal, pause = delay, changed = () => {} }) {
+async function EstimateDownloads(entries, options, { directory, resolve, cached, cover, signal, pause = delay, changed = () => {}, concurrency = 3 }) {
   let mediaBytes = 0, images = 0, skipped = 0, unknown = 0, checked = 0; const failures = [], largest = [];
-  for (const entry of entries) {
-    signal.throwIfAborted(); const saved = cached(entry, options.kind, options.kind !== 'audio');
-    if (saved && (options.kind === 'audio' || saved.requestedHeight === (options.height || 720))) { skipped++; if (!cover(saved.token)) images++; }
-    else {
-      try { const plan = await resolve(entry, options.kind, signal, { height: options.height || 720 }); signal.throwIfAborted(); const bytes = PlanBytes(plan); if (bytes === null) unknown++; else { mediaBytes += bytes; largest.push(bytes); largest.sort((a, b) => b - a); largest.length = Math.min(3, largest.length); } if (plan.thumbnailURL) images++; }
-      catch (error) { if (signal.aborted || error.stopBatch) throw error; unknown++; if (failures.length < 20) failures.push({ title: entry.title || entry.videoId, ...DownloadDiagnostic(error, 'metadata') }); }
-      if (checked + 1 < entries.length) await pause(350, null, { signal });
+  const limit = Math.max(1, Math.min(4, Number(concurrency) || 3));
+  let next = 0, fatal = null;
+  const stopController = new AbortController();
+  const combined = AbortSignal.any([signal, stopController.signal]);
+  const inspectOne = async entry => {
+    combined.throwIfAborted();
+    const saved = cached(entry, options.kind, options.kind !== 'audio');
+    let calledRemote = false;
+    if (saved && (options.kind === 'audio' || saved.requestedHeight === (options.height || 720))) {
+      skipped++; if (!cover(saved.token)) images++;
+    } else {
+      calledRemote = true;
+      try {
+        const plan = await resolve(entry, options.kind, combined, { height: options.height || 720 });
+        combined.throwIfAborted();
+        const bytes = PlanBytes(plan);
+        if (bytes === null) unknown++;
+        else { mediaBytes += bytes; largest.push(bytes); largest.sort((a, b) => b - a); largest.length = Math.min(3, largest.length); }
+        if (plan.thumbnailURL) images++;
+      } catch (error) {
+        if (signal.aborted || error?.stopBatch) {
+          if (!fatal) { fatal = error; stopController.abort(error); }
+          throw error;
+        }
+        if (combined.aborted) return false;
+        unknown++;
+        if (failures.length < 20) failures.push({ title: entry.title || entry.videoId, ...DownloadDiagnostic(error, 'metadata') });
+      }
     }
     changed({ checked: ++checked, total: entries.length });
+    return calledRemote;
+  };
+  // 最初の1件を先に確認し、ログイン切れ・レート制限（stopBatch）時は追加要求を出さず即停止する。
+  while (next < entries.length && !combined.aborted) {
+    const calledRemote = await inspectOne(entries[next++]);
+    if (calledRemote) {
+      if (next < entries.length && !combined.aborted) await pause(120, null, { signal: combined }).catch(() => {});
+      break;
+    }
   }
+  if (fatal) throw fatal;
+  signal.throwIfAborted();
+  const worker = async () => {
+    while (next < entries.length && !combined.aborted) {
+      const entry = entries[next++];
+      const calledRemote = await inspectOne(entry);
+      if (calledRemote && next < entries.length && !combined.aborted) {
+        await pause(120, null, { signal: combined }).catch(() => {});
+      }
+    }
+  };
+  const workers = Math.min(limit, entries.length - next);
+  if (workers > 0) {
+    await Promise.allSettled(Array.from({ length: workers }, () => worker()));
+  }
+  if (fatal) throw fatal;
+  signal.throwIfAborted();
   return { ...CapacityEstimate({ total: entries.length, skipped, unknown, mediaBytes, images, largest, freeBytes: await AvailableBytes(directory) }),
     key: EstimateKey(entries, options, directory), createdAt: Date.now(), checked, projected: false, failures };
 }

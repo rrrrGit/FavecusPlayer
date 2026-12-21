@@ -38,6 +38,7 @@ function Settings() {
       title: '再生・表示',
       items: [
         ['playback', '再生・表示', PlaybackSettings, downloadInfo.preferSaved === false ? 'オンライン優先' : '保存優先'],
+        ['downloads', '保存・データ統合', DownloadSettings, s.mergeAudioVideo !== false ? '音声・動画統合 オン' : '統合 オフ'],
         ['shuffle', 'シャッフルの再生回数', ShuffleSettings, s.weightedShuffle !== false ? '優先オン' : '均等'],
         ['output', '出力デバイス', OutputSettings, ''],
         ['autolist', '自動リスト', AutoListSettings, ''],
@@ -332,6 +333,68 @@ function ShuffleSettings() {
   $('weighted-shuffle').checked = state.settings.weightedShuffle !== false;
   $('reset-play-counts').onclick = () => OpenModal('再生回数をリセット', '<p class="form-note">全楽曲の再生回数を0に戻します。プレイリストや保存ファイルは残ります。</p>', async () => { const epoch = modalEpoch; await api.resetPlayCounts(); Toast('再生回数をリセットしました。'); if (epoch === modalEpoch && $('modal').open) { ShuffleSettings(); return false; } }, 'リセットする', ShuffleSettings);
 }
+// 同じフレーズを2回鳴らす。比較用の共通減衰は補正の前後で変えない。
+function LevelSample(rate, corrected, firstDb = -26) {
+  const frames = Math.round(rate * 2.4), data = new Float32Array(frames * 2);
+  const notes = [392, 493.88, 587.33, 739.99, 659.25, 587.33, 493.88, 440];
+  for (const [index, hz] of notes.entries()) {
+    const start = Math.round(index * .27 * rate);
+    for (let i = start; i < frames; i++) {
+      const t = (i - start) / rate, phase = 2 * Math.PI * hz * t;
+      const env = Math.min(1, t / .012, (frames - i) / (.1 * rate)) * Math.exp(-4.2 * t);
+      data[i] += env * (Math.sin(phase) + .18 * Math.sin(2 * phase) + .24 * Math.sin(phase / 2));
+    }
+  }
+  let sum = 0;
+  for (let i = 0; i < frames; i++) sum += data[i] ** 2;
+  const rms = Math.sqrt(sum / frames);
+  for (const [part, db] of [[1, -10], [0, firstDb]]) {
+    const gain = corrected && db > -60 ? Math.max(.25, Math.min(4, 10 ** ((-16 - db) / 20))) : 1;
+    const scale = .32 * 10 ** (db / 20) * gain / rms;
+    for (let i = 0; i < frames; i++) data[i + part * frames] = data[i] * scale;
+  }
+  return data;
+}
+
+function SetupLevelSample(find, volume, pause, firstDb = () => -26) {
+  const before = find('level-before'), after = find('level-after'), stop = find('level-stop'), status = find('level-status');
+  let context, generation = 0;
+  function finish(message = '') {
+    generation++;
+    if (context) void context.close().catch(() => {});
+    context = null;
+    stop.disabled = true;
+    status.textContent = message;
+  }
+  async function play(corrected) {
+    finish();
+    if (!volume()) { finish('ミュートを解除すると試聴できます。'); return; }
+    const id = generation;
+    try {
+      const ctx = context = new AudioContext();
+      const ready = ctx.resume();
+      stop.disabled = false;
+      const db = firstDb();
+      const data = LevelSample(24000, corrected, db);
+      const buffer = ctx.createBuffer(1, data.length, 24000);
+      buffer.copyToChannel(data, 0);
+      const source = ctx.createBufferSource(), master = ctx.createGain();
+      source.buffer = buffer;
+      master.gain.value = volume();
+      source.connect(master).connect(ctx.destination);
+      await Promise.all([ready, pause()]);
+      if (generation !== id) return;
+      status.textContent = (corrected ? '補正後' : '補正前') + 'を再生中　' + db + ' → −10 dBFS（元音量）';
+      source.onended = () => { if (generation === id) finish(); };
+      source.start();
+    } catch { if (generation === id) finish('試聴できませんでした。音声出力を確認してください。'); }
+  }
+  before.onclick = () => play(false);
+  after.onclick = () => play(true);
+  stop.onclick = () => finish();
+  return finish;
+}
+
 function PlaybackSettings() {
   const s = state.settings;
   const save = async () => {
@@ -343,19 +406,80 @@ function PlaybackSettings() {
   OpenModal('再生・表示', `
     <label class="field">再生するデータの優先<select id="playback-source"><option value="saved">保存済みの動画・音声を優先</option><option value="online">オンラインを優先</option></select><small>保存済みを優先すると、対応するファイルがある曲はPCから再生します。変更は次の曲の読み込みから反映します。</small></label>
     <label class="field">プレイリスト欄の幅<input id="sidebar-width" type="range" min="170" max="400" step="1"><output id="sidebar-width-value"></output><small>変更はすぐに反映・保存されます。</small></label>
-    <label class="check-row"><input id="volume-leveling" type="checkbox">曲ごとの音量差を自動で揃える（大きい曲を下げます）</label>
-    <p class="form-note">保存済みの音声・動画とローカル曲が対象です。初めて再生する曲は数秒遅れて反映されます。</p>
+    <label class="check-row"><input id="volume-leveling" type="checkbox">曲ごとの音量差を自動で揃える（小さい曲を上げ、大きい曲を下げます）</label>
+    <p class="form-note">保存曲はダウンロード時に測定します。未保存の曲は音声を解析できる場合に再生中に調整します。</p>
+    <p class="form-note">同じメロディーを小さく、大きくの順に流します（約5秒）。試聴すると再生中の曲は一時停止します。</p>
+    <div class="settings-actions"><button type="button" class="button secondary" id="level-before">▶ 補正前</button><button type="button" class="button secondary" id="level-after">▶ 補正後</button><button type="button" class="button secondary" id="level-stop" disabled>停止</button></div>
+    <div class="form-note" role="status" id="level-status"></div>
     <label class="check-row"><input id="track-change-notice" type="checkbox">バックグラウンド再生中に曲が変わったらデスクトップ通知する（音なし）</label>
     <p class="form-note">最小化・トレイ格納中や別アプリ操作中に次の曲へ移ったときだけ通知します。</p>
     <label class="check-row"><input id="auto-thumbnail" type="checkbox">アプリを前面で使っていない間は、自動で曲モードにする</label>
     <label class="field">切り替えまでの時間（分）<input id="auto-thumbnail-minutes" type="number" min="1" max="120" step="1" required><small>初期値5分。音声と再生位置を保ったまま切り替え、「動画」で戻せます。</small></label>`, save, '保存して戻る', Settings);
   $('playback-source').value = downloadInfo.preferSaved === false ? 'online' : 'saved';
   $('volume-leveling').checked = s.volumeLeveling !== false;
+  const finishSample = SetupLevelSample($, () => state.settings.volume, () => playback?.paused === false ? api.command('pause') : undefined);
+  cancelModal = async () => finishSample();
   $('track-change-notice').checked = s.trackChangeNotice === true;
   $('sidebar-width').value = s.sidebarWidth; $('sidebar-width-value').textContent = `${s.sidebarWidth}px`;
   $('sidebar-width').oninput = () => { const width = Number($('sidebar-width').value); $('sidebar-width-value').textContent = `${width}px`; document.body.style.setProperty('--sidebar-width', `${width}px`); };
   $('sidebar-width').onchange = () => { const width = Number($('sidebar-width').value); Run(() => Action({ type: 'settings', settings: { sidebarWidth: width } })); };
   $('auto-thumbnail').checked = s.autoThumbnailEnabled; $('auto-thumbnail-minutes').value = s.autoThumbnailMinutes;
+}
+function DownloadSettings() {
+  const s = state.settings;
+  const save = () => SaveSettingsSection({ mergeAudioVideo: $('merge-audio-video').checked, audioForStillVideo: $('audio-for-still-video').checked });
+  OpenModal('保存・データ統合', `
+    <section class="settings-block"><h3>音声と動画のデータ統合</h3>
+      <label class="check-row"><input id="merge-audio-video" type="checkbox">音声と動画のデータを統合する</label>
+      <p class="form-note">オンにすると、動画をダウンロードするときに保存済みの音声（M4A）があれば再利用して通信量を抑え、動画保存の完了後に重複する単独音声を自動で整理します。動画のみの保存でも曲モードやバックグラウンド再生時は動画内の音声を再生します。</p>
+    </section>
+    <section class="settings-block"><h3>1枚絵（静止画）動画の判別</h3>
+      <label class="check-row"><input id="audio-for-still-video" type="checkbox">動画保存時に完全な1枚絵のみの動画は音声のみで保存する（既定）</label>
+      <p class="form-note">プレイリスト単位の動画保存や自動動画保存で、サウンドトラック等の静止画のみの動画を自動判別して音声（M4A）で保存し容量を抑えます。1曲指定の個別ダウンロードでは常に指定どおり動画で保存できます。</p>
+    </section>
+    <section class="settings-block"><h3>保存済みの重複音声を削除して容量を軽くする</h3>
+      <p id="settings-dup-status" class="status-detail" role="status" aria-live="polite">重複候補を確認しています…</p>
+      <div class="settings-actions"><button type="button" class="button secondary" id="settings-organize-audio">重複する音声を削除して軽量化</button></div>
+      <p class="form-note">すでに動画と音声の両方が保存されている曲について、動画ファイルに破損のない映像・音声が含まれることをFFmpegで確認できた場合のみ単独音声を削除します。再生中のファイルや破損の疑いがある場合は削除しません。</p>
+    </section>`, save, '保存して戻る', Settings);
+  $('merge-audio-video').checked = s.mergeAudioVideo !== false;
+  $('audio-for-still-video').checked = s.audioForStillVideo !== false;
+  const epoch = modalEpoch;
+  const refreshSummary = async () => {
+    const status = $('settings-dup-status'), btn = $('settings-organize-audio');
+    if (!status || !api.duplicateAudioSummary) {
+      if (status) status.textContent = '動画と音声の両方がある曲の単独音声を安全に確認して整理します。';
+      return;
+    }
+    try {
+      const info = await api.duplicateAudioSummary();
+      if (epoch !== modalEpoch || !$('modal').open) return;
+      status.textContent = info.count > 0
+        ? `重複音声の候補：${info.count}件（最大 約${DownloadBytes(info.bytes)} を削減可能）`
+        : '重複している保存音声はありません。';
+    } catch {
+      if (epoch === modalEpoch && $('modal').open) status.textContent = '重複候補を確認できませんでした。';
+    }
+  };
+  $('settings-organize-audio').onclick = () => Run(async () => {
+    const btn = $('settings-organize-audio');
+    btn.disabled = true; btn.textContent = '確認・整理中…';
+    try {
+      const message = await api.organizeAudio();
+      if (message) Toast(message);
+      if (epoch === modalEpoch && $('modal').open) {
+        UpdateDownloads(await api.downloads());
+        await refreshSummary();
+      }
+    } finally {
+      if (epoch === modalEpoch && $('modal').open && $('settings-organize-audio')) {
+        $('settings-organize-audio').disabled = false;
+        $('settings-organize-audio').textContent = '重複する音声を削除して軽量化';
+        await refreshSummary();
+      }
+    }
+  });
+  void refreshSummary();
 }
 function Favorites() {
   const selected = new Map(); let page = 1, hasMore = true, request = 0, destinations;

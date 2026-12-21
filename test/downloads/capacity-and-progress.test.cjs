@@ -90,3 +90,79 @@ test('ZIP64 reads a central directory beyond 4 GiB without loading the media arc
   const file = await fs.promises.open(large, 'wx'); await file.write(bytes.subarray(0, directory), 0, directory, 0); await file.write(bytes.subarray(directory), 0, bytes.length - directory, position); await file.close();
   const reader = await new ZipReader().Open(large); try { assert.equal((await reader.Content('media/a.mp4')).toString(), 'abc'); } finally { await reader.Close(); }
 });
+
+test('50-track batch respects bounded concurrency (5), transfers DASH video+audio in parallel, and completes every track without stalling', async t => {
+  const root = Temp(t);
+  let activeTracks = 0, peakTracks = 0;
+  let activeStreamsForFirst = 0, peakStreamsForFirst = 0;
+  const entries = Array.from({ length: 50 }, (_, i) => entry(1000 + i));
+  const library = Offline(root, {
+    interTrackDelayMs: 0,
+    resolve: async (e, kind) => {
+      activeTracks++;
+      peakTracks = Math.max(peakTracks, activeTracks);
+      await new Promise(r => setTimeout(r, 5));
+      return {
+        layout: 'dash',
+        kind,
+        url: e.url,
+        height: 720,
+        duration: 120,
+        streams: [
+          { urls: [`https://upos.bilivideo.com/v/${e.videoId}.m4s`], size: 100 },
+          { urls: [`https://upos.bilivideo.com/a/${e.videoId}.m4s`], size: 50 }
+        ],
+        thumbnailURL: ''
+      };
+    },
+    transfer: async (_fetch, stream, target, _url, _signal, progress) => {
+      const isFirst = stream.urls[0].includes('av1000');
+      if (isFirst) {
+        activeStreamsForFirst++;
+        peakStreamsForFirst = Math.max(peakStreamsForFirst, activeStreamsForFirst);
+      }
+      await new Promise(r => setTimeout(r, isFirst ? 20 : 4));
+      if (isFirst) activeStreamsForFirst--;
+      fs.writeFileSync(target, 'stream-data');
+      progress(stream.size, stream.size);
+      return stream.size;
+    },
+    assemble: async (_exe, _plan, files, target) => {
+      assert.equal(files.length, 2);
+      fs.writeFileSync(target, 'playable-mp4');
+      activeTracks--;
+      return 120;
+    }
+  });
+  library.Start(entries, { playlistId: 'p-50', playlistName: '50曲リスト', kind: 'video', height: 720 });
+  await library.done;
+  assert.equal(library.job.status, 'completed');
+  assert.equal(library.job.completed, 50);
+  assert.equal(library.job.failed, 0);
+  assert.equal(library.job.concurrency, 5);
+  assert.ok(peakTracks > 1 && peakTracks <= 5, `同時実行数は 2〜5 に収まる（実測 ${peakTracks}）`);
+  assert.equal(peakStreamsForFirst, 2, '1曲内のDASH映像・音声ストリームは並列に取得される');
+});
+
+test('EstimateDownloads scales up to 3 parallel workers after verifying the first item', async t => {
+  const root = Temp(t);
+  const entries = Array.from({ length: 8 }, (_, i) => entry(2000 + i));
+  let active = 0, peak = 0;
+  const estimate = await EstimateDownloads(entries, { kind: 'audio', height: 720 }, {
+    directory: root,
+    cached: () => null,
+    cover: () => null,
+    signal: new AbortController().signal,
+    pause: async () => {},
+    resolve: async () => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise(r => setTimeout(r, 15));
+      active--;
+      return { streams: [{ size: 500 }], thumbnailURL: '' };
+    }
+  });
+  assert.equal(estimate.total, 8);
+  assert.equal(estimate.checked, 8);
+  assert.ok(peak >= 2 && peak <= 3, `並列見積もり数は 2〜3（実測 ${peak}）`);
+});

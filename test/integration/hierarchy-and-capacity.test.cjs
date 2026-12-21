@@ -72,13 +72,13 @@ test('066 live estimates project unknown durations, skip existing media and excl
   const covers = new LiveEstimate([entries[0]], { kind: 'audio' }, '/downloads'); covers.Saved(entries[0], {}, false); assert.equal(covers.Snapshot().requiredBytes, 3 * 1024 * 1024); covers.Finished(entries[0]); assert.equal(covers.Snapshot().requiredBytes, 0);
 });
 test('066 pending whole-list estimation is aborted and does not delay the first actual transfer', async t => {
-  const directory = Temp(t), entries = [901, 902, 903, 904].map(n => ({ ...ParseBilibili(`av${n}`), duration: 10 })); let calls = 0, started, release;
+  const directory = Temp(t), entries = [901, 902, 903, 904, 905, 906].map(n => ({ ...ParseBilibili(`av${n}`), duration: 10 })); let calls = 0, started, release;
   const first = new Promise(resolve => started = resolve), held = new Promise(resolve => release = resolve);
   const library = new OfflineLibrary({ directory: path.join(directory, 'downloads'), settingsFile: path.join(directory, 'settings.json'), ffmpeg: process.execPath,
     resolve: (entry, kind, signal, { height }) => ++calls === 1 ? new Promise((_r, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })) : Promise.resolve({ url: entry.url, kind, height, duration: 10, streams: [{ size: 1048576 }] }),
     transfer: async (_f, _s, file, _u, signal, progress) => { fs.writeFileSync(file, 'raw'); progress(3, 1048576); started(); await held; signal.throwIfAborted(); return 3; }, assemble: async (_e, _p, _f, file) => { fs.writeFileSync(file, 'saved'); return 10; } });
   const pending = library.Estimate(entries, { kind: 'audio', height: 360, playlistId: 'p' }), rejected = assert.rejects(pending, /abort/i); library.Start(entries, { kind: 'audio', height: 360, playlistId: 'p' }); await first; await rejected;
-  assert.ok(calls < entries.length + 1); assert.ok(library.Snapshot().job.estimate.checked > 0); assert.equal(library.job.finished, 0); release(); await library.done; assert.equal(library.job.completed, 4); assert.equal(calls, 5);
+  assert.ok(calls < entries.length + 1); assert.ok(library.Snapshot().job.estimate.checked > 0); assert.equal(library.job.finished, 0); release(); await library.done; assert.equal(library.job.completed, 6); assert.equal(calls, 7);
 });
 test('066 Drive update URL validates HTTPS and host and settings survive restart', t => {
   const directory = Temp(t), store = new Store(directory), url = 'https://drive.google.com/drive/folders/test'; assert.equal(DriveURL(''), 'https://drive.google.com/drive/u/0/my-drive'); store.Apply({ type: 'settings', settings: { releaseDriveURL: url } }); assert.equal(new Store(directory).data.settings.releaseDriveURL, url);

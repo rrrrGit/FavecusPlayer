@@ -7,7 +7,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.8.0"
+    MARKETING_VERSION: "0.8.1"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   FavecusPlayer:
@@ -46,6 +46,7 @@ targets:
               - favecus
     settings:
       base:
+        SWIFT_OBJC_BRIDGING_HEADER: FavecusPlayer/Playback/LevelTap.h
         PRODUCT_BUNDLE_IDENTIFIER: dev.favecus.player
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: FavecusPlayer

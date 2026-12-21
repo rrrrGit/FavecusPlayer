@@ -153,37 +153,41 @@ async function ExtractDashFrame(options, seconds) {
 }
 
 // ダウンロード直後の高画質サムネイル判定（PC版・iPhone版と同一方針）：
-// ・動画保存（360p/720p等）：既存表紙が正常＋顔あり／中央ジャケットなら追加通信ゼロで維持。
-//   それ以外は手元の保存動画で2段階探索（6→12候補）して最良の秒数 t を決定し、表紙に勝った場合だけ
-//   保存画質より高画質な DASH ストリーム（最大1080p）の t 秒の 1 セグメントだけを Range 取得して 1920px 上限で保存する。
-// ・音声のみ保存（案2）：既存表紙が正常なら追加通信ゼロで維持。表紙が未取得・不良のときだけ
-//   代表 3 時点を 1080p DASH から Range 取得して最良 1 コマを採用する。
+// ・音声保存・動画保存のどちらも共通：既存表紙が正常（!flat）なら追加通信・動画探索を行わずそのまま維持する
+//   （音声のみ保存時と動画追加保存時でサムネイルが変わったり別ファイルが増えたりするのを防ぐ）。
+// ・表紙が未取得・不良（暗転・白飛び・単色等）のときだけ、動画保存ではローカル2段階探索（6→12候補）→必要に応じ1080p Range 1セグメント、
+//   音声保存では代表3時点の1080p Range取得から最良1コマを1920px上限で採用する。
 async function ImproveDownloadedThumbnail({ fetch, ffmpeg, analyze, image, file, kind, height = 0, duration = 0, thumbnailVideo = null, referer = '', signal, localExtract, dashExtractor }) {
   if (typeof analyze !== 'function') return { image: image || null, improved: false, source: 'cover' };
   const existing = image ? analyze(image) : null;
 
   if (kind === 'video') {
-    if (existing && !existing.flat && (existing.hasFace || existing.pillarbox)) {
+    if (existing && !existing.flat) {
       return { image, improved: true, source: 'cover' };
     }
     if (!file) return { image: image || null, improved: false, source: 'cover' };
     const extract = localExtract || ((target, seconds, opts) => LocalImage(ffmpeg, target, seconds, opts));
     const { stage1, stage2 } = CandidateStages(Number(duration));
-    let best = null, foundFace = false;
+    let best = null, foundStrongFace = false;
     const scan = async list => {
-      for (const seconds of list) {
-        signal?.throwIfAborted?.();
-        let frame = null;
-        try { frame = await extract(file, seconds, { maxSide: 720, format: 'jpeg' }); } catch { continue; }
-        if (!frame) continue;
-        const info = analyze(frame);
-        if (!info || info.flat) continue;
-        if (info.hasFace) foundFace = true;
-        if (!best || info.score > best.score) best = { image: frame, score: info.score, hasFace: !!info.hasFace, seconds };
-      }
+      let cursor = 0;
+      const runWorker = async () => {
+        while (cursor < list.length) {
+          signal?.throwIfAborted?.();
+          const seconds = list[cursor++];
+          let frame = null;
+          try { frame = await extract(file, seconds, { maxSide: 720, format: 'jpeg' }); } catch { continue; }
+          if (!frame) continue;
+          const info = analyze(frame);
+          if (!info || info.flat) continue;
+          if (info.strongFace ?? info.hasFace) foundStrongFace = true;
+          if (!best || info.score > best.score) best = { image: frame, score: info.score, hasFace: !!info.hasFace, seconds };
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(3, list.length) }, () => runWorker()));
     };
     await scan(stage1);
-    if (!foundFace && stage2.length) await scan(stage2);
+    if (!foundStrongFace && stage2.length) await scan(stage2);
     if (!best) return { image: image || null, improved: false, source: 'cover' };
 
     const wins = !existing || existing.flat || best.score > existing.score + COVER_BONUS;

@@ -257,12 +257,12 @@ struct SiblingPlaylistPickerSheet: View {
                     } else {
                         ForEach(filtered) { list in
                             let isCurrent = list.id == currentId
-                            let covers = coverCollageInfo(of: list, document: document, services: services)
+                            let cover = firstCoverInfo(of: list, document: document, services: services)
                             Button {
                                 onPick(list.id)
                             } label: {
                                 HStack(spacing: 12) {
-                                    CollageCover(covers: covers, aspectRatio: 1, placeholderSize: 18)
+                                    SquareCover(image: cover?.image, focus: cover?.focus, aspectRatio: 1, placeholderSize: 18)
                                         .frame(width: 46, height: 46)
                                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                         .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.coverLine, lineWidth: 1))
@@ -350,13 +350,13 @@ struct PlaylistLocations: ViewModifier {
                 NavigationStack {
                     List(current.places, id: \.playlistId) { place in
                         let list = document?.playlist(place.playlistId)
-                        let covers = list.map { coverCollageInfo(of: $0, document: document, services: services) } ?? []
+                        let cover = list.flatMap { firstCoverInfo(of: $0, document: document, services: services) }
                         Button {
                             picked = place
                             request = nil
                         } label: {
                             HStack(spacing: 12) {
-                                CollageCover(covers: covers, aspectRatio: 1, placeholderSize: 16)
+                                SquareCover(image: cover?.image, focus: cover?.focus, aspectRatio: 1, placeholderSize: 16)
                                     .frame(width: 40, height: 40)
                                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                     .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.coverLine, lineWidth: 1))

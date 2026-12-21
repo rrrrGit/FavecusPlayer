@@ -52,7 +52,7 @@ struct ArtworkTile: View {
     }
 }
 
-/// 焦点（focus）があればそこを中心に、なければ中央を基準に scaledToFill で切り抜く共通画像ビュー。
+/// 常に画像の中央の一定座標を基準に scaledToFill で切り抜く共通画像ビュー。
 /// clipped() は見た目だけを切り抜き当たり判定を切らないため、拡大画像本体は hit-testing を無効化し枠内へ限定する。
 struct FocusedCoverImage: View {
     let image: UIImage
@@ -62,29 +62,12 @@ struct FocusedCoverImage: View {
         GeometryReader { proxy in
             let w = proxy.size.width
             let h = proxy.size.height
-            if let focus, image.size.width > 0, image.size.height > 0, w > 0, h > 0 {
-                let scale = max(w / image.size.width, h / image.size.height)
-                let drawW = image.size.width * scale
-                let drawH = image.size.height * scale
-                let maxDX = max(0, (drawW - w) / 2)
-                let maxDY = max(0, (drawH - h) / 2)
-                let dx = min(maxDX, max(-maxDX, (0.5 - focus.x) * drawW))
-                let dy = min(maxDY, max(-maxDY, (0.5 - focus.y) * drawH))
-                Image(uiImage: image)
-                    .resizable()
-                    .frame(width: drawW, height: drawH)
-                    .offset(x: dx, y: dy)
-                    .frame(width: w, height: h)
-                    .clipped()
-                    .allowsHitTesting(false)
-            } else {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: w, height: h)
-                    .clipped()
-                    .allowsHitTesting(false)
-            }
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: w, height: h)
+                .clipped()
+                .allowsHitTesting(false)
         }
         .clipped()
         .contentShape(Rectangle())
@@ -112,124 +95,6 @@ struct SquareCover: View {
         .clipped()
         .contentShape(Rectangle())
     }
-}
-
-/// コラージュ表示用の画像とスマートクロップ焦点。
-struct CoverTileInfo {
-    let image: UIImage
-    let focus: ArtworkFocus?
-}
-
-/// 4曲以上の異なる画像があるときは自動で2x2の4分割コラージュ、4枚未満はSquareCover 1枚表示にする。
-struct CollageCover: View {
-    let covers: [CoverTileInfo]
-    var aspectRatio: CGFloat = 1
-    var placeholderSize: CGFloat = 36
-
-    var body: some View {
-        if covers.count >= 4 {
-            VStack(spacing: 1) {
-                HStack(spacing: 1) {
-                    FocusedCoverImage(image: covers[0].image, focus: covers[0].focus)
-                    FocusedCoverImage(image: covers[1].image, focus: covers[1].focus)
-                }
-                HStack(spacing: 1) {
-                    FocusedCoverImage(image: covers[2].image, focus: covers[2].focus)
-                    FocusedCoverImage(image: covers[3].image, focus: covers[3].focus)
-                }
-            }
-            .background(Theme.background)
-            .aspectRatio(aspectRatio, contentMode: .fit)
-            .clipped()
-            .contentShape(Rectangle())
-        } else {
-            SquareCover(image: covers.first?.image, focus: covers.first?.focus, aspectRatio: aspectRatio, placeholderSize: placeholderSize)
-        }
-    }
-}
-
-/// リスト代表画像用の最大4曲（異なる動画・ローカルソース）を集める。
-/// 4枚揃っていれば2x2コラージュ用に4枚を返し、4枚未満または未読込の途中段階では先頭1枚（あれば）のみ返す。
-@MainActor
-func coverCollageInfo(of list: PlaylistItem, document: LibraryDocument?, services: Services, maxCount: Int = 4, thumbnail: Bool = true) -> [CoverTileInfo] {
-    _ = services.artwork.revision
-    var candidateKeys: [String] = []
-    var seenSources = Set<String>()
-
-    func appendEntry(_ entry: EntryItem) {
-        guard candidateKeys.count < maxCount, let key = services.downloads?.entryKeys[entry.id] else { return }
-        let sourceKey: String
-        if entry.type == "local" {
-            sourceKey = "local:\(entry.fileName ?? entry.id)"
-        } else {
-            sourceKey = "video:\(entry.videoId ?? entry.url ?? key)"
-        }
-        guard !seenSources.contains(sourceKey) else { return }
-        if thumbnail {
-            guard services.artwork.hasKnownImage(for: key) else { return }
-        } else {
-            guard services.artwork.hasImage(for: key) else { return }
-        }
-        seenSources.insert(sourceKey)
-        candidateKeys.append(key)
-    }
-
-    func collectSubtree(_ current: PlaylistItem, depth: Int, visited: inout Set<String>) {
-        guard candidateKeys.count < maxCount, depth <= 4, visited.insert(current.id).inserted else { return }
-        for entry in current.entries {
-            appendEntry(entry)
-            if candidateKeys.count >= maxCount { return }
-        }
-        guard let document else { return }
-        for child in document.children(of: current.id) {
-            collectSubtree(child, depth: depth + 1, visited: &visited)
-            if candidateKeys.count >= maxCount { return }
-        }
-    }
-
-    // 1) リスト自身の曲から優先
-    for entry in list.entries {
-        appendEntry(entry)
-        if candidateKeys.count >= maxCount { break }
-    }
-    // 2) 直下の子リストから代表曲を1枚ずつ拾い、ブランド親リストでも偏らず4分割にする
-    if candidateKeys.count < maxCount, let document {
-        for child in document.children(of: list.id) {
-            let before = candidateKeys.count
-            var visited = Set<String>([list.id])
-            func pickFirst(_ node: PlaylistItem, depth: Int) {
-                guard candidateKeys.count == before, depth <= 4, visited.insert(node.id).inserted else { return }
-                for entry in node.entries {
-                    appendEntry(entry)
-                    if candidateKeys.count > before { return }
-                }
-                for grand in document.children(of: node.id) {
-                    pickFirst(grand, depth: depth + 1)
-                    if candidateKeys.count > before { return }
-                }
-            }
-            pickFirst(child, depth: 1)
-            if candidateKeys.count >= maxCount { break }
-        }
-    }
-    // 3) まだ4枚未満なら子孫全体から補完
-    if candidateKeys.count < maxCount, let document {
-        var visited = Set<String>()
-        collectSubtree(list, depth: 0, visited: &visited)
-    }
-
-    if candidateKeys.isEmpty { return [] }
-    let keysToLoad = candidateKeys.count >= 4 ? Array(candidateKeys.prefix(4)) : [candidateKeys[0]]
-    var loaded: [CoverTileInfo] = []
-    for key in keysToLoad {
-        let image = thumbnail ? services.artwork.thumbnailImage(for: key) : services.artwork.image(for: key)
-        if let image {
-            loaded.append(CoverTileInfo(image: image, focus: services.artwork.focus(for: key)))
-        }
-    }
-    if loaded.count >= 4 { return Array(loaded.prefix(4)) }
-    if let first = loaded.first { return [first] }
-    return []
 }
 
 /// リストの画像とスマートクロップ焦点：そのリストの先頭の曲のサムネイル。曲がなければ子のリストの先頭から探す。

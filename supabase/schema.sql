@@ -318,6 +318,9 @@ create table if not exists public.sync_title_words (
   words      jsonb  not null default '[]'::jsonb check (jsonb_typeof(words) = 'array' and jsonb_array_length(words) <= 200 and pg_column_size(words) <= 65536),
   updated_at bigint not null default 0 check (updated_at >= 0)
 );
+-- 既存のテーブルは create table では制約が変わらないため、上限を付け直す（旧上限 32768）。
+alter table public.sync_title_words drop constraint if exists sync_title_words_words_check;
+alter table public.sync_title_words add constraint sync_title_words_words_check check (jsonb_typeof(words) = 'array' and jsonb_array_length(words) <= 200 and pg_column_size(words) <= 65536);
 create or replace function public.sync_title_words_before() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin

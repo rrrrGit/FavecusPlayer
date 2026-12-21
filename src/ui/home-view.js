@@ -2,44 +2,6 @@
 (function (root) {
   const tree = typeof module !== 'undefined' && module.exports ? require('./library-tree.js') : root.FavecusTree;
   const PAGE_SIZE = 24;
-  function CoverKey(entry) {
-    if (!entry) return '';
-    if (entry.type === 'local') return `local:${entry.fileName || entry.id}`;
-    return `video:${entry.videoId || entry.url || entry.id}`;
-  }
-  function CollectCovers(data, rootId, map, max = 4) {
-    const out = [], seenKeys = new Set();
-    const push = (playlistId, entry) => {
-      if (!entry || out.length >= max) return;
-      const key = CoverKey(entry);
-      if (seenKeys.has(key)) return;
-      seenKeys.add(key);
-      out.push({ playlistId, entryId: entry.id });
-    };
-    const rootList = map.get(rootId);
-    if (!rootList) return out;
-    // 1) リスト自身の曲から優先して集める
-    for (const entry of rootList.entries) {
-      push(rootList.id, entry);
-      if (out.length >= max) return out;
-    }
-    // 2) 直下の子リストが複数ある親は、各子リストの先頭代表曲を1枚ずつ拾ってバランスよく4分割する
-    const directChildren = tree.Ordered(data, (rootList.childIds || []).filter(cid => cid !== rootId && map.has(cid)));
-    for (const cid of directChildren) {
-      for (const sub of tree.Walk(data, [cid])) {
-        if (sub.entries.length) { push(sub.id, sub.entries[0]); break; }
-      }
-      if (out.length >= max) return out;
-    }
-    // 3) 4枚未満なら子孫の全曲から残りを補完する
-    for (const list of tree.Walk(data, [rootId])) {
-      for (const entry of list.entries) {
-        push(list.id, entry);
-        if (out.length >= max) return out;
-      }
-    }
-    return out;
-  }
   function Page(data, { path = [], page = 0 } = {}) {
     const map = new Map(data.playlists.map(p => [p.id, p])), trail = [], seen = new Set();
     let ids = tree.Roots(data);
@@ -57,8 +19,7 @@
         count += list.entries.length;
         if (!first && list.entries.length) first = { playlistId: list.id, entryId: list.entries[0].id };
       }
-      const covers = CollectCovers(data, id, map, 4);
-      return { id, name: p.name, cover: first, covers, ownCount: p.entries.length,
+      return { id, name: p.name, cover: first, ownCount: p.entries.length,
         count,
         childCount: new Set((p.childIds || []).filter(child => map.has(child) && child !== id && !seen.has(child))).size,
         includeInAll: p.includeInAll !== false };
@@ -128,21 +89,11 @@
     for (const card of view.cards) {
       const article = el('article', 'home-card'); article.dataset.playlistId = card.id;
       const media = el('div', 'home-card-media');
-      // 異なる4曲以上あるリストは自動で2x2の4分割コラージュ、4曲未満は先頭1曲のサムネイルを表示する。
+      // プレイリスト代表画像は常に先頭1曲のサムネイルを表示する。
       const open = button('', 'home-card-open', () => options.onOpen(card.id), `${card.name}を開く`);
-      if (card.covers?.length >= 4) {
-        const collage = el('span', 'home-cover home-cover-collage');
-        for (const ref of card.covers.slice(0, 4)) {
-          const tile = el('img', 'home-cover-tile'); tile.src = 'music.png'; tile.alt = ''; tile.draggable = false;
-          if (options.artwork) options.artwork.Add(tile, ref.playlistId, ref.entryId);
-          collage.append(tile);
-        }
-        open.append(collage);
-      } else {
-        const image = el('img', 'home-cover'); image.src = 'music.png'; image.alt = ''; image.draggable = false;
-        if (card.cover && options.artwork) options.artwork.Add(image, card.cover.playlistId, card.cover.entryId);
-        open.append(image);
-      }
+      const image = el('img', 'home-cover'); image.src = 'music.png'; image.alt = ''; image.draggable = false;
+      if (card.cover && options.artwork) options.artwork.Add(image, card.cover.playlistId, card.cover.entryId);
+      open.append(image);
       // 左上：全体再生に含める（外している間は「全体オフ」表示で状態が一目で分かるようにする）
       const property = el('label', 'home-card-check' + (card.includeInAll ? '' : ' is-excluded')), check = el('input'); check.type = 'checkbox'; check.checked = card.includeInAll;
       check.setAttribute('aria-label', `${card.name}を全体再生に含める`); property.title = card.includeInAll ? '全体再生に含める（クリックで除外）' : '全体再生から除外中（クリックで含める）';
@@ -183,7 +134,7 @@
     status.setAttribute('role', 'status'); pager.append(previous, status, next); box.append(grid, pager);
     return view;
   }
-  const api = { PAGE_SIZE, Page, Render, Cleanup, CloseMenu, CollectCovers };
+  const api = { PAGE_SIZE, Page, Render, Cleanup, CloseMenu };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.FavecusHome = api;
 })(globalThis);

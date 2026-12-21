@@ -1058,7 +1058,7 @@ test('同じ階層への遷移ポップオーバーがサムネイルとSVG鍵�
   assert.ok(placeRows.length >= 2);
   assert.ok(placeRows.every(r => {
     const thumb = r.querySelector('.place-thumb');
-    return thumb?.tagName === 'img' || (thumb?.classList.contains('cover-collage') && thumb.querySelectorAll('img').length === 4);
+    return thumb?.tagName === 'img';
   }));
   assert.ok(placeRows.some(r => r.querySelector('.playlist-lock-badge')));
 });
@@ -1227,16 +1227,15 @@ test('追加先・移動先・親選択ピッカーにサムネイルが付き�
   h.run('CloseModal()');
 });
 
-test('異なる4曲以上あるリストはホームカードと同階層ポップオーバーで自動4分割表示になる', async t => {
+test('4曲以上あるリストでもホームカードと同階層ポップオーバーは4分割せず単一サムネイル表示になる', async t => {
   const h = await Harness(t), ids = ParentTree(h);
   h.node('all-lists').onclick();
   const homeCard = h.node('home').querySelectorAll('.home-card').find(n => n.dataset.playlistId === h.id);
-  assert.ok(homeCard.querySelector('.home-cover-collage'), '12曲ある親リストは4分割コラージュになる');
-  assert.equal(homeCard.querySelectorAll('.home-cover-tile').length, 4);
+  assert.equal(homeCard.querySelector('.home-cover-collage'), undefined, '4分割コラージュは表示しない');
+  assert.equal(homeCard.querySelector('.home-cover')?.tagName, 'img');
   const otherCard = h.node('home').querySelectorAll('.home-card').find(n => n.dataset.playlistId === ids.other);
-  assert.equal(otherCard.querySelector('.home-cover-collage'), undefined, '4曲未満は1枚表示のまま');
+  assert.equal(otherCard.querySelector('.home-cover-collage'), undefined);
 
-  // 同階層ポップオーバーでも4曲以上あるリストだけ4分割になる
   const s = h.store;
   s.Apply({ type: 'add', playlistId: ids.a, urls: ['av201', 'av202', 'av203', 'av204'].join('\n') });
   h.emit('state', s.Snapshot());
@@ -1245,8 +1244,8 @@ test('異なる4曲以上あるリストはホームカードと同階層ポッ�
   const menu = h.document.body.querySelector('.crumb-jump-menu');
   const itemA = menu.querySelectorAll('.crumb-jump-item').find(i => i.dataset.playlistId === ids.a);
   const itemB = menu.querySelectorAll('.crumb-jump-item').find(i => i.dataset.playlistId === ids.b);
-  assert.ok(itemA.querySelector('.cover-collage'));
-  assert.equal(itemA.querySelectorAll('.cover-collage-tile').length, 4);
+  assert.equal(itemA.querySelector('.cover-collage'), undefined);
+  assert.equal(itemA.querySelector('.crumb-jump-thumb')?.tagName, 'img');
   assert.equal(itemB.querySelector('.cover-collage'), undefined);
 });
 

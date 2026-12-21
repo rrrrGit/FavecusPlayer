@@ -89,7 +89,7 @@ test('settings shows grouped category buttons, back discards unsaved edits, and 
   assert.deepEqual(groups.map(g => g.querySelector('h4').textContent), ['再生・表示', 'アカウント・連携', 'ライブラリ管理', 'アプリ・ヘルプ']);
   const buttons = h.node('settings-sections').querySelectorAll('button');
   assert.deepEqual(buttons.map(b => b.dataset.setting), [
-    'playback', 'shuffle', 'output', 'autolist', 'keys', 'taskbar',
+    'playback', 'downloads', 'shuffle', 'output', 'autolist', 'keys', 'taskbar',
     'sync', 'discord',
     'transfer', 'title-words', 'audit', 'stats', 'trash',
     'release', 'help',
