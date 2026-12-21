@@ -22,8 +22,8 @@ final class TrashTests: XCTestCase {
         return formatter.string(from: date)
     }
 
-    private func item(_ id: String, deleted: Date) -> String {
-        let object: [String: Any] = ["id": id, "kind": "entry", "label": "曲「\(id)」", "deletedAt": isoText(deleted), "playlistId": "p", "index": 0]
+    private func item(_ id: String, deleted: Date, index: Int = 0) -> String {
+        let object: [String: Any] = ["id": id, "kind": "entry", "label": "曲「\(id)」", "deletedAt": isoText(deleted), "playlistId": "p", "index": index]
         return String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self)
     }
 
@@ -42,17 +42,26 @@ final class TrashTests: XCTestCase {
         XCTAssertTrue(TrashStore(directory: directory, now: { [unowned self] in self.clock }).items.isEmpty)
     }
 
-    func testItemsOlderThanThirtyDaysAreDroppedAndTheNewestTwoHundredKept() {
+    func testItemsOlderThanThirtyDaysAreDroppedAndTheNewestKeptUpToTheLimit() {
         let store = TrashStore(directory: directory, now: { [unowned self] in self.clock })
         store.add(json: item("old", deleted: clock.addingTimeInterval(-31 * 86400)))
         store.add(json: item("fresh", deleted: clock.addingTimeInterval(-3 * 86400)))
         XCTAssertEqual(store.items.map(\.id), ["fresh"], "30日を過ぎたものは入れない")
-        for n in 0..<250 { store.add(json: item("n\(n)", deleted: clock.addingTimeInterval(TimeInterval(-n)))) }
+        store.batch { for n in 0..<(TrashStore.maxItems + 50) { store.add(json: item("n\(n)", deleted: clock.addingTimeInterval(TimeInterval(-n)))) } }
         XCTAssertEqual(store.items.count, TrashStore.maxItems)
         store.remove(id: store.items[0].id)
         XCTAssertEqual(store.items.count, TrashStore.maxItems - 1)
         store.clear()
         XCTAssertTrue(TrashStore(directory: directory, now: { [unowned self] in self.clock }).items.isEmpty)
+    }
+
+    func testSongsRemovedTogetherAreAllKeptAndListedInTheirOriginalOrder() {
+        let store = TrashStore(directory: directory, now: { [unowned self] in self.clock })
+        store.add(json: item("before", deleted: clock.addingTimeInterval(-60)))
+        store.batch { for n in (0..<300).reversed() { store.add(json: item("n\(n)", deleted: clock, index: n)) } }
+        XCTAssertEqual(store.items.map(\.id), (0..<300).map { "n\($0)" } + ["before"], "200曲を超えても残り、元の並び順になる")
+        let again = TrashStore(directory: directory, now: { [unowned self] in self.clock })
+        XCTAssertEqual(again.items.map(\.id), store.items.map(\.id))
     }
 
     private func makeStore() throws -> LibraryStore {
@@ -81,6 +90,39 @@ final class TrashTests: XCTestCase {
         XCTAssertTrue(reopened.trash.items.isEmpty)
         // 同じ項目を、もう一度戻そうとしても（保管にない）、何も変わらない
         XCTAssertEqual(reopened.document?.playlists.filter { $0.id == target.id }.count, 1)
+    }
+
+    func testSongsRemovedTogetherReturnInOrderAndOnlyFailuresStayInTheTrash() async throws {
+        let store = try makeStore()
+        await store.load()
+        let list = try XCTUnwrap(store.document?.playlists.first).id
+        for n in 1...5 { store.perform(["type": "add-video", "playlistId": list, "url": "https://www.bilibili.com/video/av\(100 + n)/", "title": "曲\(n)"]) }
+        await store.waitUntilIdle()
+        let original = try XCTUnwrap(store.document?.playlist(list)).entries.map(\.id)
+        XCTAssertEqual(original.count, 5)
+        let removed = Array(original[1...3])
+        store.perform(["type": "remove-many", "playlistId": list, "entryIds": removed])
+        await store.waitUntilIdle()
+        XCTAssertEqual(store.trash.items.count, 3)
+        store.restoreFromTrash(ids: store.trash.items.map(\.id))
+        await store.waitUntilIdle()
+        XCTAssertEqual(store.document?.playlist(list)?.entries.map(\.id), original)
+        XCTAssertTrue(store.trash.items.isEmpty)
+        // 続けて1曲ずつ外しても、新しい順に戻せば元の並びになる
+        for id in [original[0], original[2]] { store.perform(["type": "remove", "playlistId": list, "entryId": id]) }
+        await store.waitUntilIdle()
+        store.restoreFromTrash(ids: store.trash.items.map(\.id))
+        await store.waitUntilIdle()
+        XCTAssertEqual(store.document?.playlist(list)?.entries.map(\.id), original)
+        // 同じ動画を登録し直した曲だけは戻せず、保管に残る
+        store.perform(["type": "remove-many", "playlistId": list, "entryIds": removed])
+        store.perform(["type": "add-video", "playlistId": list, "url": "https://www.bilibili.com/video/av103/", "title": "登録し直した曲"])
+        await store.waitUntilIdle()
+        store.restoreFromTrash(ids: store.trash.items.map(\.id))
+        await store.waitUntilIdle()
+        XCTAssertEqual(store.document?.playlist(list)?.entries.count, 5)
+        XCTAssertEqual(store.trash.items.count, 1)
+        XCTAssertTrue(store.notice?.contains("戻せなかった1件") == true, store.notice ?? "（通知なし）")
     }
 
     func testAFailedRestoreKeepsTheTrashedItemAndExplainsWhy() async throws {

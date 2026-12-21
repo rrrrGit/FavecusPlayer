@@ -778,8 +778,11 @@ function SyncPlayingQueue(notify = true) {
   if (!list?.entries.some(e => e.id === current.entryId)) StopPlayer();
   else {
     const scope = queue.playlistId === '*' || AUTO_NAMES[queue.playlistId] || store.data.playlists.some(p => p.id === queue.playlistId) ? queue.playlistId : list.id;
-    const entries = ScopeEntries(scope);
-    if (!entries.some(e => e.id === current.entryId)) { if (scope === '*') { StopPlayer(); return; } queue.Start(list.id, store.Entries(list.id), current.entryId, store.data.settings.shuffle); }
+    const entries = ScopeEntries(scope), inScope = entries.some(e => e.id === current.entryId);
+    // 「次に再生」などでほかのリストから割り込んだ曲の再生中は、元のキューを保つ（共通JSの QueueSyncState と同じ）
+    const inserted = !inScope && scope === queue.playlistId && queue.extra.has(current.entryId);
+    if (inserted) queue.catalog.set(current.entryId, { ...list.entries.find(e => e.id === current.entryId), playlistId: list.id });
+    if (!inScope && !inserted) { if (scope === '*') { StopPlayer(); return; } queue.Start(list.id, store.Entries(list.id), current.entryId, store.data.settings.shuffle); }
     else queue.Sync(scope, entries, current.entryId, store.data.settings.shuffle);
     current.queuePlaylistId = queue.playlistId;
     if (notify) Emit('queue', QueueState());
@@ -932,7 +935,7 @@ async function Start() {
   trashStore = new TrashStore(path.join(app.getPath('userData'), 'trash.json'));
   favorites = new FavoriteStore(path.join(app.getPath('userData'), 'favorites.json'));
   loudness = new LoudnessStore(path.join(app.getPath('userData'), 'loudness.json'), ffmpeg, { downloads: savedAudioPaths });
-  store = new Store(app.getPath('userData'), { trash: item => trashStore.Add(item), committed: () => { offline?.ScheduleCleanup(); sync?.Changed(); }, convertWma: (source, destination) => ConvertWma(ffmpeg, source, destination) });
+  store = new Store(app.getPath('userData'), { trash: items => trashStore.Add(items), committed: () => { offline?.ScheduleCleanup(); sync?.Changed(); }, convertWma: (source, destination) => ConvertWma(ffmpeg, source, destination) });
 
   // プレイリストの同期（既定はオフ。利用者が設定で有効にしたときだけ動く）。library.jsonが正本で、同期の状態はuserData/sync/にある。
   const syncDirectory = path.join(app.getPath('userData'), 'sync');

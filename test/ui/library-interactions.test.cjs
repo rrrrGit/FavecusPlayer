@@ -1294,9 +1294,10 @@ test('名前変更・並び替え・階層変更・曲移動・削除の直後�
   const trashItems = [];
   const origAction = h.api.action;
   h.api.trashList = async () => [...trashItems];
-  h.api.trashRestore = async id => {
-    const idx = trashItems.findIndex(x => x.id === id);
-    if (idx >= 0) {
+  h.api.trashRestore = async ids => {
+    for (const id of [ids].flat()) {
+      const idx = trashItems.findIndex(x => x.id === id);
+      if (idx < 0) continue;
       const [restored] = trashItems.splice(idx, 1);
       s.Playlist(restored.playlistId).entries.unshift(restored.entry);
     }
@@ -1344,4 +1345,34 @@ test('右クリックメニューからリンク切れURL差し替えモーダ�
   assert.equal(s.Entry(h.id, entry.id).videoId, 'BV1zz411c7mD');
   assert.equal(s.Playlist(ids.other).entries[0].videoId, 'BV1zz411c7mD');
   assert.match(h.node('toast').textContent, /2箇所のURLを差し替えました/);
+});
+
+test('一括で外した曲の「元に戻す」は画面の状態を壊さず、戻せなかった件数も知らせる', async t => {
+  const h = await Harness(t), s = h.store, list = s.Playlist(h.id), original = list.entries.map(e => e.id), kept = [];
+  s.options.trash = items => kept.push(...items);
+  h.api.trashList = async () => kept.map(item => ({ id: item.id, label: item.label }));
+  h.node('entries').before = bar => { h.nodes.set(bar.id, bar); for (const n of bar.querySelectorAll('*')) if (n.id) h.nodes.set(n.id, n); };
+  let refuse = 0;
+  // 本体の trash:restore と同じく、残っている保管の一覧（配列）を返す
+  h.api.trashRestore = async ids => {
+    assert.ok(Array.isArray(ids), '1回の呼び出しでまとめて戻す');
+    const items = kept.filter(item => ids.includes(item.id)).slice(refuse);
+    s.Apply({ type: 'restore', items });
+    for (const item of items) kept.splice(kept.indexOf(item), 1);
+    return kept.map(item => ({ id: item.id }));
+  };
+  const removeThree = async () => {
+    h.run(`SetSelectionMode(true); for (const e of state.playlists.find(p => p.id === '${h.id}').entries.slice(1, 4)) selectedEntries.set(e.id, { playlistId: '${h.id}', entryId: e.id }); BulkRemove()`);
+    await h.submit();
+    assert.equal(s.Playlist(h.id).entries.length, original.length - 3);
+    await h.node('toast').querySelector('.toast-undo').events.click();
+  };
+  await removeThree();
+  assert.deepEqual(s.Playlist(h.id).entries.map(e => e.id), original);
+  assert.equal(h.run('Array.isArray(state)'), false);
+  assert.equal(h.run(`state.playlists.find(p => p.id === '${h.id}').entries.length`), original.length);
+  assert.match(h.node('toast').textContent, /3曲を元に戻しました/);
+  refuse = 1;
+  await removeThree();
+  assert.match(h.node('toast').textContent, /2件を元に戻しました。戻せなかった1件/);
 });

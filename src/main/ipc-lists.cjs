@@ -26,11 +26,13 @@ module.exports = function RegisterLists(ctx) {
     const ids = FavoriteIds(); Emit('favorites', ids); return ids;
   });
   Handle('trash:list', () => { const list = S.trashStore.List(); if (S.trashStore.TakePruned()) S.offline?.ScheduleCleanup(); return list; });
-  Handle('trash:restore', id => {
-    const item = S.trashStore.Get(String(id));
-    if (!item) throw new Error('この項目は、すでに保管の期限が切れたか、なくなっています。');
-    const state = S.store.Apply({ type: 'restore', item });
-    if (!S.trashStore.Remove(item.id)) Notify('復元しましたが、最近削除の一覧を保存できませんでした。');
+  // 1件のID、またはIDの配列（まとめて外した曲の「元に戻す」）。配列では、戻せなかった項目だけを保管に残す。
+  Handle('trash:restore', input => {
+    const items = [...new Set([input].flat().map(String))].map(id => S.trashStore.Get(id)).filter(Boolean);
+    if (!items.length) throw new Error('この項目は、すでに保管の期限が切れたか、なくなっています。');
+    const Present = () => { const ids = new Set(S.store.data.playlists.flatMap(p => [p.id, ...p.entries.map(e => e.id)])); return item => ids.has((item.entry || item.playlist).id); };
+    const before = Present(), state = S.store.Apply(items.length === 1 ? { type: 'restore', item: items[0] } : { type: 'restore', items }), after = Present();
+    if (!S.trashStore.Remove(items.filter(item => !before(item) && after(item)).map(item => item.id))) Notify('復元しましたが、最近削除の一覧を保存できませんでした。');
     SyncPlayingQueue(false); Emit('state', state);
     if (S.favorites) Emit('favorites', FavoriteIds());
     return S.trashStore.List();

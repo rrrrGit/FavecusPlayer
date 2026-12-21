@@ -961,3 +961,50 @@ test('P0-7/P0-8: Bilibili保存曲のdownloads:revealが開き、再生中Bilibi
   h.ipcMain.emit('media:state', { sender: newView.webContents, senderFrame: newView.webContents.mainFrame }, { url: 'https://www.bilibili.com/video/BV1yy411c7mD/', title: '新動画', position: 12, duration: 180, paused: false });
   assert.equal((await h.invoke('app:state')).playback?.position, 12);
 });
+
+for (const shuffle of [false, true]) test(`ほかのリストから割り込ませた曲の再生中にライブラリを変えても元のキューを保つ（シャッフル${shuffle ? 'オン' : 'オフ'}）`, async t => {
+  const h = await MainHarness(t), A = h.store.data.activePlaylistId;
+  await h.invoke('library:action', { type: 'add', playlistId: A, urls: 'av101\nav102\nav103\nav104' });
+  await h.invoke('library:action', { type: 'create', name: '別のリスト' }); const B = h.store.data.activePlaylistId;
+  await h.invoke('library:action', { type: 'add', playlistId: B, urls: 'av201\nav202' });
+  await h.invoke('library:action', { type: 'settings', settings: { shuffle } });
+  const own = h.store.Playlist(A).entries.map(e => e.id), [x] = h.store.Playlist(B).entries, queue = async () => (await h.invoke('app:state')).queue;
+  await h.invoke('player:play', A, own[0]);
+  await h.invoke('queue:insert', B, x.id, 'next'); await h.invoke('player:command', 'next');
+  const before = await queue(); assert.equal(before.timeline.current.id, x.id); assert.equal(before.playlistId, A);
+  await h.invoke('library:action', { type: 'title', playlistId: B, entryId: x.id, title: '新しい曲名' });
+  await h.invoke('library:favorite', A, own[2], true);
+  const after = await queue();
+  assert.equal(after.playlistId, A); assert.equal(after.timeline.current.id, x.id); assert.equal(after.timeline.current.title, '新しい曲名');
+  assert.deepEqual(after.timeline.upcoming.map(e => e.id), before.timeline.upcoming.map(e => e.id));
+  assert.deepEqual([...after.timeline.upcoming.map(e => e.id)].sort(), own.slice(1).sort());
+  await h.invoke('player:command', 'next'); assert.equal((await queue()).timeline.current.id, before.timeline.upcoming[0].id);
+  // 割り込んだ曲そのものを消したときは、これまでどおり止まる
+  await h.invoke('queue:insert', B, x.id, 'next'); await h.invoke('player:command', 'next');
+  await h.invoke('library:action', { type: 'remove', playlistId: B, entryId: x.id });
+  assert.equal((await h.invoke('app:state')).current, null);
+});
+
+test('trash:restore は配列でまとめて元の並びへ戻し、戻せなかった項目だけを保管に残す', async t => {
+  const h = await MainHarness(t), id = h.store.data.activePlaylistId;
+  await h.invoke('library:action', { type: 'add', playlistId: id, urls: 'av101\nav102\nav103\nav104\nav105' });
+  const entries = h.store.Playlist(id).entries.map(e => ({ id: e.id, url: e.url })), order = () => h.store.Playlist(id).entries.map(e => e.id);
+  const removed = entries.slice(1, 4).map(e => e.id);
+  await h.invoke('library:action', { type: 'remove-many', playlistId: id, entryIds: removed });
+  let trashed = (await h.invoke('trash:list')).map(item => item.id);
+  assert.equal((await h.invoke('trash:restore', [...trashed].reverse())).length, 0);
+  assert.deepEqual(order(), entries.map(e => e.id));
+  // 最近削除の画面から上から1件ずつ戻しても、元の並びになる
+  await h.invoke('library:action', { type: 'remove-many', playlistId: id, entryIds: removed });
+  for (const item of await h.invoke('trash:list')) await h.invoke('trash:restore', item.id);
+  assert.deepEqual(order(), entries.map(e => e.id));
+  // 外した曲と同じ動画を登録し直した場合、その曲だけ戻せない
+  await h.invoke('library:action', { type: 'remove-many', playlistId: id, entryIds: removed });
+  await h.invoke('library:action', { type: 'add', playlistId: id, urls: entries[2].url });
+  trashed = (await h.invoke('trash:list')).map(item => item.id);
+  const left = await h.invoke('trash:restore', trashed);
+  assert.equal(left.length, 1); assert.ok(left[0].id.endsWith(entries[2].id));
+  await assert.rejects(h.invoke('trash:restore', [left[0].id]), /同じ動画/);
+  await assert.rejects(h.invoke('trash:restore', ['missing']), /期限が切れたか/);
+  assert.equal((await h.invoke('trash:list')).length, 1);
+});

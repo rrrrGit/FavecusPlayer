@@ -86,7 +86,7 @@ test('remove-many captures individual trash items and shared App.Apply supports 
 test('Windows Store TransferEntries is all-or-nothing and remove-many archives per song', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-bulk-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const kept = [], store = new Store(dir, { trash: item => kept.push(item) });
+  const kept = [], store = new Store(dir, { trash: items => kept.push(...items) });
   const first = store.data.playlists[0].id;
   store.Apply({ type: 'add', playlistId: first, urls: 'https://www.bilibili.com/video/BV1aaaaaaaaa/\nhttps://www.bilibili.com/video/BV1bbbbbbbbb/\nhttps://www.bilibili.com/video/BV1ccccccccc/', title: '曲' });
   store.Apply({ type: 'create', name: '先', select: false });

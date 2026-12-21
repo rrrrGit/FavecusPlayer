@@ -385,6 +385,15 @@ function PrepareUndoForAction(action) {
   }
   return null;
 }
+// 最近削除から、まとめて元に戻す（trash:restore が返すのは、残っている保管の一覧。画面の状態は取り直す）。戻せた件数を返す。
+async function RestoreTrashed(ids) {
+  const left = new Set((await api.trashRestore(ids) || []).map(item => item.id));
+  const refreshed = await api.state?.();
+  if (refreshed?.state) { state = refreshed.state; Render(); }
+  const restored = ids.filter(id => !left.has(id)).length;
+  if (restored < ids.length) Toast(`${restored}件を元に戻しました。戻せなかった${ids.length - restored}件は「最近削除」に残っています。`);
+  return restored;
+}
 async function Action(action, { suppressUndo = false } = {}) {
   const undoPlan = suppressUndo ? null : PrepareUndoForAction(action);
   let beforeTrashIds = null;
@@ -400,11 +409,7 @@ async function Action(action, { suppressUndo = false } = {}) {
         const addedIds = afterList.filter(item => !beforeTrashIds.has(item.id)).map(item => item.id);
         if (addedIds.length) {
           undo = {
-            run: async () => {
-              for (const id of addedIds) await api.trashRestore(id);
-              const refreshed = await api.state?.();
-              if (refreshed?.state) { state = refreshed.state; Render(); }
-            }
+            run: () => RestoreTrashed(addedIds)
           };
         }
       } catch { undo = null; }

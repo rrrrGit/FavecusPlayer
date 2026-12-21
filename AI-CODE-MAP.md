@@ -25,7 +25,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 - `src/main/ipc-player.cjs`: プレイヤー制御・出力デバイス・再生速度・おやすみタイマー・再生ビュー境界・メディア状態受信
 - `src/main/ipc-queue.cjs`: 再生キューの並べ替え・追加・ジャンプ
 - `src/main/ipc-downloads.cjs`: オフライン保存（DL 開始・停止・削除・自動保存・重複音声の件数/容量確認 `downloads:duplicate-summary`・整理 `downloads:organize-audio`）
-- `src/main/ipc-lists.cjs`: 自動リスト・お気に入り・最近削除（ゴミ箱）
+- `src/main/ipc-lists.cjs`: 自動リスト・お気に入り・最近削除（ゴミ箱。`trash:restore` はIDまたはIDの配列を受け取る）
 - `src/main/ipc-account.cjs`: アカウント・Bilibili ブラウザ・ヘルプ
 - `src/main/ipc-system.cjs`: 同期（`sync:run`）・初期状態・再生統計・自動リスト設定・リスト表示設定・ライブラリ点検・ミニプレイヤー
 - `src/preloads/`: `ui.cjs`（メイン画面橋渡し）、`media.cjs`（Bilibili 再生ビュー）、`browse.cjs`（内蔵ブラウザ）、`mini.cjs`（ミニプレイヤー）

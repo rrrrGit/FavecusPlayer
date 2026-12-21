@@ -73,7 +73,7 @@ function TransferEntries(data, ctx, { playlistId, entryIds, destinationIds, mode
 function Apply(data, action, ctx) {
   if (!action || typeof action !== 'object' || !TYPES.has(action.type)) return false;
   // 最近削除からの復元（規則は trash.cjs）。全部成功か、例外（呼び出し側が操作前へ戻す）。
-  if (action.type === 'restore') { Trash.Restore(data, action.item, ctx.createId); return true; }
+  if (action.type === 'restore') { if (action.items) Trash.RestoreMany(data, action.items, ctx.createId); else Trash.Restore(data, action.item, ctx.createId); return true; }
   if (action.type === 'title-cleanup-words') {
     const words = ValidateTitleWords(action.words);
     data.settings = { ...(data.settings && typeof data.settings === 'object' ? data.settings : {}), titleCleanupWords: words };

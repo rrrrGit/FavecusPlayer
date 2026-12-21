@@ -133,9 +133,7 @@ function BulkRemove() {
         if (createdIds.length) {
           undo = {
             run: async () => {
-              for (const id of createdIds) state = await api.trashRestore(id);
-              Render();
-              Toast(`${createdIds.length}曲を元に戻しました。`);
+              if (await RestoreTrashed(createdIds) === createdIds.length) Toast(`${createdIds.length}曲を元に戻しました。`);
             }
           };
         }
