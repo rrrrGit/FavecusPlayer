@@ -1,0 +1,66 @@
+# v0.8.0 開発・検証記録
+
+## v0.8.0 同期通知による差分同期（2026-12-13）
+
+本人の sync_meta の更新を受けたら、既存の同期処理で差分を取得する。Windows版は定期同期を維持し、iOS版は前面のみ購読する。既存プロジェクトでは本人限定のRLSを確認した上で supabase/realtime.sql を適用する。プレイリストの形式変更はない。
+
+Windowsで自動テスト765件成功、13件スキップ。購読の開始を確認した。実機同士での反映時間、iOSの復帰・再接続は実機で未確認。
+
+## v0.8.0 レビュー指摘の修正（2026-12-13）
+
+- 削除ロック・最近削除：ロック拒否エラーに対象リスト名と親由来を明示。子孫込み一括削除の最近削除ラベルに子孫件数と合計曲数を表示。iPhoneの削除ロック見出しで親保護と子孫込みロックの併用時に親解除の案内が欠落する不具合を修正。
+- シャッフル・キュー：Windows版の重みオフ時の抽選経路をiPhone版と同じFisher-Yatesへ統一。iPhone版の未変更時 `shuffleData` 再送と共通JSでの毎回パースを削減し、手動スキップ時刻の記録と次曲読み込みを並列化。
+- 音声再利用・旧音声整理：Windows版の合成中に入力音声をピン留め保護。iPhone版の `retireAudio` で再生中ファイルの使用中チェックと使用解除後の遅延整理を追加。
+- iPhone共有・PiP・アラーム：共有ファイルコピーをバックグラウンド実行へ移行し、動画からの音声抽出に古い一時フォルダ掃除とキャンセル対応を追加。アプリアイコンからのPiP復帰時にキュー表示等を閉じる通知を補完。アラーム音一覧の初期走査をディレクトリ1回の非同期処理へ軽量化。
+- ローカル検証：共通JSバンドル生成、構文検査（222ファイル）、Node全テスト762件（749成功、環境依存13件スキップ、失敗0件）に成功。iOSシミュレーターはGitHub Actionsで確認、実機・実サーバー・Windows実画面は未確認。
+
+## v0.8.0 PC鍵表示・Discordサムネイル・階層遷移サムネイル改善（2026-12-13）
+
+- PC版の子リスト行・遷移メニューの削除ロック表示から絵文字（🔒）を廃止し、`icons.svg#lock` を用いたSVGバッジへ統一。
+- Discord連携のサムネイル不整合を修正：オフライン保存済みBilibili曲でもDiscordサムネイル有効時は最新表紙（`details.pic`）を取得して反映（連続スキップ時の同時2件上限は維持し空き枠で現在曲を補完）、クリア直後の即時送信・タイムスタンプ微差の再送抑制・曲/サムネイル変更時の高速反映（1.5秒）へ改善。
+- PC版の「同じ階層へ」遷移をネイティブ `<select>` からサムネイル付きポップオーバー（動画ビュー退避・遅延読込・現在地チェック・SVG鍵付き）へ刷新し、子リスト行・「この曲があるリスト」モーダルにもサムネイルを追加。
+- iPhone版の経路タップからの同階層プレイリスト遷移をサムネイル付きシート（スマートクロップ・検索・現在地スクロール・鍵/曲数表示）へ刷新し、「この曲があるリスト」シートにもサムネイルを追加。
+- ローカル検証：共通JSバンドル生成、構文検査（222ファイル）、Node全テスト766件（753成功、環境依存13件スキップ、失敗0件）に成功。iOSシミュレーターはGitHub Actionsで確認、実機・Windows実画面・Discord実表示は未確認。
+
+## v0.8.0 操作性・サムネイル高速化・自動4分割・Undo・URL差し替え改善（2026-12-13）
+
+- PC版同階層遷移検索＆再生中ジャンプ：`.crumb-jump-menu` にひらがな・カタカナ・英字大小・全角半角区別なしのリアルタイム検索と `↑`/`↓`/`Enter` キーボード移動を追加。下部再生バー（曲名・経路・アイコン）クリックで再生中の曲の所属リストへ移動し中央表示＋一時ハイライトするようにした。
+- iPhone版サムネイル縮小・非同期デコード高速化：`ArtworkStore` に長辺320px上限の縮小キャッシュ・ImageIOダウンサンプリング非同期キュー（同時3本制限・世代管理）・画像有無キャッシュを追加し、一覧描画のメインスレッド同期フルデコードを廃止。
+- PC版右クリックメニュー＆PC/iPhoneキュー強化：PC版曲行に右クリックメニュー（再生・次に再生・キュー末尾・お気に入り・移動・単品DL・URL差し替え・編集・除外）を追加。PC版再生キューにサムネイル・ドラッグ並べ替え・残り再生時間を追加し、iPhone版 `QueuePanel` にも残り曲数・残り再生時間を表示。
+- 移動・追加先・親選択ピッカー改善：PC版・iPhone版の移動/追加先・親選択・DL対象選択にサムネイルと「最近使った追加先（最大5件）」を追加（iPhone版は検索対応も追加）。
+- プレイリスト代表画像の自動4分割コラージュ：手動設定なしに、異なる4曲以上の動画/ローカル曲ソースを持つリストを自動で2×2の4分割コラージュ表示（親リストでは子リスト代表を優先バランス選出、同一動画の別パートは重複排除、4曲未満は1枚表示）。
+- トースト「元に戻す（Undo）」：PC版・iPhone版ともに削除（最近削除からの復元）・名前変更・並び替え・階層変更・曲の移動の直後に取り消しボタンを表示し、正規の操作経由で同期整合を保ったまま復元可能にした。
+- リンク切れURL差し替え（メタデータ引き継ぎ）：共通JSへ `replace-url` と同期 `Diff` のURL更新・再生回数台帳 `TransferKey` を追加し、曲名・登録曲ID・並び順・複数所属リスト・`mediaId` 一対一整合・再生回数・お気に入り・再生履歴を引き継いでBilibili動画URLのみを差し替えられるようにした（PC/iPhone両対応）。
+- ローカル検証：共通JSバンドル生成、構文検査（222ファイル）、Node全テスト776件（763成功、環境依存13件スキップ、失敗0件）に成功。iOSシミュレーターはGitHub Actionsで確認、実機・Windows実画面・Discord実表示は未確認。
+
+## v0.8.0 コード診断に基づく仕様統一・保存保護強化・ファイル分割整理（2026-12-20）
+
+- 仕様差・制約差の統一：共通JS `LibraryApp.Apply` の `replace-url` 応答に `videoAliases` 解決済みの `oldKey` / `newKey` / `oldStillUsed` を追加し、iPhone版URL差し替えでの短縮URL展開・長さ取得・キー引き継ぎ・キー一覧更新をPC版と統一。`SupabaseSyncRepository` の送信時 `deviceId` 検証を `schema.sql` と一致する文字種・64文字上限へ統一し、リリース監査スクリプト（`audit-release.py`）にiOS版数一致検証を追加。
+- 保存安全性と競合防止の強化：`main.cjs` 等からの `store.data` 直接変更を廃止して `Store` の検証・ロールバック付きメソッド（`SetVolume` / `PersistVolume` / `SetEntryDuration`）へ統一し、ファイル追加コミットに同期開始型の非同期排他直列化（`RunExclusive`）を導入。補助JSONストア（お気に入り・再生履歴・最近削除・再生時間・リスト表示設定・自動保存）に原子的 `.bak` 更新と破損原本退避（`.damaged-*`）＋自動復旧を追加。
+- 保守性整理とテスト改善：PC版 `main.cjs` に残っていたIPC登録を `ipc-player.cjs` / `ipc-system.cjs` へ分離し、`06-list-view.js` を `06-navigation-menus.js` と `07-list-view.js` へ分割、`style.css` をトークン等価検証つきで複数行整形。iPhone版の肥大化した4ファイルを機能別ファイル（`PlaylistDetailSheets.swift`, `ArtworkStore+Analysis.swift`, `DownloadService+MediaAndCache.swift`, `PlaybackEngine+SessionExtras.swift`）へ分離し、ファイル分割や改行で壊れやすかった正規表現テストを意味契約ベースへ改善。
+- 検証：共通JSバンドル生成、構文検査（227ファイル）、Node全テスト780件（767成功、環境依存13件スキップ、失敗0件）に成功。42640d6 の [iOSビルド](https://github.com/rrrrGit/FavecusPlayer/actions/runs/50565324605) でもシミュレーターXCTest・Windows取り込み検証・未署名IPA生成まで全工程の成功を確認。iPhone実機・Windows実画面・外部サービス実通信は未確認。
+
+## v0.8.0 全ファイル点検（P0〜P3）およびユーザー要望の一括修正（2026-12-20）
+
+- 共通コア・同期・シャッフル同期（`11c711d`）：`MergeView` の旧 `mediaId` 上書き・`Trash.Restore` の `mediaId` 衝突・`LedgerTransferKey` 公開漏れ・同期 `Pull` 中の削除曲復活・`Queue.Sync` の自動リスト/割り込み曲/履歴戻し破損・`prelude.js` 末尾サロゲート乖離を修正。PC⇔iPhone 間のシャッフル ON/OFF 同期（`sync_prefs.shuffle_enabled` / `shuffle_at`、旧スキーマ後方互換）を追加。
+- データ保護・ダウンロード・Bilibili（`ad8bfe2`）：`Store.RunExclusive` 同期例外デッドロック・`version > 3` 保護・`.bak`/`.damaged-*` 退避統一・`DownloadErrors` の `TimeoutError` 分類・二重リトライ整理・HTTP 401/412/429 即時停止・`auto-downloads` 競合回避・`dash-frame` Range 検証を追加。
+- PC メイン・IPC・ネイティブ（`563d6ce`）：`downloads:reveal` の `{ path }` 参照修正、再生中曲の `replace-url` 再読込追従、シャッフル同期配線、`session-end` フラッシュ・終了時 `ffmpeg` 停止、Preload ショートカットガード、Discord `opcode === 2` エラー保持、タスクバー狭幅ボタン径と音量パネルタイマーを修正。
+- PC UI 改善と設定画面整理（`cbeba94`）：最近使った追加先チップ・パンくずキー二重発火・削除 Undo トースト上書き・絵文字残存（`⏭`）・ポップオーバー排他/リサイズ退避・右クリック下端見切れ・縦長モーダルのヘッダ/フッタ固定・全ネイティブ `confirm()` のアプリ内モーダル化・設定トップの4カテゴリ整理（ライブ状態表示・`← 戻る` 破棄統一・同期フォーム折りたたみ）・1280px バッジ表示とツールバー1行化を実装。
+- iOS アラーム精査・全面修正（`2ba1a7a`）：OS 予約 UUID（`scheduledId`）の更新毎ローテーション、`stop`+`cancel`、`resync()` での `.blocked` 保護と不要・無効・方式違い・時刻不一致 OS 予約の一括整理、保存失敗時ロールバック、編集時の強制 `enabled = true` 撤廃、`AlarmDiagnosticsView`（「OS予約の確認・整理」）追加、`AlarmSoundMaker`/`AudioWaveform`/`AlarmRangeEditor` の並行性・SE レイアウト修正を実装。
+- iOS 再生・同期・ダウンロード・データ保護（`bb1da0f`）：シャッフル/リピート永続化とクラウド同期、`PlaybackEngine`/`Shortcuts`/`SleepTimer`/`VolumeLeveling` の競合修正、`AtomicJsonFile` の `.bak` バックアップ/保護読込、`LibraryStore.buildUndo`・履歴時刻引き継ぎ、背景 DL の途中再開 206 検証・`retryable` 伝播・Wi-Fi 確定待ち・`ArtworkStore` ネガティブキャッシュ/世代管理・`SyncCoordinator` 再接続/エコー抑止・ZIP 重複領域検査を実装。
+- iOS UI 整理と曲数表記・設定画面整理（`99ba514`）：ライブラリ・詳細・同階層ピッカーの曲数表記を子プレイリスト込みの純粋な `n曲` へ統一、設定タブを PC 版と同じ4カテゴリへ整理しライブ状態表示とテーマ化済み `AppDiagnosticsView`（アラーム診断導線付き）を実装。`FullPlayerView` 375pt 操作行修正・`compactHeader` の単一 `VideoSurface` 維持・`QueuePanel` 画像購読/直列編集/クリア確認、`PlaylistDetailView` の検索×複数選択誤削除防止・編集/選択排他・単一 sheet/dialog/alert 統合・子リスト4分割/階層移動/全体再生設定、`SongRow` 2行化と DL 進捗再描画分離、保存タブ検索/ページング/再生/削除確認、同期画面折りたたみ・ボタン別スピナー、一括追加中止対応を実装。
+- ビルド・CI・文書・テスト整備：`.github/workflows/ios.yml` の間接依存 18 ファイル追加、`preview.js` / `capture-pc-screenshots.cjs` モック補完、`audit-release.py` / `package-release.py` / `build-windows.py` / `fetch-ipa.cjs` / `Start.cmd` 補修、`BUILD.md` / `DISCORD.md` / `ERROR-CODES.md` / `GUIDE.md` / `DESIGN.md` 更新と HTML 再生成、`IMPROVEMENT-PLAN.md` の `docs/archive/` 移動、共通フィクスチャ 5 件追加（計 307 件）・`update-path.test.cjs` の `v0.6.6`〜`v0.7.9` 全タグ対応・`.bak` 復旧および Realtime 異常系テストを追加。
+- ローカル検証：共通 JS バンドル生成、構文検査（227 ファイル）、リリース監査（`audit-release.py`）、PC UI プレビュー撮影（24 画面・JS エラー 0 件）、Node 全テスト（803 件中 791 成功・環境依存 12 スキップ・失敗 0）を確認。iOS シミュレータービルド・XCTest は GitHub Actions `iOS build` で確認。未確認：Windows 実アプリ（Electron GUI / タスクバー実描画）、iPhone 実機（実画面 / AlarmKit / 通知 / PiP / AltStore）、Bilibili / Discord / Supabase 実通信。
+
+## v0.8.0 iPhone版 PiP 終了時の継続再生と曲切替開始時の停止修正（2026-12-20）
+
+- PiP 終了時の音声継続：`AVPlayerBackend` に `audiovisualBackgroundPlaybackPolicy = .continuesIfPossible` を設定し、`VideoSurface.LayerView` に `pictureInPictureControllerWillStopPictureInPicture`・`timeControlStatus` KVO・背面でのレイヤー分離後の継続通知を追加。`PlaybackEngine` 側で明示的な一時停止（`explicitlyPaused`）・PiP 内事前一時停止を尊重しつつ、PiP 終了直後および AVKit からの遅延一時停止に対して `AVAudioSession` 再有効化と継続再生を行うようにした。
+- プレイリスト途中の曲切替開始時停止の解消：`PlaybackEngine.load()` で `prefersVideo` かつ前面（または PiP 中）の場合は保存済み動画を直接 1 回で読み込み、再生開始直後の音声→動画二重ロード・未準備 `AVPlayerItem` への精密シーク・`VideoSurface`/PiP 破棄の連鎖を排除。`AVPlayerBackend` で `.readyToPlay` 前のシークを保留実行し、`.readyToPlay` 到達時および `.AVPlayerItemPlaybackStalled` からの自動復帰・即時 `timeControlStatus` 通知を追加。
+- 曲切替と同期・シャッフル・絞り込みの競合解消：`PlaybackEngine` に `transitionDepth` / `pendingResync` を導入して曲切替（`play` / `advance` / `playQueued` / `playQueuedHistory` / `load`）中の `resync()` / `onListViewChanged()` / `resyncShuffleQueue()` 割り込みによる停止やキュー上書きを防止。`PlaylistDetail` / `AutoListDetail` の通常再生開始は `play(..., setShuffle: false)` で原子的切替とし、絞り込み変化後の明示タップ曲・`restoredPending` からのキュー選択も安全に再生開始できるようにした。
+- 検証：`PlaybackTests.swift` に PiP 終了継続再生・背面レイヤー分離・事前一時停止尊重・動画直接ロード・曲切替中 `resync` 割り込み・絞り込み変化後タップ・`AVPlayerBackend` 保留シークの回帰テスト 7 件を追加。270ff44 の [iOSビルド](https://github.com/rrrrGit/FavecusPlayer/actions/runs/50641520506) はシミュレーター 248 件すべて成功し、未署名 IPA を作成した。iPhone 実機での PiP × ボタン終了・背面継続・実操作は未確認。
+
+## v0.8.0 配布準備（2026-12-21）
+
+- 版数・変更履歴・説明書を 0.8.0 へ揃えた。ローカルでは Node 全テスト 803 件（791 成功、環境依存 12 件スキップ、失敗 0 件）、構文検査 227 ファイル、資料梱包テスト 3 件、UI リソース監査に成功。
+- タスクバーのネイティブ検証で、マウスが外れたときの期待値が旧仕様の `-1` のままだったため、実装（`0`＝ボタン外）へ合わせ、押下状態の解除も検査するようにした。アプリ本体の処理は変更していない。
+- Windows 実機での導入・更新・再生、iPhone 実機、Bilibili・Discord・Supabase の実通信は未確認。
