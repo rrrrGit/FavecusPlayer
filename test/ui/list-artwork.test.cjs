@@ -15,12 +15,12 @@ function ArtworkHarness() {
   const images = Array.from({ length: 8 }, (_, id) => { const image = {}; list.Add(image, 'p', String(id)); return image; });
   return { list, images, requested, pending, visible: (indexes, value = true) => callback(indexes.map(index => ({ target: images[index], isIntersecting: value }))) };
 }
-test('list artwork loads at most two visible rows and releases offscreen image data', async () => {
-  const h = ArtworkHarness(); h.visible([0, 1, 2, 3]); await flush(); assert.equal(h.requested.length, 0);
-  h.list.SetEnabled(true); await flush(); assert.deepEqual(h.requested, ['0', '1']);
-  h.visible([2], false); h.pending.shift()(art); await flush(); assert.deepEqual(h.requested, ['0', '1', '3']); assert.equal(h.images[0].src, art);
+test('list artwork loads up to six visible rows in parallel and releases offscreen image data', async () => {
+  const h = ArtworkHarness(); h.visible([0, 1, 2, 3, 4, 5, 6, 7]); await flush(); assert.equal(h.requested.length, 0);
+  h.list.SetEnabled(true); await flush(); assert.deepEqual(h.requested, ['0', '1', '2', '3', '4', '5']);
+  h.visible([6], false); h.pending.shift()(art); await flush(); assert.deepEqual(h.requested, ['0', '1', '2', '3', '4', '5', '7']); assert.equal(h.images[0].src, art);
   h.visible([0], false); assert.equal(h.images[0].src, 'music.png');
-  while (h.pending.length) h.pending.shift()(null); await flush(); assert.equal(h.images[1].src, 'music.png'); assert.equal(h.requested.includes('2'), false);
+  while (h.pending.length) h.pending.shift()(null); await flush(); assert.equal(h.images[1].src, 'music.png'); assert.equal(h.requested.includes('6'), false);
 });
 test('reset and background changes discard stale artwork and resume only current visible rows', async () => {
   const h = ArtworkHarness(); h.list.SetEnabled(true); h.visible([0]); await flush(); h.list.Reset();
@@ -287,14 +287,19 @@ test('downloaded video frame improvement is cached per file and retries failures
   now = 61000; fail = false;
   assert.equal(await thumbs.Improve(other, 'flat', '/dl/b.mp4'), 'frame', '60秒後に再試行する');
 });
-test('shared thumbnail jobs keep the two-request cap and recheck duplicates after a slot opens', async () => {
+test('shared thumbnail jobs keep the five-request cap and recheck duplicates after a slot opens', async () => {
   const releases = new Map(), calls = []; let active = 0, maximum = 0, cancelled = false;
   const thumbs = new Thumbnails({ Details: id => { calls.push(id); active++; maximum = Math.max(maximum, active); return new Promise(resolve => releases.set(id, () => { active--; resolve({ pic: 'https://i0.hdslb.com/a.png' }); })); } }, async () => new Response(png), '', '');
   const entry = id => ({ type: 'bilibili', videoId: id });
-  const requests = [thumbs.Get(entry('a')), thumbs.Get(entry('b')), thumbs.Get(entry('c')), thumbs.Get(entry('c')), thumbs.Get(entry('d'), () => !cancelled)];
-  await flush(); assert.deepEqual(calls, ['a', 'b']); cancelled = true; releases.get('a')(); await flush(); assert.deepEqual(calls, ['a', 'b', 'c']);
-  releases.get('b')(); releases.get('c')(); const results = await Promise.all(requests);
-  assert.equal(maximum, 2); assert.equal(results[2], results[3]); assert.equal(results[4], null); assert.equal(thumbs.pending.size, 0);
+  const requests = [
+    thumbs.Get(entry('a')), thumbs.Get(entry('b')), thumbs.Get(entry('c')), thumbs.Get(entry('d')), thumbs.Get(entry('e')),
+    thumbs.Get(entry('f')), thumbs.Get(entry('f')), thumbs.Get(entry('g'), () => !cancelled)
+  ];
+  await flush(); assert.deepEqual(calls, ['a', 'b', 'c', 'd', 'e']);
+  cancelled = true; releases.get('a')(); await flush(); assert.deepEqual(calls, ['a', 'b', 'c', 'd', 'e', 'f']);
+  for (const id of ['b', 'c', 'd', 'e', 'f']) releases.get(id)();
+  const results = await Promise.all(requests);
+  assert.equal(maximum, 5); assert.equal(results[5], results[6]); assert.equal(results[7], null); assert.equal(thumbs.pending.size, 0);
 });
 test('small previews cache successful images and briefly cache failures without creating files', async () => {
   let requests = 0, now = 0, fail = true;

@@ -170,16 +170,21 @@ async function ImproveDownloadedThumbnail({ fetch, ffmpeg, analyze, image, file,
     const { stage1, stage2 } = CandidateStages(Number(duration));
     let best = null, foundStrongFace = false;
     const scan = async list => {
-      for (const seconds of list) {
-        signal?.throwIfAborted?.();
-        let frame = null;
-        try { frame = await extract(file, seconds, { maxSide: 720, format: 'jpeg' }); } catch { continue; }
-        if (!frame) continue;
-        const info = analyze(frame);
-        if (!info || info.flat) continue;
-        if (info.strongFace ?? info.hasFace) foundStrongFace = true;
-        if (!best || info.score > best.score) best = { image: frame, score: info.score, hasFace: !!info.hasFace, seconds };
-      }
+      let cursor = 0;
+      const runWorker = async () => {
+        while (cursor < list.length) {
+          signal?.throwIfAborted?.();
+          const seconds = list[cursor++];
+          let frame = null;
+          try { frame = await extract(file, seconds, { maxSide: 720, format: 'jpeg' }); } catch { continue; }
+          if (!frame) continue;
+          const info = analyze(frame);
+          if (!info || info.flat) continue;
+          if (info.strongFace ?? info.hasFace) foundStrongFace = true;
+          if (!best || info.score > best.score) best = { image: frame, score: info.score, hasFace: !!info.hasFace, seconds };
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(3, list.length) }, () => runWorker()));
     };
     await scan(stage1);
     if (!foundStrongFace && stage2.length) await scan(stage2);

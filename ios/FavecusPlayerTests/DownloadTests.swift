@@ -998,4 +998,70 @@ final class DownloadRegressionTests: XCTestCase {
         XCTAssertNotNil(service.savedFile(key: key, kind: "video"))
         XCTAssertEqual(lock.withLock { detectorCalls }, 1, "個別保存では1枚絵判定を呼ばない")
     }
+
+    func testFiftyQueuedDownloadsRespectBoundedConcurrencyAndAcceptMidFlightAdditions() async throws {
+        let audio = try makeAudio(seconds: 1)
+        let (service, _) = try environment(Fixture(audio: audio, duration: 1))
+        service.maxConcurrentDownloads = 4
+        service.interStartDelayNanoseconds = 0
+        service.stallWatchdogIntervalNanoseconds = 0
+
+        let entries: [EntryItem] = (1...50).map { i in
+            let bvid = String(format: "BV1q%08d", i)
+            return EntryItem(id: "e-\(i)", title: "曲\(i)", type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/\(bvid)/")
+        }
+        let lock = NSLock()
+        nonisolated(unsafe) var currentMedia = 0
+        nonisolated(unsafe) var peakMedia = 0
+
+        StubProtocol.install { request in
+            let path = request.url?.path ?? ""
+            let query = request.url?.query ?? ""
+            switch (request.url?.host, path) {
+            case ("api.bilibili.com", "/x/web-interface/view"):
+                let bvid = query.split(separator: "&").first(where: { $0.hasPrefix("bvid=") }).map { String($0.dropFirst(5)) } ?? "BV1q00000001"
+                let view: [String: Any] = ["code": 0, "data": ["bvid": bvid, "aid": 1, "duration": 1, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 1]]]]
+                return (200, try! JSONSerialization.data(withJSONObject: view))
+            case ("api.bilibili.com", "/x/player/playurl"):
+                let bvid = query.split(separator: "&").first(where: { $0.hasPrefix("bvid=") }).map { String($0.dropFirst(5)) } ?? "BV1q00000001"
+                let play: [String: Any] = ["code": 0, "data": ["dash": ["audio": [["id": 30280, "bandwidth": 64000, "codecs": "mp4a.40.2", "baseUrl": "https://upos.bilivideo.com/a/\(bvid).m4s", "size": audio.count]], "video": [Any]()], "timelength": 1000]]
+                return (200, try! JSONSerialization.data(withJSONObject: play))
+            case ("upos.bilivideo.com", let media) where media.hasPrefix("/a/"):
+                lock.withLock {
+                    currentMedia += 1
+                    if currentMedia > peakMedia { peakMedia = currentMedia }
+                }
+                Thread.sleep(forTimeInterval: 0.015)
+                lock.withLock { currentMedia -= 1 }
+                return (200, audio)
+            default:
+                return (404, Data())
+            }
+        }
+
+        await service.start()
+        _ = await service.refreshKeys(entries: entries)
+        // 先に30曲を投入し、進行中に追加20曲がなだれ込んでくる状況を再現
+        service.saveAll(entries: Array(entries.prefix(30)), kind: "audio")
+        try await Task.sleep(nanoseconds: 20_000_000)
+        service.saveAll(entries: Array(entries.dropFirst(30)), kind: "audio")
+
+        let deadline = Date().addingTimeInterval(60)
+        var maxObservedActive = 0
+        while Date() < deadline {
+            maxObservedActive = max(maxObservedActive, service.activeDownloadCount)
+            let doneCount = entries.filter { service.savedFile(key: "bili:\(String(format: "BV1q%08d", Int($0.id.dropFirst(2)) ?? 0)):p1", kind: "audio") != nil }.count
+            if doneCount == 50 && service.batch == nil && service.queuedDownloadCount == 0 { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        for i in 1...50 {
+            let key = "bili:\(String(format: "BV1q%08d", i)):p1"
+            XCTAssertNotNil(service.savedFile(key: key, kind: "audio"), "曲\(i) が取りこぼされず完了していること")
+        }
+        XCTAssertLessThanOrEqual(maxObservedActive, 4, "同時進行数は上限4曲を超えない")
+        XCTAssertLessThanOrEqual(lock.withLock { peakMedia }, 4, "配信先への同時ストリームも上限内に収まる")
+        XCTAssertNil(service.batch)
+        XCTAssertEqual(service.queuedDownloadCount, 0)
+    }
 }

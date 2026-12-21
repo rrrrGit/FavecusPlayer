@@ -23,7 +23,7 @@ async function DownloadStream(fetch, stream, file, referer, signal, progress, pa
     signal.throwIfAborted(); let url = MediaURL(candidate);
     try {
       const timeout = new AbortController(), combined = AbortSignal.any([signal, timeout.signal]);
-      let timer, received = 0; const arm = () => { clearTimeout(timer); timer = setTimeout(() => timeout.abort(Object.assign(new Error('通信が60秒間進まないため中断しました。'), { downloadCode: 'FP-DOWNLOAD-TIMEOUT' })), 60000); };
+      let timer, received = 0; const arm = () => { clearTimeout(timer); timer = setTimeout(() => timeout.abort(Object.assign(new Error('通信が45秒間進まないため中断しました。'), { downloadCode: 'FP-DOWNLOAD-TIMEOUT' })), 45000); };
       try {
         arm(); let response;
         for (let redirects = 0; redirects <= 5; redirects++) {

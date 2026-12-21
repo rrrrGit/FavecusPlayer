@@ -350,6 +350,8 @@ class Thumbnails {
   constructor(account, fetch, executable, media, options = {}) {
     this.account = account; this.fetch = fetch; this.executable = executable; this.media = media;
     this.cache = new Map(); this.pending = new Map(); this.previews = new Map(); this.resize = options.resize; this.resizeCover = options.resizeCover; this.flat = options.flat; this.score = options.score; this.analyze = options.analyze; this.extract = options.extract; this.improved = new Map(); this.now = options.now || Date.now;
+    this.concurrency = Math.max(1, Number(options.concurrency) || 5);
+    this.frameConcurrency = Math.max(1, Number(options.frameConcurrency) || 3);
   }
   // 画像キャッシュは1曲1系統のみ保持する（1:1切り抜きは表示側CSSで中央固定にする）。
   PreviewFromData(cacheKey, data) {
@@ -384,22 +386,37 @@ class Thumbnails {
     const { stage1, stage2 } = CandidateStages(Number(entry.duration));
     let best = null, foundStrongFace = false;
     const evaluate = async list => {
-      for (const seconds of list) {
-        let image = null;
-        try { image = await extract(source, seconds); } catch { continue; }
-        if (!image) continue;
-        if (this.analyze) {
-          const info = this.analyze(image);
-          if (!info || info.flat) continue;
-          if (info.strongFace ?? info.hasFace) foundStrongFace = true;
-          if (!best || info.score > best.score) best = { image, score: info.score, hasFace: !!info.hasFace, seconds };
-        } else {
-          if (this.flat?.(image)) continue;
-          if (!this.score) return { image, score: 0, hasFace: false, seconds };
-          const value = Number(this.score(image)) || 0;
-          if (!best || value > best.score) best = { image, score: value, hasFace: false, seconds };
+      if (!this.analyze && !this.score) {
+        for (const seconds of list) {
+          let image = null;
+          try { image = await extract(source, seconds); } catch { continue; }
+          if (!image || this.flat?.(image)) continue;
+          return { image, score: 0, hasFace: false, seconds };
         }
+        return null;
       }
+      // ローカル動画の候補フレーム抽出は最大3並列で高速化する。
+      let cursor = 0;
+      const runWorker = async () => {
+        while (cursor < list.length) {
+          const seconds = list[cursor++];
+          let image = null;
+          try { image = await extract(source, seconds); } catch { continue; }
+          if (!image) continue;
+          if (this.analyze) {
+            const info = this.analyze(image);
+            if (!info || info.flat) continue;
+            if (info.strongFace ?? info.hasFace) foundStrongFace = true;
+            if (!best || info.score > best.score) best = { image, score: info.score, hasFace: !!info.hasFace, seconds };
+          } else {
+            if (this.flat?.(image)) continue;
+            const value = Number(this.score(image)) || 0;
+            if (!best || value > best.score) best = { image, score: value, hasFace: false, seconds };
+          }
+        }
+      };
+      const workers = Math.min(this.frameConcurrency, list.length);
+      await Promise.all(Array.from({ length: workers }, () => runWorker()));
       return null;
     };
     const early = await evaluate(stage1);
@@ -454,7 +471,7 @@ class Thumbnails {
       if (!isActive()) return null;
       if (this.cache.has(key)) { const hit = this.cache.get(key); this.cache.delete(key); this.cache.set(key, hit); return hit; }
       if (this.pending.has(key)) return this.pending.get(key);
-      if (this.pending.size < 2) break;
+      if (this.pending.size < this.concurrency) break;
       await Promise.race(this.pending.values());
     }
     const task = Promise.resolve().then(async () => {

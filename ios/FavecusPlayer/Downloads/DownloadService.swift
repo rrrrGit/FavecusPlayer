@@ -30,6 +30,14 @@ final class DownloadService: ObservableObject, MediaProvider {
     let cacheDirectory: URL // オンライン再生用の一時ファイル（容量を超えたら古いものから消す）
     private var chain: Task<Void, Never>?
     private struct RunningEntry { let token: UUID; let task: Task<Void, Never> }
+    private struct QueuedDownload {
+        let entry: EntryItem
+        let key: String
+        let url: String
+        let kind: String
+        let height: Int
+        let audioForStillVideo: Bool
+    }
     private var running: [String: RunningEntry] = [:]
     private var finishing: Set<String> = []       // 仕上げ中のジョブID（重ねて仕上げない）
     private var cancelRequested: Set<String> = [] // 仕上げ中に取り消された記録ID
@@ -37,7 +45,24 @@ final class DownloadService: ObservableObject, MediaProvider {
     private var removingAll = false
     var started = false                  // 記録を読み込み終えるまで、取得の結果を処理しない（読み込み前に仕上げて、記録を失わないため）
     var isStarted: Bool { started }
-    var artworkPostChain: Task<Void, Never>?
+    /// ダウンロード完了後のサムネイル後処理（最大3並列の有界キュー）。
+    var artworkPostQueue: [@MainActor () async -> Void] = []
+    var artworkPostTasks: [UUID: Task<Void, Never>] = [:]
+    let maxConcurrentArtworkPosts = 3
+    /// 同時進行するダウンロード曲数の上限（50曲以上が一気に来ても待機キューに積み、上限内で少しずつ確実に進める）。
+    var maxConcurrentDownloads = 4
+    /// 連続開始時の API 解決間隔（250ms。テストでは 0 に短縮可能）。
+    var interStartDelayNanoseconds: UInt64 = 250_000_000
+    /// 進行中の停滞自動回復ウォッチドッグ間隔（既定 30 秒）。
+    var stallWatchdogIntervalNanoseconds: UInt64 = 30_000_000_000
+    private var downloadQueue: [QueuedDownload] = []
+    private var queuedRecordIds: Set<String> = []
+    private var queuePumpTask: Task<Void, Never>?
+    private var stallWatchdogTask: Task<Void, Never>?
+    private var batchDone = 0
+    private var batchTotal = 0
+    private var batchTrackIds: Set<String> = []
+    private var batchEnqueueInFlight = 0
     private var jobRecords: [String: String] = [:] // ジョブID → 記録ID（進み具合の表示用）
     var fetching: [String: Task<URL, Error>] = [:]
     private var batchTask: Task<Void, Never>?
@@ -127,6 +152,10 @@ final class DownloadService: ObservableObject, MediaProvider {
             for job in jobs { jobRecords[job.id] = job.recordId }
             started = true
             for job in jobs { await evaluate(job.id, live: live) }
+            if activeDownloadCount > 0 || !downloadQueue.isEmpty {
+                ensureStallWatchdog()
+                scheduleQueuePump()
+            }
             let existing = records.values.filter { $0.state == .completed }.compactMap { savedFile(key: $0.key, kind: $0.kind) }
             Task(priority: .utility) {
                 for file in existing {
@@ -173,7 +202,7 @@ final class DownloadService: ObservableObject, MediaProvider {
     /// 保存中のものがあるときは何もしない（nil）。削除するのは、保存の記録が指すファイルだけ（アプリが管理していないファイルには触れない）。
     /// ファイルを先に消し、消せなかったものの記録は残す。戻り値：削除した件数と容量。
     func removeAllOffline() async -> (count: Int, bytes: Int64)? {
-        guard started, !removingAll, batch == nil, !records.values.contains(where: { $0.state.inProgress }) else { return nil }
+        guard started, !removingAll, batch == nil, downloadQueue.isEmpty, !records.values.contains(where: { $0.state.inProgress }) else { return nil }
         removingAll = true // 削除の間に、同じ曲の保存を始めない
         defer { removingAll = false }
         var removedIds: [String] = []
@@ -293,6 +322,7 @@ final class DownloadService: ObservableObject, MediaProvider {
             progress[record.id] = nil
             await update(next)
         }
+        onDownloadSlotFreed()
     }
 
     private func publish() async {
@@ -345,61 +375,227 @@ final class DownloadService: ObservableObject, MediaProvider {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
-    // MARK: 保存
+    // MARK: 保存（有界ダウンロードキュー制御）
 
-    /// kind：audio（既定）または video。同じキー・形式が進行中なら、重ねて始めない。
+    /// 現在 Resolve・通信・仕上げのいずれかが進行中のレコードID一覧。
+    private var activeRecordIds: Set<String> {
+        var ids = Set(running.keys)
+        for job in transfers.jobs() {
+            ids.insert(job.recordId)
+        }
+        for jobId in finishing {
+            if let recId = jobRecords[jobId] { ids.insert(recId) }
+        }
+        return ids
+    }
+
+    var queuedDownloadCount: Int { downloadQueue.count }
+    var activeDownloadCount: Int { activeRecordIds.count }
+
+    /// kind：audio（既定）または video。同じキー・形式が進行中または待機中なら、重ねて始めない。
+    /// 同時進行上限に達している場合は待機キューへ積み、空きが出次第少しずつ着実に処理する。
     func save(entry: EntryItem, kind: String = "audio", height: Int = DownloadService.preferredHeight, audioForStillVideo: Bool = false) {
         guard entry.type == "bilibili", let url = entry.url, !removingAll else { return }
         let height = kind == "video" ? height : 720 // 音声には画質を使わない
         let stillFallback = kind == "video" && audioForStillVideo
+        batchStopped = false
         let previous = chain
         let task = Task { [weak self] in
             await previous?.value
             guard let self, !self.removingAll, !Task.isCancelled, let key = await self.cachedOrResolvedKey(for: entry) else { return }
             guard !self.removingAll else { return }
-            if self.covered(key: key, kind: kind, audioForStillVideo: stillFallback) { return }
-            let recordId = "\(key)|\(kind)"
-            let token = UUID()
-            let task = Task { await self.begin(key: key, kind: kind, url: url, title: entry.title, height: height, audioForStillVideo: stillFallback) }
-            self.running[recordId] = RunningEntry(token: token, task: task)
-            await task.value
-            if self.running[recordId]?.token == token { self.running[recordId] = nil }
+            self.enqueueDownload(entry: entry, key: key, url: url, kind: kind, height: height, audioForStillVideo: stillFallback, trackInBatch: false)
         }
         chain = task
     }
 
-    /// プレイリスト単位の保存：曲を1つずつ、間隔をあけて始める（続けて大量の要求を送らない）。すでに保存済み・保存中の曲は飛ばす。
-    /// 拒否・制限（ログイン要・混雑・配信先の拒否）が出たら、そこで止めて知らせる（回避しない）。
+    /// プレイリスト単位の保存：50曲以上が一気に投入されても待機キューへ積み、最大同時進行曲数（既定4曲）の範囲で少しずつ確実に完了させる。
+    /// すでに保存が進行中のときに追加投入されても進行分や待機分を捨てずに後ろへ追記する。
+    /// 拒否・制限（ログイン要・混雑・配信先の拒否）が出たら待機キューを即座に止め、回避・再試行しない。
     func saveAll(entries: [EntryItem], kind: String, height: Int = DownloadService.preferredHeight, audioForStillVideo: Bool = false) {
-        batchTask?.cancel()
         let targets = entries.filter { $0.type == "bilibili" && $0.url != nil }
-        guard !targets.isEmpty else { return }
+        guard !targets.isEmpty, !removingAll else { return }
+        let height = kind == "video" ? height : 720
         let stillFallback = kind == "video" && audioForStillVideo
         batchStopped = false
-        batchID += 1
-        let mine = batchID
-        batchTargets = targets
         batchKind = kind
-        batch = (0, targets.count)
+        let existingIds = Set(batchTargets.map(\.id))
+        for entry in targets where !existingIds.contains(entry.id) {
+            batchTargets.append(entry)
+        }
+        batchEnqueueInFlight += 1
+        let previous = batchTask
         batchTask = Task { [weak self] in
+            await previous?.value
             guard let self else { return }
-            for (index, entry) in targets.enumerated() {
-                if Task.isCancelled || self.batchStopped { break }
-                self.batch = (index, targets.count)
-                guard let key = await self.cachedOrResolvedKey(for: entry) else { continue }
-                if Task.isCancelled || self.batchStopped || self.batchID != mine { break }
-                if self.covered(key: key, kind: kind, audioForStillVideo: stillFallback) { continue }
-                self.save(entry: entry, kind: kind, height: height, audioForStillVideo: stillFallback)
-                await self.chain?.value
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            defer {
+                self.batchEnqueueInFlight = max(0, self.batchEnqueueInFlight - 1)
+                self.finishBatchIfIdle()
             }
-            if self.batchID == mine {
-                self.batch = nil
-                self.batchTargets = []
-                if !Task.isCancelled && !self.batchStopped {
-                    self.scheduleAutoDownload(delayNanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, !self.removingAll, !self.batchStopped else { return }
+            let missing = targets.filter { self.entryKeys[$0.id] == nil }
+            if !missing.isEmpty {
+                _ = await self.refreshKeys(entries: Array(Set(self.batchTargets.map(\.id))).compactMap { id in
+                    self.batchTargets.first { $0.id == id }
+                })
+            }
+            guard !Task.isCancelled, !self.removingAll, !self.batchStopped else { return }
+            var added = 0
+            for entry in targets {
+                if Task.isCancelled || self.removingAll || self.batchStopped { break }
+                guard let url = entry.url, let key = await self.cachedOrResolvedKey(for: entry) else { continue }
+                if self.enqueueDownload(entry: entry, key: key, url: url, kind: kind, height: height, audioForStillVideo: stillFallback, trackInBatch: true) {
+                    added += 1
                 }
-            } // 新しいまとめての保存が始まっていたら、その表示を消さない
+            }
+            if added > 0 {
+                self.scheduleQueuePump()
+                self.ensureStallWatchdog()
+            }
+        }
+    }
+
+    @discardableResult
+    private func enqueueDownload(entry: EntryItem, key: String, url: String, kind: String, height: Int, audioForStillVideo: Bool, trackInBatch: Bool) -> Bool {
+        guard !removingAll, !batchStopped else { return false }
+        if covered(key: key, kind: kind, audioForStillVideo: audioForStillVideo) { return false }
+        let recordId = "\(key)|\(kind)"
+        if queuedRecordIds.contains(recordId) || activeRecordIds.contains(recordId) { return false }
+        downloadQueue.append(QueuedDownload(entry: entry, key: key, url: url, kind: kind, height: height, audioForStillVideo: audioForStillVideo))
+        queuedRecordIds.insert(recordId)
+        if trackInBatch {
+            batchTrackIds.insert(recordId)
+            batchTotal += 1
+            batch = (batchDone, batchTotal)
+        }
+        scheduleQueuePump()
+        ensureStallWatchdog()
+        return true
+    }
+
+    private func scheduleQueuePump() {
+        guard !removingAll, !batchStopped, !downloadQueue.isEmpty else { return }
+        guard queuePumpTask == nil else { return }
+        queuePumpTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.queuePumpTask = nil
+                if !self.downloadQueue.isEmpty && !self.removingAll && !self.batchStopped && self.activeDownloadCount < max(1, self.maxConcurrentDownloads) {
+                    self.scheduleQueuePump()
+                }
+            }
+            var startedAny = false
+            while !Task.isCancelled && !self.removingAll && !self.batchStopped {
+                let limit = max(1, self.maxConcurrentDownloads)
+                guard self.activeDownloadCount < limit else { break }
+                guard !self.downloadQueue.isEmpty else { break }
+                let item = self.downloadQueue.removeFirst()
+                let recordId = "\(item.key)|\(item.kind)"
+                self.queuedRecordIds.remove(recordId)
+                if self.covered(key: item.key, kind: item.kind, audioForStillVideo: item.audioForStillVideo) {
+                    self.markBatchItemCompleted(key: item.key, kind: item.kind)
+                    continue
+                }
+                if self.activeRecordIds.contains(recordId) {
+                    continue
+                }
+                if startedAny, self.interStartDelayNanoseconds > 0 {
+                    try? await Task.sleep(nanoseconds: self.interStartDelayNanoseconds)
+                    if Task.isCancelled || self.removingAll || self.batchStopped {
+                        break
+                    }
+                    if self.activeDownloadCount >= max(1, self.maxConcurrentDownloads) {
+                        self.downloadQueue.insert(item, at: 0)
+                        self.queuedRecordIds.insert(recordId)
+                        break
+                    }
+                }
+                startedAny = true
+                self.startQueuedDownload(item)
+            }
+            self.finishBatchIfIdle()
+        }
+    }
+
+    private func startQueuedDownload(_ item: QueuedDownload) {
+        let recordId = "\(item.key)|\(item.kind)"
+        let token = UUID()
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.begin(key: item.key, kind: item.kind, url: item.url, title: item.entry.title, height: item.height, audioForStillVideo: item.audioForStillVideo)
+            if self.running[recordId]?.token == token { self.running[recordId] = nil }
+            let stillInTransfers = self.transfers.jobs().contains { job in
+                job.key == item.key && (job.kind == item.kind || (item.audioForStillVideo && job.kind == "audio"))
+            }
+            if !stillInTransfers {
+                self.markBatchItemCompleted(key: item.key, kind: item.kind)
+                self.onDownloadSlotFreed()
+            }
+        }
+        running[recordId] = RunningEntry(token: token, task: task)
+        ensureStallWatchdog()
+    }
+
+    private func markBatchItemCompleted(key: String, kind: String) {
+        let exact = "\(key)|\(kind)"
+        if batchTrackIds.remove(exact) != nil {
+            batchDone += 1
+        } else if kind == "audio", batchTrackIds.remove("\(key)|video") != nil {
+            // 1枚絵判定で動画から音声（M4A）へ切り替わった曲もバッチ進捗へ反映する
+            batchDone += 1
+        } else {
+            return
+        }
+        if batch != nil {
+            batch = (min(batchDone, batchTotal), batchTotal)
+        }
+    }
+
+    private func clearPendingQueueOnStop() {
+        downloadQueue.removeAll()
+        queuedRecordIds.removeAll()
+        queuePumpTask?.cancel()
+        queuePumpTask = nil
+    }
+
+    private func onDownloadSlotFreed() {
+        if batchStopped {
+            clearPendingQueueOnStop()
+        } else if !downloadQueue.isEmpty && !removingAll {
+            scheduleQueuePump()
+        }
+        finishBatchIfIdle()
+    }
+
+    private func finishBatchIfIdle() {
+        guard downloadQueue.isEmpty, activeDownloadCount == 0, batchEnqueueInFlight == 0 else { return }
+        let wasBatch = batch != nil
+        batch = nil
+        batchDone = 0
+        batchTotal = 0
+        batchTrackIds.removeAll()
+        batchTargets = []
+        stallWatchdogTask?.cancel()
+        stallWatchdogTask = nil
+        if wasBatch && !batchStopped && !removingAll {
+            scheduleAutoDownload(delayNanoseconds: 2_000_000_000)
+        }
+    }
+
+    /// ダウンロード進行中（保存タブ以外を開いている間も含む）に45秒無進捗の停滞ストリームを自動回復する。
+    private func ensureStallWatchdog() {
+        guard stallWatchdogTask == nil, stallWatchdogIntervalNanoseconds > 0 else { return }
+        stallWatchdogTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let interval = self.stallWatchdogIntervalNanoseconds
+                guard interval > 0 else { break }
+                try? await Task.sleep(nanoseconds: interval)
+                guard !Task.isCancelled else { break }
+                if self.activeDownloadCount == 0 && self.downloadQueue.isEmpty { break }
+                await self.reconcile(idleFor: 45)
+            }
+            if let self { self.stallWatchdogTask = nil }
         }
     }
 
@@ -423,7 +619,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 try? await Task.sleep(nanoseconds: delayNanoseconds)
             }
             guard let self, self.started, !Task.isCancelled, !self.autoDownloadPaused else { return }
-            guard self.batch == nil, self.running.isEmpty, self.transfers.jobs().isEmpty else { return }
+            guard self.batch == nil, self.downloadQueue.isEmpty, self.running.isEmpty, self.transfers.jobs().isEmpty else { return }
             // Wi-Fi 専用設定時は、回線状態が未確定のうちはモバイル回線で誤開始せず確定を待つ（P1-22）。
             if UserDefaults.standard.bool(forKey: "downloadWiFiOnly"), (!self.wifiMonitor.hasKnownStatus || !self.wifiMonitor.isOnWiFi) {
                 return
@@ -444,12 +640,21 @@ final class DownloadService: ObservableObject, MediaProvider {
         }
     }
 
-    /// まとめての保存を止め、取得中のものも取り消す（entries：対象の曲）。
+    /// まとめての保存を止め、待機中・取得中のものもすべて取り消す。
     func cancelAll() {
         autoDownloadPaused = true
         autoDownloadTask?.cancel()
         batchTask?.cancel()
+        queuePumpTask?.cancel()
+        queuePumpTask = nil
+        stallWatchdogTask?.cancel()
+        stallWatchdogTask = nil
+        downloadQueue.removeAll()
+        queuedRecordIds.removeAll()
         batch = nil
+        batchDone = 0
+        batchTotal = 0
+        batchTrackIds.removeAll()
         let targets = batchTargets
         batchTargets = []
         // 始めたときの対象・形式で取り消す（entryKeys 未計算だった曲は進行中の全同形式レコードも確認）
@@ -468,9 +673,13 @@ final class DownloadService: ObservableObject, MediaProvider {
         }
     }
 
-    /// 取り消す。準備中は処理を止め、取得中は通信を止めて作業を消し、仕上げ中は、区切りで止める。
+    /// 取り消す。待機中はキューから外し、準備中は処理を止め、取得中は通信を止めて作業を消し、仕上げ中は区切りで止める。
     func cancel(key: String, kind: String = "audio") {
         let id = "\(key)|\(kind)"
+        if queuedRecordIds.remove(id) != nil {
+            downloadQueue.removeAll { $0.key == key && $0.kind == kind }
+            markBatchItemCompleted(key: key, kind: kind)
+        }
         running[id]?.task.cancel()
         guard let job = transfers.jobs().first(where: { $0.key == key && $0.kind == kind }) else {
             // 通信もジョブもないのに「保存中」のまま残った記録は、取り消しで解消できる
@@ -480,6 +689,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 next.message = "取り消しました。"
                 Task { await self.update(next) }
             }
+            onDownloadSlotFreed()
             return
         }
         if finishing.contains(job.id) { cancelRequested.insert(id); return }
@@ -753,6 +963,7 @@ final class DownloadService: ObservableObject, MediaProvider {
             if (error as? BilibiliError)?.stopBatch == true || (error as? DownloadError)?.isRefusal == true || Self.isFatalStorageError(error) {
                 batchStopped = true
                 message = "まとめての保存を止めました：\(Self.describe(error))"
+                clearPendingQueueOnStop()
             }
             if error is CancellationError || (error as? DownloadError)?.isCancelled == true {
                 record.state = .cancelled
@@ -777,7 +988,11 @@ final class DownloadService: ObservableObject, MediaProvider {
                 return
             }
             // 配信先の拒否（401・412・429）は、まとめての保存を止める（続けて次の曲を要求しない）
-            if failed.1 { batchStopped = true; message = "まとめての保存を止めました：" + failed.0 }
+            if failed.1 {
+                batchStopped = true
+                message = "まとめての保存を止めました：" + failed.0
+                clearPendingQueueOnStop()
+            }
             await abort(job, message: failed.0, state: .failed)
             return
         }
@@ -785,6 +1000,7 @@ final class DownloadService: ObservableObject, MediaProvider {
             finishing.insert(id)
             await finish(job, files: statuses.compactMap { if case .done(let url) = $0 { return url } else { return nil } })
             finishing.remove(id)
+            onDownloadSlotFreed()
             return
         }
         if let live, !live.contains(id) {
@@ -806,6 +1022,8 @@ final class DownloadService: ObservableObject, MediaProvider {
             cancelled.message = "取り消しました。"
             await update(cancelled)
             finishing.remove(job.id)
+            markBatchItemCompleted(key: job.key, kind: job.kind)
+            onDownloadSlotFreed()
             return
         }
         var waiting = DeviceMediaRecord(key: job.key, kind: job.kind, state: .preparing)
@@ -820,13 +1038,22 @@ final class DownloadService: ObservableObject, MediaProvider {
             cancelled.message = "取り消しました。"
             await update(cancelled)
             finishing.remove(job.id)
+            markBatchItemCompleted(key: job.key, kind: job.kind)
+            onDownloadSlotFreed()
             return
         }
         let delay = retryDelayNanoseconds
         let token = UUID()
         let task = Task { [weak self] in
             guard let self else { return }
-            defer { if self.running[recordId]?.token == token { self.running[recordId] = nil } }
+            defer {
+                if self.running[recordId]?.token == token { self.running[recordId] = nil }
+                let stillInTransfers = self.transfers.jobs().contains { $0.key == job.key && $0.kind == job.kind }
+                if !stillInTransfers {
+                    self.markBatchItemCompleted(key: job.key, kind: job.kind)
+                    self.onDownloadSlotFreed()
+                }
+            }
             do {
                 if delay > 0 { try await Task.sleep(nanoseconds: delay) }
                 try Task.checkCancellation()
@@ -851,12 +1078,15 @@ final class DownloadService: ObservableObject, MediaProvider {
         cancelRequested.remove(job.recordId)
         await transfers.cancel(job.id)
         transfers.remove(job.id)
+        jobRecords.removeValue(forKey: job.id)
         var record = DeviceMediaRecord(key: job.key, kind: job.kind, state: state)
         record.quality = job.quality
         record.message = message
         progress[job.recordId] = nil
         await update(record)
         finishing.remove(job.id)
+        markBatchItemCompleted(key: job.key, kind: job.kind)
+        onDownloadSlotFreed()
     }
 
     /// 仕上げ：（映像は音声と）結合・検証して、保存先へ移す。アプリが背面でも、与えられた時間の範囲で進める
@@ -947,9 +1177,11 @@ final class DownloadService: ObservableObject, MediaProvider {
         // 記録を保存できたときだけ、ジョブを消す（保存できなければ、取得したファイルとジョブを残し、次に続きから仕上げる）
         if await save(record) {
             transfers.remove(job.id)
+            jobRecords.removeValue(forKey: job.id)
         } else if record.state == .completed, let name = record.fileName {
             try? FileManager.default.moveItem(at: directory.appendingPathComponent(name), to: staging.appendingPathComponent(name))
         }
+        markBatchItemCompleted(key: job.key, kind: job.kind)
     }
 
     private func saveAudioFallback(key: String, audioFile: URL, duration: Double, staging: URL) async {

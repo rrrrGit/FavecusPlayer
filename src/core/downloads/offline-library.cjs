@@ -32,8 +32,8 @@ function ShouldRetryDownload(error, stage = '') {
 function AtomicJSON(file, value) { const encoded = JSON.stringify(value, null, 2), tmp = `${file}.${randomUUID()}.tmp`; try { fs.writeFileSync(tmp, encoded, { flag: 'wx' }); fs.renameSync(tmp, file); return encoded; } finally { try { fs.rmSync(tmp, { force: true }); } catch {} } }
 function ReadJSON(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return fallback; throw e; } }
 class OfflineLibrary {
-  constructor({ directory, previousDirectories = [], settingsFile, fetch, ffmpeg, changed = () => {}, diagnostic = () => {}, libraryData = () => null, identify = () => {}, referenceData, resolve, cover, thumbnail = RemoteImage, improveCover = null, prepareAudio = null, detectStillImage = null, stillImageCache = null, assemble = Assemble, transfer = DownloadStream, maxRetries = DEFAULT_MAX_RETRIES, retryDelayMs = DEFAULT_RETRY_DELAY_MS }) {
-    Object.assign(this, { settingsFile, fetch, ffmpeg, changed, diagnostic, libraryData, assemble, transfer, thumbnail, improveCover, prepareAudio, detectStillImage, stillImageCache, maxRetries: Math.max(0, Number(maxRetries) || 0), retryDelayMs: Math.max(0, Number(retryDelayMs) || 0) }); this.active = new Map();
+  constructor({ directory, previousDirectories = [], settingsFile, fetch, ffmpeg, changed = () => {}, diagnostic = () => {}, libraryData = () => null, identify = () => {}, referenceData, resolve, cover, thumbnail = RemoteImage, improveCover = null, prepareAudio = null, detectStillImage = null, stillImageCache = null, assemble = Assemble, transfer = DownloadStream, maxRetries = DEFAULT_MAX_RETRIES, retryDelayMs = DEFAULT_RETRY_DELAY_MS, concurrency = 5, interTrackDelayMs = 120 }) {
+    Object.assign(this, { settingsFile, fetch, ffmpeg, changed, diagnostic, libraryData, assemble, transfer, thumbnail, improveCover, prepareAudio, detectStillImage, stillImageCache, maxRetries: Math.max(0, Number(maxRetries) || 0), retryDelayMs: Math.max(0, Number(retryDelayMs) || 0), concurrency: Math.max(1, Math.min(8, Number(concurrency) || 5)), interTrackDelayMs: Math.max(0, Number(interTrackDelayMs) || 0) }); this.active = new Map();
     this.cover = cover || ((...args) => new BilibiliDownloadSource(fetch, identify).Cover(...args));
     this.resolve = resolve || ((...args) => new BilibiliDownloadSource(fetch, identify).Resolve(...args)); this.job = null; this.controller = null; this.done = Promise.resolve();
     let settings = {}; try { settings = ReadJSON(settingsFile, {}); } catch { this.warning = '保存先の設定を読み込めません。標準の保存先を使用します。'; }
@@ -317,7 +317,7 @@ class OfflineLibrary {
     const data = this.libraryData(), layoutData = data ? structuredClone(data) : null;
     this.CancelEstimate(); this.controller = new AbortController(); this.cancelRequested = false; this.active.clear(); this.layoutData = layoutData;
     const stillFallback = kind === 'video' && !entryId && !!audioForStillVideo;
-    this.job = { id: randomUUID(), playlistId, playlistName, ...(entryId ? { entryId, entryURL } : {}), kind, height, audioForStillVideo: stillFallback, stillAudioCount: 0, status: 'running', concurrency: 3, startedAt: Date.now(), downloadedBytes: 0, estimate, total: selected.length, completed: 0, skipped: 0, failed: 0, finished: 0, title: '', phase: '準備中', bytes: 0, totalBytes: 0, failures: [], warnings: [], thumbnailFailed: 0 };
+    this.job = { id: randomUUID(), playlistId, playlistName, ...(entryId ? { entryId, entryURL } : {}), kind, height, audioForStillVideo: stillFallback, stillAudioCount: 0, status: 'running', concurrency: this.concurrency, startedAt: Date.now(), downloadedBytes: 0, estimate, total: selected.length, completed: 0, skipped: 0, failed: 0, finished: 0, title: '', phase: '準備中', bytes: 0, totalBytes: 0, failures: [], warnings: [], thumbnailFailed: 0 };
     this.liveEstimate = estimate ? null : new LiveEstimate(selected, { kind, height }, this.directory);
     this.Notify(); this.done = this.Run(selected, this.controller.signal); return this.Snapshot();
   }
@@ -433,7 +433,7 @@ class OfflineLibrary {
             if (IsStopBatchError(error, task.stage)) stop(error, failure);
           }
         } finally { this.active.delete(entry.url); this.Notify(true); }
-        if (!signal.aborted && next < entries.length) await delay(250, null, { signal }).catch(() => {});
+        if (!signal.aborted && next < entries.length && this.interTrackDelayMs > 0) await delay(this.interTrackDelayMs, null, { signal }).catch(() => {});
       }
     };
     try {
@@ -452,7 +452,7 @@ class OfflineLibrary {
     const staging = `.partial/favecus-${randomUUID()}`, directory = this.ResolvePath(staging); await fs.promises.mkdir(directory, { recursive: true }); this.ResolvePath(staging);
     let finalFile = null, coverFile = null, committed = false, releaseAudio = null;
     try {
-      const files = []; task.phase = 'ダウンロード中'; task.stage = 'transfer'; let offset = 0, lastNotify = 0;
+      const files = new Array(plan.streams.length); task.phase = 'ダウンロード中'; task.stage = 'transfer'; let lastNotify = 0;
       const mergeEnabled = this.MergeAudioVideoEnabled();
       const audio = mergeEnabled && plan.kind === 'video' ? this.Find(entry, 'audio', true) : null;
       const reuseAudio = !!(audio && plan.layout === 'dash' && plan.streams.length === 2 &&
@@ -460,17 +460,48 @@ class OfflineLibrary {
         Math.abs(audio.duration - plan.duration) <= Math.max(1, plan.duration * .005));
       // 合成入力に使う既存音声は、作業完了まで削除待ち整理から保護する。
       if (reuseAudio) releaseAudio = this.Pin(audio);
-      const transfer = async (i, stream) => {
-        const file = path.join(directory, `stream-${i}.bin`); files.push(file); let accounted = 0;
-        const onProgress = (bytes, total) => { task.bytes = offset + bytes; this.job.downloadedBytes += Math.max(0, bytes - accounted); accounted = Math.max(accounted, bytes); task.totalBytes = i === plan.streams.length - 1 && total ? offset + total : 0; if (Date.now() - lastNotify > 250) { lastNotify = Date.now(); this.Notify(); } };
-        offset += this.transfer === DownloadStream
-          ? await DownloadStream(this.fetch, stream, file, plan.url, signal, onProgress, undefined, { maxAttempts: this.maxRetries > 0 ? 1 : 2 })
-          : await this.transfer(this.fetch, stream, file, plan.url, signal, onProgress);
-        this.job.downloadedBytes += Math.max(0, offset - task.bytes); task.bytes = offset;
+      const streamBytes = new Array(plan.streams.length).fill(0);
+      const streamTotals = new Array(plan.streams.length).fill(0);
+      const activeIndices = [];
+      for (let i = 0; i < plan.streams.length; i++) {
+        if (i === 1 && reuseAudio) files[i] = audio.path;
+        else activeIndices.push(i);
+      }
+      const updateTaskProgress = (force = false) => {
+        task.bytes = streamBytes.reduce((sum, n) => sum + n, 0);
+        const allKnown = activeIndices.every(idx => streamTotals[idx] > 0);
+        task.totalBytes = allKnown ? activeIndices.reduce((sum, idx) => sum + streamTotals[idx], 0) : 0;
+        if (force || Date.now() - lastNotify > 250) { lastNotify = Date.now(); this.Notify(); }
       };
-      for (const [i, stream] of plan.streams.entries()) {
-        if (i === 1 && reuseAudio) files.push(audio.path);
-        else await transfer(i, stream);
+      const transfer = async (i, stream, streamSignal = signal) => {
+        const file = path.join(directory, `stream-${i}.bin`); files[i] = file; let accounted = 0;
+        const onProgress = (bytes, total) => {
+          streamBytes[i] = Math.max(streamBytes[i], bytes);
+          if (total > 0) streamTotals[i] = total;
+          this.job.downloadedBytes += Math.max(0, bytes - accounted);
+          accounted = Math.max(accounted, bytes);
+          updateTaskProgress(false);
+        };
+        const received = this.transfer === DownloadStream
+          ? await DownloadStream(this.fetch, stream, file, plan.url, streamSignal, onProgress, undefined, { maxAttempts: this.maxRetries > 0 ? 1 : 2 })
+          : await this.transfer(this.fetch, stream, file, plan.url, streamSignal, onProgress);
+        const delta = Math.max(0, received - accounted);
+        this.job.downloadedBytes += delta;
+        streamBytes[i] = Math.max(streamBytes[i], received);
+        if (received > 0) streamTotals[i] = Math.max(streamTotals[i], received);
+        updateTaskProgress(false);
+      };
+      // DASH の映像・音声2ストリームは1曲内でも並列転送してスループットを高める（片方失敗時はもう片方も即中断）。
+      if (plan.layout === 'dash' && activeIndices.length === 2) {
+        const pairAbort = new AbortController();
+        const combinedSignal = AbortSignal.any([signal, pairAbort.signal]);
+        let firstError = null;
+        await Promise.all(activeIndices.map(i => transfer(i, plan.streams[i], combinedSignal).catch(error => {
+          if (!firstError) { firstError = error; pairAbort.abort(error); }
+        })));
+        if (firstError) throw firstError;
+      } else {
+        for (const i of activeIndices) await transfer(i, plan.streams[i]);
       }
       signal.throwIfAborted(); task.phase = '形式を整えて確認中'; task.stage = 'format'; this.Notify();
       const extension = plan.kind === 'video' ? 'mp4' : 'm4a', output = path.join(directory, `output.${extension}`);
@@ -481,7 +512,7 @@ class OfflineLibrary {
         if (!reuseAudio || IsStopBatchError(error, 'format')) throw error;
         releaseAudio?.(); releaseAudio = null;
         await fs.promises.rm(output, { force: true });
-        files.pop();
+        activeIndices.push(1);
         task.stage = 'transfer'; task.phase = '音声を再取得中';
         await transfer(1, plan.streams[1]);
         task.stage = 'format';

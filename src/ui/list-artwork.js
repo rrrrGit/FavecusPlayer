@@ -1,7 +1,8 @@
 'use strict';
 class ListArtwork {
-  constructor({ root, load, observe }) {
+  constructor({ root, load, observe, concurrency = 6 }) {
     this.load = load; this.records = new Map(); this.queue = new Set(); this.active = 0; this.enabled = false;
+    this.concurrency = Math.max(1, Number(concurrency) || 6);
     this.observer = observe(changes => {
       for (const { target, isIntersecting } of changes) {
         const record = this.records.get(target); if (!record) continue;
@@ -26,7 +27,7 @@ class ListArtwork {
   }
   Current(record) { return this.enabled && record.visible && this.records.get(record.image) === record; }
   Pump() {
-    while (this.enabled && this.active < 2 && this.queue.size) {
+    while (this.enabled && this.active < this.concurrency && this.queue.size) {
       const record = this.queue.values().next().value; this.queue.delete(record);
       if (!this.Current(record) || record.pending || record.loaded) continue;
       this.active++; record.pending = true;

@@ -40,8 +40,8 @@ final class ArtworkStore: ObservableObject {
     private var thumbnailActiveCount = 0
     var cacheEpoch = 0
     private var keyEpochs: [String: Int] = [:]
-    private let maxConcurrentThumbnailDecodes = 3
-    private let maxPendingThumbnailDecodes = 80
+    private let maxConcurrentThumbnailDecodes = 6
+    private let maxPendingThumbnailDecodes = 120
     nonisolated static let maxSavedSide: CGFloat = 1920
     nonisolated static let listThumbnailMaxPixel: CGFloat = 320
     nonisolated static let limit = 4 * 1024 * 1024
