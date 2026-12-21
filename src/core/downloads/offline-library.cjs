@@ -161,10 +161,10 @@ class OfflineLibrary {
         next.delete(replacedAudio.token);
       }
     }
-    // 同じ曲の音声・動画レコードが両方残る場合でも、サムネイル参照を常に1枚へ統一して重複キャッシュを防ぐ。
-    if (saved.thumbnail?.file && savedKey) {
+    // 同じ曲の音声・動画レコードが両方残る場合でも、サムネイル参照を常に1枚へ統一して重複キャッシュを防ぐ（移行完了済みの layout 4 同士のみ）。
+    if (saved.layout === 4 && saved.thumbnail?.file && savedKey) {
       for (const [otherToken, other] of next) {
-        if (otherToken === saved.token || other.thumbnail?.file === saved.thumbnail.file) continue;
+        if (otherToken === saved.token || other.layout !== 4 || other.thumbnail?.file === saved.thumbnail.file) continue;
         if (keyOf({ type: 'bilibili', url: other.url }) !== savedKey) continue;
         if (other.thumbnail?.file) {
           if (this.cleanup?.enabled) cleanup = this.cleanup.Retire(cleanup, other);

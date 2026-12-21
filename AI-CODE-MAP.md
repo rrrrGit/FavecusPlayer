@@ -24,7 +24,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 - `src/main/ipc-library.cjs`: ライブラリ操作・追加・取り込み・書き出し・サムネイル
 - `src/main/ipc-player.cjs`: プレイヤー制御・出力デバイス・再生速度・おやすみタイマー・再生ビュー境界・メディア状態受信
 - `src/main/ipc-queue.cjs`: 再生キューの並べ替え・追加・ジャンプ
-- `src/main/ipc-downloads.cjs`: オフライン保存（DL 開始・停止・削除・自動保存・重複音声の整理 `downloads:organize-audio`）
+- `src/main/ipc-downloads.cjs`: オフライン保存（DL 開始・停止・削除・自動保存・重複音声の件数/容量確認 `downloads:duplicate-summary`・整理 `downloads:organize-audio`）
 - `src/main/ipc-lists.cjs`: 自動リスト・お気に入り・最近削除（ゴミ箱）
 - `src/main/ipc-account.cjs`: アカウント・Bilibili ブラウザ・ヘルプ
 - `src/main/ipc-system.cjs`: 同期（`sync:run`）・初期状態・再生統計・自動リスト設定・リスト表示設定・ライブラリ点検・ミニプレイヤー
@@ -55,22 +55,22 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
   - `src/core/playback/loudness.cjs` / `playback-speed.cjs` / `output-device.cjs` / `resume-point.cjs` / `sleep-timer.cjs`: 音量均一化・速度・出力先・再開位置・おやすみタイマー
 
 ### D. ダウンロード・オフライン保存（`src/core/downloads/`）
-- `src/core/downloads/offline-library.cjs`: オフライン保存カタログ（layout 4）・実体確認・`DeviceMedia` 投影
+- `src/core/downloads/offline-library.cjs`: オフライン保存カタログ（layout 4）・同時 5 曲保存・DASH 映像/音声並列転送・音声動画統合・1 枚絵音声フォールバック・1 曲 1 枚サムネイル統一・`DeviceMedia` 投影
 - `src/core/downloads/offline-layout.cjs`: 保存フォルダ配置（`media/<videoId>-p<part>`）・`SafeName`
 - `src/core/downloads/offline-migration.cjs` / `offline-cleanup.cjs`: 旧レイアウト移行・不要ファイル整理
-- `src/core/downloads/duplicate-audio.cjs`: 動画内の音声と一致する単独音声の照合・整理（音声パケットのハッシュ）
-- `src/core/downloads/download-fetch.cjs` / `download-transfer.cjs` / `download-estimate.cjs`: 取得・ストリーム転送・容量見積り
+- `src/core/downloads/duplicate-audio.cjs`: 動画内の音声健全性検証（FFmpeg 全パケット検査）・重複単独音声の件数/容量集計と安全整理
+- `src/core/downloads/download-fetch.cjs` / `download-transfer.cjs` / `download-estimate.cjs`: 取得・ストリーム転送（45 秒無進捗タイムアウト）・容量見積り（スロースタート 3 並列）
 - `src/core/downloads/download-errors.cjs`: `FP-DOWNLOAD-*` エラーコード分類・診断（Cookie/署名付き URL 除外）
-- `src/core/downloads/auto-downloads.cjs`: 自動ダウンロード管理
+- `src/core/downloads/auto-downloads.cjs` / `still-image-cache.cjs`: 自動ダウンロード管理・1 枚絵判定結果キャッシュ（原子的保存＋`.bak`）
 
 ### E. Bilibili・メディア識別・画像/サムネイル（`src/core/bilibili/`, `src/core/media/`）
 - **Bilibili**:
   - `src/core/bilibili/urls.cjs`（共通）: URL 正規化、`ParseBilibili`、`PlayerURL`、`IsAllowedRemote`、`MEDIA_EXTENSIONS`
-  - `src/core/bilibili/bilibili-resolve.cjs` / `bilibili-runtime.cjs`（共通）: 動画・ストリーム解決ロジック
+  - `src/core/bilibili/bilibili-resolve.cjs` / `bilibili-runtime.cjs`（共通）: 動画・ストリーム解決ロジック（`thumbnailVideo` / 1 枚絵判定用 `probeVideo` 選定含む）
   - `src/core/bilibili/bilibili.cjs` / `bilibili-download.cjs` / `bilibili-browser.cjs` / `short-url.cjs`: アカウント、DL 通信、内蔵ブラウザ、短縮 URL 展開
 - **メディア・サムネイル**:
-  - `src/core/media/media-identity.cjs` / `device-media.cjs` / `mp4-sidx.cjs` / `title-cleanup.cjs`（共通）: `VideoIdentity` / `MediaKey` / `DownloadIdentity` / `SameVideo`、`DeviceMedia` 状態機械、MP4 sidx 解析、曲名掃除
-  - `src/core/media/thumbnail.cjs` / `dash-frame.cjs` / `anime-face.cjs` / `lbpcascade_animeface.json`: サムネイル取得・スコアリング・DASH フレーム抽出・アニメ顔検出（PC/iOS 共通カスケード）
+  - `src/core/media/media-identity.cjs` / `device-media.cjs` / `mp4-sidx.cjs` / `title-cleanup.cjs`（共通）: `VideoIdentity` / `MediaKey` / `DownloadIdentity` / `SameVideo`、`DeviceMedia` 状態機械、MP4 sidx 解析・1 枚絵サンプリング/フレーム比較、曲名掃除
+  - `src/core/media/thumbnail.cjs` / `dash-frame.cjs` / `still-image.cjs` / `anime-face.cjs` / `lbpcascade_animeface.json`: 1 曲 1 枚キャッシュ（中央 1:1 固定）・音声/動画共通サムネイル判定・3 並列ローカルフレーム抽出・1 枚絵動画 2 段階 Range 判別・アニメ顔検出＋実写人物補助（PC/iOS 共通カスケード）
   - `src/core/media/media-channel.cjs` / `media-duration.cjs` / `media-tags.cjs`: ローカルメディア配信・長さ計測・タグ読み取り
 
 ### F. 端末間同期・Supabase（`src/core/sync/`, `supabase/`）
@@ -102,7 +102,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
    - `05-bulk.js`: 複数選択・一括操作
    - `05-insights.js`: 自動リスト設定・再生統計・再生履歴
    - `05-transfer.js`: プレイリスト URL・取り込み・書き出し
-   - `06-navigation-menus.js`: 曲の所在・再生中ジャンプ・代表画像コラージュ・右クリックメニュー・パンくず遷移
+   - `06-navigation-menus.js`: 曲の所在・再生中ジャンプ・代表単一サムネイル・右クリックメニュー・パンくず遷移
    - `07-list-view.js`: 再生キュー・曲一覧・ホーム・全体描画
 3. **終端**: `src/ui/app.js`（プレイヤー表示、`SendBounds()` による `WebContentsView` 退避制御、転送バー、イベント接続）
 - **その他画面・資産**: `style.css`, `icons.svg`（絵文字禁止・SVG 統一）, `mini.html/js/css`, `browse.html/js/css`, `local.html/js`
@@ -112,8 +112,8 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 - **Core**: `SharedCore.swift`（JSContext 実行・JSON 文字列 I/O）, `AtomicJsonFile.swift`, `ErrorText.swift`, `PCM16Buffer.swift`
 - **Library**: `LibraryStore.swift`（JSON 文字列正本・`.bak` 復旧）, `LibraryModel.swift`, `LibraryTab.swift`, `LibraryViews.swift`, `LibraryComponents.swift`, `Components.swift`, `OtherTabs.swift`, `PlaylistDetailView.swift`, `PlaylistDetailSheets.swift`, `PlaylistSaveSheet.swift`, `EntryViewSheet.swift`, `AddSongSheet.swift`, `BulkViews.swift`, `Insights.swift` / `InsightsViews.swift`, `TrashStore.swift` / `TrashView.swift`, `AutoLists.swift`, `LibrarySearch.swift`, `ListViewStore.swift`, `AuditViews.swift`, `ClipboardLink.swift`, `Theme.swift`
 - **Playback**: `PlaybackEngine.swift`（`+Queue.swift` / `+SessionExtras.swift` / `+Views.swift`）, `PlayerBackend.swift`, `SystemAudio.swift`, `FullPlayerView.swift`, `MiniPlayerView.swift`, `PlayerMenus.swift`, `VideoViews.swift`, `FavoritesStore.swift`, `FavoriteToggle.swift`, `PlayCountStore.swift`, `ResumeStore.swift`, `PlaybackSpeed.swift`, `SleepTimer.swift`, `VolumeLeveling.swift`, `LevelSample.swift`（補正前後の試聴）, `LevelTap.h`（1倍を超える増幅。`project.yml` のブリッジヘッダー）, `PlaybackShortcuts.swift`
-- **Downloads**: `DownloadService.swift`（`+MediaAndCache.swift`）, `MediaDownloader.swift`, `MediaProcessor.swift`, `BackgroundTransfers.swift`, `AutoDownloadStore.swift`, `DeviceMedia.swift`
-- **Bilibili / Artwork**: `BilibiliService.swift`, `BilibiliAccount.swift`, `BilibiliHost.swift` / `ArtworkStore.swift`（`+Analysis.swift`）, `AnimeFaceDetector.swift`, `DashFrameFetcher.swift`
+- **Downloads**: `DownloadService.swift`（`+MediaAndCache.swift`、最大 4 曲同時の有界待機キュー・停滞自動回復・サムネイル並列更新）, `MediaDownloader.swift`, `MediaProcessor.swift`（`verifyVideoAudioIntact`）, `BackgroundTransfers.swift`, `AutoDownloadStore.swift`, `DeviceMedia.swift`
+- **Bilibili / Artwork**: `BilibiliService.swift`, `BilibiliAccount.swift`, `BilibiliHost.swift` / `ArtworkStore.swift`（`+Analysis.swift`、1 曲 1 枚 `covers/` 統一・中央 1:1 固定・同時 6 デコード）, `AnimeFaceDetector.swift`, `DashFrameFetcher.swift`, `StillImageDetector.swift`（1 枚絵 2 段階判定＋`StillImageCache`）
 - **Sync / Transfer / Alarm**: `SyncCoordinator.swift`, `SyncCore.swift`, `StoreSyncHost.swift`, `KeychainVault.swift`, `SyncViews.swift` / `TransferService.swift`, `ImportCoordinator.swift`, `ImportViews.swift`, `ExportService.swift`, `ExportViews.swift`, `Fvpa.swift`, `ZipArchive.swift`, `ZipWriter.swift`, `MediaShareFile.swift` / `Alarm/*`（AlarmKit・通常通知・`AlarmDiagnosticsView`）
 
 ---
@@ -129,8 +129,8 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 | **同期** | バージョン・保持 | `syncVersion = 1`、Tombstone 保持 **90 日** | `src/core/sync/sync-state.cjs` |
 | **同期** | 通信・再試行 | Push 500 件/回、Pull 1000 件/頁、PC 再試行: 1 時間毎 / 保存 1.5 秒後 / 起動 5 秒後、Compact 1 日 1 回 | `sync-supabase.cjs`, `sync-service.cjs` |
 | **シャッフル** | 重みプロファイル | `normal` (`k:1, boost:1`) / `favorite` (`k:1.3, boost:1.1`) / `reduced` (`k:0.8, boost:0.85`) | `src/core/playback/shuffle-weight.cjs` |
-| **PC 既定設定** | `DEFAULT_SETTINGS` | `weightedShuffle: true`, `volumeLeveling: true`, `taskbarWidth: 500`, `sidebarWidth: 218`, `volume: 1` 等 | `src/core/library/store.cjs` |
-| **オフライン** | 保存配置・エラー | `media/<videoId>-p<part>`、`FP-DOWNLOAD-*`（14 種） | `offline-layout.cjs`, `download-errors.cjs` |
+| **PC 既定設定** | `DEFAULT_SETTINGS` | `weightedShuffle: true`, `volumeLeveling: true`, `mergeAudioVideo: true`, `audioForStillVideo: true`, `taskbarWidth: 500`, `sidebarWidth: 218`, `volume: 1` 等 | `src/core/library/store.cjs` |
+| **オフライン** | 保存配置・並列・エラー | `media/<videoId>-p<part>`、PC 同時 5 曲 / iOS 有界キュー同時 4 曲、`FP-DOWNLOAD-*`（14 種） | `offline-layout.cjs`, `offline-library.cjs`, `DownloadService.swift`, `download-errors.cjs` |
 | **ZIP / FVPA** | 共有アーカイブ | 外側無圧縮（method 0, 4GB+ ZIP64）、内側 `playlists.fvpa` は `FVPA0002`（AES-256-GCM、上限 32MB）。`FVPA0001` は iOS 未対応 | `library-archive.cjs`, `library-transfer.cjs`, `Fvpa.swift` |
 | **永続ファイル** | PC (`userData`) | `library.json`（正本）, `sync/state.json`, `sync/config.json`, `sync/session.bin`（`safeStorage`） | `store.cjs`, `sync-storage.cjs` |
 | **永続ファイル** | iOS | `Application Support/FavecusPlayer/library.json`（+ `.bak`）, 認証は `KeychainVault` | `LibraryStore.swift`, `KeychainVault.swift` |
