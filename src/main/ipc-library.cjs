@@ -3,7 +3,7 @@
 // main.cjs から分けたもの（動作は同じ）。状態（store・current など）は、ctx 経由で、その都度読む（S.store など）。
 module.exports = function RegisterLibrary(ctx) {
   const S = ctx;
-  const { fs, ScanFolder, ReadTags, AcceptPlayback, Configure, CoverImage, Emit, ExpandShortBilibiliURLs, FavoriteIds, Handle, LoadEntry, LoadThumbnail, LocalDuration, MEDIA_EXTENSIONS, RefreshLeveling, RefreshVideo, ScheduleAutoDownload, ShareMode, SmallImage, SyncPlayingQueue, SyncShortcuts, ViewBounds, dialog, nativeImage, path } = ctx;
+  const { fs, ScanFolder, ReadTags, AcceptPlayback, Configure, CoverImage, Emit, ExpandShortBilibiliURLs, FavoriteIds, FollowMovedCurrent, Handle, LoadEntry, LoadThumbnail, LocalDuration, MEDIA_EXTENSIONS, RefreshLeveling, RefreshVideo, ScheduleAutoDownload, ShareMode, SmallImage, SyncPlayingQueue, SyncShortcuts, ViewBounds, dialog, nativeImage, path } = ctx;
   Handle('library:thumbnail', async (playlistId, entryId, scope = S.store.data.activePlaylistId) => {
     const entry = structuredClone(S.store.Entry(playlistId, entryId));
     const saved = S.offline.Find(entry);
@@ -75,22 +75,15 @@ module.exports = function RegisterLibrary(ctx) {
     PublishLibraryUpdate(result.state); return result;
   });
   Handle('library:cancel-add', id => { S.additionReview.Cancel(id); return true; });
-  const SyncMovedCurrent = target => {
-    S.current.playlistId = target.playlistId; S.current.entryId = target.entryId;
-    S.current.entry = structuredClone(S.store.Entry(target.playlistId, target.entryId));
-    if (S.thumbnail) S.thumbnail.entryId = target.entryId;
-    Emit('current-update', S.current);
-    if (S.playback) { S.playback.title = S.current.entry.title || S.playback.title; AcceptPlayback(S.playback); }
-  };
   Handle('library:transfer', action => {
     const result = S.store.Transfer(action);
-    if (result.moved && S.current?.playlistId === action.playlistId && S.current?.entryId === action.entryId) SyncMovedCurrent(result.destinations[0]);
+    if (result.moved && S.current?.playlistId === action.playlistId && S.current?.entryId === action.entryId) FollowMovedCurrent(result.destinations[0]);
     PublishLibraryUpdate(result.state); return result;
   });
   Handle('library:move-tracks', action => {
     const result = S.store.TransferMany(action);
     const moved = result.mappings.find(m => m.playlistId === S.current?.playlistId && m.entryId === S.current?.entryId);
-    if (moved) SyncMovedCurrent(moved.destinations[0]);
+    if (moved) FollowMovedCurrent(moved.destinations[0]);
     PublishLibraryUpdate(result.state); return result;
   });
   Handle('library:replace-url', async ({ playlistId, entryId, url, applyAll = true } = {}) => {

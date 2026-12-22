@@ -772,10 +772,22 @@ async function Step(direction, automatic = false) {
   const skippedKey = !automatic && playedBeforeMove && current.entryId !== id ? playCounts?.KeyOf(current.entry) : null;
   await RunWithQueueRollback(previousQueue, () => LoadEntry(next.playlistId, id, false, { skippedKey }));
 }
+// 再生中の曲が別のリストへ移ったとき、再生を止めずに、新しい所属（同じ動画と統合されたときは新しいID）へ合わせる。
+function FollowMovedCurrent(target) {
+  const entry = store.Entry(target.playlistId, target.entryId);
+  queue.Replace(current.entryId, { ...entry, playlistId: target.playlistId });
+  current.playlistId = target.playlistId; current.entryId = target.entryId; current.entry = structuredClone(entry);
+  if (thumbnail) thumbnail.entryId = target.entryId;
+  Emit('current-update', current);
+  if (playback) { playback.title = current.entry.title || playback.title; AcceptPlayback(playback); }
+}
 function SyncPlayingQueue(notify = true) {
   if (!current?.playlistId) return;
-  const list = store.data.playlists.find(p => p.id === current.playlistId);
-  if (!list?.entries.some(e => e.id === current.entryId)) StopPlayer();
+  const Owns = p => p?.entries.some(e => e.id === current.entryId);
+  let list = store.data.playlists.find(p => p.id === current.playlistId);
+  // 別の端末での移動を同期で受け取ったときなど、曲が別のリストへ移っていれば、再生を続ける
+  if (!Owns(list)) { list = store.data.playlists.find(Owns); if (list) FollowMovedCurrent({ playlistId: list.id, entryId: current.entryId }); }
+  if (!list) StopPlayer();
   else {
     const scope = queue.playlistId === '*' || AUTO_NAMES[queue.playlistId] || store.data.playlists.some(p => p.id === queue.playlistId) ? queue.playlistId : list.id;
     const entries = ScopeEntries(scope), inScope = entries.some(e => e.id === current.entryId);
@@ -926,7 +938,7 @@ function MakeContext() {
     ReadTags, RefreshLeveling, RefreshVideo, Resources, ResumeOffer, ScanFolder,
     ScheduleAutoDownload, ScopeEntries, SecureIPC, SendToPlayer, SetDownloadDirectory, ShareMode,
     Shortcut, ShufflePlay, SmallImage, Step, StopPlayer, SyncPlayerExtras,
-    SyncPlayingQueue, SyncShortcuts, ToggleVideoFullscreen, TrustedMediaEvent,
+    FollowMovedCurrent, SyncPlayingQueue, SyncShortcuts, ToggleVideoFullscreen, TrustedMediaEvent,
     ViewBounds, ViewContext, app, dialog, fs, ipcMain, nativeImage, path, shell
   };
 }

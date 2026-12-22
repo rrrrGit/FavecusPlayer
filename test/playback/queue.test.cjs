@@ -547,3 +547,25 @@ test('P0-6/P1-13: QueueSyncは自動リストのownScope継続とextra曲を維�
   assert.equal(q.ids[q.index], 'a');
   assert.notEqual(second, 'a');
 });
+
+test('Replace はキューの位置・再生済み・履歴を保ってIDを置き換え、同じ曲を重複させない', () => {
+  const E = (...ids) => ids.map(id => ({ id, playlistId: 'A' })), queue = new Queue();
+  queue.Start('A', E('a', 'b', 'c', 'n'), 'a', false); queue.PlayNext({ id: 'x', playlistId: 'B' }); queue.Move(1, 'off');
+  assert.equal(queue.Replace('missing', { id: 'n' }), false); assert.equal(queue.Replace('x', { id: 'x' }), false);
+  assert.equal(queue.Replace('x', { id: 'n', playlistId: 'A' }), true);
+  assert.deepEqual(queue.ids, ['a', 'n', 'b', 'c']); assert.equal(queue.ids[queue.index], 'n'); assert.equal(queue.extra.size, 0);
+  assert.equal(queue.Sync('A', E('a', 'b', 'c', 'n'), 'n', false), 'n'); assert.deepEqual(queue.Upcoming(), ['b', 'c']);
+  queue.Move(1, 'off'); assert.deepEqual(queue.history, ['a', 'n']);
+  assert.equal(queue.Replace('n', { id: 'm', playlistId: 'B' }), true); assert.deepEqual(queue.history, ['a', 'm']); assert.equal(queue.ids[queue.index], 'b');
+});
+
+test('周の最後の曲を統合しても、次の周で同じ曲が続けて流れない', () => {
+  for (let n = 0; n < 200; n++) {
+    const queue = new Queue(), entries = ['a', 'b', 'n', 'x'].map(id => ({ id, playlistId: 'A' }));
+    queue.Start('A', entries, 'a', true); while (queue.index < queue.ids.length - 1) queue.Move(1, 'all');
+    const last = queue.ids.at(-1), next = entries.find(e => e.id !== last);
+    assert.ok(queue.Peek('all')); // 次の周を確定させる
+    queue.Replace(last, next);
+    assert.notEqual(queue.Peek('all'), next.id);
+  }
+});

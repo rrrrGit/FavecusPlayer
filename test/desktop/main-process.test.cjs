@@ -1008,3 +1008,50 @@ test('trash:restore は配列でまとめて元の並びへ戻し、戻せなか
   await assert.rejects(h.invoke('trash:restore', ['missing']), /期限が切れたか/);
   assert.equal((await h.invoke('trash:list')).length, 1);
 });
+
+for (const shuffle of [false, true]) for (const how of ['画面からの移動', '同じ動画があるリストへの移動', '同期で受け取った移動']) test(`割り込み再生中の曲を別のリストへ移しても再生と元のキューを保つ（${how}・シャッフル${shuffle ? 'オン' : 'オフ'}）`, async t => {
+  const h = await MainHarness(t), A = h.store.data.activePlaylistId, act = action => h.invoke('library:action', action);
+  await act({ type: 'add', playlistId: A, urls: 'av101\nav102\nav103\nav104' });
+  await act({ type: 'create', name: '元のリスト' }); const B = h.store.data.activePlaylistId; await act({ type: 'add', playlistId: B, urls: 'av201\nav202' });
+  await act({ type: 'create', name: '移動先' }); const C = h.store.data.activePlaylistId; await act({ type: 'add', playlistId: C, urls: how.startsWith('同じ動画') ? 'av301\nav201' : 'av301' });
+  await act({ type: 'settings', settings: { shuffle } });
+  const own = h.store.Playlist(A).entries, x = h.store.Playlist(B).entries[0], move = { playlistId: B, entryId: x.id, destinationIds: [C], mode: 'move' };
+  await h.invoke('player:play', A, own[0].id); await h.invoke('queue:insert', B, x.id, 'next'); await h.invoke('player:command', 'next');
+  const before = (await h.invoke('app:state')).queue; assert.equal(before.timeline.upcoming.length, 3);
+  if (how.startsWith('同期')) { h.store.Transfer(move); await h.invoke('library:favorite', A, own[2].id, true); }
+  else await h.invoke('library:transfer', move);
+  const after = await h.invoke('app:state'), moved = h.store.Playlist(C).entries.find(e => e.url === x.url);
+  assert.equal(after.current.playlistId, C); assert.equal(after.current.entryId, moved.id);
+  assert.equal(after.queue.playlistId, A); assert.equal(after.queue.timeline.current.id, moved.id);
+  assert.deepEqual(after.queue.timeline.upcoming.map(e => e.id), before.timeline.upcoming.map(e => e.id));
+  await h.invoke('player:command', 'next'); assert.equal((await h.invoke('app:state')).current.entryId, before.timeline.upcoming[0].id);
+});
+
+test('再生中の曲が移動先の同じ動画と統合されたら、曲名・再生表示・サムネイルの対象も移動先の曲に合わせる', async t => {
+  const h = await MainHarness(t), A = h.store.data.activePlaylistId;
+  await h.invoke('library:action', { type: 'add', playlistId: A, urls: 'av123', title: '移動前の曲' });
+  await h.invoke('library:action', { type: 'create', name: '移動先' }); const B = h.store.data.activePlaylistId;
+  await h.invoke('library:action', { type: 'add', playlistId: B, urls: 'av123', title: '移動後の曲' });
+  const entry = h.store.Playlist(A).entries[0], kept = h.store.Playlist(B).entries[0];
+  await h.invoke('player:play', A, entry.id); await FlushPlayer(); const view = h.views[0];
+  h.ipcMain.emit('media:state', { sender: view.webContents, senderFrame: view.webContents.mainFrame }, { url: entry.url, title: entry.title, position: 83, duration: 311, paused: false });
+  await h.invoke('library:action', { type: 'settings', settings: { thumbnailMode: true } }); await h.finishThumbnail('data:image/png;base64,valid');
+  assert.equal((await h.invoke('app:state')).playback.title, '移動前の曲');
+  await h.invoke('library:move-tracks', { entries: [{ playlistId: A, entryId: entry.id }], destinationIds: [B] });
+  const after = await h.invoke('app:state');
+  assert.equal(after.current.playlistId, B); assert.equal(after.current.entryId, kept.id); assert.equal(after.current.entry.title, '移動後の曲');
+  assert.equal(after.playback.title, '移動後の曲'); assert.equal(after.playback.position, 83); assert.equal(after.thumbnail.entryId, kept.id);
+  assert.equal(h.views.length, 1);
+});
+
+test('通常再生中の曲が同期で別のリストへ移っても再生を続け、曲そのものが消えたら止まる', async t => {
+  const h = await MainHarness(t), A = h.store.data.activePlaylistId, act = action => h.invoke('library:action', action);
+  await act({ type: 'add', playlistId: A, urls: 'av101\nav102' });
+  await act({ type: 'create', name: '移動先' }); const C = h.store.data.activePlaylistId; await act({ type: 'add', playlistId: C, urls: 'av301' });
+  const [first, second] = h.store.Playlist(A).entries;
+  await h.invoke('player:play', A, first.id);
+  h.store.Transfer({ playlistId: A, entryId: first.id, destinationIds: [C], mode: 'move' }); await h.invoke('library:favorite', A, second.id, true);
+  const state = await h.invoke('app:state'); assert.equal(state.current.entryId, first.id); assert.equal(state.current.playlistId, C); assert.equal(state.queue.playlistId, C);
+  h.store.Apply({ type: 'remove', playlistId: C, entryId: first.id }); await h.invoke('library:favorite', A, second.id, false);
+  assert.equal((await h.invoke('app:state')).current, null);
+});
