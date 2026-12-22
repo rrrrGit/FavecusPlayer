@@ -67,7 +67,7 @@ if (!window.favecusApp && location.hostname === '127.0.0.1' && location.search =
     'downloads', 'estimateDownload', 'cancelDownloadEstimate', 'downloadPlaylist', 'cancelDownload', 'downloadDirectory', 'openDownloads', 'revealSavedFile', 'preferSaved',
     'prepareAdd', 'prepareFiles', 'prepareFolder', 'commitAdd', 'cancelAdd',
     'importLibrary', 'commitImport', 'cancelImport', 'exportLibrary', 'transferEntry', 'replaceEntryURL', 'resolveURL',
-    'play', 'shufflePlay', 'playEverything', 'autoPlay', 'resumeLast',
+    'play', 'playInParent', 'shufflePlay', 'playEverything', 'autoPlay', 'resumeLast',
     'queueReorder', 'queueRemove', 'queueClear', 'queueJump', 'queueInsert',
     'browseBilibili', 'command', 'openOfficial', 'help', 'discordPortal', 'discordGuide', 'discordImage', 'taskbarLog', 'taskbarGuide',
     'login', 'favoriteFolders', 'favoriteVideos', 'playlistSources', 'playlistVideos', 'playlistParts', 'volume', 'mini'

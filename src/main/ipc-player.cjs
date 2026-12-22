@@ -6,7 +6,7 @@ module.exports = function RegisterPlayer(ctx) {
     AcceptPlayback, AllPlay, ChangeVolume, Command, Emit, ExitVideoFullscreen,
     Handle, MatchesCurrentURL, NormalizeMedia, Notify, ParseBilibili, Play,
     PlayerDiagnostic, ResumeOffer, SecureIPC, SendToPlayer, Shortcut,
-    ShufflePlay, Step, StopPlayer, SyncPlayerExtras, SyncShortcuts,
+    PlayInParent, ShufflePlay, Step, StopPlayer, SyncPlayerExtras, SyncShortcuts,
     ToggleVideoFullscreen, TrustedMediaEvent, ViewBounds, ipcMain, shell
   } = ctx;
 
@@ -17,6 +17,7 @@ module.exports = function RegisterPlayer(ctx) {
     if (!saved || !ResumeOffer()) throw new Error('前回の続きがありません。');
     return Play(saved.scope, saved.entryId, saved.position > 0 ? { position: saved.position, paused: false } : null);
   });
+  Handle('player:play-in-parent', (playlistId, entryId) => PlayInParent(playlistId, entryId));
   Handle('player:shuffle', ShufflePlay);
   Handle('player:fullscreen', () => ToggleVideoFullscreen());
   Handle('player:all', AllPlay);

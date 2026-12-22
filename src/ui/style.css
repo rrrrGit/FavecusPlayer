@@ -627,6 +627,36 @@ h1 {
   flex-wrap: wrap;
 }
 
+.parent-play {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  margin: -4px 4px 12px;
+  padding: 6px 6px 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.parent-play-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: #b3b8cb;
+}
+
+.parent-play-label strong {
+  color: var(--text);
+}
+
+.parent-play .button {
+  flex-shrink: 0;
+  font-size: 11px;
+}
+
 .queue-title {
   font-size: 13px;
   font-weight: 600;

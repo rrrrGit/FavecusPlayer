@@ -277,6 +277,25 @@ test('Bilibili browser notice preserves playback and the native view stays insid
   assert.equal(h.views.length, 1); assert.equal((await h.invoke('app:state')).playback.position, 22);
 });
 
+test('playing in the parent starts from the child list and continues into its siblings', async t => {
+  const h = await MainHarness(t); await h.invoke('app:state');
+  const Make = async (name, parentId, urls) => { const id = (await h.invoke('library:action', { type: 'create', name, parentId })).activePlaylistId; if (urls) await h.invoke('library:action', { type: 'add', playlistId: id, urls }); return id; };
+  const parent = await Make('親', null), first = await Make('子1', parent, 'av101\nav102'), second = await Make('子2', parent, 'av201\nav202'), third = await Make('子3', parent, 'av301');
+  const Current = async () => (await h.invoke('app:state')).current.entry.videoId;
+  // 子だけの再生は、これまでどおり子の中で終わる
+  await h.invoke('player:play', second); assert.equal(await Current(), 'av201');
+  await h.invoke('player:command', 'next'); await h.invoke('player:command', 'next'); assert.equal(['av201', 'av202'].includes(await Current()), true);
+  // 親全体の再生は、子の最初の曲から始まり、次の子の曲へ続く
+  await h.invoke('player:play-in-parent', second); assert.equal(await Current(), 'av201');
+  await h.invoke('player:command', 'next'); assert.equal(await Current(), 'av202');
+  await h.invoke('player:command', 'next'); assert.equal(await Current(), 'av301');
+  // 曲を選んで始めた場合も、前の子の曲へ戻れる
+  await h.invoke('player:play-in-parent', second, h.store.Playlist(second).entries[1].id); assert.equal(await Current(), 'av202');
+  await h.invoke('player:command', 'previous'); await h.invoke('player:command', 'previous'); assert.equal(await Current(), 'av102');
+  await assert.rejects(h.invoke('player:play-in-parent', parent), /親がありません/);
+  assert.ok(first && third);
+});
+
 test('phrase changes refresh the playing title and Discord without replacing the view or seeking', async t => {
   const h = await MainHarness(t); let state = (await h.invoke('app:state')).state; const source = state.activePlaylistId;
   state = await h.invoke('library:action', { type: 'add', playlistId: source, urls: 'av123', title: 'TEST 刻ト詩' }); const entry = state.playlists[0].entries[0];

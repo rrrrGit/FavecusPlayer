@@ -729,6 +729,22 @@ test('065 parent navigation returns one level, clears filtering and preserves th
   assert.equal(s.data.activePlaylistId, child); assert.equal(h.node('filter').value, ''); assert.equal(h.run('current.entryId'), playing); assert.equal(h.node('playlist-up').classList.contains('hidden'), false);
   await h.node('playlist-up').onclick(); assert.equal(s.data.activePlaylistId, h.id); assert.equal(h.node('playlist-up').classList.contains('hidden'), true);
 });
+test('a child list offers playback of the whole parent only when siblings add songs', async t => {
+  const h = await Harness(t), s = h.store, calls = [];
+  h.api.playInParent = async (...args) => { calls.push(['parent', ...args]); }; h.api.shufflePlay = async id => { calls.push(['shuffle', id]); }; h.api.play = async id => { calls.push(['play', id]); };
+  const Hidden = () => h.node('parent-play').classList.contains('hidden');
+  assert.equal(Hidden(), true);
+  s.Apply({ type: 'create', name: '親' }); const parent = s.data.activePlaylistId;
+  s.Apply({ type: 'create', name: '子1', parentId: parent }); const child = s.data.activePlaylistId; s.Apply({ type: 'add', playlistId: child, urls: 'av901' }); h.emit('state', s.Snapshot());
+  assert.equal(Hidden(), true, '同じ親にほかの曲がなければ出さない');
+  s.Apply({ type: 'create', name: '子2', parentId: parent }); const sibling = s.data.activePlaylistId; s.Apply({ type: 'add', playlistId: sibling, urls: 'av902' }); s.Apply({ type: 'select', playlistId: child }); h.emit('state', s.Snapshot());
+  assert.equal(Hidden(), false); assert.equal(h.node('parent-play-name').textContent, '親');
+  await h.node('shuffle-play').onclick(); await h.node('parent-shuffle').onclick(); await h.node('play-all').onclick(); await h.node('parent-play-all').onclick();
+  assert.deepEqual(calls, [['shuffle', child], ['shuffle', parent], ['play', child], ['parent', child]]);
+  const entry = s.Playlist(child).entries[0]; h.run(`OpenEntryContextMenu({ ...List().entries[0], playlistId: ${JSON.stringify(child)} }, 10, 10)`);
+  await h.document.body.querySelector('.entry-context-menu').querySelectorAll('.entry-context-item').find(b => b.textContent.includes('親リスト「親」')).events.click();
+  assert.deepEqual(calls.at(-1), ['parent', child, entry.id]);
+});
 test('065 compact download progress remains after closing a dialog, supports cancel, and hides five seconds after completion', async t => {
   const h = await Harness(t); let cancelled = 0; const job = { id: 'job', status: 'running', total: 4, finished: 1, completed: 1, skipped: 0, failed: 0, active: [{ title: '曲', phase: 'ダウンロード中', bytes: 50, totalBytes: 100 }] };
   h.api.cancelDownload = async () => { cancelled++; return { job: { ...job, status: 'cancelling' } }; };

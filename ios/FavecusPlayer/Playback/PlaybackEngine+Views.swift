@@ -28,6 +28,22 @@ extension PlaybackEngine {
         return result
     }
 
+    /// 子のリストから、親のリスト全体（同じ親の、ほかの子も含む）を再生する。
+    /// shuffled は親全体から選ぶ。通常再生は、選んだ曲（なければ、親の絞り込みに合う子のリストの最初の曲）から始めて、親の順に続ける。
+    func playInParent(_ parentId: String, from childId: String, entryId: String? = nil, shuffled: Bool = false) async {
+        if shuffled {
+            await play(entryId: nil, scope: parentId)
+            return
+        }
+        var start = entryId
+        if start == nil {
+            let ids = await scopeArrangedIds(childId) ?? entriesInScope(childId).map(\.id)
+            let included = Set(await scopeArrangedIds(parentId) ?? entriesInScope(parentId).map(\.id))
+            start = ids.first { id in included.contains(id) && (entry(id).map { canPlay($0) } ?? false) }
+        }
+        await play(entryId: start, scope: parentId, fromStart: start == nil, setShuffle: entryId == nil ? false : nil)
+    }
+
     /// 画面と同じ規則：リストごとに、そのリスト自身の曲へ、そのリスト自身の選択を適用し、リストの順（親→子）に並べた、再生順の曲のID。どのリストにも選択がなければ nil（保存した順のまま）。
     func scopeArrangedIds(_ scope: String) async -> [String]? {
         guard scope != "*", let document = store.document else { return nil }

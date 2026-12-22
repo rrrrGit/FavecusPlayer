@@ -178,6 +178,52 @@ struct PlaylistDetail: View {
         return chain[chain.count - 2]
     }
 
+    /// 親のリスト（このリスト以外の曲があるときだけ）。「親リスト全体で再生」に使う。
+    private var playableParent: PlaylistItem? {
+        guard let document = store.document, let id = currentParentId, document.totalSongCount(id) > totalSongCount else { return nil }
+        return document.playlist(id)
+    }
+
+    private func playInParent(_ id: String, entryId: String? = nil, shuffled: Bool = false) {
+        guard let player = services.player else { return }
+        let beforeSession = player.playSession
+        Task {
+            await player.playInParent(id, from: parentId, entryId: entryId, shuffled: shuffled)
+            if player.playSession != beforeSession && player.current != nil { OpenPlayer.request() }
+        }
+    }
+
+    private func parentPlayActions(_ entry: EntryItem) -> [RowAction] {
+        guard let target = playableParent, services.player?.canPlay(entry) == true else { return [] }
+        return [RowAction(icon: "play.square.stack", title: "ここから親リスト「\(target.name)」全体で再生") { playInParent(target.id, entryId: entry.id) }]
+    }
+
+    /// 親リスト全体（同じ親の、ほかの子も含む）の再生・シャッフル。上の丸いボタンは、このリストの中だけ。
+    private func parentPlayBar(_ target: PlaylistItem) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("親リスト全体で再生").font(.system(size: 11)).foregroundStyle(Theme.muted)
+                Text(target.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Button { playInParent(target.id, shuffled: true) } label: {
+                Image(systemName: "shuffle").font(.system(size: 16)).foregroundStyle(Theme.accent).frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("親リスト「\(target.name)」全体でシャッフル再生")
+            Button { playInParent(target.id) } label: {
+                Image(systemName: "play.fill").font(.system(size: 16)).foregroundStyle(Theme.text).frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("このリストから、親リスト「\(target.name)」全体を続けて再生")
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.control))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.controlLine, lineWidth: 1))
+        .disabled(services.player == nil)
+    }
+
     private func refreshArtwork(clear: Bool) {
         guard let document = store.document, let downloads = services.downloads else { return }
         let target = includeChildArtwork ? document.branch(parentId).flatMap(\.entries) : entries
@@ -269,7 +315,7 @@ struct PlaylistDetail: View {
                         }
                         SongRow(entry: entry, scope: parentId, services: services, number: numbers[entry.id], onRemove: {
                             store.perform(["type": "remove", "playlistId": parentId, "entryId": entry.id])
-                        }, extra: selecting ? { [] } : { songActions(entry) }, placeCount: places[entry.id]?.count, showPlaces: {
+                        }, extra: selecting ? { [] } : { parentPlayActions(entry) + songActions(entry) }, placeCount: places[entry.id]?.count, showPlaces: {
                             placesEntryId = entry.id
                             placesRequest = SongPlacesRequest(id: entry.id, title: entry.title, listId: parentId, places: places[entry.id] ?? [])
                         })
@@ -780,6 +826,7 @@ struct PlaylistDetail: View {
                 .accessibilityLabel("再生")
                 .disabled(services.player == nil)
             }
+            if let target = playableParent { parentPlayBar(target) }
         }
         .frame(maxWidth: .infinity)
     }

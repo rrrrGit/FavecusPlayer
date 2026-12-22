@@ -208,6 +208,11 @@ let homeSearchState = null, homeSearchIndex = null, homeSearchPage = 0, homeSear
 const homeSearchBadges = new Map();
 let downloadInfo = {}, savedKinds = new Map(), downloadEstimate = null, downloadPicker = null, refreshDownloadEstimate = null, downloadPanelTimer, downloadTargetCount = 0, downloadStarting = false, downloadSingle = null;
 const ViewScope = () => allListsView ? '*' : List().id;
+// 親のリスト（このリスト以外の曲があるときだけ）。「親リスト全体で再生」に使う。
+function PlayableParent(playlistId) {
+  const parentId = tree.Parent(state, playlistId);
+  return parentId && tree.Entries(state, parentId).length > tree.Entries(state, playlistId).length ? state.playlists.find(p => p.id === parentId) : null;
+}
 const PlaybackEntries = () => tree.Entries(state, ViewScope());
 const entryRows = new Map(), playlistRows = new Map(), playlistExpandButtons = new Map();
 let highlightedRow = null;

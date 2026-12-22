@@ -367,6 +367,9 @@ function Render() {
   $('playlist-up').classList.toggle('hidden', !parentId);
   $('playlist-up').title = parentId ? `親「${state.playlists.find(list => list.id === parentId)?.name || ''}」へ戻る` : '親プレイリストへ戻る';
   $('shuffle-play').disabled = !count; $('play-all').disabled = !count; $('list-title').textContent = allListsView ? 'ホーム' : (p?.name || ''); $('list-menu').classList.toggle('hidden', allListsView || !p); $('entry-count').textContent = allListsView ? `${state.playlists.length} リスト · ${totalEntries} 曲（再生対象 ${count} 曲）` : `${count} 曲`; $('queue-count').textContent = count;
+  const playParent = allListsView || !p ? null : PlayableParent(p.id);
+  $('parent-play').classList.toggle('hidden', !playParent); $('parent-play-name').textContent = playParent?.name || ''; $('parent-play-name').title = playParent?.name || '';
+  $('parent-play-all').disabled = !count;
   $('new-child-list').classList.toggle('hidden', allListsView);
   const lock = $('list-lock');
   lock.classList.toggle('hidden', allListsView || !p);

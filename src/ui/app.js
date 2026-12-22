@@ -208,6 +208,8 @@ $('entries').addEventListener('keydown', event => { if (['ArrowUp', 'ArrowDown',
 $('entries').addEventListener('pointerdown', event => { const bounds = $('entries').getBoundingClientRect(); if (event.pointerType === 'touch' || event.clientX >= bounds.right - 18) queueFollower?.Hold(true); });
 for (const event of ['pointerup', 'pointercancel']) document.addEventListener(event, () => queueFollower?.Release());
 $('shuffle-play').onclick = () => PlaybackAction(() => api.shufflePlay(ViewScope()));
+$('parent-shuffle').onclick = () => PlaybackAction(() => api.shufflePlay(PlayableParent(ViewScope()).id));
+$('parent-play-all').onclick = () => PlaybackAction(() => api.playInParent(ViewScope()));
 $('play-all').onclick = () => PlaybackAction(() => api.play(ViewScope()));
 $('shuffle').onclick = () => Run(() => Action({ type: 'settings', settings: { shuffle: !state.settings.shuffle } }));
 $('resume-last').onclick = () => Run(() => api.resumeLast());

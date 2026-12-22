@@ -22,7 +22,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 ### A. PC メインプロセス・IPC・Preload（`src/main.cjs`, `src/main/`, `src/preloads/`）
 - `src/main.cjs`: 起動、データディレクトリ準備、`favecus://` プロトコル、各種 Store / Service 初期化、`Emit()`、自動リストスナップショット、再生ビュー制御
 - `src/main/ipc-library.cjs`: ライブラリ操作・追加・取り込み・書き出し・サムネイル
-- `src/main/ipc-player.cjs`: プレイヤー制御・出力デバイス・再生速度・おやすみタイマー・再生ビュー境界・メディア状態受信
+- `src/main/ipc-player.cjs`: プレイヤー制御（子から親リスト全体を続けて再生する `player:play-in-parent` を含む）・出力デバイス・再生速度・おやすみタイマー・再生ビュー境界・メディア状態受信
 - `src/main/ipc-queue.cjs`: 再生キューの並べ替え・追加・ジャンプ
 - `src/main/ipc-downloads.cjs`: オフライン保存（DL 開始・停止・削除・自動保存・重複音声の件数/容量確認 `downloads:duplicate-summary`・整理 `downloads:organize-audio`）
 - `src/main/ipc-lists.cjs`: 自動リスト・お気に入り・最近削除（ゴミ箱。`trash:restore` はIDまたはIDの配列を受け取る）

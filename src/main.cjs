@@ -837,6 +837,15 @@ async function ShufflePlay(playlistId) {
   const entries = ArrangedEntries(playlistId);
   return StartShuffled(playlistId, entries);
 }
+// 子のリスト（または選んだ曲）から始めて、親のリスト全体（同じ親の、ほかの子も含む）を続けて再生する。
+async function PlayInParent(playlistId, entryId = null) {
+  const parentId = Tree.Parent(store.data, playlistId);
+  if (!parentId) throw new Error('このプレイリストには親がありません。');
+  const included = new Set(ArrangedEntries(parentId).map(e => e.id));
+  const start = entryId || ArrangedEntries(playlistId).find(e => included.has(e.id))?.id;
+  if (!start || !included.has(start)) throw new Error('親のプレイリストの絞り込みで、この曲は再生の対象から外れています。');
+  return Play(parentId, start);
+}
 async function AllPlay(shuffle) {
   if (shuffle) return ShufflePlay('*');
   const previousShuffle = store.data.settings.shuffle, request = loadRequest;
@@ -934,7 +943,7 @@ function MakeContext() {
     ExitVideoFullscreen, ExpandShortBilibiliURLs, FavoriteIds, Foreground,
     Handle, LibraryAudit, LoadEntry, LoadThumbnail, LocalDuration,
     MEDIA_EXTENSIONS, MatchesCurrentURL, NormalizeMedia, Notify, OpenAccount,
-    OpenHelp, ParseBilibili, Play, PlayableEntry, PlayerDiagnostic, QueueState,
+    OpenHelp, ParseBilibili, Play, PlayInParent, PlayableEntry, PlayerDiagnostic, QueueState,
     ReadTags, RefreshLeveling, RefreshVideo, Resources, ResumeOffer, ScanFolder,
     ScheduleAutoDownload, ScopeEntries, SecureIPC, SendToPlayer, SetDownloadDirectory, ShareMode,
     Shortcut, ShufflePlay, SmallImage, Step, StopPlayer, SyncPlayerExtras,

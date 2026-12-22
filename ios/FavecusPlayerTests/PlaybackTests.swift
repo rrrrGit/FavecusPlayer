@@ -785,6 +785,15 @@ final class PlaybackTests: XCTestCase {
         engine.continuePlaybackAfterPiPStop()
         try await Task.sleep(nanoseconds: 80_000_000)
         XCTAssertFalse(backend.isPlaying, "明示的な一時停止中は PiP 終了でも勝手に再開しない")
+
+        // アプリ側で止めたあと、PiP の ▶ で再開してから閉じた場合は、再生を続ける
+        engine.isPictureInPictureActive = true
+        backend.play()
+        engine.refresh()
+        XCTAssertTrue(engine.canContinueAfterPiPStop)
+        backend.pause()
+        engine.continuePlaybackAfterPiPStop()
+        XCTAssertTrue(backend.isPlaying)
     }
 
     func testVideoLayerPiPStopDetachesLayerInBackgroundAndRespectsPriorPause() async throws {
@@ -825,7 +834,58 @@ final class PlaybackTests: XCTestCase {
         view.handleDidStopPictureInPicture()
         XCTAssertEqual(continuationCount, 1, "明示的な一時停止中は再開しない")
 
+        // 長く再生したあと、willStop より先に AVKit の pause が届いても、再生中だったと判定する
+        allowContinue = true
+        player.play()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        currentNow = currentNow.addingTimeInterval(60)
+        player.pause()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        view.handleWillStopPictureInPicture()
+        view.handleDidStopPictureInPicture()
+        XCTAssertEqual(continuationCount, 2, "pause が willStop より先でも継続再生する")
+
         player.replaceCurrentItem(with: nil)
+    }
+
+    func testPlayInParentStartsFromTheChildAndCoversTheWholeParent() async throws {
+        let (store, engine, _) = try await prepare()
+        let parent = try parentId(store)
+        let song = try entry(store, "ローカルB")
+        let child = try XCTUnwrap(store.document?.playlists.first { $0.id != parent && $0.entries.contains { $0.id == song.id } }?.id)
+        XCTAssertGreaterThan(engine.entriesInScope(parent).count, engine.entriesInScope(child).count)
+
+        await engine.playInParent(parent, from: child)
+        let first = engine.entriesInScope(child).first { engine.canPlay($0) }
+        XCTAssertEqual(engine.current?.entryId, first?.id, "子のリストの最初の曲から始める")
+        XCTAssertEqual(engine.scope, parent, "再生範囲は親のリスト全体")
+
+        let sibling = try entry(store, "ローカルA")
+        await engine.playInParent(parent, from: child, entryId: sibling.id)
+        XCTAssertEqual(engine.current?.entryId, sibling.id, "選んだ曲から始める")
+        XCTAssertEqual(engine.scope, parent)
+
+        // 親の絞り込みから外れる曲だけの子から始めると、親の絞り込みに合う曲を再生する
+        let key = try "local:" + XCTUnwrap(sibling.fileName)
+        let old = engine.isFavorite(key: key), oldView = engine.listViews.view(for: parent)
+        let songKey = try "local:" + XCTUnwrap(song.fileName), oldSong = engine.isFavorite(key: songKey)
+        _ = engine.favorites.set(key, true)
+        _ = engine.favorites.set(songKey, false)
+        var view = EntryViewSetting()
+        view.favorite = "on"
+        engine.listViews.set(view, for: parent)
+        defer {
+            engine.listViews.set(oldView ?? EntryViewSetting(), for: parent)
+            _ = engine.favorites.set(key, old)
+            _ = engine.favorites.set(songKey, oldSong)
+        }
+        await engine.playInParent(parent, from: child)
+        XCTAssertEqual(engine.current?.entryId, sibling.id, "絞り込みの対象外の曲からは始めない")
+        engine.listViews.set(EntryViewSetting(), for: parent)
+
+        await engine.playInParent(parent, from: child, shuffled: true)
+        XCTAssertEqual(engine.scope, parent)
+        XCTAssertNotNil(engine.current)
     }
 
     func testVideoModeTrackSwitchLoadsVideoDirectlyWithoutDoubleLoadOrStop() async throws {

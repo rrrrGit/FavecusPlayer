@@ -136,6 +136,8 @@ function OpenEntryContextMenu(entry, x, y, anchor = null) {
   };
   const addSep = () => menu.append(Element('div', 'entry-context-sep'));
   addItem('今すぐ再生', () => PlayEntry(entry), '', 'play');
+  const playParent = allListsView ? null : PlayableParent(ViewScope());
+  if (playParent) addItem(`ここから親リスト「${playParent.name}」全体で再生`, () => PlaybackAction(() => api.playInParent(ViewScope(), entry.id)));
   addItem('次に再生', async () => {
     const r = await api.queueInsert(ownerId, entry.id, 'next');
     Toast(r?.ok ? '次に再生します。' : r?.idle ? '再生中のときに使えます。' : '追加できませんでした。');

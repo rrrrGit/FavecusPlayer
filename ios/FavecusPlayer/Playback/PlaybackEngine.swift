@@ -151,7 +151,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     private nonisolated(unsafe) var pipContinueTask: Task<Void, Never>?
     private var pendingPiPContinuationAfterLoad = false
     /// PiP 終了直後に AVKit から遅延 pause が届く揺れに対する継続保護の待機間隔（テストで短縮可）。
-    var pipContinueDelaysNanoseconds: [UInt64] = [120_000_000, 280_000_000]
+    var pipContinueDelaysNanoseconds: [UInt64] = [120_000_000, 280_000_000, 600_000_000]
     struct ShuffleSignature: Equatable {
         let active: Bool
         let ledger: String
@@ -243,6 +243,11 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     /// PiP 終了時に音声を継続してよいか（再生中の曲があり、明示的な一時停止・末尾停止・起動直後復元待ちではない）。
     var canContinueAfterPiPStop: Bool {
         current != nil && !explicitlyPaused && !endedAtTail && !restoredPending
+    }
+
+    /// アプリ側で一時停止したあと、PiP の ▶ で再開したときは、明示的な一時停止を解除する（PiP はエンジンの resume を通らない）。
+    func noteResumedFromPiP() {
+        if explicitlyPaused, isPictureInPictureActive, isPlaying { explicitlyPaused = false }
     }
 
     func cancelPiPContinuation() {
