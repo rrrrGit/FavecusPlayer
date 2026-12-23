@@ -75,7 +75,7 @@ final class DownloadTests: XCTestCase {
         var duration = 3
     }
 
-    private func environment(_ fixture: Fixture, loggedIn: Bool = true, mediaStatus: Int = 200, disallowed: Bool = false, root: URL? = nil, maxRetries: Int = 4, retryDelayNanoseconds: UInt64 = 10_000_000) throws -> (DownloadService, DownloadCatalog) {
+    private func environment(_ fixture: Fixture, loggedIn: Bool = true, mediaStatus: Int = 200, disallowed: Bool = false, root: URL? = nil, maxRetries: Int = 4, retryDelayNanoseconds: UInt64 = 10_000_000, aliases: [[String: String]] = []) throws -> (DownloadService, DownloadCatalog) {
         let root = root ?? directory!
         let cookies = BilibiliCookieVault(vault: MemoryVault())
         if loggedIn { try cookies.store(["SESSDATA": "test-session"]) }
@@ -107,7 +107,7 @@ final class DownloadTests: XCTestCase {
         let media = root.appendingPathComponent("downloads", isDirectory: true)
         let catalog = DownloadCatalog(url: root.appendingPathComponent("downloads.json"), mediaDirectory: media)
         let core = try SharedCore(bundle: Bundle(for: SharedCore.self))
-        let service = DownloadService(catalog: catalog, bilibili: BilibiliService(core: biliCore), downloader: MediaDownloader(configuration: StubProtocol.session().configuration), transfers: BackgroundTransfers(configuration: StubProtocol.session().configuration, identifier: "test-\(UUID().uuidString)", jobsDirectory: root.appendingPathComponent("download-jobs", isDirectory: true), stagingRoot: media), core: core, directory: media, cacheDirectory: root.appendingPathComponent("cache", isDirectory: true), maxRetries: maxRetries, retryDelayNanoseconds: retryDelayNanoseconds)
+        let service = DownloadService(catalog: catalog, bilibili: BilibiliService(core: biliCore), downloader: MediaDownloader(configuration: StubProtocol.session().configuration), transfers: BackgroundTransfers(configuration: StubProtocol.session().configuration, identifier: "test-\(UUID().uuidString)", jobsDirectory: root.appendingPathComponent("download-jobs", isDirectory: true), stagingRoot: media), core: core, directory: media, cacheDirectory: root.appendingPathComponent("cache", isDirectory: true), aliasesProvider: { aliases }, maxRetries: maxRetries, retryDelayNanoseconds: retryDelayNanoseconds)
         return (service, catalog)
     }
 
@@ -1005,6 +1005,32 @@ final class DownloadTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: unknown.path))
         try Data([1]).write(to: artwork.coverFile(gone))
         XCTAssertFalse(artwork.isVideoArtworkReady(for: gone), "取り直した画像を、評価済みとして扱わない")
+    }
+
+    func testThumbnailsOfDownloadsThatRemainAreKeptEvenWhenTheirKeyUsesAnOlderAlias() async throws {
+        let (service, catalog) = try environment(Fixture(audio: Data([1])), aliases: [["aid": "123", "bvid": "BV1ddddddddd"]])
+        let covers = directory.appendingPathComponent("art/thumbnails", isDirectory: true)
+        let artwork = ArtworkStore(directory: covers)
+        service.artwork = artwork
+        try FileManager.default.createDirectory(at: service.directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
+        let recordKey = "bili-av:123:p1", imageKey = "bili:BV1ddddddddd:p1"
+        try Data([1, 2]).write(to: artwork.coverFile(imageKey))
+        try Data([1, 2, 3]).write(to: service.directory.appendingPathComponent("a.m4a"))
+        var record = DeviceMediaRecord(key: recordKey, kind: "audio", state: .completed)
+        record.fileName = "a.m4a"; record.bytes = 3
+        try await catalog.upsert(record)
+        await service.start()
+        let document = try playlist([entry])
+
+        let first = await service.unreferencedDownloads(in: document)
+        XCTAssertEqual(first?.keys, [recordKey])
+        XCTAssertEqual(first?.images, [ArtworkStore.name(imageKey)])
+        let remaining = await service.unreferencedDownloads(in: document, keepingSavedImages: true)
+        XCTAssertEqual(remaining?.images, [], "保存データが消えずに残ったら、画像も残す")
+        service.inUseFileNames = { ["a.m4a"] }
+        let playing = await service.unreferencedDownloads(in: document)
+        XCTAssertEqual(playing, DownloadService.Unreferenced(), "再生中の曲は、キーの表記が違っても画像を残す")
     }
 
     func testSongAddedBackAfterConfirmationIsNotRemoved() async throws {

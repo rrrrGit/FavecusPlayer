@@ -81,7 +81,7 @@ struct UnreferencedCleanupRow: View {
                 .foregroundStyle(resultText == nil ? Theme.muted : Theme.accent)
         }
         .confirmationDialog(
-            "どのリストにもない音声・動画が\(found.count)件（\(size(found.bytes))）、サムネイルが\(found.images.count)枚（\(size(found.imageBytes))）あります。この端末から削除しますか？「最近削除」にある曲の分も含まれ、曲を元に戻したときは音声・動画の保存し直しが必要です（サムネイルは取り直します）。元に戻せません。",
+            "どのリストにもない音声・動画が\(found.count)件（\(size(found.bytes))）、サムネイルが\(found.images.count)枚（\(size(found.imageBytes))）あります。この端末から削除しますか？「最近削除」にある曲の分も含まれ、曲を元に戻したときは音声・動画の保存し直しが必要です（サムネイルは、次に保存・再生・更新したときに取り直します）。元に戻せません。",
             isPresented: $confirming,
             titleVisibility: .visible
         ) {

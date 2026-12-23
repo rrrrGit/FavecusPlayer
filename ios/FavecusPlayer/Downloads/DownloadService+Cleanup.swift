@@ -35,7 +35,8 @@ extension DownloadService {
     }
 
     /// 参照のない保存データ。確かめられないときはnil。再生中・保存中・保存待ちのものは含めない。
-    func unreferencedDownloads(in document: LibraryDocument?) async -> Unreferenced? {
+    /// keepingSavedImages：保存データが残っている曲の画像を、すべて対象から外す（音声・動画を削除した後の確認用）。
+    func unreferencedDownloads(in document: LibraryDocument?, keepingSavedImages: Bool = false) async -> Unreferenced? {
         guard isStarted, let document else { return nil }
         let songs = document.playlists.flatMap(\.entries).filter { $0.type == "bilibili" }
         let songURLs = songs.compactMap(\.url)
@@ -50,8 +51,12 @@ extension DownloadService {
         }
         let localImages = stored.keys.filter { $0.hasPrefix("local_") }
         guard !parsed.isEmpty || !images.isEmpty || !localImages.isEmpty else { return Unreferenced() }
-        let resolved = await mediaKeys(forURLs: songURLs + parsed.map(\.url) + images.map(\.url))
-        guard resolved.count == songURLs.count + parsed.count + images.count else { return nil }
+        // 保存中・保存待ちの曲も、画像と見比べられるよう今の対応で求め直す
+        let active = Set(records.values.filter { $0.state.inProgress }.map(\.key)).union(downloadQueue.map(\.key)).sorted()
+            .compactMap { key in Self.mediaURL(forKey: key).map { (key: key, url: $0) } }
+        let known = parsed + active
+        let resolved = await mediaKeys(forURLs: songURLs + known.map(\.url) + images.map(\.url))
+        guard resolved.count == songURLs.count + known.count + images.count else { return nil }
         let used = resolved.prefix(songURLs.count).compactMap { $0 }
         guard used.count == songURLs.count else { return nil }
         let referenced = Set(used)
@@ -68,10 +73,13 @@ extension DownloadService {
             result.bytes += saved.reduce(0) { $0 + $1.bytes }
         }
         // サムネイル：残す保存データ（再生中・保存中・保存待ちなど）の分は、曲がリストになくても残す
-        let removing = Set(result.keys)
+        let removing = keepingSavedImages ? [] : Set(result.keys)
         var keptKeys = Set(records.values.filter { ($0.state == .completed || $0.state.inProgress) && !removing.contains($0.key) }.map(\.key))
         keptKeys.formUnion(downloadQueue.map(\.key))
-        for (item, current) in zip(images, resolved.dropFirst(songURLs.count + parsed.count)) {
+        for (item, current) in zip(known, resolved.dropFirst(songURLs.count).prefix(known.count)) where keptKeys.contains(item.key) {
+            if let current { keptKeys.insert(current) }
+        }
+        for (item, current) in zip(images, resolved.dropFirst(songURLs.count + known.count)) {
             guard let current, !referenced.contains(current), !referenced.contains(item.key),
                   !keptKeys.contains(current), !keptKeys.contains(item.key) else { continue }
             result.images.insert(item.name)
@@ -93,7 +101,7 @@ extension DownloadService {
         let after = savedSummary(keys: keys)
         // 音声・動画の削除で残ったものの画像を消さないよう、削除の後にもう一度調べる。確認からここまで曲の一覧が変わったら画像は残す
         var images = (count: 0, bytes: Int64(0))
-        if !confirmed.images.isEmpty, let artwork, let rest = await unreferencedDownloads(in: snapshot), document() == snapshot {
+        if !confirmed.images.isEmpty, let artwork, let rest = await unreferencedDownloads(in: snapshot, keepingSavedImages: true), document() == snapshot {
             images = artwork.removeImages(named: confirmed.images.intersection(rest.images))
         }
         return (before.count - after.count, before.bytes - after.bytes, images.count, images.bytes)
