@@ -929,7 +929,7 @@ final class DownloadService: ObservableObject, MediaProvider {
         return record(key: key, kind: kind)?.state.inProgress == true || savedFile(key: key, kind: kind) != nil
     }
 
-    private func begin(key: String, kind: String, url: String, title: String, height: Int = 720, attempt: Int = 0, reuseAudio: Bool = true, audioForStillVideo: Bool = false, preferHevc: Bool? = nil) async {
+    private func begin(key: String, kind: String, url: String, title: String, height: Int = 720, attempt: Int = 0, reuseAudio: Bool = true, audioForStillVideo: Bool = false, preferHevc: Bool? = nil, hevcFailure: String? = nil) async {
         let initialId = "\(key)|\(kind)"
         let useHevc = kind == "video" && (preferHevc ?? Self.preferHEVCEnabled)
         var effectiveKind = kind
@@ -1025,7 +1025,8 @@ final class DownloadService: ObservableObject, MediaProvider {
                 JobStream(urls: stream.urls, size: stream.size, ext: effectiveKind == "audio" || (media.layout == "dash" && chosenStreams.count == 2 && index == 1) ? "m4a" : "mp4")
             }
             try Task.checkCancellation() // ここから先は、ジョブを作って取得を始める
-            let made = DownloadJob(id: UUID().uuidString.lowercased(), key: key, kind: effectiveKind, title: title, quality: chosenHeight, duration: media.duration, layout: useLocalAudio ? "dash-local" : media.layout, streams: streams, createdAt: Date().timeIntervalSince1970, referer: url, thumbnailURL: media.thumbnailURL, thumbnailVideo: media.thumbnailVideo, retryCount: currentAttempt, requestedHeight: effectiveKind == "video" ? height : 720, codec: effectiveKind == "video" ? media.codec : nil, preferHevc: useHevc)
+            var made = DownloadJob(id: UUID().uuidString.lowercased(), key: key, kind: effectiveKind, title: title, quality: chosenHeight, duration: media.duration, layout: useLocalAudio ? "dash-local" : media.layout, streams: streams, createdAt: Date().timeIntervalSince1970, referer: url, thumbnailURL: media.thumbnailURL, thumbnailVideo: media.thumbnailVideo, retryCount: currentAttempt, requestedHeight: effectiveKind == "video" ? height : 720, codec: effectiveKind == "video" ? media.codec : nil, preferHevc: useHevc)
+            if effectiveKind == "video" { made.hevcFailure = hevcFailure }
             job = made
             jobRecords[made.id] = made.recordId
             try transfers.start(made)
@@ -1139,7 +1140,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 return
             }
             guard !self.removingAll else { return }
-            await self.begin(key: job.key, kind: job.kind, url: sourceURL, title: job.title, height: job.requestedHeight, attempt: nextAttempt, reuseAudio: job.layout == "dash-local", preferHevc: job.preferHevc)
+            await self.begin(key: job.key, kind: job.kind, url: sourceURL, title: job.title, height: job.requestedHeight, attempt: nextAttempt, reuseAudio: job.layout == "dash-local", preferHevc: job.preferHevc, hevcFailure: job.hevcFailure)
         }
         running[recordId] = RunningEntry(token: token, task: task)
         finishing.remove(job.id)
@@ -1196,8 +1197,8 @@ final class DownloadService: ObservableObject, MediaProvider {
                     jobRecords.removeValue(forKey: job.id)
                     progress[id] = nil
                     let token = UUID()
-                    let fallbackHevc = job.codec == "hevc" ? false : job.preferHevc
-                    let fallback = Task { await self.begin(key: job.key, kind: "video", url: url, title: job.title, height: job.requestedHeight, attempt: job.retryCount, reuseAudio: false, preferHevc: fallbackHevc) }
+                    // 保存済みの音声が原因のことがあるため、音声も取得し、形式はそのままやり直す（HEVCが原因なら、次の結合の失敗でH.264へ切り替わる）
+                    let fallback = Task { await self.begin(key: job.key, kind: "video", url: url, title: job.title, height: job.requestedHeight, attempt: job.retryCount, reuseAudio: false, preferHevc: job.preferHevc, hevcFailure: job.hevcFailure) }
                     running[id] = RunningEntry(token: token, task: fallback)
                     await fallback.value
                     if running[id]?.token == token { running[id] = nil }
@@ -1221,7 +1222,8 @@ final class DownloadService: ObservableObject, MediaProvider {
                         jobRecords.removeValue(forKey: job.id)
                         progress[id] = nil
                         let token = UUID()
-                        let fallback = Task { await self.begin(key: job.key, kind: "video", url: url, title: job.title, height: job.requestedHeight, attempt: job.retryCount, reuseAudio: true, preferHevc: false) }
+                        let hevcFailure = Self.describe(error)
+                        let fallback = Task { await self.begin(key: job.key, kind: "video", url: url, title: job.title, height: job.requestedHeight, attempt: job.retryCount, reuseAudio: true, preferHevc: false, hevcFailure: hevcFailure) }
                         running[id] = RunningEntry(token: token, task: fallback)
                         await fallback.value
                         if self.record(key: job.key, kind: "video")?.state == .failed, needsAudioFallback(key: job.key) {
@@ -1244,6 +1246,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 duration = try await MediaProcessor.finalizeAudio(input: files[0], output: output, expectedDuration: job.duration)
             }
             let meanDb = await VolumeLeveling.meanDb(of: output)
+            let codec = job.kind == "video" ? await MediaProcessor.videoCodec(of: output) : nil
             if cancelRequested.contains(id) { throw DownloadError.cancelled } // 仕上げの間に取り消されたら、完了にしない
             let destination = directory.appendingPathComponent(name)
             try FileManager.default.moveItem(at: output, to: destination)
@@ -1253,6 +1256,11 @@ final class DownloadService: ObservableObject, MediaProvider {
             record.duration = duration
             record.bytes = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.int64Value ?? 0
             record.message = nil
+            record.codec = codec
+            if job.kind == "video", codec != "hevc" {
+                if let failure = job.hevcFailure { record.codecNote = "HEVCを結合できず、H.264で保存しました：\(failure)" }
+                else if job.preferHevc, job.codec == nil { record.codecNote = "この画質にHEVCの配信がないため、H.264で保存しました。" }
+            }
             // 案A／案2：動画保存はローカル2段階探索→勝った1箇所を1080p Range取得（360p/720p保存時）、音声保存は表紙不良時のみ代表3時点を1080p Range取得する
             if let artwork {
                 let key = job.key, length = job.duration, thumbURL = job.thumbnailURL, thumbVideo = job.thumbnailVideo, referer = job.referer, quality = job.quality

@@ -315,7 +315,7 @@ private struct DownloadsList: View {
                         Text(detail(record))
                             .font(.caption)
                             .foregroundStyle(record.state == .failed ? Theme.warning : Theme.muted)
-                            .lineLimit(2)
+                            .lineLimit(record.state == .completed && record.codecNote != nil ? 5 : 2)
                         if record.state.inProgress {
                             if let value = downloads.progress[record.id] {
                                 ProgressView(value: value).frame(maxWidth: 80)
@@ -353,6 +353,11 @@ private struct DownloadsList: View {
                             downloads.save(entry: item.entry, kind: record.kind)
                         } label: {
                             Label("もう一度保存", systemImage: "arrow.clockwise")
+                        }
+                    }
+                    if record.state == .completed, let note = record.codecNote {
+                        Button { Clipboard.copy(note) } label: {
+                            Label("H.264で保存した理由をコピー", systemImage: "doc.on.doc")
                         }
                     }
                     if let text = record.message, !text.isEmpty {
@@ -394,7 +399,14 @@ private struct DownloadsList: View {
     private func detail(_ record: DeviceMediaRecord) -> String {
         let kind = record.kind == "video" ? "動画" : "音声"
         switch record.state {
-        case .completed: return "\(kind)・" + (record.kind == "video" && record.quality > 0 ? "\(record.quality)p・" : "") + ByteCountFormatter.string(fromByteCount: record.bytes, countStyle: .file)
+        case .completed:
+            var parts = [kind]
+            if record.kind == "video", record.quality > 0 { parts.append("\(record.quality)p") }
+            if let codec = record.codecLabel { parts.append(codec) }
+            parts.append(ByteCountFormatter.string(fromByteCount: record.bytes, countStyle: .file))
+            let text = parts.joined(separator: "・")
+            guard let note = record.codecNote else { return text }
+            return text + "\n" + note
         case .failed: return "\(kind)・" + (record.message ?? "保存に失敗しました。")
         case .cancelled: return "\(kind)・取り消しました"
         case .preparing:

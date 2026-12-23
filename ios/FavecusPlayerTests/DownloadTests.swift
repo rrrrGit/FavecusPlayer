@@ -929,6 +929,115 @@ final class DownloadTests: XCTestCase {
         XCTAssertTrue(playQueries.contains { items in items.first { $0.name == "qn" }?.value == "32" }, "480p指定は qn=32 を送信する")
         XCTAssertTrue(StubProtocol.requests.contains { $0.url?.path == "/v/480-hevc.m4s" }, "HEVC優先オン時はまずHEVCストリームを選ぶ")
         XCTAssertTrue(StubProtocol.requests.contains { $0.url?.path == "/v/480-avc.m4s" }, "HEVC結合失敗時は自動でH.264へフォールバックして完了する")
+        XCTAssertEqual(record.codec, "h264")
+        XCTAssertTrue(record.codecNote?.contains("HEVCを結合できず") == true, record.codecNote ?? "理由なし")
+    }
+
+    /// 本物のHEVC（x265で作った合成映像。Bilibiliの配信と同じ分割mp4・hvc1）。
+    private func hevcVideo() throws -> Data {
+        try Data(contentsOf: XCTUnwrap(Bundle(for: DownloadTests.self).url(forResource: "hevc-dash", withExtension: "mp4")))
+    }
+
+    func testRealHevcStreamMergesWithoutReencodingForBothSampleEntryTags() async throws {
+        let original = try hevcVideo(), audio = directory.appendingPathComponent("a.m4a")
+        try makeAudio(seconds: 3).write(to: audio)
+        let tag = try XCTUnwrap(original.range(of: Data("hvc1".utf8)))
+        for name in ["hvc1", "hev1"] {
+            var data = original
+            data.replaceSubrange(tag, with: Data(name.utf8))
+            let video = directory.appendingPathComponent("\(name).mp4"), output = directory.appendingPathComponent("\(name)-out.mp4")
+            try data.write(to: video)
+            let duration = try await MediaProcessor.mergeVideo(video: video, audio: audio, output: output, expectedDuration: 3)
+            XCTAssertEqual(duration, 3, accuracy: 0.3, name)
+            let codec = await MediaProcessor.videoCodec(of: output)
+            XCTAssertEqual(codec, "hevc", name)
+        }
+    }
+
+    func testPlayerShowsTheQualityReadFromTheVideoFile() async throws {
+        let file = directory.appendingPathComponent("quality.mp4")
+        try hevcVideo().write(to: file)
+        let quality = await VideoQuality.load(file)
+        XCTAssertEqual(quality?.text, "180p・HEVC")
+        let missing = await VideoQuality.load(directory.appendingPathComponent("none.mp4"))
+        XCTAssertNil(missing)
+        let sizes: [(Double, Double, Int)] = [(1280, 720, 720), (720, 1280, 720), (1280, 536, 720), (960, 720, 720), (852, 480, 480), (640, 360, 360), (1920, 1080, 1080)]
+        for (width, height, expected) in sizes {
+            XCTAssertEqual(VideoQuality.nominalHeight(width: width, height: height), expected, "\(width)x\(height)")
+        }
+    }
+
+    func testHevcIsKeptWhenOnlyTheSavedAudioCouldNotBeReused() async throws {
+        let previous = UserDefaults.standard.object(forKey: "downloadPreferHEVC")
+        defer {
+            if let previous { UserDefaults.standard.set(previous, forKey: "downloadPreferHEVC") }
+            else { UserDefaults.standard.removeObject(forKey: "downloadPreferHEVC") }
+        }
+        UserDefaults.standard.set(true, forKey: "downloadPreferHEVC")
+        let audio = try makeAudio(seconds: 3), hevc = try hevcVideo()
+        let (service, _) = try environment(Fixture(audio: audio, duration: 3))
+        await service.start()
+        let key = try await requireKey(service)
+        service.save(entry: entry, kind: "audio")
+        _ = try await wait(service, key: key, kind: "audio", [.completed])
+        let savedAudio = try XCTUnwrap(service.savedFile(key: key))
+        let view: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "duration": 3, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 3]]]]
+        let videos: [[String: Any]] = [["id": 32, "height": 480, "bandwidth": 140000, "codecs": "hvc1.1.6.L120.90", "baseUrl": "https://upos.bilivideo.com/v/hevc.m4s", "size": hevc.count]]
+        let audios: [[String: Any]] = [["id": 30280, "bandwidth": 64000, "codecs": "mp4a.40.2", "baseUrl": "https://upos.bilivideo.com/a/a.m4s", "size": audio.count]]
+        let play: [String: Any] = ["code": 0, "data": ["dash": ["audio": audios, "video": videos], "timelength": 3000] as [String: Any]]
+        StubProtocol.install { request in
+            switch (request.url?.host, request.url?.path ?? "") {
+            case ("api.bilibili.com", "/x/web-interface/view"): return (200, try! JSONSerialization.data(withJSONObject: view))
+            case ("api.bilibili.com", "/x/player/playurl"): return (200, try! JSONSerialization.data(withJSONObject: play))
+            case ("upos.bilivideo.com", "/a/a.m4s"): return (200, audio)
+            case ("upos.bilivideo.com", "/v/hevc.m4s"):
+                try? FileManager.default.removeItem(at: savedAudio) // 映像の取得中に、使う予定の保存音声がなくなった
+                return (200, hevc)
+            default: return (404, Data())
+            }
+        }
+        service.save(entry: entry, kind: "video", height: 480)
+        let record = try await wait(service, key: key, kind: "video", [.completed, .failed])
+        XCTAssertEqual(record.state, .completed, record.message ?? "")
+        XCTAssertEqual(record.codec, "hevc", record.codecNote ?? "理由なし")
+        XCTAssertNil(record.codecNote)
+    }
+
+    func testSavedVideoRecordsItsActualCodecAndWhyHevcWasNotUsed() async throws {
+        let previous = UserDefaults.standard.object(forKey: "downloadPreferHEVC")
+        defer {
+            if let previous { UserDefaults.standard.set(previous, forKey: "downloadPreferHEVC") }
+            else { UserDefaults.standard.removeObject(forKey: "downloadPreferHEVC") }
+        }
+        let audio = try makeAudio(seconds: 3), avc = try await makeVideo(seconds: 3), hevc = try hevcVideo()
+        let view: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "duration": 3, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 3]]]]
+        // （HEVC優先, HEVCの配信あり, 期待する形式, 理由が出るか）
+        for (index, item) in [(true, true, "hevc", false), (false, true, "h264", false), (true, false, "h264", true)].enumerated() {
+            let (prefer, offered, expected, explained) = item
+            UserDefaults.standard.set(prefer, forKey: "downloadPreferHEVC")
+            let (service, _) = try environment(Fixture(audio: audio), root: directory.appendingPathComponent("case-\(index)", isDirectory: true))
+            var videos: [[String: Any]] = [["id": 32, "height": 480, "bandwidth": 250000, "codecs": "avc1.64001f", "baseUrl": "https://upos.bilivideo.com/v/avc.m4s", "size": avc.count]]
+            if offered { videos.append(["id": 32, "height": 480, "bandwidth": 140000, "codecs": "hvc1.1.6.L120.90", "baseUrl": "https://upos.bilivideo.com/v/hevc.m4s", "size": hevc.count]) }
+            let audios: [[String: Any]] = [["id": 30280, "bandwidth": 64000, "codecs": "mp4a.40.2", "baseUrl": "https://upos.bilivideo.com/a/a.m4s", "size": audio.count]]
+            let play: [String: Any] = ["code": 0, "data": ["dash": ["audio": audios, "video": videos], "timelength": 3000] as [String: Any]]
+            StubProtocol.install { request in
+                switch (request.url?.host, request.url?.path ?? "") {
+                case ("api.bilibili.com", "/x/web-interface/view"): return (200, try! JSONSerialization.data(withJSONObject: view))
+                case ("api.bilibili.com", "/x/player/playurl"): return (200, try! JSONSerialization.data(withJSONObject: play))
+                case ("upos.bilivideo.com", "/a/a.m4s"): return (200, audio)
+                case ("upos.bilivideo.com", "/v/hevc.m4s"): return (200, hevc)
+                case ("upos.bilivideo.com", "/v/avc.m4s"): return (200, avc)
+                default: return (404, Data())
+                }
+            }
+            await service.start()
+            let key = try await requireKey(service)
+            service.save(entry: entry, kind: "video", height: 480)
+            let record = try await wait(service, key: key, kind: "video", [.completed, .failed])
+            XCTAssertEqual(record.state, .completed, record.message ?? "")
+            XCTAssertEqual(record.codec, expected, "\(index): \(record.codecNote ?? "理由なし")")
+            XCTAssertEqual(record.codecNote != nil, explained, "\(index): \(record.codecNote ?? "理由なし")")
+        }
     }
 
     private func playlist(_ entries: [EntryItem]) throws -> LibraryDocument {

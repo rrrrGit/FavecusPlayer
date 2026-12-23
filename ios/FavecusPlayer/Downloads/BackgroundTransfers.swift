@@ -26,6 +26,8 @@ struct DownloadJob: Codable, Equatable {
     var requestedHeight: Int = 720
     var codec: String? = nil
     var preferHevc: Bool = false
+    /// HEVCの結合に失敗し、H.264で取り直しているときの、失敗の内容。
+    var hevcFailure: String? = nil
 
     var recordId: String { "\(key)|\(kind)" }
 
@@ -67,6 +69,7 @@ struct DownloadJob: Codable, Equatable {
         requestedHeight = try c.decodeIfPresent(Int.self, forKey: .requestedHeight) ?? (quality > 0 ? quality : 720)
         codec = try c.decodeIfPresent(String.self, forKey: .codec)
         preferHevc = try c.decodeIfPresent(Bool.self, forKey: .preferHevc) ?? false
+        hevcFailure = try c.decodeIfPresent(String.self, forKey: .hevcFailure)
     }
 }
 

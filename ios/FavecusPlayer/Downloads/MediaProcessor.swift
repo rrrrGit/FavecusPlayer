@@ -269,6 +269,19 @@ enum MediaProcessor {
         }
     }
 
+    /// 保存したファイルの映像の形式（hevc・h264）。それ以外・読み取れないときはnil。
+    static func videoCodec(of file: URL) async -> String? {
+        let asset = AVURLAsset(url: file)
+        defer { withExtendedLifetime(asset) {} } // トラックは元のアセットを保持しないため、読み取りが終わるまで残す
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let format = try? await track.load(.formatDescriptions).first else { return nil }
+        switch CMFormatDescriptionGetMediaSubType(format) {
+        case kCMVideoCodecType_HEVC: return "hevc"
+        case kCMVideoCodecType_H264: return "h264"
+        default: return nil
+        }
+    }
+
     /// 読み込める・再生できる・必要なトラックがある・長さがAPIの値に近い（短すぎるものは、途中で切れた可能性がある）。
     static func validate(file: URL, needsVideo: Bool, expectedDuration: Double, detail: String = "") async throws -> Double {
         let asset = AVURLAsset(url: file)

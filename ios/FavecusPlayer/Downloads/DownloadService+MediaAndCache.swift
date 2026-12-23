@@ -370,6 +370,7 @@ extension DownloadService {
                 saved.quality = record.height
                 saved.duration = duration
                 saved.bytes = record.bytes
+                if record.kind == "video" { saved.codec = await MediaProcessor.videoCodec(of: destination) }
                 if record.kind == "video", let artwork {
                     let length = record.duration
                     enqueueArtworkPost { await artwork.prepareForDownloadedVideo(file: destination, key: key, duration: length) }

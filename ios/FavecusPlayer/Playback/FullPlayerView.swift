@@ -427,10 +427,13 @@ struct FullPlayerView: View {
         VStack(spacing: 4) {
             controlRow
             Text(toggleNote ?? " ").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.accent).frame(height: 14)
-            HStack(spacing: 24) {
+            HStack(spacing: 18) {
                 SleepTimerMenu(timer: player.sleepTimer)
                 SpeedMenu(player: player)
+                if player.videoAvailable { VideoQualityLabel(player: player) }
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
         }
     }
 
