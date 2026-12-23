@@ -68,8 +68,11 @@ function Stream(item) {
   if (!urls.length) throw new Error('保存可能な動画配信先が見つかりません。');
   return { urls: [...new Set(urls)], bandwidth: Number.isSafeInteger(item.bandwidth) && item.bandwidth > 0 ? item.bandwidth : 0, size: Number.isSafeInteger(item.size) && item.size > 0 ? item.size : 0 };
 }
-function SelectThumbnailVideo(info) {
-  const size = v => Number(v.height) || ({ 16: 360, 32: 480, 64: 720, 80: 1080 }[v.id]) || 0;
+// 配信の画質番号から決まる画質（縦長・横長の動画でも同じ呼び名になる）。
+const QUALITY_HEIGHT = { 6: 240, 16: 360, 32: 480, 64: 720, 74: 720, 80: 1080 };
+// byQuality：画素数ではなく画質番号で比べる（保存する映像の画質と同じ単位にそろえる）。
+function SelectThumbnailVideo(info, byQuality = false) {
+  const size = v => (byQuality && QUALITY_HEIGHT[v.id]) || Number(v.height) || ({ 16: 360, 32: 480, 64: 720, 80: 1080 }[v.id]) || 0;
   const candidates = [];
   for (const v of info?.dash?.video || []) {
     if (!/^avc1/i.test(v?.codecs || '') || v.drm) continue;
@@ -142,7 +145,7 @@ function SelectStreams(info, kind, height = 720, options = {}) {
   const codecRank = v => /^hvc1/i.test(v?.codecs || '') ? 0 : /^hev1/i.test(v?.codecs || '') ? 1 : 2;
   // HEVC優先のとき（結合に失敗してH.264で取り直すときを含む）は、縦長・横長の動画でも同じ画質になるよう、画素数ではなく配信の画質番号で比べる。
   const hevcMode = preferHevc || options?.hevcFailed === true;
-  const quality = v => (hevcMode && { 6: 240, 16: 360, 32: 480, 64: 720, 74: 720, 80: 1080 }[v.id]) || size(v);
+  const quality = v => (hevcMode && QUALITY_HEIGHT[v.id]) || size(v);
   const order = wanted => (a, b) =>
     (quality(a) > wanted) - (quality(b) > wanted) ||
     (quality(a) > wanted ? quality(a) - quality(b) : quality(b) - quality(a)) ||
@@ -154,7 +157,7 @@ function SelectStreams(info, kind, height = 720, options = {}) {
   // HEVCで保存できず480pを超えるときは、容量を抑えるため480p（なければ、それ以下で最高・さらになければ最も近い画質）にする。
   if (hevcMode && videos.length && !isHevc(videos[0]) && quality(videos[0]) > 480) videos.sort(order(480));
   if (audios.length && (kind === 'audio' || videos.length)) {
-    const thumbnailVideo = SelectThumbnailVideo(info);
+    const thumbnailVideo = SelectThumbnailVideo(info, hevcMode);
     const probeVideo = kind === 'video' ? SelectProbeVideo(info) : null;
     const chosenCodec = kind === 'video' && preferHevc && isHevc(videos[0]) ? 'hevc' : null;
     return {

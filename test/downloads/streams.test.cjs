@@ -39,6 +39,10 @@ test('download selects compact compatible H264 and AAC streams, prefers <=720p a
   assert.deepEqual(pick(avc,360),['16-avc1',undefined]);assert.deepEqual(pick(avc,720,false),['64-avc1',undefined]);
   assert.deepEqual(pick([...avc,v(64,'hvc1.1',720)],720),['64-hvc1','hevc']);
   assert.deepEqual(pick([avc[0],avc[2]],720),['16-avc1',undefined]);assert.deepEqual(pick([avc[2],avc[3]],1080),['64-avc1',undefined]);
+  // サムネイル用の映像の画質も、保存する映像と同じ単位で返す（縦長の720p保存で、より低い480pを高画質と誤らない）
+  {const range={segment_base:{initialization:'0-99',index_range:'100-199'}},tall=[[16,640],[32,852],[64,1280]].flatMap(([id,h])=>[{...v(id,'avc1.1',h),...range},{...v(id,'hvc1.1',h),...range}]);
+   const thumb=o=>{const r=SelectStreams({dash:{audio:with480.dash.audio,video:tall}},'video',720,o);return [r.height,r.thumbnailVideo.height,r.thumbnailVideo.urls[0].match(/(\d+-\w{4})/)[1]];};
+   assert.deepEqual(thumb({preferHevc:true}),[720,720,'64-avc1']);assert.deepEqual(thumb({hevcFailed:true}),[480,720,'64-avc1']);assert.deepEqual(thumb({}),[640,852,'32-avc1']);}
   // 縦長・正方形でも、配信の画質番号で選ぶ。結合に失敗した後の取り直し（hevcFailed）も同じ480pになる
   for(const h of [[360,480,720,1080],[640,852,1280,1920],[480,640,960,1440]]){const avcs=[16,32,64,80].map((id,i)=>v(id,'avc1.1',h[i])),all=[...avcs,v(64,'hvc1.1',h[2]),v(80,'hvc1.1',h[3])];
    for(const height of [720,1080]){assert.deepEqual(pick(avcs,height),['32-avc1',undefined]);assert.deepEqual(pick(all,height,false,true),['32-avc1',undefined]);assert.deepEqual(pick(all,height),[(height===720?64:80)+'-hvc1','hevc']);}
