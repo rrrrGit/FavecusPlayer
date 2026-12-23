@@ -31,6 +31,12 @@ private struct DownloadItem: Identifiable {
     var id: String { record.id }
 }
 
+private struct WaitingItem: Identifiable {
+    let number: Int
+    let item: DownloadService.QueuedDownload
+    var id: String { item.id }
+}
+
 private struct DownloadListSnapshot {
     var active: [DownloadItem] = []
     var problems: [DownloadItem] = []
@@ -50,6 +56,8 @@ private struct DownloadsList: View {
     @State private var searchQuery = ""
     @State private var problemLimit = 10
     @State private var savedLimit = 50
+    @State private var waitingLimit = 30
+    @State private var confirmCancelWaiting = false
     @State private var confirmDeleteAll = false
     @State private var pendingDeleteItem: DownloadItem?
     @State private var now = Date()
@@ -71,6 +79,17 @@ private struct DownloadsList: View {
         return items.filter { item in
             let kindLabel = item.record.kind == "video" ? "動画 video" : "音声 audio"
             let hay = PlaylistEntryFilter.normalize("\(item.entry.title) \(item.entry.videoId ?? "") \(kindLabel)")
+            return tokens.allSatisfy { hay.contains($0) }
+        }
+    }
+
+    /// 保存待ち（始まる順）。検索中は一致するものだけ。番号は全体での順番。
+    private func filteredWaiting() -> [WaitingItem] {
+        let all = downloads.downloadQueue.enumerated().map { WaitingItem(number: $0.offset + 1, item: $0.element) }
+        let tokens = PlaylistEntryFilter.normalize(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)).split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !tokens.isEmpty else { return all }
+        return all.filter { row in
+            let hay = PlaylistEntryFilter.normalize("\(row.item.entry.title) \(row.item.entry.videoId ?? "") \(row.item.kind == "video" ? "動画 video" : "音声 audio")")
             return tokens.allSatisfy { hay.contains($0) }
         }
     }
@@ -116,7 +135,8 @@ private struct DownloadsList: View {
         let saved = filtered(snapshot.saved)
         let savedCount = snapshot.savedCount
         let savedBytes = snapshot.savedBytes
-        let busy = snapshot.busy
+        let waiting = filteredWaiting()
+        let busy = snapshot.busy || !downloads.downloadQueue.isEmpty
         let hasQuery = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return List {
             Section {
@@ -142,6 +162,7 @@ private struct DownloadsList: View {
                 }
                 Toggle("Wi-Fi接続時のみ保存", isOn: $wifiOnly)
                 Text("動画と重複する保存音声の整理は、設定の「保存・画質・データ統合」で行えます。").font(.caption).foregroundStyle(Theme.muted)
+                UnreferencedCleanupRow(store: store, downloads: downloads, disabled: busy || downloads.organizing) { free = downloads.freeBytes() }
                 if savedCount > 0 {
                     Button(role: .destructive) { confirmDeleteAll = true } label: {
                         Label("保存済みデータをすべて削除", systemImage: "trash")
@@ -160,6 +181,22 @@ private struct DownloadsList: View {
             }
             if !active.isEmpty {
                 Section { ForEach(active) { row($0) } } header: { SectionLabel(text: "保存中（\(active.count)）") }
+            }
+            if !waiting.isEmpty {
+                Section {
+                    ForEach(waiting.prefix(waitingLimit)) { waitingRow($0.item, number: $0.number) }
+                    if waiting.count > waitingLimit {
+                        Button("さらに表示（残り \(waiting.count - waitingLimit)件）") { waitingLimit += 50 }.foregroundStyle(Theme.accent)
+                    }
+                } header: {
+                    HStack {
+                        SectionLabel(text: "保存待ち（\(waiting.count)）")
+                        Spacer()
+                        if !hasQuery { Button("すべて取り消す") { confirmCancelWaiting = true }.font(.caption).buttonStyle(.borderless) }
+                    }
+                } footer: {
+                    Text("同時に\(downloads.maxConcurrentDownloads)曲まで保存し、空きが出ると上から順に始まります。").font(.caption2).foregroundStyle(Theme.muted)
+                }
             }
             if !problems.isEmpty {
                 Section {
@@ -190,6 +227,10 @@ private struct DownloadsList: View {
             }
         }
         .searchable(text: $searchQuery, prompt: "曲名・動画ID・音声/動画で検索")
+        .confirmationDialog("保存待ちの\(downloads.downloadQueue.count)件をすべて取り消しますか？保存中のものは続きます。", isPresented: $confirmCancelWaiting, titleVisibility: .visible) {
+            Button("すべて取り消す", role: .destructive) { downloads.cancelWaiting() }
+            Button("戻る", role: .cancel) {}
+        }
         .confirmationDialog(
             "保存した音声・動画 \(savedCount)件（\(ByteCountFormatter.string(fromByteCount: savedBytes, countStyle: .file))）を、この端末から削除します。曲やプレイリストは消えません。再生を停止します。元に戻せません。",
             isPresented: $confirmDeleteAll, titleVisibility: .visible
@@ -235,6 +276,26 @@ private struct DownloadsList: View {
                 free = downloads.freeBytes()
                 await downloads.reconcile()
             }
+        }
+    }
+
+    private func waitingRow(_ item: DownloadService.QueuedDownload, number: Int) -> some View {
+        HStack(spacing: 10) {
+            ArtworkTile(image: services.artwork.thumbnailImage(for: item.key), side: 56, corner: 5)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.entry.title.isEmpty ? "（無題）" : item.entry.title)
+                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(2)
+                Text("\(number)番目・" + (item.kind == "video" ? "動画・\(item.height)p" : "音声")).font(.caption).foregroundStyle(Theme.muted)
+            }
+            Spacer(minLength: 0)
+            Button { downloads.cancel(key: item.key, kind: item.kind) } label: {
+                Image(systemName: "xmark").foregroundStyle(Theme.muted).frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("保存待ちから外す")
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button("取り消し", role: .destructive) { downloads.cancel(key: item.key, kind: item.kind) }
         }
     }
 

@@ -32,7 +32,7 @@ function ShouldRetryDownload(error, stage = '') {
 function AtomicJSON(file, value) { const encoded = JSON.stringify(value, null, 2), tmp = `${file}.${randomUUID()}.tmp`; try { fs.writeFileSync(tmp, encoded, { flag: 'wx' }); fs.renameSync(tmp, file); return encoded; } finally { try { fs.rmSync(tmp, { force: true }); } catch {} } }
 function ReadJSON(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return fallback; throw e; } }
 class OfflineLibrary {
-  constructor({ directory, previousDirectories = [], settingsFile, fetch, ffmpeg, changed = () => {}, diagnostic = () => {}, libraryData = () => null, identify = () => {}, referenceData, resolve, cover, thumbnail = RemoteImage, improveCover = null, prepareAudio = null, detectStillImage = null, stillImageCache = null, assemble = Assemble, transfer = DownloadStream, maxRetries = DEFAULT_MAX_RETRIES, retryDelayMs = DEFAULT_RETRY_DELAY_MS, concurrency = 5, interTrackDelayMs = 120 }) {
+  constructor({ directory, previousDirectories = [], settingsFile, fetch, ffmpeg, changed = () => {}, diagnostic = () => {}, libraryData = () => null, identify = () => {}, referenceData, listedData, resolve, cover, thumbnail = RemoteImage, improveCover = null, prepareAudio = null, detectStillImage = null, stillImageCache = null, assemble = Assemble, transfer = DownloadStream, maxRetries = DEFAULT_MAX_RETRIES, retryDelayMs = DEFAULT_RETRY_DELAY_MS, concurrency = 5, interTrackDelayMs = 120 }) {
     Object.assign(this, { settingsFile, fetch, ffmpeg, changed, diagnostic, libraryData, assemble, transfer, thumbnail, improveCover, prepareAudio, detectStillImage, stillImageCache, maxRetries: Math.max(0, Number(maxRetries) || 0), retryDelayMs: Math.max(0, Number(retryDelayMs) || 0), concurrency: Math.max(1, Math.min(8, Number(concurrency) || 5)), interTrackDelayMs: Math.max(0, Number(interTrackDelayMs) || 0) }); this.active = new Map();
     this.cover = cover || ((...args) => new BilibiliDownloadSource(fetch, identify).Cover(...args));
     this.resolve = resolve || ((...args) => new BilibiliDownloadSource(fetch, identify).Resolve(...args)); this.job = null; this.controller = null; this.done = Promise.resolve();
@@ -41,7 +41,7 @@ class OfflineLibrary {
     this.preferSaved = settings.preferSaved !== false;
     if (!fs.existsSync(this.directory) && previousDirectories.some(p => path.resolve(p) === this.directory)) { this.directory = path.resolve(directory); this.SaveSettings(); }
     this.realDir = null; this.cachedAliases = null; this.cachedKeyOf = null; this.recordIndex = null;
-    this.ReadIndex(); this.cleanup = new OfflineCleanup(this, referenceData);
+    this.ReadIndex(); this.cleanup = new OfflineCleanup(this, referenceData, listedData);
   }
   KeyOf() {
     const aliases = this.libraryData()?.videoAliases;
@@ -192,6 +192,8 @@ class OfflineLibrary {
     try { return this.KeyOf()(entry) || ParseBilibili(entry.url).url; } catch { return String(entry?.url || ''); }
   }
   DuplicateAudioSummary() { return DuplicateAudioSummary(this); }
+  UnusedSummary() { return this.cleanup.UnusedSummary(); }
+  OrganizeUnused(confirm) { return this.cleanup.OrganizeUnused(confirm); }
   OrganizeAudio(confirm) { return OrganizeAudio(this, confirm); }
   ScheduleCleanup() { this.cleanup.Request(); }
   FlushCleanup() { this.cleanup.Flush(); }

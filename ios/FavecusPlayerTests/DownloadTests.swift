@@ -931,6 +931,144 @@ final class DownloadTests: XCTestCase {
         XCTAssertTrue(StubProtocol.requests.contains { $0.url?.path == "/v/480-avc.m4s" }, "HEVC結合失敗時は自動でH.264へフォールバックして完了する")
     }
 
+    private func playlist(_ entries: [EntryItem]) throws -> LibraryDocument {
+        let list = try JSONDecoder().decode(PlaylistItem.self, from: Data(#"{"id":"p","name":"リスト","childIds":[],"entries":[]}"#.utf8))
+        var filled = list
+        filled.entries = entries
+        return LibraryDocument(rootPlaylistIds: ["p"], playlists: [filled], activePlaylistId: "p")
+    }
+
+    func testUnreferencedDownloadsAreFoundAndRemovedWithoutTouchingUsedPlayingOrUnknownFiles() async throws {
+        let (service, catalog) = try environment(Fixture(audio: Data([1])))
+        try FileManager.default.createDirectory(at: service.directory, withIntermediateDirectories: true)
+        let used = try await requireKey(service)
+        for (key, kind, name) in [(used, "audio", "used.m4a"), ("bili:BV1bbbbbbbbb:p1", "audio", "gone.m4a"), ("bili:BV1bbbbbbbbb:p1", "video", "gone.mp4"), ("bili:BV1ccccccccc:p2", "audio", "playing.m4a"), ("strange", "audio", "strange.m4a")] {
+            try Data([1, 2, 3]).write(to: service.directory.appendingPathComponent(name))
+            var record = DeviceMediaRecord(key: key, kind: kind, state: .completed)
+            record.fileName = name; record.bytes = 3
+            try await catalog.upsert(record)
+        }
+        try Data([9]).write(to: service.directory.appendingPathComponent("not-managed.txt"))
+        service.inUseFileNames = { ["playing.m4a"] }
+        await service.start()
+        let document = try playlist([entry])
+
+        let unknown = await service.unreferencedDownloads(in: nil)
+        XCTAssertNil(unknown, "曲の一覧がなければ何も対象にしない")
+        let broken = await service.unreferencedDownloads(in: try playlist([entry, EntryItem(id: "x", title: "x", type: "bilibili", fileName: nil, url: "https://example.com/")]))
+        XCTAssertNil(broken, "キーを求められない曲があれば何も対象にしない")
+
+        let first = await service.unreferencedDownloads(in: document)
+        let found = try XCTUnwrap(first)
+        XCTAssertEqual(found, DownloadService.Unreferenced(keys: ["bili:BV1bbbbbbbbb:p1"], count: 2, bytes: 6))
+        let removed = await service.removeUnreferenced(found, document: { document })
+        XCTAssertEqual(removed?.count, 2)
+        XCTAssertEqual(removed?.bytes, 6)
+        for name in ["gone.m4a", "gone.mp4"] { XCTAssertFalse(FileManager.default.fileExists(atPath: service.directory.appendingPathComponent(name).path)) }
+        for name in ["used.m4a", "playing.m4a", "strange.m4a", "not-managed.txt"] { XCTAssertTrue(FileManager.default.fileExists(atPath: service.directory.appendingPathComponent(name).path), name) }
+    }
+
+    func testUnreferencedThumbnailsAreRemovedButUsedPlayingAndUnknownImagesAreKept() async throws {
+        let (service, catalog) = try environment(Fixture(audio: Data([1])))
+        let covers = directory.appendingPathComponent("art/thumbnails", isDirectory: true)
+        let artwork = ArtworkStore(directory: covers)
+        service.artwork = artwork
+        try FileManager.default.createDirectory(at: service.directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
+        let used = try await requireKey(service)
+        let gone = "bili:BV1bbbbbbbbb:p1", playing = "bili:BV1ccccccccc:p2", oldAv = "bili-av:123:p1"
+        for key in [used, gone, playing, oldAv, "local:keep.mp4", "local:gone.mp4"] { try Data([1, 2]).write(to: artwork.coverFile(key)) }
+        let unknown = covers.appendingPathComponent("my-photo.jpg")
+        try Data([9]).write(to: unknown)
+        for (key, name) in [(gone, "gone.m4a"), (playing, "playing.m4a")] {
+            try Data([1, 2, 3]).write(to: service.directory.appendingPathComponent(name))
+            var record = DeviceMediaRecord(key: key, kind: "audio", state: .completed)
+            record.fileName = name; record.bytes = 3
+            try await catalog.upsert(record)
+        }
+        service.inUseFileNames = { ["playing.m4a"] }
+        await service.start()
+        artwork.markVideoImproved(for: gone)
+        let document = try playlist([entry, EntryItem(id: "l", title: "l", type: "local", fileName: "keep.mp4", url: nil)])
+
+        let first = await service.unreferencedDownloads(in: document)
+        let found = try XCTUnwrap(first)
+        XCTAssertEqual(found.keys, [gone])
+        XCTAssertEqual(found.images, Set([gone, oldAv, "local:gone.mp4"].map { ArtworkStore.name($0) }))
+        XCTAssertEqual(found.imageBytes, 6)
+        let removed = await service.removeUnreferenced(found, document: { document })
+        XCTAssertEqual(removed?.count, 1)
+        XCTAssertEqual(removed?.images, 3)
+        XCTAssertEqual(removed?.imageBytes, 6)
+        for key in [gone, oldAv, "local:gone.mp4"] { XCTAssertFalse(artwork.hasCover(for: key), key) }
+        for key in [used, playing, "local:keep.mp4"] { XCTAssertTrue(artwork.hasCover(for: key), key) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unknown.path))
+        try Data([1]).write(to: artwork.coverFile(gone))
+        XCTAssertFalse(artwork.isVideoArtworkReady(for: gone), "取り直した画像を、評価済みとして扱わない")
+    }
+
+    func testSongAddedBackAfterConfirmationIsNotRemoved() async throws {
+        let (service, catalog) = try environment(Fixture(audio: Data([1])))
+        try FileManager.default.createDirectory(at: service.directory, withIntermediateDirectories: true)
+        let key = try await requireKey(service)
+        try Data([1]).write(to: service.directory.appendingPathComponent("a.m4a"))
+        var record = DeviceMediaRecord(key: key, kind: "audio", state: .completed)
+        record.fileName = "a.m4a"; record.bytes = 1
+        try await catalog.upsert(record)
+        await service.start()
+        let empty = try playlist([]), restored = try playlist([entry])
+        let first = await service.unreferencedDownloads(in: empty)
+        let found = try XCTUnwrap(first)
+        XCTAssertEqual(found.count, 1)
+        let removed = await service.removeUnreferenced(found, document: { restored })
+        XCTAssertEqual(removed?.count, 0)
+        XCTAssertNotNil(service.savedFile(key: key))
+    }
+
+    func testSaveButtonsAlwaysReactAndWaitingSongsAreVisibleAndCancellable() async throws {
+        let audio = try makeAudio(seconds: 1)
+        let (service, _) = try environment(Fixture(audio: audio, duration: 1))
+        service.maxConcurrentDownloads = 1
+        service.interStartDelayNanoseconds = 0
+        service.stallWatchdogIntervalNanoseconds = 0
+        let gate = DispatchSemaphore(value: 0)
+        let view: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "duration": 1, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 1]]]]
+        // 1曲目を配信情報の確認で止めておき、後の曲を待たせる
+        StubProtocol.install { request in
+            if request.url?.path == "/x/web-interface/view" { _ = gate.wait(timeout: .now() + 20); return (200, try! JSONSerialization.data(withJSONObject: view)) }
+            return (404, Data())
+        }
+        defer { for _ in 0..<10 { gate.signal() } }
+        await service.start()
+        func song(_ id: String) -> EntryItem { EntryItem(id: id, title: id, type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/BV1\(String(repeating: id, count: 9))/") }
+        func notice(containing text: String) async throws {
+            let end = Date().addingTimeInterval(10)
+            while Date() < end { if service.saveNotice?.text.contains(text) == true { return }; try await Task.sleep(nanoseconds: 20_000_000) }
+            XCTFail("「\(text)」の知らせが出ない: \(service.saveNotice?.text ?? "なし")")
+        }
+        service.save(entry: song("a"), kind: "audio")
+        try await notice(containing: "音声の保存を始めました")
+        let end = Date().addingTimeInterval(10)
+        while service.queuedDownloadCount > 0, Date() < end { try await Task.sleep(nanoseconds: 20_000_000) }
+        service.save(entry: song("b"), kind: "video")
+        try await notice(containing: "動画を保存待ちに追加しました（1番目）")
+        service.save(entry: song("b"), kind: "video")
+        try await notice(containing: "すでに保存待ち")
+        service.save(entry: song("a"), kind: "audio")
+        try await notice(containing: "すでに保存中")
+        service.save(entry: song("c"), kind: "audio")
+        try await notice(containing: "（2番目）")
+        XCTAssertEqual(service.downloadQueue.map(\.entry.id), ["b", "c"])
+        let first = try XCTUnwrap(service.downloadQueue.first)
+        XCTAssertTrue(service.isWaiting(key: first.key, kind: "video"))
+        service.cancel(key: first.key, kind: "video")
+        XCTAssertEqual(service.downloadQueue.map(\.entry.id), ["c"])
+        service.cancelWaiting()
+        XCTAssertTrue(service.downloadQueue.isEmpty)
+        XCTAssertEqual(service.activeDownloadCount, 1, "保存中のものは続ける")
+        service.cancelAll()
+    }
+
     func testHevcFallbackThatCannotStartStillKeepsAudio() async throws {
         let prevHevc = UserDefaults.standard.object(forKey: "downloadPreferHEVC")
         defer {

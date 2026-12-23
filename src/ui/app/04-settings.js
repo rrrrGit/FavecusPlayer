@@ -441,6 +441,11 @@ function DownloadSettings() {
       <p id="settings-dup-status" class="status-detail" role="status" aria-live="polite">重複候補を確認しています…</p>
       <div class="settings-actions"><button type="button" class="button secondary" id="settings-organize-audio">重複する音声を削除して軽量化</button></div>
       <p class="form-note">すでに動画と音声の両方が保存されている曲について、動画ファイルに破損のない映像・音声が含まれることをFFmpegで確認できた場合のみ単独音声を削除します。再生中のファイルや破損の疑いがある場合は削除しません。</p>
+    </section>
+    <section class="settings-block"><h3>どのリストにもない保存データを整理</h3>
+      <p id="settings-unused-status" class="status-detail" role="status" aria-live="polite">保存データを確認しています…</p>
+      <div class="settings-actions"><button type="button" class="button secondary" id="settings-organize-unused">どのリストにもない保存データを整理</button></div>
+      <p class="form-note">リストから外した曲や、削除したプレイリストの曲の動画・音声を探して削除します。外した曲の保存データは「最近削除」から戻せるように残り、保管期限の後に自動で整理されます。このボタンでは、その分も含めて今すぐ整理します（戻した曲は保存し直しが必要です）。アプリの保存記録にないファイルには触れません。</p>
     </section>`, save, '保存して戻る', Settings);
   $('merge-audio-video').checked = s.mergeAudioVideo !== false;
   $('audio-for-still-video').checked = s.audioForStillVideo !== false;
@@ -480,6 +485,28 @@ function DownloadSettings() {
     }
   });
   void refreshSummary();
+  const current = () => epoch === modalEpoch && $('modal').open && $('settings-unused-status');
+  const refreshUnused = async () => {
+    let text;
+    try {
+      const info = await api.unusedDownloadsSummary();
+      text = info.count > 0 ? `どのリストにもない保存データ：${info.count}件（約${DownloadBytes(info.bytes)}）${info.held ? `・うち使用中 ${info.held}件` : ''}` : 'どのリストにもない保存データはありません。';
+    } catch (error) { text = error.message; }
+    if (current()) $('settings-unused-status').textContent = text;
+  };
+  $('settings-organize-unused').onclick = () => Run(async () => {
+    const button = $('settings-organize-unused');
+    button.disabled = true; button.textContent = '確認・整理中…';
+    try {
+      const message = await api.organizeUnusedDownloads();
+      if (message) Toast(message);
+      if (current()) UpdateDownloads(await api.downloads());
+    } finally {
+      button.disabled = false; button.textContent = 'どのリストにもない保存データを整理';
+      if (current()) await refreshUnused();
+    }
+  });
+  void refreshUnused();
 }
 function Favorites() {
   const selected = new Map(); let page = 1, hasMore = true, request = 0, destinations;

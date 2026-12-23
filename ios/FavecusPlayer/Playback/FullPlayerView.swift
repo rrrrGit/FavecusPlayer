@@ -126,6 +126,7 @@ struct FullPlayerView: View {
             fullscreenDragOffset = 0
             exitFullscreen()
         }
+        .saveNotice(services.downloads)
         .statusBarHidden(maximized)
         .persistentSystemOverlays(maximized ? .hidden : .automatic)
         .onChange(of: player.videoMode) { on in
@@ -348,7 +349,7 @@ struct FullPlayerView: View {
             Spacer()
             // 三点リーダーは、サムネイル／動画の切り替えと同じ高さ（同じ行の中央）の右端
             if let entry = player.currentEntry, let downloads = services.downloads {
-                CurrentSongMenu(entry: entry, downloads: downloads, canReveal: !location.isEmpty) { reveal(location.map(\.id), entry.id) }
+                CurrentSongMenu(entry: entry, downloads: downloads, image: image, canReveal: !location.isEmpty) { reveal(location.map(\.id), entry.id) }
             } else {
                 Color.clear.frame(width: 44, height: 44)
             }
@@ -470,56 +471,64 @@ struct FullPlayerView: View {
     }
 }
 
-/// 再生画面の右上の「…」：曲の選択時（ライブラリの曲の行）と同じ、保存・削除の操作と、ライブラリでの位置の表示。
+/// 再生画面の右上の「…」：曲の行の「…」と同じ操作の画面で、保存・削除と、ライブラリでの位置の表示を選ぶ。
 struct CurrentSongMenu: View {
     let entry: EntryItem
     @ObservedObject var downloads: DownloadService
+    let image: UIImage?
     let canReveal: Bool
     let reveal: () -> Void
-    @State private var pendingRemoveKind: String?
+    @State private var showActions = false
+    @State private var pendingAction: RowAction?
+    @State private var confirmingAction: RowAction?
 
     private var key: String? { downloads.entryKeys[entry.id] }
 
+    private var status: String? {
+        guard entry.type == "bilibili", let key else { return nil }
+        let kinds = ["video", "audio"]
+        if kinds.contains(where: { downloads.record(key: key, kind: $0)?.state.inProgress == true }) { return "保存中" }
+        return kinds.contains { downloads.isWaiting(key: key, kind: $0) } ? "保存待ち" : nil
+    }
+
+    private var actions: [RowAction] {
+        var result: [RowAction] = []
+        if entry.type == "bilibili", let key { result.append(contentsOf: saveActions(entry: entry, key: key, downloads: downloads)) }
+        if canReveal { result.append(RowAction(icon: "scope", title: "ライブラリで位置を表示", run: reveal)) }
+        return result
+    }
+
     var body: some View {
-        Menu {
-            if canReveal { Button(action: reveal) { Label("ライブラリで位置を表示", systemImage: "scope") } }
-            if entry.type == "bilibili", let key {
-                ForEach(["audio", "video"], id: \.self) { kind in
-                    let label = kind == "video" ? "動画" : "音声"
-                    let state = downloads.record(key: key, kind: kind)?.state
-                    if state?.inProgress == true {
-                        Button(role: .destructive) { downloads.cancel(key: key, kind: kind) } label: { Label(label + "の保存を取り消す", systemImage: "xmark.circle") }
-                    } else if state == .completed {
-                        Button(role: .destructive) { pendingRemoveKind = kind } label: { Label(label + "の保存を削除", systemImage: "trash") }
-                    } else if !downloads.covered(key: key, kind: kind) {
-                        Button { downloads.save(entry: entry, kind: kind) } label: {
-                            Label(kind == "video" ? "動画を保存（" + String(DownloadService.preferredHeight) + "p）" : label + "を保存", systemImage: kind == "video" ? "film" : "arrow.down.circle")
-                        }
-                    }
-                }
-            }
-        } label: {
+        Button { showActions = true } label: {
             HStack(spacing: 4) {
-                if let key, ["video","audio"].contains(where: { downloads.record(key: key, kind: $0)?.state.inProgress == true }) {
-                    ProgressView().controlSize(.small)
-                    Text("保存中").font(.caption2)
+                if let status {
+                    if status == "保存中" { ProgressView().controlSize(.small) }
+                    Text(status).font(.caption2)
                 }
                 Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 44, height: 44)
             }.foregroundStyle(Theme.text).contentShape(Rectangle())
         }
         .accessibilityLabel("曲のメニュー")
+        .sheet(isPresented: $showActions, onDismiss: {
+            let selected = pendingAction
+            pendingAction = nil
+            guard let selected else { return }
+            if selected.confirmMessage != nil { confirmingAction = selected } else { selected.run() }
+        }) {
+            SongActionSheet(title: entry.title, subtitle: status ?? "再生中の曲", image: image, actions: actions) { pendingAction = $0 }
+        }
         .confirmationDialog(
-            "この端末に保存した\(pendingRemoveKind == "video" ? "動画" : "音声")データを削除しますか？曲やプレイリストは消えません。",
-            isPresented: Binding(get: { pendingRemoveKind != nil }, set: { if !$0 { pendingRemoveKind = nil } }),
+            confirmingAction?.confirmMessage ?? "",
+            isPresented: Binding(get: { confirmingAction != nil }, set: { if !$0 { confirmingAction = nil } }),
             titleVisibility: .visible
         ) {
-            if let kind = pendingRemoveKind, let key {
+            if let target = confirmingAction {
                 Button("削除する", role: .destructive) {
-                    Task { await downloads.remove(key: key, kind: kind) }
-                    pendingRemoveKind = nil
+                    target.run()
+                    confirmingAction = nil
                 }
             }
-            Button("キャンセル", role: .cancel) { pendingRemoveKind = nil }
+            Button("キャンセル", role: .cancel) { confirmingAction = nil }
         }
     }
 }

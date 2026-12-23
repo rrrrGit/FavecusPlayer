@@ -111,7 +111,8 @@ final class ArtworkStore: ObservableObject {
         return host == "hdslb.com" || host.hasSuffix(".hdslb.com") || host == "bilibili.com" || host.hasSuffix(".bilibili.com")
     }
 
-    private static func name(_ key: String) -> String {
+    /// キーから決まる画像のファイル名（拡張子なし）。
+    nonisolated static func name(_ key: String) -> String {
         var out = ""
         out.reserveCapacity(key.count)
         for ch in key { out.append(ch.isLetter || ch.isNumber ? ch : "_") }
@@ -271,6 +272,48 @@ final class ArtworkStore: ObservableObject {
         if thumbnailInFlight.contains(key) {
             thumbnailReloadNeeded.insert(key)
         }
+    }
+
+    /// 保存済みの画像のファイル名（拡張子なし）と容量。整理の候補を調べるために使う。
+    func storedImages() async -> [String: Int64] {
+        await consolidateLegacyCaches()
+        let folders = [covers, videoFrames, frames]
+        return await Task.detached(priority: .utility) { () -> [String: Int64] in
+            var result: [String: Int64] = [:]
+            for folder in folders {
+                let items = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey], options: [])) ?? []
+                for url in items where url.pathExtension.lowercased() == "jpg" {
+                    guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                          values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+                    result[url.deletingPathExtension().lastPathComponent, default: 0] += Int64(values.fileSize ?? 0)
+                }
+            }
+            return result
+        }.value
+    }
+
+    /// 指定したファイル名（拡張子なし）の画像と付属ファイルだけを削除する。取得中のものは残す。戻り値：削除した画像の数と容量。
+    func removeImages(named names: Set<String>) -> (count: Int, bytes: Int64) {
+        let removable = names.subtracting(inFlight.keys.map(Self.name))
+        guard !removable.isEmpty else { return (0, 0) }
+        let manager = FileManager.default
+        var removed: Set<String> = []
+        var bytes: Int64 = 0
+        for name in removable {
+            for (folder, ext) in [(covers, "jpg"), (videoFrames, "jpg"), (videoFrames, "none"), (frames, "jpg"), (frames, "none"), (focuses, "json")] {
+                let file = folder.appendingPathComponent(name + "." + ext)
+                guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                      values.isRegularFile == true, values.isSymbolicLink != true,
+                      (try? manager.removeItem(at: file)) != nil, ext == "jpg" else { continue }
+                removed.insert(name)
+                bytes += Int64(values.fileSize ?? 0)
+            }
+        }
+        for key in existingImageKeys.union(improvedKeys) where removed.contains(Self.name(key)) { invalidateMemoryCache(for: key) }
+        let kept = improvedKeys.filter { !removed.contains(Self.name($0)) }
+        if kept.count != improvedKeys.count { improvedKeys = kept; persistImprovedKeys() }
+        if !removed.isEmpty { revision += 1 }
+        return (removed.count, bytes)
     }
 
     /// 古い低画質画像（旧 frames/ を含む）とキャッシュ済みサムネイル・焦点をすべて安全に削除する。

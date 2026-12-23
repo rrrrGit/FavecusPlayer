@@ -22,6 +22,7 @@ final class ServicesObserver: ObservableObject {
         if let downloads {
             signals.append(downloads.$records.dropFirst().map { _ in () }.eraseToAnyPublisher())
             signals.append(downloads.$entryKeys.dropFirst().map { _ in () }.eraseToAnyPublisher())
+            signals.append(downloads.$downloadQueue.dropFirst().map { _ in () }.eraseToAnyPublisher())
         }
         Publishers.MergeMany(signals)
             .throttle(for: .milliseconds(300), scheduler: DispatchQueue.main, latest: true)
@@ -221,7 +222,7 @@ struct SongActionSheet: View {
             .padding(16)
             Divider().overlay(Theme.line)
             ScrollView {
-                VStack(spacing: 0) {
+                VStack(spacing: 8) { // 操作ごとに独立したボタンに見えるよう、間をあけて1つずつ枠を付ける
                     ForEach(actions) { action in
                         Button {
                             if action.shares.isEmpty { choose(action); dismiss() }
@@ -235,13 +236,12 @@ struct SongActionSheet: View {
                             }
                             .font(.system(size: 16))
                             .foregroundStyle(action.destructive ? Color(hex: 0xFF8A8A) : Theme.text)
-                            .padding(.horizontal, 20).padding(.vertical, 14)
-                            .contentShape(Rectangle())
+                            .padding(.horizontal, 16).padding(.vertical, 13)
                         }
-                        .buttonStyle(.plain)
-                        Divider().overlay(Theme.rowLine)
+                        .buttonStyle(ActionCardButtonStyle())
                     }
                 }
+                .padding(16)
             }
         }
         .background(Theme.panel.ignoresSafeArea())
@@ -558,6 +558,7 @@ private struct BiliSongRow: View {
 
     private func statusText(key: String?, audio: DeviceMediaRecord?, video: DeviceMediaRecord?) -> String? {
         if audio?.state.inProgress == true || video?.state.inProgress == true { return "保存中" }
+        if let key, downloads.isWaiting(key: key, kind: "audio") || downloads.isWaiting(key: key, kind: "video") { return "保存待ち" }
         return key.flatMap { downloads.problemStatus(key: $0) }
     }
 
@@ -568,24 +569,7 @@ private struct BiliSongRow: View {
         if let placeCount {
             result.append(RowAction(icon: "list.bullet", title: "この曲があるリスト（\(placeCount)件）", run: showPlaces))
         }
-        if let key {
-            for (kind, label) in [("audio", "音声"), ("video", "動画")] {
-                let state = record(kind)?.state
-                if state?.inProgress != true && state != .completed && downloads.covered(key: key, kind: kind) { continue }
-                if state?.inProgress == true {
-                    result.append(RowAction(icon: "xmark.circle", title: "\(label)の保存を取り消す", destructive: true) { downloads.cancel(key: key, kind: kind) })
-                } else if state == .completed {
-                    result.append(RowAction(
-                        icon: "trash",
-                        title: "\(label)の保存を削除",
-                        destructive: true,
-                        confirmMessage: "この端末に保存した\(label)データを削除しますか？曲やプレイリストは消えません。"
-                    ) { Task { await downloads.remove(key: key, kind: kind) } })
-                } else {
-                    result.append(RowAction(icon: kind == "video" ? "film" : "arrow.down.circle", title: kind == "video" ? "動画を保存（\(DownloadService.preferredHeight)p）" : "\(label)を保存") { downloads.save(entry: entry, kind: kind) })
-                }
-            }
-        }
+        if let key { result.append(contentsOf: saveActions(entry: entry, key: key, downloads: downloads)) }
         result.append(contentsOf: extra())
         if let key {
             let choices = ShareChoice.choices(video: downloads.savedFile(key: key, kind: "video"), audio: downloads.savedFile(key: key, kind: "audio"))

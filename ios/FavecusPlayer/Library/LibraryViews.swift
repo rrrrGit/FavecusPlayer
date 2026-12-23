@@ -96,6 +96,7 @@ struct LibraryRootView: View {
             }
         }
         .environmentObject(observer)
+        .saveNotice(downloads)
         .tint(Theme.accent)
         .background(Theme.background.ignoresSafeArea())
         .preferredColorScheme(.dark)

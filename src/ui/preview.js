@@ -54,6 +54,8 @@ if (!window.favecusApp && location.hostname === '127.0.0.1' && location.search =
     autoDownloadsSet: async (playlistId, rule) => { if (rule) previewAutoRules[playlistId] = rule; else delete previewAutoRules[playlistId]; return { ...previewAutoRules }; },
     duplicateAudioSummary: async () => ({ count: 0, bytes: 0 }),
     organizeAudio: async () => '重複音声の候補はありません。',
+    unusedDownloadsSummary: async () => ({ count: 3, bytes: 52428800, held: 0 }),
+    organizeUnusedDownloads: async () => '3件（約50.0 MB）を整理しました。',
     saveSelected: async () => ({}),
     moveTracks: async () => ({ state: (await send('state')).state, mappings: [] }),
     speed: async value => { listeners.forEach(cb => cb({ type: 'speed', value })); return value; },

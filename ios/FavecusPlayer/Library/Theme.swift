@@ -58,6 +58,16 @@ struct SecondaryButtonStyle: ButtonStyle {
     }
 }
 
+/// 操作の一覧の1項目（1つずつ独立した枠）。
+struct ActionCardButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(RoundedRectangle(cornerRadius: 10).fill(configuration.isPressed ? Theme.controlLine : Theme.control))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.controlLine, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+    }
+}
+
 /// PC版の色つきの小さなボタン（「シャッフル再生」「再生」）。
 struct TintedButtonStyle: ButtonStyle {
     let color: Color

@@ -11,6 +11,10 @@ final class DownloadService: ObservableObject, MediaProvider {
     @Published private(set) var records: [String: DeviceMediaRecord] = [:]
     @Published private(set) var progress: [String: Double] = [:]
     @Published var message: String?
+    /// 保存を受け付けたことの短い知らせ（数秒で消える）。
+    struct SaveNotice: Equatable { let id = UUID(); let text: String; let symbol: String }
+    @Published private(set) var saveNotice: SaveNotice?
+    private var saveNoticeTask: Task<Void, Never>?
     /// 曲ID → 同期用メディアキー（Bilibiliの曲）。一覧の表示（保存の状態・サムネイル）で使う。
     @Published var entryKeys: [String: String] = [:]
     /// サムネイルの取得（配信先を取得できたときに1回だけ）。
@@ -30,7 +34,9 @@ final class DownloadService: ObservableObject, MediaProvider {
     let cacheDirectory: URL // オンライン再生用の一時ファイル（容量を超えたら古いものから消す）
     private var chain: Task<Void, Never>?
     private struct RunningEntry { let token: UUID; let task: Task<Void, Never> }
-    private struct QueuedDownload {
+    /// 保存待ちの1件（同時に進める数を超えた分。保存タブの「保存待ち」に出す）。
+    struct QueuedDownload: Identifiable {
+        var id: String { "\(key)|\(kind)" }
         let entry: EntryItem
         let key: String
         let url: String
@@ -55,7 +61,7 @@ final class DownloadService: ObservableObject, MediaProvider {
     var interStartDelayNanoseconds: UInt64 = 250_000_000
     /// 進行中の停滞自動回復ウォッチドッグ間隔（既定 30 秒）。
     var stallWatchdogIntervalNanoseconds: UInt64 = 30_000_000_000
-    private var downloadQueue: [QueuedDownload] = []
+    @Published private(set) var downloadQueue: [QueuedDownload] = []
     private var queuedRecordIds: Set<String> = []
     private var queuePumpTask: Task<Void, Never>?
     private var stallWatchdogTask: Task<Void, Never>?
@@ -240,7 +246,8 @@ final class DownloadService: ObservableObject, MediaProvider {
     }
 
     /// 指定した動画（キー）の保存済みの音声・動画を削除する。保存中のものは削除しない。曲・プレイリストは消さない。戻り値：削除した件数と容量。
-    func removeOffline(keys: [String]) async -> (count: Int, bytes: Int64) {
+    /// keepingInUse：1件ずつ削除の直前に確かめ、再生中のファイルを残す。
+    func removeOffline(keys: [String], keepingInUse: Bool = false) async -> (count: Int, bytes: Int64) {
         guard started, !removingAll else { return (0, 0) }
         removingAll = true
         defer { removingAll = false }
@@ -249,6 +256,7 @@ final class DownloadService: ObservableObject, MediaProvider {
         for key in keys {
             for kind in ["audio", "video"] {
                 guard let record = record(key: key, kind: kind), record.state == .completed else { continue }
+                if keepingInUse, let name = record.fileName, inUseFileNames?().contains(name) == true { continue }
                 bytes += record.bytes
                 await remove(key: key, kind: kind)
                 count += 1
@@ -396,20 +404,64 @@ final class DownloadService: ObservableObject, MediaProvider {
 
     var queuedDownloadCount: Int { downloadQueue.count }
     var activeDownloadCount: Int { activeRecordIds.count }
+    func isWaiting(key: String, kind: String) -> Bool { queuedRecordIds.contains("\(key)|\(kind)") }
+
+    /// 保存ボタンへの反応を、画面と振動で知らせる。
+    private func announce(_ text: String, symbol: String = "arrow.down.circle.fill") {
+        saveNotice = SaveNotice(text: text, symbol: symbol)
+        #if canImport(UIKit)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        UIAccessibility.post(notification: .announcement, argument: text)
+        #endif
+        saveNoticeTask?.cancel()
+        saveNoticeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_800_000_000)
+            guard !Task.isCancelled else { return }
+            self?.saveNotice = nil
+        }
+    }
+
+    /// 「Wi-Fi接続時のみ保存」がオンで、いまWi-Fiにつながっていないときの補足（取得が始まらない理由を伝える）。
+    private var wifiWaitNote: String {
+        UserDefaults.standard.bool(forKey: "downloadWiFiOnly") && wifiMonitor.hasKnownStatus && !wifiMonitor.isOnWiFi ? "。Wi-Fiにつながると取得します" : ""
+    }
 
     /// kind：audio（既定）または video。同じキー・形式が進行中または待機中なら、重ねて始めない。
     /// 同時進行上限に達している場合は待機キューへ積み、空きが出次第少しずつ着実に処理する。
     func save(entry: EntryItem, kind: String = "audio", height: Int = DownloadService.preferredHeight, audioForStillVideo: Bool = false) {
-        guard entry.type == "bilibili", let url = entry.url, !removingAll else { return }
+        guard entry.type == "bilibili", let url = entry.url else { return }
+        guard !removingAll else { announce("保存データの整理中です。終わってからもう一度お試しください", symbol: "exclamationmark.circle.fill"); return }
         let height = kind == "video" ? height : 720 // 音声には画質を使わない
+        let label = kind == "video" ? "動画" : "音声"
         let stillFallback = kind == "video" && audioForStillVideo
         batchStopped = false
         let previous = chain
         let task = Task { [weak self] in
             await previous?.value
-            guard let self, !self.removingAll, !Task.isCancelled, let key = await self.cachedOrResolvedKey(for: entry) else { return }
+            guard let self, !self.removingAll, !Task.isCancelled else { return }
+            guard let key = await self.cachedOrResolvedKey(for: entry) else {
+                self.announce("\(label)の保存を始められませんでした。もう一度お試しください", symbol: "exclamationmark.circle.fill")
+                return
+            }
             guard !self.removingAll else { return }
-            self.enqueueDownload(entry: entry, key: key, url: url, kind: kind, height: height, audioForStillVideo: stillFallback, trackInBatch: false)
+            // covered は保存中のものにも true を返すため、保存待ち・保存中を先に見分ける
+            if self.isWaiting(key: key, kind: kind) { self.announce("\(label)はすでに保存待ちです", symbol: "clock.fill"); return }
+            if self.activeRecordIds.contains("\(key)|\(kind)") || self.record(key: key, kind: kind)?.state.inProgress == true { self.announce("\(label)はすでに保存中です"); return }
+            if self.covered(key: key, kind: kind, audioForStillVideo: stillFallback) {
+                if kind == "audio", self.savedFile(key: key, kind: "audio") == nil, self.record(key: key, kind: "video")?.state.inProgress == true {
+                    self.announce("動画を保存中です。音声も一緒に保存されます")
+                } else {
+                    self.announce("\(label)は保存済みです", symbol: "checkmark.circle.fill")
+                }
+                return
+            }
+            let startsNow = self.downloadQueue.isEmpty && self.activeDownloadCount < max(1, self.maxConcurrentDownloads)
+            guard self.enqueueDownload(entry: entry, key: key, url: url, kind: kind, height: height, audioForStillVideo: stillFallback, trackInBatch: false) else {
+                self.announce("\(label)の保存を始められませんでした。もう一度お試しください", symbol: "exclamationmark.circle.fill")
+                return
+            }
+            if startsNow { self.announce("\(label)の保存を始めました\(self.wifiWaitNote)") }
+            else { self.announce("\(label)を保存待ちに追加しました（\(self.downloadQueue.count)番目）\(self.wifiWaitNote)", symbol: "clock.fill") }
         }
         chain = task
     }
@@ -417,9 +469,12 @@ final class DownloadService: ObservableObject, MediaProvider {
     /// プレイリスト単位の保存：50曲以上が一気に投入されても待機キューへ積み、最大同時進行曲数（既定4曲）の範囲で少しずつ確実に完了させる。
     /// すでに保存が進行中のときに追加投入されても進行分や待機分を捨てずに後ろへ追記する。
     /// 拒否・制限（ログイン要・混雑・配信先の拒否）が出たら待機キューを即座に止め、回避・再試行しない。
-    func saveAll(entries: [EntryItem], kind: String, height: Int = DownloadService.preferredHeight, audioForStillVideo: Bool = false) {
+    func saveAll(entries: [EntryItem], kind: String, height: Int = DownloadService.preferredHeight, audioForStillVideo: Bool = false, notify: Bool = true) {
         let targets = entries.filter { $0.type == "bilibili" && $0.url != nil }
-        guard !targets.isEmpty, !removingAll else { return }
+        guard !targets.isEmpty, !removingAll else {
+            if notify { announce(removingAll ? "保存データの整理中です。終わってからもう一度お試しください" : "保存できるBilibiliの曲がありません", symbol: "exclamationmark.circle.fill") }
+            return
+        }
         let height = kind == "video" ? height : 720
         let stillFallback = kind == "video" && audioForStillVideo
         batchStopped = false
@@ -446,9 +501,10 @@ final class DownloadService: ObservableObject, MediaProvider {
             }
             guard !Task.isCancelled, !self.removingAll, !self.batchStopped else { return }
             var added = 0
+            var unresolved = 0
             for entry in targets {
                 if Task.isCancelled || self.removingAll || self.batchStopped { break }
-                guard let url = entry.url, let key = await self.cachedOrResolvedKey(for: entry) else { continue }
+                guard let url = entry.url, let key = await self.cachedOrResolvedKey(for: entry) else { unresolved += 1; continue }
                 if self.enqueueDownload(entry: entry, key: key, url: url, kind: kind, height: height, audioForStillVideo: stillFallback, trackInBatch: true) {
                     added += 1
                 }
@@ -456,6 +512,11 @@ final class DownloadService: ObservableObject, MediaProvider {
             if added > 0 {
                 self.scheduleQueuePump()
                 self.ensureStallWatchdog()
+            }
+            if notify, !Task.isCancelled, !self.removingAll, !self.batchStopped {
+                if added > 0 { self.announce("\(added)曲を保存に追加しました" + (unresolved > 0 ? "（\(unresolved)曲は始められませんでした）" : "") + self.wifiWaitNote) }
+                else if unresolved > 0 { self.announce("\(unresolved)曲の保存を始められませんでした。もう一度お試しください", symbol: "exclamationmark.circle.fill") }
+                else { self.announce("新しく保存する曲はありません", symbol: "checkmark.circle.fill") }
             }
         }
     }
@@ -489,11 +550,17 @@ final class DownloadService: ObservableObject, MediaProvider {
                     self.scheduleQueuePump()
                 }
             }
-            var startedAny = false
+            var needsInterval = false
             while !Task.isCancelled && !self.removingAll && !self.batchStopped {
                 let limit = max(1, self.maxConcurrentDownloads)
                 guard self.activeDownloadCount < limit else { break }
                 guard !self.downloadQueue.isEmpty else { break }
+                // 間隔をあける間も保存待ちに残しておく（表示から消えず、取り消しも効くように）
+                if needsInterval, self.interStartDelayNanoseconds > 0 {
+                    needsInterval = false
+                    try? await Task.sleep(nanoseconds: self.interStartDelayNanoseconds)
+                    continue
+                }
                 let item = self.downloadQueue.removeFirst()
                 let recordId = "\(item.key)|\(item.kind)"
                 self.queuedRecordIds.remove(recordId)
@@ -504,18 +571,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 if self.activeRecordIds.contains(recordId) {
                     continue
                 }
-                if startedAny, self.interStartDelayNanoseconds > 0 {
-                    try? await Task.sleep(nanoseconds: self.interStartDelayNanoseconds)
-                    if Task.isCancelled || self.removingAll || self.batchStopped {
-                        break
-                    }
-                    if self.activeDownloadCount >= max(1, self.maxConcurrentDownloads) {
-                        self.downloadQueue.insert(item, at: 0)
-                        self.queuedRecordIds.insert(recordId)
-                        break
-                    }
-                }
-                startedAny = true
+                needsInterval = true
                 self.startQueuedDownload(item)
             }
             self.finishBatchIfIdle()
@@ -641,7 +697,7 @@ final class DownloadService: ObservableObject, MediaProvider {
             )
             guard let first = pending.first, !first.entries.isEmpty else { return }
             self.autoDownloadAttempted.formUnion(first.attemptKeys)
-            self.saveAll(entries: first.entries, kind: first.kind, audioForStillVideo: first.audioForStillVideo)
+            self.saveAll(entries: first.entries, kind: first.kind, audioForStillVideo: first.audioForStillVideo, notify: false)
         }
     }
 
@@ -676,6 +732,18 @@ final class DownloadService: ObservableObject, MediaProvider {
         for job in transfers.jobs() where job.kind == batchKind {
             cancel(key: job.key, kind: job.kind)
         }
+    }
+
+    /// 保存待ちをすべて取り消す（保存中のものは続ける）。自動保存も、次のきっかけまで始めない。
+    func cancelWaiting() {
+        autoDownloadPaused = true
+        autoDownloadTask?.cancel()
+        batchTask?.cancel()
+        let items = downloadQueue
+        downloadQueue.removeAll()
+        queuedRecordIds.removeAll()
+        for item in items { markBatchItemCompleted(key: item.key, kind: item.kind) }
+        onDownloadSlotFreed()
     }
 
     /// 取り消す。待機中はキューから外し、準備中は処理を止め、取得中は通信を止めて作業を消し、仕上げ中は区切りで止める。
