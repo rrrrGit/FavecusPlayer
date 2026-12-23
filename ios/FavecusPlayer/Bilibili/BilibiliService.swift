@@ -80,11 +80,12 @@ final class BilibiliService: @unchecked Sendable {
         return cell
     }
 
-    /// kind：audio または video。height：video のときの希望の高さ。preferHevc：iPhone版でHEVC(H.265)を優先するか。
+    /// kind：audio または video。height：video のときの希望の高さ。preferHevc：iPhone版でHEVC(H.265)を優先するか。hevcFailed：HEVCの結合に失敗し、480pを上限にH.264で取り直すか。
     /// 拒否・制限の応答は、方法を変えて再試行せず、そのまま知らせる。
-    func resolve(url: String, kind: String, height: Int = 720, preferHevc: Bool = false) async throws -> ResolvedMedia {
+    func resolve(url: String, kind: String, height: Int = 720, preferHevc: Bool = false, hevcFailed: Bool = false) async throws -> ResolvedMedia {
         var payload: [String: Any] = ["url": url, "kind": kind, "height": height]
         if preferHevc { payload["preferHevc"] = true }
+        if hevcFailed { payload["hevcFailed"] = true }
         let request = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
         let response = try JSONDecoder().decode(Response.self, from: Data(try await core.call("BiliResolve", request).utf8))
         if let message = response.error { throw BilibiliError.failed(message, stopBatch: response.stopBatch == true, httpStatus: response.httpStatus, retryable: response.retryable == true) }

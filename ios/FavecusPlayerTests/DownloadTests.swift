@@ -1011,13 +1011,23 @@ final class DownloadTests: XCTestCase {
         }
         let audio = try makeAudio(seconds: 3), avc = try await makeVideo(seconds: 3), hevc = try hevcVideo()
         let view: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "duration": 3, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 3]]]]
-        // （HEVC優先, HEVCの配信あり, 期待する形式, 理由が出るか）
-        for (index, item) in [(true, true, "hevc", false), (false, true, "h264", false), (true, false, "h264", true)].enumerated() {
-            let (prefer, offered, expected, explained) = item
+        // （HEVC優先, HEVCの配信, 期待する形式, 期待する画質, 理由に含まれる文）。指定はどれも720p
+        let cases: [(Bool, String, String, Int, String?)] = [
+            (true, "ok", "hevc", 720, nil),
+            (false, "ok", "h264", 720, nil),
+            (true, "none", "h264", 480, "HEVCの配信がないため、480pのH.264"),
+            (true, "broken", "h264", 480, "HEVCを結合できず、480pのH.264")
+        ]
+        for (index, item) in cases.enumerated() {
+            let (prefer, offered, expected, quality, note) = item
             UserDefaults.standard.set(prefer, forKey: "downloadPreferHEVC")
             let (service, _) = try environment(Fixture(audio: audio), root: directory.appendingPathComponent("case-\(index)", isDirectory: true))
-            var videos: [[String: Any]] = [["id": 32, "height": 480, "bandwidth": 250000, "codecs": "avc1.64001f", "baseUrl": "https://upos.bilivideo.com/v/avc.m4s", "size": avc.count]]
-            if offered { videos.append(["id": 32, "height": 480, "bandwidth": 140000, "codecs": "hvc1.1.6.L120.90", "baseUrl": "https://upos.bilivideo.com/v/hevc.m4s", "size": hevc.count]) }
+            let hevcBody = offered == "broken" ? Data(repeating: 0, count: 16) : hevc
+            var videos: [[String: Any]] = [
+                ["id": 32, "height": 480, "bandwidth": 250000, "codecs": "avc1.64001f", "baseUrl": "https://upos.bilivideo.com/v/avc.m4s", "size": avc.count],
+                ["id": 64, "height": 720, "bandwidth": 500000, "codecs": "avc1.64001f", "baseUrl": "https://upos.bilivideo.com/v/avc.m4s", "size": avc.count]
+            ]
+            if offered != "none" { videos.append(["id": 64, "height": 720, "bandwidth": 300000, "codecs": "hvc1.1.6.L120.90", "baseUrl": "https://upos.bilivideo.com/v/hevc.m4s", "size": hevcBody.count]) }
             let audios: [[String: Any]] = [["id": 30280, "bandwidth": 64000, "codecs": "mp4a.40.2", "baseUrl": "https://upos.bilivideo.com/a/a.m4s", "size": audio.count]]
             let play: [String: Any] = ["code": 0, "data": ["dash": ["audio": audios, "video": videos], "timelength": 3000] as [String: Any]]
             StubProtocol.install { request in
@@ -1025,18 +1035,20 @@ final class DownloadTests: XCTestCase {
                 case ("api.bilibili.com", "/x/web-interface/view"): return (200, try! JSONSerialization.data(withJSONObject: view))
                 case ("api.bilibili.com", "/x/player/playurl"): return (200, try! JSONSerialization.data(withJSONObject: play))
                 case ("upos.bilivideo.com", "/a/a.m4s"): return (200, audio)
-                case ("upos.bilivideo.com", "/v/hevc.m4s"): return (200, hevc)
+                case ("upos.bilivideo.com", "/v/hevc.m4s"): return (200, hevcBody)
                 case ("upos.bilivideo.com", "/v/avc.m4s"): return (200, avc)
                 default: return (404, Data())
                 }
             }
             await service.start()
             let key = try await requireKey(service)
-            service.save(entry: entry, kind: "video", height: 480)
+            service.save(entry: entry, kind: "video", height: 720)
             let record = try await wait(service, key: key, kind: "video", [.completed, .failed])
             XCTAssertEqual(record.state, .completed, record.message ?? "")
+            XCTAssertEqual(record.quality, quality, "\(index)")
             XCTAssertEqual(record.codec, expected, "\(index): \(record.codecNote ?? "理由なし")")
-            XCTAssertEqual(record.codecNote != nil, explained, "\(index): \(record.codecNote ?? "理由なし")")
+            if let note { XCTAssertTrue(record.codecNote?.contains(note) == true, "\(index): \(record.codecNote ?? "理由なし")") }
+            else { XCTAssertNil(record.codecNote, "\(index)") }
         }
     }
 

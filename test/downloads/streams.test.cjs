@@ -31,6 +31,20 @@ test('download selects compact compatible H264 and AAC streams, prefers <=720p a
  // iPhone版向け preferHevc: true は同一解像度内で hvc1 > hev1 > avc1 を選び、HEVCなし時は avc1 へフォールバック
  const hevc720=SelectStreams(with480,'video',720,{preferHevc:true});assert.equal(hevc720.height,720);assert.equal(hevc720.codec,'hevc');assert.match(hevc720.streams[0].urls[0],/64-hvc1/);
  const hevc480=SelectStreams(with480,'video',480,{preferHevc:true});assert.equal(hevc480.height,480);assert.equal(hevc480.codec,'hevc');assert.match(hevc480.streams[0].urls[0],/32-hev1/);
+ // 選んだ画質にHEVCがなければ480pのH.264にする（480p以下の指定・HEVC優先オフは、指定の画質のまま）
+ {const v=(id,codecs,height)=>({id,...(height?{height}:{}),codecs,baseUrl:`https://upos.bilivideo.com/${id}-${codecs.slice(0,4)}.m4s`,bandwidth:id*1000});
+  const pick=(videos,height,preferHevc=true,hevcFailed=false)=>{const r=SelectStreams({dash:{audio:with480.dash.audio,video:videos}},'video',height,{preferHevc,hevcFailed});return [r.streams[0].urls[0].match(/(\d+-\w{4})\.m4s/)[1],r.codec];};
+  const avc=[v(16,'avc1.1',360),v(32,'avc1.1',480),v(64,'avc1.1',720),v(80,'avc1.1',1080)];
+  for(const height of [720,1080,480])assert.deepEqual(pick(avc,height),['32-avc1',undefined]);
+  assert.deepEqual(pick(avc,360),['16-avc1',undefined]);assert.deepEqual(pick(avc,720,false),['64-avc1',undefined]);
+  assert.deepEqual(pick([...avc,v(64,'hvc1.1',720)],720),['64-hvc1','hevc']);
+  assert.deepEqual(pick([avc[0],avc[2]],720),['16-avc1',undefined]);assert.deepEqual(pick([avc[2],avc[3]],1080),['64-avc1',undefined]);
+  // 縦長・正方形でも、配信の画質番号で選ぶ。結合に失敗した後の取り直し（hevcFailed）も同じ480pになる
+  for(const h of [[360,480,720,1080],[640,852,1280,1920],[480,640,960,1440]]){const avcs=[16,32,64,80].map((id,i)=>v(id,'avc1.1',h[i])),all=[...avcs,v(64,'hvc1.1',h[2]),v(80,'hvc1.1',h[3])];
+   for(const height of [720,1080]){assert.deepEqual(pick(avcs,height),['32-avc1',undefined]);assert.deepEqual(pick(all,height,false,true),['32-avc1',undefined]);assert.deepEqual(pick(all,height),[(height===720?64:80)+'-hvc1','hevc']);}
+   assert.deepEqual(pick(all,360,false,true),['16-avc1',undefined]);
+   assert.equal(SelectStreams({dash:{audio:with480.dash.audio,video:avcs}},'video',720,{preferHevc:true}).height,480);}
+ }
  const hevc360=SelectStreams(with480,'video',360,{preferHevc:true});assert.equal(hevc360.height,360);assert.equal(hevc360.codec,undefined);assert.match(hevc360.streams[0].urls[0],/16-avc1/);
  assert.equal(SelectStreams(info,'audio').streams[0].bandwidth,320000);
  const protectedAudio={...info.dash.audio[2],drm:true};

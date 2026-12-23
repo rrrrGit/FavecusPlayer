@@ -62,7 +62,7 @@ struct PlaylistSaveSheet: View {
                             .tint(Theme.accent)
                             .foregroundStyle(Theme.text)
                             .disabled(downloads.batch != nil)
-                        Text("選んだ画質がない動画は、近い画質で保存します。HEVC優先オン時は同じ解像度のまま映像の容量を抑えます（Windows版へZIP共有すると一部のPCで映像が表示されない場合があります）。静止画のみの楽曲は自動で音声（M4A）として保存します。").font(.system(size: 11)).foregroundStyle(Theme.muted)
+                        Text("選んだ画質がない動画は、近い画質で保存します。HEVC優先オン時は同じ解像度のまま映像の容量を抑え、HEVCで保存できない動画は480pのH.264にします（Windows版へZIP共有すると一部のPCで映像が表示されない場合があります）。静止画のみの楽曲は自動で音声（M4A）として保存します。").font(.system(size: 11)).foregroundStyle(Theme.muted)
                     }
                     if hasChildren {
                         Toggle("子のプレイリストの曲も含める", isOn: $includeChildren).tint(Theme.accent).foregroundStyle(Theme.text)

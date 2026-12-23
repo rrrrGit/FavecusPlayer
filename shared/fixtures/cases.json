@@ -16402,9 +16402,9 @@
    "streams": [
     {
      "urls": [
-      "https://upos.bilivideo.com/64-avc1.m4s"
+      "https://upos.bilivideo.com/16-avc1.m4s"
      ],
-     "bandwidth": 600000,
+     "bandwidth": 200000,
      "size": 0
     },
     {
@@ -16415,7 +16415,7 @@
      "size": 0
     }
    ],
-   "height": 720
+   "height": 360
   }
  },
  {

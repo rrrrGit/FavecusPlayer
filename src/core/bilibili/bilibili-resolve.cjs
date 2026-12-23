@@ -140,14 +140,19 @@ function SelectStreams(info, kind, height = 720, options = {}) {
   const isHevc = v => /^(?:hev1|hvc1)/i.test(v?.codecs || '') && !v.drm;
   // iPhone版のHEVC優先時は同一解像度内で hvc1 > hev1 > avc1 の順に選ぶ（PC版は互換性維持のため常に avc1 のみ）。
   const codecRank = v => /^hvc1/i.test(v?.codecs || '') ? 0 : /^hev1/i.test(v?.codecs || '') ? 1 : 2;
+  // HEVC優先のとき（結合に失敗してH.264で取り直すときを含む）は、縦長・横長の動画でも同じ画質になるよう、画素数ではなく配信の画質番号で比べる。
+  const hevcMode = preferHevc || options?.hevcFailed === true;
+  const quality = v => (hevcMode && { 6: 240, 16: 360, 32: 480, 64: 720, 74: 720, 80: 1080 }[v.id]) || size(v);
+  const order = wanted => (a, b) =>
+    (quality(a) > wanted) - (quality(b) > wanted) ||
+    (quality(a) > wanted ? quality(a) - quality(b) : quality(b) - quality(a)) ||
+    (preferHevc ? codecRank(a) - codecRank(b) : 0) ||
+    (a.bandwidth || 0) - (b.bandwidth || 0);
   const videos = (info.dash?.video || [])
     .filter(v => isAvc(v) || (preferHevc && isHevc(v)))
-    .sort((a, b) =>
-      (size(a) > height) - (size(b) > height) ||
-      (size(a) > height ? size(a) - size(b) : size(b) - size(a)) ||
-      (preferHevc ? codecRank(a) - codecRank(b) : 0) ||
-      (a.bandwidth || 0) - (b.bandwidth || 0)
-    );
+    .sort(order(height));
+  // HEVCで保存できず480pを超えるときは、容量を抑えるため480p（なければ、それ以下で最高・さらになければ最も近い画質）にする。
+  if (hevcMode && videos.length && !isHevc(videos[0]) && quality(videos[0]) > 480) videos.sort(order(480));
   if (audios.length && (kind === 'audio' || videos.length)) {
     const thumbnailVideo = SelectThumbnailVideo(info);
     const probeVideo = kind === 'video' ? SelectProbeVideo(info) : null;
@@ -155,7 +160,7 @@ function SelectStreams(info, kind, height = 720, options = {}) {
     return {
       layout: 'dash',
       streams: (kind === 'audio' ? [audios[0]] : [videos[0], audios[0]]).map(Stream),
-      height: kind === 'video' ? size(videos[0]) : null,
+      height: kind === 'video' ? quality(videos[0]) : null,
       ...(chosenCodec ? { codec: chosenCodec } : {}),
       ...(thumbnailVideo ? { thumbnailVideo } : {}),
       ...(probeVideo ? { probeVideo } : {})

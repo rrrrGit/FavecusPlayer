@@ -947,7 +947,7 @@ final class DownloadService: ObservableObject, MediaProvider {
             let media: ResolvedMedia
             while true {
                 do {
-                    media = try await bilibili.resolve(url: url, kind: kind, height: height, preferHevc: useHevc)
+                    media = try await bilibili.resolve(url: url, kind: kind, height: height, preferHevc: useHevc, hevcFailed: hevcFailure != nil)
                     break
                 } catch {
                     if currentAttempt < maxRetries && Self.shouldRetryResolve(error) {
@@ -1210,7 +1210,7 @@ final class DownloadService: ObservableObject, MediaProvider {
             } else if job.kind == "video", job.layout == "dash", files.count == 2 {
                 do { duration = try await MediaProcessor.mergeVideo(video: files[0], audio: files[1], output: output, expectedDuration: job.duration) }
                 catch {
-                    // HEVCストリームの結合・検証に失敗した場合は、標準のH.264へ自動フォールバックしてやり直す。
+                    // HEVCストリームの結合・検証に失敗した場合は、標準のH.264（容量を抑えるため480p以下）へ自動フォールバックしてやり直す。
                     if job.codec == "hevc", !cancelRequested.contains(id), !Task.isCancelled, !removingAll, let url = job.referer {
                         // 取り直しも始められなかったときに音声だけは残せるよう、取得済みの音声を退避しておく
                         let rescue = FileManager.default.temporaryDirectory.appendingPathComponent("favecus-hevc-\(UUID().uuidString)", isDirectory: true)
@@ -1258,8 +1258,9 @@ final class DownloadService: ObservableObject, MediaProvider {
             record.message = nil
             record.codec = codec
             if job.kind == "video", codec != "hevc" {
-                if let failure = job.hevcFailure { record.codecNote = "HEVCを結合できず、H.264で保存しました：\(failure)" }
-                else if job.preferHevc, job.codec == nil { record.codecNote = "この画質にHEVCの配信がないため、H.264で保存しました。" }
+                let saved = job.quality > 0 ? "\(job.quality)pのH.264" : "H.264"
+                if let failure = job.hevcFailure { record.codecNote = "HEVCを結合できず、\(saved)で保存しました：\(failure)" }
+                else if job.preferHevc, job.codec == nil { record.codecNote = "HEVCの配信がないため、\(saved)で保存しました。" }
             }
             // 案A／案2：動画保存はローカル2段階探索→勝った1箇所を1080p Range取得（360p/720p保存時）、音声保存は表紙不良時のみ代表3時点を1080p Range取得する
             if let artwork {
