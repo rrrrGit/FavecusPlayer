@@ -77,7 +77,7 @@ function DownloadsDialog(target = null, back = null) {
   downloadEstimate = null; downloadTargetCount = 0;
   OpenModal(target ? 'この動画のみをダウンロード' : 'プレイリストの動画・音声を保存', `${target ? '<section class="download-target"><p class="form-note">保存対象（1曲）</p><strong id="download-entry-title"></strong><p id="download-entry-meta" class="form-note"></p><p id="download-entry-saved" class="status-detail"></p></section><p class="form-note">表示名の変更はここでは保存しません。「戻る」で編集画面へ戻れます。</p>' : '<fieldset id="download-list-picker" class="download-picker"></fieldset>'}
     <label class="field">保存形式<select id="download-kind"><option value="video">動画（MP4）</option><option value="audio">音声のみ（M4A）</option></select></label>
-    <label class="field">動画の画質<select id="download-height"><option value="720">標準：720p（画質と容量のバランス）</option><option value="360">小さめ：360p</option><option value="1080">高画質：1080p</option></select></label>
+    <label class="field">動画の画質<select id="download-height"><option value="360">小さめ：360p</option><option value="480">軽め：480p（見やすさと軽さ重視）</option><option value="720">標準：720p（画質と容量のバランス）</option><option value="1080">高画質：1080p</option></select></label>
     <p class="form-note">配信済みのH.264・AACを再圧縮せず保存します。配信されたAACのうち最高ビットレートの音声を優先します。配信内容により指定画質と異なる場合があります。</p>
     ${target ? '' : '<label class="check-row"><input id="download-audio-for-still" type="checkbox">完全な1枚絵（静止画）のみの動画は音声のみで保存する</label>'}
     ${target ? '' : '<label class="check-row"><input id="download-children" type="checkbox">子プレイリストも含める</label>'}

@@ -180,10 +180,15 @@ final class DownloadService: ObservableObject, MediaProvider {
     // MARK: 画質・オフライン用データの削除
 
     /// 動画の画質（高さ）の選択肢と、既定の選択（設定・保存の画面で選ぶ。選んだ画質がない動画は、共通処理が近い画質を選ぶ）。
-    nonisolated static let heightChoices = [360, 720, 1080]
+    nonisolated static let heightChoices = [360, 480, 720, 1080]
     nonisolated static var preferredHeight: Int {
         let value = UserDefaults.standard.integer(forKey: "downloadVideoHeight")
         return heightChoices.contains(value) ? value : 720
+    }
+
+    /// 高効率形式（HEVC / H.265）を優先する設定（iPhone専用・既定オフ。HEVCのない動画は自動でH.264へフォールバック）。
+    nonisolated static var preferHEVCEnabled: Bool {
+        UserDefaults.standard.bool(forKey: "downloadPreferHEVC") // 未設定は false：ZIPで渡した先のPCで映像が出ないことがあるため
     }
 
     /// 音声と動画のデータ統合設定（既定オン：動画DL時に既存音声を再利用し、動画完了後は重複単独音声を自動整理する）。
@@ -856,8 +861,9 @@ final class DownloadService: ObservableObject, MediaProvider {
         return record(key: key, kind: kind)?.state.inProgress == true || savedFile(key: key, kind: kind) != nil
     }
 
-    private func begin(key: String, kind: String, url: String, title: String, height: Int = 720, attempt: Int = 0, reuseAudio: Bool = true, audioForStillVideo: Bool = false) async {
+    private func begin(key: String, kind: String, url: String, title: String, height: Int = 720, attempt: Int = 0, reuseAudio: Bool = true, audioForStillVideo: Bool = false, preferHevc: Bool? = nil) async {
         let initialId = "\(key)|\(kind)"
+        let useHevc = kind == "video" && (preferHevc ?? Self.preferHEVCEnabled)
         var effectiveKind = kind
         var record = DeviceMediaRecord(key: key, kind: kind, state: .preparing)
         record.message = attempt > 0 ? "再試行中（\(attempt)/\(maxRetries)回目）" : nil
@@ -873,7 +879,7 @@ final class DownloadService: ObservableObject, MediaProvider {
             let media: ResolvedMedia
             while true {
                 do {
-                    media = try await bilibili.resolve(url: url, kind: kind, height: height)
+                    media = try await bilibili.resolve(url: url, kind: kind, height: height, preferHevc: useHevc)
                     break
                 } catch {
                     if currentAttempt < maxRetries && Self.shouldRetryResolve(error) {
@@ -951,7 +957,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 JobStream(urls: stream.urls, size: stream.size, ext: effectiveKind == "audio" || (media.layout == "dash" && chosenStreams.count == 2 && index == 1) ? "m4a" : "mp4")
             }
             try Task.checkCancellation() // ここから先は、ジョブを作って取得を始める
-            let made = DownloadJob(id: UUID().uuidString.lowercased(), key: key, kind: effectiveKind, title: title, quality: chosenHeight, duration: media.duration, layout: useLocalAudio ? "dash-local" : media.layout, streams: streams, createdAt: Date().timeIntervalSince1970, referer: url, thumbnailURL: media.thumbnailURL, thumbnailVideo: media.thumbnailVideo, retryCount: currentAttempt, requestedHeight: effectiveKind == "video" ? height : 720)
+            let made = DownloadJob(id: UUID().uuidString.lowercased(), key: key, kind: effectiveKind, title: title, quality: chosenHeight, duration: media.duration, layout: useLocalAudio ? "dash-local" : media.layout, streams: streams, createdAt: Date().timeIntervalSince1970, referer: url, thumbnailURL: media.thumbnailURL, thumbnailVideo: media.thumbnailVideo, retryCount: currentAttempt, requestedHeight: effectiveKind == "video" ? height : 720, codec: effectiveKind == "video" ? media.codec : nil, preferHevc: useHevc)
             job = made
             jobRecords[made.id] = made.recordId
             try transfers.start(made)
@@ -1065,7 +1071,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 return
             }
             guard !self.removingAll else { return }
-            await self.begin(key: job.key, kind: job.kind, url: sourceURL, title: job.title, height: job.requestedHeight, attempt: nextAttempt, reuseAudio: job.layout == "dash-local")
+            await self.begin(key: job.key, kind: job.kind, url: sourceURL, title: job.title, height: job.requestedHeight, attempt: nextAttempt, reuseAudio: job.layout == "dash-local", preferHevc: job.preferHevc)
         }
         running[recordId] = RunningEntry(token: token, task: task)
         finishing.remove(job.id)
@@ -1122,19 +1128,45 @@ final class DownloadService: ObservableObject, MediaProvider {
                     jobRecords.removeValue(forKey: job.id)
                     progress[id] = nil
                     let token = UUID()
-                    let fallback = Task { await self.begin(key: job.key, kind: "video", url: url, title: job.title, height: job.requestedHeight, attempt: job.retryCount, reuseAudio: false) }
+                    let fallbackHevc = job.codec == "hevc" ? false : job.preferHevc
+                    let fallback = Task { await self.begin(key: job.key, kind: "video", url: url, title: job.title, height: job.requestedHeight, attempt: job.retryCount, reuseAudio: false, preferHevc: fallbackHevc) }
                     running[id] = RunningEntry(token: token, task: fallback)
                     await fallback.value
                     if running[id]?.token == token { running[id] = nil }
+                    if !transfers.jobs().contains(where: { $0.key == job.key && $0.kind == job.kind }) {
+                        markBatchItemCompleted(key: job.key, kind: job.kind)
+                    }
                     return
                 }
             } else if job.kind == "video", job.layout == "dash", files.count == 2 {
                 do { duration = try await MediaProcessor.mergeVideo(video: files[0], audio: files[1], output: output, expectedDuration: job.duration) }
                 catch {
+                    // HEVCストリームの結合・検証に失敗した場合は、標準のH.264へ自動フォールバックしてやり直す。
+                    if job.codec == "hevc", !cancelRequested.contains(id), !Task.isCancelled, !removingAll, let url = job.referer {
+                        // 取り直しも始められなかったときに音声だけは残せるよう、取得済みの音声を退避しておく
+                        let rescue = FileManager.default.temporaryDirectory.appendingPathComponent("favecus-hevc-\(UUID().uuidString)", isDirectory: true)
+                        let rescuedAudio = rescue.appendingPathComponent("audio.m4a")
+                        defer { try? FileManager.default.removeItem(at: rescue) }
+                        try? FileManager.default.createDirectory(at: rescue, withIntermediateDirectories: true)
+                        try? FileManager.default.moveItem(at: files[1], to: rescuedAudio)
+                        transfers.remove(job.id)
+                        jobRecords.removeValue(forKey: job.id)
+                        progress[id] = nil
+                        let token = UUID()
+                        let fallback = Task { await self.begin(key: job.key, kind: "video", url: url, title: job.title, height: job.requestedHeight, attempt: job.retryCount, reuseAudio: true, preferHevc: false) }
+                        running[id] = RunningEntry(token: token, task: fallback)
+                        await fallback.value
+                        if self.record(key: job.key, kind: "video")?.state == .failed, needsAudioFallback(key: job.key) {
+                            await saveAudioFallback(key: job.key, audioFile: rescuedAudio, duration: job.duration, staging: rescue)
+                        }
+                        if running[id]?.token == token { running[id] = nil }
+                        if !transfers.jobs().contains(where: { $0.key == job.key && $0.kind == job.kind }) {
+                            markBatchItemCompleted(key: job.key, kind: job.kind)
+                        }
+                        return
+                    }
                     // 結合に失敗：音声だけの保存は残せるよう、音声の取得済みファイルを使う（映像の保存は失敗として記録する）
-                    let audio = self.record(key: job.key, kind: "audio")?.state
-                    let audioJob = transfers.jobs().contains { $0.key == job.key && $0.kind == "audio" }
-                    if !audioJob, audio == nil || audio == .failed || audio == .cancelled || audio == .notDownloaded { await saveAudioFallback(key: job.key, audioFile: files[1], duration: job.duration, staging: staging) }
+                    if needsAudioFallback(key: job.key) { await saveAudioFallback(key: job.key, audioFile: files[1], duration: job.duration, staging: staging) }
                     throw error
                 }
             } else if job.kind == "video", job.layout == "muxed" {
@@ -1182,6 +1214,13 @@ final class DownloadService: ObservableObject, MediaProvider {
             try? FileManager.default.moveItem(at: directory.appendingPathComponent(name), to: staging.appendingPathComponent(name))
         }
         markBatchItemCompleted(key: job.key, kind: job.kind)
+    }
+
+    /// 音声が未保存で、音声の取得中でもないか（映像の保存に失敗したとき、音声だけを残すかの判断）。
+    private func needsAudioFallback(key: String) -> Bool {
+        let audio = record(key: key, kind: "audio")?.state
+        let audioJob = transfers.jobs().contains { $0.key == key && $0.kind == "audio" }
+        return !audioJob && (audio == nil || audio == .failed || audio == .cancelled || audio == .notDownloaded)
     }
 
     private func saveAudioFallback(key: String, audioFile: URL, duration: Double, staging: URL) async {

@@ -5,7 +5,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { DownloadDiagnostic } = require('./download-errors.cjs');
 const { ParseBilibili } = require('../bilibili/urls.cjs');
 function DownloadSelection(entries, { kind, height = 720 }) {
-  if (!['video', 'audio'].includes(kind) || ![360, 720, 1080].includes(height)) throw new Error('保存形式・画質の指定が正しくありません。');
+  if (!['video', 'audio'].includes(kind) || ![360, 480, 720, 1080].includes(height)) throw new Error('保存形式・画質の指定が正しくありません。');
   const unique = new Map(); for (const entry of entries) if (entry.type === 'bilibili') unique.set(ParseBilibili(entry.url).url, structuredClone(entry));
   if (!unique.size) throw new Error('保存対象のBilibili動画がありません。');
   if (unique.size > 10000) throw new Error('一度に保存できる動画は10000件までです。');

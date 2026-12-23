@@ -366,6 +366,7 @@ struct SettingsTab: View {
     let openDiagnostics: () -> Void
     @AppStorage("downloadWiFiOnly") private var wifiOnly = false
     @AppStorage("downloadVideoHeight") private var videoHeight = 720
+    @AppStorage("downloadPreferHEVC") private var preferHEVC = false
     @AppStorage("weightedShuffle") private var weighted = true
     @AppStorage("volumeLeveling") private var leveling = true
 
@@ -394,7 +395,7 @@ struct SettingsTab: View {
                         SettingsRowLabel(
                             title: "保存・画質・データ統合",
                             icon: "arrow.down.circle",
-                            meta: "\(videoHeight)p\(wifiOnly ? "・Wi-Fiのみ" : "")"
+                            meta: "\(videoHeight)p\(preferHEVC ? "・HEVC" : "")\(wifiOnly ? "・Wi-Fiのみ" : "")"
                         )
                     }
                     if let autoSettings = services.player?.autoSettings {
@@ -630,6 +631,7 @@ struct DownloadSettingsView: View {
     var downloads: DownloadService? = nil
     @AppStorage("downloadWiFiOnly") private var wifiOnly = false
     @AppStorage("downloadVideoHeight") private var videoHeight = 720
+    @AppStorage("downloadPreferHEVC") private var preferHEVC = false
     @AppStorage("mergeAudioVideo") private var mergeAudioVideo = true
     @AppStorage("audioForStillVideo") private var audioForStillVideo = true
 
@@ -640,11 +642,12 @@ struct DownloadSettingsView: View {
                 Picker("動画の画質", selection: $videoHeight) {
                     ForEach(DownloadService.heightChoices, id: \.self) { Text("\($0)p").tag($0) }
                 }
+                Toggle("高効率形式（HEVC）を優先（軽量・iPhone専用）", isOn: $preferHEVC)
                 Toggle("1枚絵のみの動画は音声のみで保存（既定）", isOn: $audioForStillVideo)
             } header: {
                 Text("保存の設定")
             } footer: {
-                Text("動画を保存するときの画質と既定の動作です。1枚絵のみの動画をオンにすると、プレイリスト動画保存・自動動画保存で静止画のみの楽曲を自動で音声（M4A）として保存します。1曲ずつの個別保存では常に動画で保存できます。")
+                Text("動画を保存するときの画質と既定の動作です。480pは360pより見やすく720pより軽量です。高効率形式（HEVC）をオンにすると同じ解像度のまま映像の容量を抑えます（目安は25〜50%減。HEVCのない動画は自動でH.264になります。Windows版へZIP共有すると一部のPCで映像が表示されない場合があります）。1枚絵のみの動画をオンにすると、プレイリスト動画保存・自動動画保存で静止画のみの楽曲を自動で音声（M4A）として保存します。")
             }
             Section {
                 Toggle("音声と動画のデータを統合する", isOn: $mergeAudioVideo)

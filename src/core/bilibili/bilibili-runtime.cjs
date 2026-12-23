@@ -39,10 +39,10 @@ function Requester() {
   };
 }
 
-// 配信先を決める。options：{ url, kind: 'audio'|'video', height }。戻り値：{ resolved, verified } または { error, stopBatch?, httpStatus? }
+// 配信先を決める。options：{ url, kind: 'audio'|'video', height, preferHevc? }。戻り値：{ resolved, verified } または { error, stopBatch?, httpStatus? }
 async function Resolve(options) {
   try {
-    const result = await ResolveWith(Requester(), ParseBilibili(options.url), options.kind, options.height || 720);
+    const result = await ResolveWith(Requester(), ParseBilibili(options.url), options.kind, options.height || 720, Date.now(), { preferHevc: options.preferHevc === true });
     return { resolved: result.resolved, verified: result.verified };
   } catch (error) { return Fail(error); }
 }

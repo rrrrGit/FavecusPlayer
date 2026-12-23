@@ -10,6 +10,7 @@ struct PlaylistSaveSheet: View {
     @Binding var isPresented: Bool
     @State private var kind = "audio"
     @AppStorage("downloadVideoHeight") private var videoHeight = 720
+    @AppStorage("downloadPreferHEVC") private var preferHEVC = false
     @AppStorage("audioForStillVideo") private var audioForStillVideo = true
     @State private var includeChildren = false
 
@@ -53,11 +54,15 @@ struct PlaylistSaveSheet: View {
                         }
                         .pickerStyle(.segmented)
                         .disabled(downloads.batch != nil)
+                        Toggle("高効率形式（HEVC）を優先（軽量）", isOn: $preferHEVC)
+                            .tint(Theme.accent)
+                            .foregroundStyle(Theme.text)
+                            .disabled(downloads.batch != nil)
                         Toggle("1枚絵のみの動画は音声のみで保存", isOn: $audioForStillVideo)
                             .tint(Theme.accent)
                             .foregroundStyle(Theme.text)
                             .disabled(downloads.batch != nil)
-                        Text("選んだ画質がない動画は、近い画質で保存します。静止画のみの楽曲は自動で音声（M4A）として保存します。").font(.system(size: 11)).foregroundStyle(Theme.muted)
+                        Text("選んだ画質がない動画は、近い画質で保存します。HEVC優先オン時は同じ解像度のまま映像の容量を抑えます（Windows版へZIP共有すると一部のPCで映像が表示されない場合があります）。静止画のみの楽曲は自動で音声（M4A）として保存します。").font(.system(size: 11)).foregroundStyle(Theme.muted)
                     }
                     if hasChildren {
                         Toggle("子のプレイリストの曲も含める", isOn: $includeChildren).tint(Theme.accent).foregroundStyle(Theme.text)

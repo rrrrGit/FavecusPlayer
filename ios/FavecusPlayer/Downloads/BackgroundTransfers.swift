@@ -24,10 +24,12 @@ struct DownloadJob: Codable, Equatable {
     var thumbnailVideo: ThumbnailVideoStream? = nil
     var retryCount: Int = 0
     var requestedHeight: Int = 720
+    var codec: String? = nil
+    var preferHevc: Bool = false
 
     var recordId: String { "\(key)|\(kind)" }
 
-    init(id: String, key: String, kind: String, title: String, quality: Int, duration: Double, layout: String, streams: [JobStream], createdAt: Double, referer: String? = nil, thumbnailURL: String? = nil, thumbnailVideo: ThumbnailVideoStream? = nil, retryCount: Int = 0, requestedHeight: Int = 720) {
+    init(id: String, key: String, kind: String, title: String, quality: Int, duration: Double, layout: String, streams: [JobStream], createdAt: Double, referer: String? = nil, thumbnailURL: String? = nil, thumbnailVideo: ThumbnailVideoStream? = nil, retryCount: Int = 0, requestedHeight: Int = 720, codec: String? = nil, preferHevc: Bool = false) {
         self.id = id
         self.key = key
         self.kind = kind
@@ -42,6 +44,8 @@ struct DownloadJob: Codable, Equatable {
         self.thumbnailVideo = thumbnailVideo
         self.retryCount = retryCount
         self.requestedHeight = requestedHeight
+        self.codec = codec
+        self.preferHevc = preferHevc
     }
 
     init(from decoder: Decoder) throws {
@@ -61,6 +65,8 @@ struct DownloadJob: Codable, Equatable {
         // 旧版で保存されたジョブ JSON との後方互換を維持する
         retryCount = try c.decodeIfPresent(Int.self, forKey: .retryCount) ?? 0
         requestedHeight = try c.decodeIfPresent(Int.self, forKey: .requestedHeight) ?? (quality > 0 ? quality : 720)
+        codec = try c.decodeIfPresent(String.self, forKey: .codec)
+        preferHevc = try c.decodeIfPresent(Bool.self, forKey: .preferHevc) ?? false
     }
 }
 

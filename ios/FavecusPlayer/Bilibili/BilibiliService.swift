@@ -18,6 +18,7 @@ struct ResolvedMedia: Decodable, Equatable {
     var layout: String
     var streams: [ResolvedStream]
     var height: Int?
+    var codec: String?
     var kind: String
     var url: String
     var duration: Double
@@ -79,9 +80,12 @@ final class BilibiliService: @unchecked Sendable {
         return cell
     }
 
-    /// kind：audio または video。height：video のときの希望の高さ。拒否・制限の応答は、方法を変えて再試行せず、そのまま知らせる。
-    func resolve(url: String, kind: String, height: Int = 720) async throws -> ResolvedMedia {
-        let request = String(decoding: try JSONSerialization.data(withJSONObject: ["url": url, "kind": kind, "height": height]), as: UTF8.self)
+    /// kind：audio または video。height：video のときの希望の高さ。preferHevc：iPhone版でHEVC(H.265)を優先するか。
+    /// 拒否・制限の応答は、方法を変えて再試行せず、そのまま知らせる。
+    func resolve(url: String, kind: String, height: Int = 720, preferHevc: Bool = false) async throws -> ResolvedMedia {
+        var payload: [String: Any] = ["url": url, "kind": kind, "height": height]
+        if preferHevc { payload["preferHevc"] = true }
+        let request = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
         let response = try JSONDecoder().decode(Response.self, from: Data(try await core.call("BiliResolve", request).utf8))
         if let message = response.error { throw BilibiliError.failed(message, stopBatch: response.stopBatch == true, httpStatus: response.httpStatus, retryable: response.retryable == true) }
         guard let resolved = response.resolved else { throw BilibiliError.failed("配信先を取得できません。", stopBatch: false) }

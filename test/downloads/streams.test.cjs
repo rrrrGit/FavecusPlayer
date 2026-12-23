@@ -22,8 +22,16 @@ test('FFmpegで動画と単独音声の全パケットを照合し、異なる�
  assert.notEqual(await AudioHash('ffmpeg',other,false),hash);
 });
 test('download selects compact compatible H264 and AAC streams, prefers <=720p and highest AAC bitrate and rejects protection flags',()=>{
- const p=SelectStreams(info,'video');assert.equal(p.height,720);assert.match(p.streams[0].urls[0],/64-avc1/);assert.match(p.streams[1].urls[0],/3-mp4a/);
+ const p=SelectStreams(info,'video');assert.equal(p.height,720);assert.match(p.streams[0].urls[0],/64-avc1/);assert.match(p.streams[1].urls[0],/3-mp4a/);assert.equal(p.codec,undefined);
  assert.equal(SelectStreams(info,'video',360).height,360);assert.equal(SelectStreams(info,'audio').streams.length,1);
+ // 480p選択：480pがあれば480p、なければ360pへフォールバック
+ const with480={dash:{video:[...info.dash.video,stream(32,480,'avc1',250000),stream(32,480,'hev1',140000),stream(64,720,'hvc1',190000)],audio:info.dash.audio}};
+ const p480=SelectStreams(with480,'video',480);assert.equal(p480.height,480);assert.match(p480.streams[0].urls[0],/32-avc1/);assert.equal(p480.codec,undefined);
+ assert.equal(SelectStreams(info,'video',480).height,360,'480p未配信の動画は360pへフォールバック');
+ // iPhone版向け preferHevc: true は同一解像度内で hvc1 > hev1 > avc1 を選び、HEVCなし時は avc1 へフォールバック
+ const hevc720=SelectStreams(with480,'video',720,{preferHevc:true});assert.equal(hevc720.height,720);assert.equal(hevc720.codec,'hevc');assert.match(hevc720.streams[0].urls[0],/64-hvc1/);
+ const hevc480=SelectStreams(with480,'video',480,{preferHevc:true});assert.equal(hevc480.height,480);assert.equal(hevc480.codec,'hevc');assert.match(hevc480.streams[0].urls[0],/32-hev1/);
+ const hevc360=SelectStreams(with480,'video',360,{preferHevc:true});assert.equal(hevc360.height,360);assert.equal(hevc360.codec,undefined);assert.match(hevc360.streams[0].urls[0],/16-avc1/);
  assert.equal(SelectStreams(info,'audio').streams[0].bandwidth,320000);
  const protectedAudio={...info.dash.audio[2],drm:true};
  assert.equal(SelectStreams({dash:{audio:[protectedAudio,info.dash.audio[1]]}},'audio').streams[0].bandwidth,128000);
@@ -34,6 +42,7 @@ test('download selects compact compatible H264 and AAC streams, prefers <=720p a
 test('download metadata selects the exact part CID and stops instead of retrying authentication and rate errors',async()=>{
  const calls=[];const source=new BilibiliDownloadSource(async(url,options)=>{calls.push(url);assert.equal(options.credentials,'include');return new Response(JSON.stringify({code:0,data:url.includes('web-interface/view')?{pages:[{page:1,cid:10},{page:2,cid:20,duration:120}]}:info}));});
  const p=await source.Resolve(ParseBilibili('https://www.bilibili.com/video/av123/?p=2'),'video',signal(),{});assert.equal(new URL(calls[1]).searchParams.get('cid'),'20');assert.equal(p.duration,120);
+ await source.Resolve(ParseBilibili('https://www.bilibili.com/video/av123/?p=1'),'video',signal(),{height:480});assert.equal(new URL(calls[3]).searchParams.get('qn'),'32');
  let count=0;const blocked=new BilibiliDownloadSource(async()=>{count++;return new Response('',{status:412});});await assert.rejects(blocked.Resolve(ParseBilibili('av123'),'video',signal()),e=>e.stopBatch===true);assert.equal(count,1);
  const signed=SignQuery({foo:"a!'b"},{img_url:'https://i0.hdslb.com/'+ 'a'.repeat(32)+'.png',sub_url:'https://i0.hdslb.com/'+'b'.repeat(32)+'.png'},1000);assert.match(signed,/foo=ab&wts=1&w_rid=[a-f0-9]{32}$/);
 });

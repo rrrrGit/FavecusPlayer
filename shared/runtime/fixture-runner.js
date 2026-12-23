@@ -87,10 +87,10 @@ const CALLS = {
   BiliMediaURL: raw => bilibili.MediaURL(raw),
   BiliFrameTarget: duration => bilibili.FrameTarget(duration),
   BiliShotCell: spec => bilibili.ShotCell(spec.shot, spec.target, spec.duration),
-  BiliSelect: (info, kind, height) => bilibili.SelectStreams(info, kind, height),
+  BiliSelect: (info, kind, height, options) => bilibili.SelectStreams(info, kind, height, options),
   // 通信の順番：決まった応答を順に渡し、要求（endpoint・query）と最終結果を返す。
   BiliResolve: spec => {
-    const steps = bilibili.ResolveSteps(urls.ParseBilibili(spec.url), spec.kind, spec.height || 720, spec.now || 1700000000000), requests = [];
+    const steps = bilibili.ResolveSteps(urls.ParseBilibili(spec.url), spec.kind, spec.height || 720, spec.now || 1700000000000, { preferHevc: spec.preferHevc === true }), requests = [];
     let step = steps.next();
     for (const response of spec.responses) { if (step.done) break; requests.push(step.value); step = steps.next(response); }
     if (!step.done) return { requests, pending: step.value };

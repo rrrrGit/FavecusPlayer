@@ -16044,6 +16044,465 @@
   "expectError": "保存可能な動画配信先が見つかりません。"
  },
  {
+  "name": "bilibili select: 480p：H.264の480pを選ぶ",
+  "call": "BiliSelect",
+  "args": [
+   {
+    "dash": {
+     "video": [
+      {
+       "id": 16,
+       "height": 360,
+       "codecs": "avc1.64001E",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/16-avc1.m4s"
+      },
+      {
+       "id": 32,
+       "height": 480,
+       "codecs": "avc1.64001F",
+       "bandwidth": 320000,
+       "baseUrl": "https://upos.bilivideo.com/32-avc1.m4s"
+      },
+      {
+       "id": 32,
+       "height": 480,
+       "codecs": "hev1.1.6.L120.90",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/32-hev1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "avc1.640028",
+       "bandwidth": 600000,
+       "baseUrl": "https://upos.bilivideo.com/64-avc1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "hev1.1.6.L120.90",
+       "bandwidth": 380000,
+       "baseUrl": "https://upos.bilivideo.com/64-hev1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "hvc1.1.6.L120.90",
+       "bandwidth": 390000,
+       "baseUrl": "https://upos.bilivideo.com/64-hvc1.m4s"
+      }
+     ],
+     "audio": [
+      {
+       "id": 30280,
+       "codecs": "mp4a.40.2",
+       "bandwidth": 192000,
+       "baseUrl": "https://upos.bilivideo.com/a.m4s"
+      }
+     ]
+    }
+   },
+   "video",
+   480
+  ],
+  "expect": {
+   "layout": "dash",
+   "streams": [
+    {
+     "urls": [
+      "https://upos.bilivideo.com/32-avc1.m4s"
+     ],
+     "bandwidth": 320000,
+     "size": 0
+    },
+    {
+     "urls": [
+      "https://upos.bilivideo.com/a.m4s"
+     ],
+     "bandwidth": 192000,
+     "size": 0
+    }
+   ],
+   "height": 480
+  }
+ },
+ {
+  "name": "bilibili select: 480p：配信がなければ360p",
+  "call": "BiliSelect",
+  "args": [
+   {
+    "dash": {
+     "video": [
+      {
+       "id": 16,
+       "height": 360,
+       "codecs": "avc1.64001E",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/16-avc1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "avc1.640028",
+       "bandwidth": 600000,
+       "baseUrl": "https://upos.bilivideo.com/64-avc1.m4s"
+      }
+     ],
+     "audio": [
+      {
+       "id": 30280,
+       "codecs": "mp4a.40.2",
+       "bandwidth": 192000,
+       "baseUrl": "https://upos.bilivideo.com/a.m4s"
+      }
+     ]
+    }
+   },
+   "video",
+   480
+  ],
+  "expect": {
+   "layout": "dash",
+   "streams": [
+    {
+     "urls": [
+      "https://upos.bilivideo.com/16-avc1.m4s"
+     ],
+     "bandwidth": 200000,
+     "size": 0
+    },
+    {
+     "urls": [
+      "https://upos.bilivideo.com/a.m4s"
+     ],
+     "bandwidth": 192000,
+     "size": 0
+    }
+   ],
+   "height": 360
+  }
+ },
+ {
+  "name": "bilibili select: HEVC優先：720pの hvc1 を選ぶ",
+  "call": "BiliSelect",
+  "args": [
+   {
+    "dash": {
+     "video": [
+      {
+       "id": 16,
+       "height": 360,
+       "codecs": "avc1.64001E",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/16-avc1.m4s"
+      },
+      {
+       "id": 32,
+       "height": 480,
+       "codecs": "avc1.64001F",
+       "bandwidth": 320000,
+       "baseUrl": "https://upos.bilivideo.com/32-avc1.m4s"
+      },
+      {
+       "id": 32,
+       "height": 480,
+       "codecs": "hev1.1.6.L120.90",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/32-hev1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "avc1.640028",
+       "bandwidth": 600000,
+       "baseUrl": "https://upos.bilivideo.com/64-avc1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "hev1.1.6.L120.90",
+       "bandwidth": 380000,
+       "baseUrl": "https://upos.bilivideo.com/64-hev1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "hvc1.1.6.L120.90",
+       "bandwidth": 390000,
+       "baseUrl": "https://upos.bilivideo.com/64-hvc1.m4s"
+      }
+     ],
+     "audio": [
+      {
+       "id": 30280,
+       "codecs": "mp4a.40.2",
+       "bandwidth": 192000,
+       "baseUrl": "https://upos.bilivideo.com/a.m4s"
+      }
+     ]
+    }
+   },
+   "video",
+   720,
+   {
+    "preferHevc": true
+   }
+  ],
+  "expect": {
+   "layout": "dash",
+   "streams": [
+    {
+     "urls": [
+      "https://upos.bilivideo.com/64-hvc1.m4s"
+     ],
+     "bandwidth": 390000,
+     "size": 0
+    },
+    {
+     "urls": [
+      "https://upos.bilivideo.com/a.m4s"
+     ],
+     "bandwidth": 192000,
+     "size": 0
+    }
+   ],
+   "height": 720,
+   "codec": "hevc"
+  }
+ },
+ {
+  "name": "bilibili select: HEVC優先：hvc1 がなければ hev1",
+  "call": "BiliSelect",
+  "args": [
+   {
+    "dash": {
+     "video": [
+      {
+       "id": 16,
+       "height": 360,
+       "codecs": "avc1.64001E",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/16-avc1.m4s"
+      },
+      {
+       "id": 32,
+       "height": 480,
+       "codecs": "avc1.64001F",
+       "bandwidth": 320000,
+       "baseUrl": "https://upos.bilivideo.com/32-avc1.m4s"
+      },
+      {
+       "id": 32,
+       "height": 480,
+       "codecs": "hev1.1.6.L120.90",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/32-hev1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "avc1.640028",
+       "bandwidth": 600000,
+       "baseUrl": "https://upos.bilivideo.com/64-avc1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "hev1.1.6.L120.90",
+       "bandwidth": 380000,
+       "baseUrl": "https://upos.bilivideo.com/64-hev1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "hvc1.1.6.L120.90",
+       "bandwidth": 390000,
+       "baseUrl": "https://upos.bilivideo.com/64-hvc1.m4s"
+      }
+     ],
+     "audio": [
+      {
+       "id": 30280,
+       "codecs": "mp4a.40.2",
+       "bandwidth": 192000,
+       "baseUrl": "https://upos.bilivideo.com/a.m4s"
+      }
+     ]
+    }
+   },
+   "video",
+   480,
+   {
+    "preferHevc": true
+   }
+  ],
+  "expect": {
+   "layout": "dash",
+   "streams": [
+    {
+     "urls": [
+      "https://upos.bilivideo.com/32-hev1.m4s"
+     ],
+     "bandwidth": 200000,
+     "size": 0
+    },
+    {
+     "urls": [
+      "https://upos.bilivideo.com/a.m4s"
+     ],
+     "bandwidth": 192000,
+     "size": 0
+    }
+   ],
+   "height": 480,
+   "codec": "hevc"
+  }
+ },
+ {
+  "name": "bilibili select: HEVC優先：HEVCがなければH.264",
+  "call": "BiliSelect",
+  "args": [
+   {
+    "dash": {
+     "video": [
+      {
+       "id": 16,
+       "height": 360,
+       "codecs": "avc1.64001E",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/16-avc1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "avc1.640028",
+       "bandwidth": 600000,
+       "baseUrl": "https://upos.bilivideo.com/64-avc1.m4s"
+      }
+     ],
+     "audio": [
+      {
+       "id": 30280,
+       "codecs": "mp4a.40.2",
+       "bandwidth": 192000,
+       "baseUrl": "https://upos.bilivideo.com/a.m4s"
+      }
+     ]
+    }
+   },
+   "video",
+   720,
+   {
+    "preferHevc": true
+   }
+  ],
+  "expect": {
+   "layout": "dash",
+   "streams": [
+    {
+     "urls": [
+      "https://upos.bilivideo.com/64-avc1.m4s"
+     ],
+     "bandwidth": 600000,
+     "size": 0
+    },
+    {
+     "urls": [
+      "https://upos.bilivideo.com/a.m4s"
+     ],
+     "bandwidth": 192000,
+     "size": 0
+    }
+   ],
+   "height": 720
+  }
+ },
+ {
+  "name": "bilibili select: HEVC優先なし：HEVCがあってもH.264",
+  "call": "BiliSelect",
+  "args": [
+   {
+    "dash": {
+     "video": [
+      {
+       "id": 16,
+       "height": 360,
+       "codecs": "avc1.64001E",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/16-avc1.m4s"
+      },
+      {
+       "id": 32,
+       "height": 480,
+       "codecs": "avc1.64001F",
+       "bandwidth": 320000,
+       "baseUrl": "https://upos.bilivideo.com/32-avc1.m4s"
+      },
+      {
+       "id": 32,
+       "height": 480,
+       "codecs": "hev1.1.6.L120.90",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/32-hev1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "avc1.640028",
+       "bandwidth": 600000,
+       "baseUrl": "https://upos.bilivideo.com/64-avc1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "hev1.1.6.L120.90",
+       "bandwidth": 380000,
+       "baseUrl": "https://upos.bilivideo.com/64-hev1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "hvc1.1.6.L120.90",
+       "bandwidth": 390000,
+       "baseUrl": "https://upos.bilivideo.com/64-hvc1.m4s"
+      }
+     ],
+     "audio": [
+      {
+       "id": 30280,
+       "codecs": "mp4a.40.2",
+       "bandwidth": 192000,
+       "baseUrl": "https://upos.bilivideo.com/a.m4s"
+      }
+     ]
+    }
+   },
+   "video",
+   720
+  ],
+  "expect": {
+   "layout": "dash",
+   "streams": [
+    {
+     "urls": [
+      "https://upos.bilivideo.com/64-avc1.m4s"
+     ],
+     "bandwidth": 600000,
+     "size": 0
+    },
+    {
+     "urls": [
+      "https://upos.bilivideo.com/a.m4s"
+     ],
+     "bandwidth": 192000,
+     "size": 0
+    }
+   ],
+   "height": 720
+  }
+ },
+ {
   "name": "bilibili resolve: view then playurl gives an audio stream",
   "call": "BiliResolve",
   "args": [

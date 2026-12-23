@@ -18,6 +18,7 @@ test('AutoDownloadStore persists rules atomically, recovers from broken JSON, an
     assert.deepEqual(NormalizeRule({ kind: 'video', height: 1080, includeChildren: true }), { kind: 'video', height: 1080, includeChildren: true });
     assert.deepEqual(NormalizeRule({ kind: 'video', height: 1080, includeChildren: true, audioForStillVideo: true }), { kind: 'video', height: 1080, includeChildren: true, audioForStillVideo: true });
     assert.deepEqual(NormalizeRule({ kind: 'audio', includeChildren: false, audioForStillVideo: true }), { kind: 'audio', height: 720, includeChildren: false });
+    assert.deepEqual(NormalizeRule({ kind: 'video', height: 480, includeChildren: false }), { kind: 'video', height: 480, includeChildren: false });
     assert.deepEqual(NormalizeRule({ kind: 'video', height: 999 }), { kind: 'video', height: 720, includeChildren: false });
 
     const store = new AutoDownloadStore(file);

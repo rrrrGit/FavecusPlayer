@@ -130,18 +130,41 @@ function SelectProbeVideo(info) {
   }
   return null;
 }
-function SelectStreams(info, kind, height = 720) {
+function SelectStreams(info, kind, height = 720, options = {}) {
   if (!['video', 'audio'].includes(kind)) throw new Error('保存形式が正しくありません。');
   if (!info || Number(info.is_preview) > 0 || Number(info.is_drm) > 0 || Number(info.drm_tech_type) > 0) throw new Error('試聴用・保護された動画は保存できません。');
+  const preferHevc = options?.preferHevc === true;
   const audios = (info.dash?.audio || []).filter(a => /^mp4a/i.test(a.codecs || '') && !a.drm).sort((a, b) => (Number(b.bandwidth) || 0) - (Number(a.bandwidth) || 0));
   const size = v => Number(v.height) || ({ 16: 360, 32: 480, 64: 720, 80: 1080 }[v.id]) || 9999;
-  const videos = (info.dash?.video || []).filter(v => /^avc1/i.test(v.codecs || '') && !v.drm).sort((a, b) => (size(a) > height) - (size(b) > height) || (size(a) > height ? size(a) - size(b) : size(b) - size(a)) || (a.bandwidth || 0) - (b.bandwidth || 0));
+  const isAvc = v => /^avc1/i.test(v?.codecs || '') && !v.drm;
+  const isHevc = v => /^(?:hev1|hvc1)/i.test(v?.codecs || '') && !v.drm;
+  // iPhone版のHEVC優先時は同一解像度内で hvc1 > hev1 > avc1 の順に選ぶ（PC版は互換性維持のため常に avc1 のみ）。
+  const codecRank = v => /^hvc1/i.test(v?.codecs || '') ? 0 : /^hev1/i.test(v?.codecs || '') ? 1 : 2;
+  const videos = (info.dash?.video || [])
+    .filter(v => isAvc(v) || (preferHevc && isHevc(v)))
+    .sort((a, b) =>
+      (size(a) > height) - (size(b) > height) ||
+      (size(a) > height ? size(a) - size(b) : size(b) - size(a)) ||
+      (preferHevc ? codecRank(a) - codecRank(b) : 0) ||
+      (a.bandwidth || 0) - (b.bandwidth || 0)
+    );
   if (audios.length && (kind === 'audio' || videos.length)) {
     const thumbnailVideo = SelectThumbnailVideo(info);
     const probeVideo = kind === 'video' ? SelectProbeVideo(info) : null;
-    return { layout: 'dash', streams: (kind === 'audio' ? [audios[0]] : [videos[0], audios[0]]).map(Stream), height: kind === 'video' ? size(videos[0]) : null, ...(thumbnailVideo ? { thumbnailVideo } : {}), ...(probeVideo ? { probeVideo } : {}) };
+    const chosenCodec = kind === 'video' && preferHevc && isHevc(videos[0]) ? 'hevc' : null;
+    return {
+      layout: 'dash',
+      streams: (kind === 'audio' ? [audios[0]] : [videos[0], audios[0]]).map(Stream),
+      height: kind === 'video' ? size(videos[0]) : null,
+      ...(chosenCodec ? { codec: chosenCodec } : {}),
+      ...(thumbnailVideo ? { thumbnailVideo } : {}),
+      ...(probeVideo ? { probeVideo } : {})
+    };
   }
-  if (Array.isArray(info.durl) && info.durl.length && info.durl.length <= 100) return { layout: info.durl.length === 1 ? 'muxed' : 'segments', streams: info.durl.map(Stream), height: Number(info.quality) === 16 ? 360 : null };
+  if (Array.isArray(info.durl) && info.durl.length && info.durl.length <= 100) {
+    const durlHeight = Number(info.quality) === 16 ? 360 : Number(info.quality) === 32 ? 480 : null;
+    return { layout: info.durl.length === 1 ? 'muxed' : 'segments', streams: info.durl.map(Stream), height: durlHeight };
+  }
   throw new Error('対応するH.264動画・AAC音声を取得できません。ログイン状態と動画の公開範囲を確認してください。');
 }
 
@@ -155,7 +178,7 @@ function ApiData(result) {
 }
 const IdOf = video => video.videoId.startsWith('BV') ? { bvid: video.videoId } : { avid: video.videoId.slice(2) };
 const ViewQuery = video => video.videoId.startsWith('BV') ? { bvid: video.videoId } : { aid: video.videoId.slice(2) };
-const QUALITY = { 360: 16, 720: 64, 1080: 80 };
+const QUALITY = { 360: 16, 480: 32, 720: 64, 1080: 80 };
 function PlayQuery(video, page, height) {
   if (!page || !/^[1-9]\d{0,19}$/.test(String(page.cid))) throw new Error('指定したパートの動画を取得できません。');
   return { ...IdOf(video), cid: String(page.cid), qn: String(QUALITY[height] || 64), fnval: '16', fnver: '0', fourk: '0' };
@@ -163,7 +186,7 @@ function PlayQuery(video, page, height) {
 // 通信の流れ（view → playurl →（未対応のときだけ）署名つきplayurl）。request(endpoint, query) → 応答のJSON。
 // 戻り値：{ resolved, details, verified }。verified：動画IDの別表記（av/BV）が確認できたか（呼び出し側が記録に使う）。
 // 通信の順番を決めるジェネレーター：{ endpoint, query } を yield し、応答のJSONを受け取る（通信の方法は呼び出し側。共通テストデータでは、決まった応答を順に渡して確かめる）。
-function* ResolveSteps(video, kind, height = 720, now = Date.now()) {
+function* ResolveSteps(video, kind, height = 720, now = Date.now(), options = {}) {
   const details = ApiData(yield { endpoint: '/x/web-interface/view', query: ViewQuery(video) });
   const page = details.pages?.find(p => p.page === video.part), query = PlayQuery(video, page, height);
   let response = yield { endpoint: '/x/player/playurl', query };
@@ -176,11 +199,11 @@ function* ResolveSteps(video, kind, height = 720, now = Date.now()) {
   const info = ApiData(response);
   let thumbnailURL = null; try { thumbnailURL = ImageURL(page.first_frame || details.pic); } catch { /* サムネイルは任意 */ }
   const identity = VideoIdentity(video, details);
-  const resolved = { ...SelectStreams(info, kind, height), kind, url: video.url, aliases: identity.aliases, thumbnailURL, duration: Number(page.duration || details.duration || info.timelength / 1000) || 0 };
+  const resolved = { ...SelectStreams(info, kind, height, options), kind, url: video.url, aliases: identity.aliases, thumbnailURL, duration: Number(page.duration || details.duration || info.timelength / 1000) || 0 };
   return { resolved, details, verified: identity.verified };
 }
-async function ResolveWith(request, video, kind, height = 720, now = Date.now()) {
-  const steps = ResolveSteps(video, kind, height, now);
+async function ResolveWith(request, video, kind, height = 720, now = Date.now(), options = {}) {
+  const steps = ResolveSteps(video, kind, height, now, options);
   let step = steps.next();
   while (!step.done) step = steps.next(await request(step.value.endpoint, step.value.query));
   return step.value;

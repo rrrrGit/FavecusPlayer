@@ -878,6 +878,155 @@ final class DownloadTests: XCTestCase {
         XCTAssertNil(service.batch)
         XCTAssertEqual(service.queuedDownloadCount, 0)
     }
+
+    func test480pQualityUsesQn32AndHevcMergeFailureFallsBackToH264() async throws {
+        XCTAssertEqual(DownloadService.heightChoices, [360, 480, 720, 1080])
+        let prevHevc = UserDefaults.standard.object(forKey: "downloadPreferHEVC")
+        defer {
+            if let prevHevc { UserDefaults.standard.set(prevHevc, forKey: "downloadPreferHEVC") }
+            else { UserDefaults.standard.removeObject(forKey: "downloadPreferHEVC") }
+        }
+        UserDefaults.standard.removeObject(forKey: "downloadPreferHEVC")
+        XCTAssertFalse(DownloadService.preferHEVCEnabled, "HEVC優先の初期値はオフ")
+        UserDefaults.standard.set(true, forKey: "downloadPreferHEVC")
+        XCTAssertTrue(DownloadService.preferHEVCEnabled)
+
+        let audio = try makeAudio(seconds: 2)
+        let video = try await makeVideo(seconds: 2)
+        let (service, _) = try environment(Fixture(audio: audio, video: video, duration: 2))
+        let view: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "duration": 2, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 2]]]]
+        let play: [String: Any] = [
+            "code": 0,
+            "data": [
+                "dash": [
+                    "audio": [["id": 30280, "bandwidth": 64000, "codecs": "mp4a.40.2", "baseUrl": "https://upos.bilivideo.com/a/30280.m4s", "size": audio.count]],
+                    "video": [
+                        ["id": 32, "height": 480, "bandwidth": 250000, "codecs": "avc1.64001f", "baseUrl": "https://upos.bilivideo.com/v/480-avc.m4s", "size": video.count],
+                        ["id": 32, "height": 480, "bandwidth": 140000, "codecs": "hev1.1.6.L93.90", "baseUrl": "https://upos.bilivideo.com/v/480-hevc.m4s", "size": 16]
+                    ]
+                ],
+                "timelength": 2000
+            ]
+        ]
+        StubProtocol.install { request in
+            switch (request.url?.host, request.url?.path ?? "") {
+            case ("api.bilibili.com", "/x/web-interface/view"): return (200, try! JSONSerialization.data(withJSONObject: view))
+            case ("api.bilibili.com", "/x/player/playurl"): return (200, try! JSONSerialization.data(withJSONObject: play))
+            case ("upos.bilivideo.com", "/a/30280.m4s"): return (200, audio)
+            case ("upos.bilivideo.com", "/v/480-hevc.m4s"): return (200, Data(repeating: 0, count: 16)) // 不正HEVC → H.264へ自動フォールバック
+            case ("upos.bilivideo.com", "/v/480-avc.m4s"): return (200, video)
+            default: return (404, Data())
+            }
+        }
+
+        await service.start()
+        let key = try await requireKey(service)
+        service.save(entry: entry, kind: "video", height: 480)
+        let record = try await wait(service, key: key, kind: "video", [.completed, .failed])
+        XCTAssertEqual(record.state, .completed, record.message ?? "")
+        XCTAssertEqual(record.quality, 480)
+        let playQueries = StubProtocol.requests.filter { $0.url?.path == "/x/player/playurl" }.compactMap { URLComponents(url: $0.url!, resolvingAgainstBaseURL: false)?.queryItems }
+        XCTAssertTrue(playQueries.contains { items in items.first { $0.name == "qn" }?.value == "32" }, "480p指定は qn=32 を送信する")
+        XCTAssertTrue(StubProtocol.requests.contains { $0.url?.path == "/v/480-hevc.m4s" }, "HEVC優先オン時はまずHEVCストリームを選ぶ")
+        XCTAssertTrue(StubProtocol.requests.contains { $0.url?.path == "/v/480-avc.m4s" }, "HEVC結合失敗時は自動でH.264へフォールバックして完了する")
+    }
+
+    func testHevcFallbackThatCannotStartStillKeepsAudio() async throws {
+        let prevHevc = UserDefaults.standard.object(forKey: "downloadPreferHEVC")
+        defer {
+            if let prevHevc { UserDefaults.standard.set(prevHevc, forKey: "downloadPreferHEVC") }
+            else { UserDefaults.standard.removeObject(forKey: "downloadPreferHEVC") }
+        }
+        UserDefaults.standard.set(true, forKey: "downloadPreferHEVC")
+
+        let audio = try makeAudio(seconds: 2)
+        let (service, _) = try environment(Fixture(audio: audio, duration: 2))
+        let view: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "duration": 2, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 2]]]]
+        let audios: [[String: Any]] = [["id": 30280, "bandwidth": 64000, "codecs": "mp4a.40.2", "baseUrl": "https://upos.bilivideo.com/a/30280.m4s", "size": audio.count]]
+        let videos: [[String: Any]] = [["id": 64, "height": 720, "bandwidth": 140000, "codecs": "hvc1.1.6.L120.90", "baseUrl": "https://upos.bilivideo.com/v/720-hevc.m4s", "size": 16]]
+        let play: [String: Any] = ["code": 0, "data": ["dash": ["audio": audios, "video": videos], "timelength": 2000]]
+        let refused: [String: Any] = ["code": -403, "message": "denied"]
+        StubProtocol.install { request in
+            switch (request.url?.host, request.url?.path ?? "") {
+            case ("api.bilibili.com", "/x/web-interface/view"): return (200, try! JSONSerialization.data(withJSONObject: view))
+            case ("api.bilibili.com", "/x/player/playurl"):
+                // 1回目はHEVCの配信先を返し、H.264での取り直し（2回目以降）は失敗させる
+                let count = StubProtocol.requests.filter { $0.url?.path == "/x/player/playurl" }.count
+                return (200, try! JSONSerialization.data(withJSONObject: count <= 1 ? play : refused))
+            case ("upos.bilivideo.com", "/a/30280.m4s"): return (200, audio)
+            case ("upos.bilivideo.com", "/v/720-hevc.m4s"): return (200, Data(repeating: 0, count: 16))
+            default: return (404, Data())
+            }
+        }
+
+        await service.start()
+        let key = try await requireKey(service)
+        service.save(entry: entry, kind: "video", height: 720)
+        let saved = try await wait(service, key: key, kind: "audio", [.completed])
+        XCTAssertNotNil(saved.fileName)
+        XCTAssertEqual(service.record(key: key, kind: "video")?.state, .failed)
+    }
+
+    func testNormalizeHevcBoxTagRewritesValidHev1ToHvc1AndIgnoresInvalidOrAvc() throws {
+        func box(_ type: String, payload: Data) -> Data {
+            var out = Data()
+            var size = UInt32(8 + payload.count).bigEndian
+            out.append(Data(bytes: &size, count: 4))
+            out.append(type.data(using: .isoLatin1)!)
+            out.append(payload)
+            return out
+        }
+        func makeMp4(codec: String, hvcCNumArrays: UInt8?) -> Data {
+            var samplePayload = Data(repeating: 0, count: 78)
+            if let numArrays = hvcCNumArrays {
+                var hvcCPayload = Data(repeating: 0, count: 23)
+                hvcCPayload[22] = numArrays
+                samplePayload.append(box("hvcC", payload: hvcCPayload))
+            }
+            var stsdPayload = Data(repeating: 0, count: 8)
+            stsdPayload[7] = 1 // entry_count = 1
+            stsdPayload.append(box(codec, payload: samplePayload))
+            let stbl = box("stbl", payload: box("stsd", payload: stsdPayload))
+            let minf = box("minf", payload: stbl)
+            let mdia = box("mdia", payload: minf)
+            let trak = box("trak", payload: mdia)
+            let moov = box("moov", payload: trak)
+            return box("ftyp", payload: Data("isom".utf8)) + moov
+        }
+
+        // 1) 有効な hvcC を持つ hev1 → hvc1 へ書き換わる
+        let validHev1 = directory.appendingPathComponent("valid-hev1.mp4")
+        try makeMp4(codec: "hev1", hvcCNumArrays: 3).write(to: validHev1)
+        XCTAssertTrue(MediaProcessor.normalizeHevcBoxTagIfNeeded(at: validHev1))
+        let patched = try Data(contentsOf: validHev1)
+        XCTAssertNotNil(patched.range(of: Data("hvc1".utf8)))
+        XCTAssertNil(patched.range(of: Data("hev1".utf8)))
+        XCTAssertFalse(MediaProcessor.normalizeHevcBoxTagIfNeeded(at: validHev1), "すでに hvc1 なら再書き込みしない")
+
+        // 2) numOfArrays == 0（hvcC にパラメータセットなし）の hev1 は書き換えない
+        let emptyHvcC = directory.appendingPathComponent("empty-hvcc.mp4")
+        let emptyBytes = makeMp4(codec: "hev1", hvcCNumArrays: 0)
+        try emptyBytes.write(to: emptyHvcC)
+        XCTAssertFalse(MediaProcessor.normalizeHevcBoxTagIfNeeded(at: emptyHvcC))
+        XCTAssertEqual(try Data(contentsOf: emptyHvcC), emptyBytes)
+
+        // 3) avc1 ファイルは変更しない
+        let avcFile = directory.appendingPathComponent("avc1.mp4")
+        let avcBytes = makeMp4(codec: "avc1", hvcCNumArrays: nil)
+        try avcBytes.write(to: avcFile)
+        XCTAssertFalse(MediaProcessor.normalizeHevcBoxTagIfNeeded(at: avcFile))
+        XCTAssertEqual(try Data(contentsOf: avcFile), avcBytes)
+
+        // 4) 箱の長さが極端に大きい壊れたファイルでも、落ちずに走査をやめる
+        let brokenFile = directory.appendingPathComponent("broken-size.mp4")
+        var broken = box("ftyp", payload: Data("isom".utf8))
+        broken.append(contentsOf: [0, 0, 0, 1])
+        broken.append(Data("free".utf8))
+        broken.append(Data(repeating: 0xFF, count: 8))
+        try broken.write(to: brokenFile)
+        XCTAssertFalse(MediaProcessor.normalizeHevcBoxTagIfNeeded(at: brokenFile))
+        XCTAssertEqual(try Data(contentsOf: brokenFile), broken)
+    }
 }
 
 /// v0.7.2 A3：プレイリスト単位の削除の対象。ほかのリストの曲が同じ動画を使っているときは、対象に含めない。
