@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 import XCTest
@@ -396,6 +397,54 @@ final class ArtworkTests: XCTestCase {
         await artwork.clearArtwork(for: key)
         XCTAssertFalse(artwork.hasKnownImage(for: key))
         XCTAssertNil(artwork.thumbnailImage(for: key))
+    }
+
+    func testRowThumbnailsReachOnlyTheirRowsWithoutRedrawingEverything() async throws {
+        let covers = directory.appendingPathComponent("covers", isDirectory: true)
+        try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
+        let artwork = ArtworkStore(directory: covers)
+        let data = try XCTUnwrap(makeImage(width: 1920, height: 1080) { x, y in (UInt8((x * 3) % 256), UInt8((y * 5) % 256), 140) }.jpegData(compressionQuality: 0.85))
+        let keys = (0..<120).map { "bili:BV1row\($0):p1" }
+        for key in keys { try data.write(to: artwork.coverFile(key)) }
+        var loaded: [String: Int] = [:], missing: [String] = [], changed = 0
+        let watch = artwork.rows.events.sink { event in
+            switch event {
+            case .loaded(let key, let image): if image == nil { missing.append(key) } else { loaded[key, default: 0] += 1 }
+            case .changed: changed += 1
+            }
+        }
+        defer { watch.cancel() }
+        func waitUntil(_ condition: () -> Bool) async throws {
+            let end = Date().addingTimeInterval(20)
+            while !condition(), Date() < end { try await Task.sleep(nanoseconds: 5_000_000) }
+            XCTAssertTrue(condition())
+        }
+
+        // 一気にスクロールしたときのように、続けて頼む
+        let revision = artwork.revision, began = Date()
+        for key in keys { artwork.rows.request(key); artwork.rows.request(key) }
+        try await waitUntil { loaded.count == keys.count }
+        print("ROW-THUMBNAILS \(keys.count) images: \(Int(Date().timeIntervalSince(began) * 1000)) ms")
+        XCTAssertTrue(loaded.values.allSatisfy { $0 == 1 }, "同じ画像を二重に読まない")
+        XCTAssertEqual(artwork.revision, revision, "画面全体の描き直しを起こさない")
+        let image = try XCTUnwrap(artwork.rows.cached(keys[0]))
+        XCTAssertLessThanOrEqual(max(image.size.width * image.scale, image.size.height * image.scale), RowThumbnailLoader.maxPixel + 1)
+
+        // 画像がない曲は「なし」と知らせ、あとから画像ができたら読み直せる
+        let late = "bili:BV1late:p1"
+        artwork.rows.request(late)
+        try await waitUntil { missing == [late] }
+        try data.write(to: artwork.coverFile(late))
+        artwork.invalidateMemoryCache(for: late)
+        XCTAssertEqual(changed, 1)
+        artwork.rows.prefetch([late])
+        try await waitUntil { artwork.rows.cached(late) != nil }
+
+        // 整理・全削除のあとに、古い画像を出さない
+        _ = artwork.removeImages(named: [ArtworkStore.name(keys[0])])
+        XCTAssertNil(artwork.rows.cached(keys[0]))
+        _ = artwork.clearAll()
+        XCTAssertNil(artwork.rows.cached(late))
     }
 
     func testStillImageDetectorStagesComparisonAndCachePersistence() throws {

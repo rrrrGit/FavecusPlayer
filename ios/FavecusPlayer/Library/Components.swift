@@ -339,7 +339,8 @@ private struct RowLayout: View {
     let meta: String
     /// 保存の状態の補足（保存中・失敗など。なければnil）。
     let status: String?
-    let image: UIImage?
+    let thumbnails: RowThumbnailLoader
+    let artworkKey: String?
     let current: Bool
     let playing: Bool
     let dimmed: Bool
@@ -367,7 +368,7 @@ private struct RowLayout: View {
                     .frame(width: 20, alignment: .trailing)
             }
             ZStack {
-                ArtworkTile(image: image, side: 60)
+                SongArtworkTile(loader: thumbnails, key: artworkKey)
                 if current {
                     Color.black.opacity(0.5).clipShape(RoundedRectangle(cornerRadius: 5))
                     Image(systemName: playing ? "speaker.wave.2.fill" : "speaker.fill").foregroundStyle(Theme.accent)
@@ -530,7 +531,7 @@ private struct LocalSongRow: View {
         let _ = observer
         _ = player.favoriteRevision // お気に入りが変わったら、表示を更新する
         let playable = player.canPlay(entry)
-        return RowLayout(number: number, title: entry.title, meta: metaText(for: entry), status: playable ? nil : "この端末にファイルがありません", image: artwork.thumbnailImage(for: key),
+        return RowLayout(number: number, title: entry.title, meta: metaText(for: entry), status: playable ? nil : "この端末にファイルがありません", thumbnails: artwork.rows, artworkKey: key,
                          current: player.current?.entryId == entry.id, playing: player.isPlaying, dimmed: !playable, saved: false, progressDownloads: nil, progressRecordId: nil,
                          actions: { buildActions(playable: playable) },
                          tap: { Task { await player.play(entryId: entry.id, scope: scope) } },
@@ -590,7 +591,7 @@ private struct BiliSongRow: View {
         let saved = audio?.state == .completed || video?.state == .completed
         let activeKind = audio?.state.inProgress == true ? "audio" : (video?.state.inProgress == true ? "video" : nil)
         let activeRecordId = activeKind.flatMap { kind in entryKey.map { "\($0)|\(kind)" } }
-        return RowLayout(number: number, title: entry.title, meta: metaText(for: entry), status: statusText(key: entryKey, audio: audio, video: video), image: artwork.thumbnailImage(for: entryKey),
+        return RowLayout(number: number, title: entry.title, meta: metaText(for: entry), status: statusText(key: entryKey, audio: audio, video: video), thumbnails: artwork.rows, artworkKey: entryKey,
                          current: player.current?.entryId == entry.id, playing: player.isPlaying, dimmed: false, saved: saved,
                          progressDownloads: activeRecordId == nil ? nil : downloads,
                          progressRecordId: activeRecordId,

@@ -539,7 +539,6 @@ struct CurrentSongMenu: View {
 /// 再生キュー：再生中の曲と、これから再生する曲。右端の「≡」をドラッグして並べ替え、曲を押すとその曲へ移る。下へ引く（または見出しを押す）と閉じる。
 struct QueuePanel: View {
     @ObservedObject var player: PlaybackEngine
-    @ObservedObject private var artwork: ArtworkStore
     let services: Services
     let close: () -> Void
     @State private var sorting = false
@@ -550,7 +549,6 @@ struct QueuePanel: View {
         self.player = player
         self.services = services
         self.close = close
-        _artwork = ObservedObject(wrappedValue: services.artwork)
     }
 
     private func enqueueOp(_ op: @escaping @MainActor () async -> Void) {
@@ -561,9 +559,13 @@ struct QueuePanel: View {
         }
     }
 
+    /// 先読みするサムネイル（これから再生する曲の先頭から）。
+    private var thumbnailKeys: [String] {
+        player.upcoming.prefix(RowThumbnailLoader.maxPrefetch).compactMap { services.downloads?.entryKeys[$0.id] }
+    }
+
     private func thumbnail(_ id: String) -> some View {
-        _ = artwork.revision
-        return ArtworkTile(image: artwork.thumbnailImage(for: services.downloads?.entryKeys[id]), side: 50)
+        SongArtworkTile(loader: services.artwork.rows, key: services.downloads?.entryKeys[id], side: 50)
     }
 
     private var remainingSummary: String? {
@@ -701,6 +703,7 @@ struct QueuePanel: View {
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .environment(\.editMode, .constant(sorting ? .active : .inactive))
+                .task(id: thumbnailKeys) { services.artwork.rows.prefetch(thumbnailKeys) }
                 .onChange(of: player.upcoming.isEmpty) { if $0 { sorting = false } }
                 .task {
                     await player.refreshQueue()

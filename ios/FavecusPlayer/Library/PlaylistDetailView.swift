@@ -254,6 +254,7 @@ struct PlaylistDetail: View {
 
     var body: some View {
         let shownEntries = shown
+        let thumbnailKeys = shownEntries.prefix(RowThumbnailLoader.maxPrefetch).compactMap { services.downloads?.entryKeys[$0.id] }
         let childLists = children
         let childIds = childLists.map(\.id)
         let currentTrimmedQuery = trimmedQuery
@@ -331,6 +332,7 @@ struct PlaylistDetail: View {
             .background(Theme.background)
             .ignoresSafeArea(edges: .top)
             .onAppear { scrollToRevealed(proxy) }
+            .task(id: thumbnailKeys) { services.artwork.rows.prefetch(thumbnailKeys) }
             .task(id: ArrangeKey(view: viewSetting, entries: arrangementEntries, revision: extrasRevision)) {
                 guard let view = viewSetting, let player = services.player else { arrangedIds = nil; return }
                 let result = await player.arrangedIds(forEntries: arrangementEntries, view: view)
@@ -522,7 +524,7 @@ struct PlaylistDetail: View {
                 selection = []; selecting = false
             }
             Button("動画を保存（\(DownloadService.preferredHeight)p・\(targets.count)曲）") {
-                services.downloads?.saveAll(entries: targets, kind: "video")
+                services.downloads?.saveAll(entries: targets, kind: "video", audioForStillVideo: DownloadService.defaultAudioForStillVideo)
                 selection = []; selecting = false
             }
             Button("キャンセル", role: .cancel) {}

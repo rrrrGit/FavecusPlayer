@@ -42,6 +42,11 @@ final class ArtworkStore: ObservableObject {
     private var keyEpochs: [String: Int] = [:]
     private let maxConcurrentThumbnailDecodes = 6
     private let maxPendingThumbnailDecodes = 120
+    /// 一覧の行・再生キュー用の、小さいサムネイルの読み込み。
+    private(set) lazy var rows: RowThumbnailLoader = RowThumbnailLoader { [weak self] key in
+        guard let self else { return [] }
+        return [self.videoFrameFile(key), self.coverFile(key), self.frameFile(key)]
+    }
     nonisolated static let maxSavedSide: CGFloat = 1920
     nonisolated static let listThumbnailMaxPixel: CGFloat = 320
     nonisolated static let limit = 4 * 1024 * 1024
@@ -194,6 +199,7 @@ final class ArtworkStore: ObservableObject {
             thumbnailCache.removeAllObjects()
             existingImageKeys.removeAll()
             missingImageKeys.removeAll()
+            rows.invalidateAll()
             revision += 1
         }
     }
@@ -272,6 +278,7 @@ final class ArtworkStore: ObservableObject {
         if thumbnailInFlight.contains(key) {
             thumbnailReloadNeeded.insert(key)
         }
+        rows.invalidate(key)
     }
 
     /// 保存済みの画像のファイル名（拡張子なし）と容量。整理の候補を調べるために使う。
@@ -312,7 +319,7 @@ final class ArtworkStore: ObservableObject {
         for key in existingImageKeys.union(improvedKeys) where removed.contains(Self.name(key)) { invalidateMemoryCache(for: key) }
         let kept = improvedKeys.filter { !removed.contains(Self.name($0)) }
         if kept.count != improvedKeys.count { improvedKeys = kept; persistImprovedKeys() }
-        if !removed.isEmpty { revision += 1 }
+        if !removed.isEmpty { rows.invalidateAll(); revision += 1 }
         return (removed.count, bytes)
     }
 
@@ -357,6 +364,7 @@ final class ArtworkStore: ObservableObject {
         thumbnailPendingQueue.removeAll()
         thumbnailPendingSet.removeAll()
         thumbnailReloadNeeded.removeAll()
+        rows.invalidateAll()
         revision += 1
         return (removedFiles, removedBytes)
     }

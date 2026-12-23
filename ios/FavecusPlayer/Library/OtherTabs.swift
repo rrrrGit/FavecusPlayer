@@ -281,7 +281,7 @@ private struct DownloadsList: View {
 
     private func waitingRow(_ item: DownloadService.QueuedDownload, number: Int) -> some View {
         HStack(spacing: 10) {
-            ArtworkTile(image: services.artwork.thumbnailImage(for: item.key), side: 56, corner: 5)
+            SongArtworkTile(loader: services.artwork.rows, key: item.key, side: 56)
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.entry.title.isEmpty ? "（無題）" : item.entry.title)
                     .font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(2)
@@ -302,10 +302,9 @@ private struct DownloadsList: View {
     @ViewBuilder
     private func row(_ item: DownloadItem) -> some View {
         let record = item.record
-        let thumb = services.artwork.thumbnailImage(for: item.key)
         HStack(spacing: 10) {
             HStack(spacing: 10) {
-                ArtworkTile(image: thumb, side: 56, corner: 5)
+                SongArtworkTile(loader: services.artwork.rows, key: item.key, side: 56)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item.entry.title.isEmpty ? "（無題）" : item.entry.title)
                         .font(.system(size: 14, weight: .semibold))
