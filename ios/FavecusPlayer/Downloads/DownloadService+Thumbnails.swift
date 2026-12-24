@@ -54,13 +54,14 @@ extension DownloadService {
     private func runThumbnailRefresh() async {
         let state = thumbnailRefresh
         guard let artwork else { state.changed = false; return }
-        var queue: [ThumbnailItem] = [], started = false
+        let start = Date().addingTimeInterval(thumbnailStartDelay)
+        var queue: [ThumbnailItem] = []
         while !Task.isCancelled {
             if state.changed { state.changed = false; queue = thumbnailItems(artwork) }
             guard let item = queue.first else { return }
             if !item.urgent {
-                if !started { started = true; try? await Task.sleep(nanoseconds: thumbnailStartDelayNanoseconds) }
-                while !Task.isCancelled, !canRefreshThumbnails { try? await Task.sleep(nanoseconds: 3_000_000_000) }
+                // 待っている間に曲が変わったら、対象を作り直す（取り込んだ直後の動画ファイルは、待たずに始める）
+                while !Task.isCancelled, !state.changed, Date() < start || !canRefreshThumbnails { try? await Task.sleep(nanoseconds: 1_000_000_000) }
                 if Task.isCancelled { return }
                 if state.changed { continue }
             }
@@ -123,7 +124,9 @@ extension DownloadService {
         }
         var official: UIImage?, wait = false
         if item.checksCover, let url = item.url {
-            switch await spacedOfficialCover(url: url) {
+            var cover = OfficialCover.failed
+            if thumbnailNetworkReady?() ?? wifiMonitor.isOnWiFi { cover = await spacedOfficialCover(url: url, interval: thumbnailCoverInterval) }
+            switch cover {
             case .image(let image): official = image
             case .unavailable: break
             case .failed, .refused: wait = true
@@ -135,16 +138,21 @@ extension DownloadService {
             if !wait, var pick = artwork.pick(for: item.key) { pick.wait = nil; artwork.remember(pick, for: item.key) }
             return
         }
-        await artwork.choose(ArtworkStore.ThumbnailRequest(official: official, file: item.file, wait: wait), for: item.key)
+        // 確かめている間に、曲を外して保存データを整理していたら、作り直さない
+        let file = savedFile(key: item.key, kind: "video")
+        guard file != nil || artwork.hasImage(for: item.key) else { return }
+        await artwork.choose(ArtworkStore.ThumbnailRequest(official: official, file: file, wait: wait), for: item.key)
     }
 
-    private func spacedOfficialCover(url: String) async -> OfficialCover {
+    /// 公開されているサムネイルを、間隔をあけて1件ずつ取得する。間隔と、制限の応答・続けての失敗でやめる状態は、裏の選び直しと一括更新で共有する。
+    func spacedOfficialCover(url: String, interval: TimeInterval) async -> OfficialCover {
         let state = thumbnailRefresh
-        guard !state.networkOff, thumbnailNetworkReady?() ?? wifiMonitor.isOnWiFi else { return .failed }
-        let pause = state.nextRequest.timeIntervalSinceNow
+        guard !state.networkOff else { return .failed }
+        let start = max(Date(), state.nextRequest)
+        state.nextRequest = start.addingTimeInterval(interval)
+        let pause = start.timeIntervalSinceNow
         if pause > 0 { try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000)) }
-        if Task.isCancelled { return .failed }
-        state.nextRequest = Date().addingTimeInterval(thumbnailCoverInterval)
+        if Task.isCancelled || state.networkOff { return .failed }
         let cover = await officialCover(url: url)
         switch cover {
         case .image, .unavailable: state.networkFailures = 0
@@ -157,10 +165,11 @@ extension DownloadService {
     }
 
     /// 公開されている動画のサムネイルを取得する（動画の情報 → 画像）。
-    func officialCover(url: String) async -> OfficialCover {
+    private func officialCover(url: String) async -> OfficialCover {
         guard let artwork else { return .unavailable }
         do {
             guard let raw = try await bilibili.info(url: url).thumbnailURL else { return .unavailable }
+            if thumbnailRefresh.networkOff { return .failed } // 並行する問い合わせが、制限の応答を受けた
             switch await ArtworkStore.downloadCover(raw, configuration: artwork.configuration) {
             case .image(let image): return .image(image)
             case .unusable: return .unavailable

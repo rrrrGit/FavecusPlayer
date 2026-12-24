@@ -171,7 +171,8 @@ final class ArtworkTests: XCTestCase {
         await store.prepareForDownloadedVideo(file: video, key: bad, duration: 6, videoHeight: 180)
         XCTAssertNotEqual(try Data(contentsOf: store.coverFile(bad)), black)
         XCTAssertFalse(ArtworkStore.isFlat(try XCTUnwrap(store.image(for: bad))), "真っ黒な前半ではなく、後半の場面を選ぶ")
-        XCTAssertEqual(store.pick(for: bad), ArtworkStore.Pick(face: nil, scanned: true))
+        XCTAssertEqual(store.pick(for: bad), ArtworkStore.Pick(face: nil, scanned: true, wait: true), "公開されているサムネイルを確かめずに決めたことを残す")
+        XCTAssertFalse(store.hasCheckedCover(bad))
         XCTAssertTrue(store.isJudged(bad, hasVideo: true))
 
         await store.prepareForDownloadedVideo(file: video, key: kept, duration: 6, videoHeight: 180)
@@ -452,7 +453,7 @@ final class ArtworkTests: XCTestCase {
             cacheDirectory: directory.appendingPathComponent("cache")
         )
         service.artwork = artwork
-        service.artworkRefreshIntervalNanoseconds = 0
+        service.artworkRefreshInterval = 0
         await service.start()
 
         // 複数プレイリストに同じ動画が重複登録されている想定
@@ -492,6 +493,111 @@ final class ArtworkTests: XCTestCase {
         XCTAssertFalse(artwork.isJudged(key, hasVideo: false))
     }
 
+    private func makeService(artwork: ArtworkStore, mediaDirectory: URL) async throws -> DownloadService {
+        let core = try SharedCore(bundle: Bundle(for: SharedCore.self))
+        let biliCore = try BiliCore(bundle: Bundle(for: SharedCore.self), host: BilibiliHost(cookies: BilibiliCookieVault(vault: MemoryVault()), session: StubProtocol.session()))
+        let service = DownloadService(
+            catalog: DownloadCatalog(url: directory.appendingPathComponent("downloads.json"), mediaDirectory: mediaDirectory),
+            bilibili: BilibiliService(core: biliCore),
+            downloader: MediaDownloader(configuration: StubProtocol.session().configuration),
+            transfers: BackgroundTransfers(configuration: StubProtocol.session().configuration, identifier: "test-bg-\(UUID().uuidString)", jobsDirectory: directory.appendingPathComponent("jobs"), stagingRoot: mediaDirectory),
+            core: core,
+            directory: mediaDirectory,
+            cacheDirectory: directory.appendingPathComponent("cache")
+        )
+        service.artwork = artwork
+        service.artworkRefreshInterval = 0
+        service.thumbnailStartDelay = 0
+        service.thumbnailIntervalNanoseconds = 0
+        service.thumbnailCoverInterval = 0
+        service.thumbnailRefreshReady = { true }
+        service.thumbnailNetworkReady = { true }
+        await service.start()
+        return service
+    }
+
+    private func wait(_ seconds: Double = 60, until done: () -> Bool) async throws {
+        let end = Date().addingTimeInterval(seconds)
+        while !done(), Date() < end { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertTrue(done())
+    }
+
+    /// 裏の選び直しが待っている間（低電力モードなど）も、取り込んだ直後の動画ファイルのサムネイルは作る。
+    func testNewLocalVideoGetsAPictureWhileReselectionIsPaused() async throws {
+        let covers = directory.appendingPathComponent("thumbnails", isDirectory: true), mediaDir = directory.appendingPathComponent("downloads", isDirectory: true), files = directory.appendingPathComponent("media", isDirectory: true)
+        for folder in [covers, mediaDir, files] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let video = try await makeVideo(seconds: 6, darkUntil: 3)
+        for name in ["old.mp4", "new.mp4"] { try FileManager.default.copyItem(at: video, to: files.appendingPathComponent(name)) }
+        StubProtocol.install { _ in (404, Data()) }
+        let artwork = ArtworkStore(directory: covers, configuration: StubProtocol.session().configuration)
+        let service = try await makeService(artwork: artwork, mediaDirectory: mediaDir)
+        service.thumbnailRefreshReady = { false }
+        try XCTUnwrap(pattern(320, 180).jpegData(compressionQuality: 0.85)).write(to: artwork.coverFile("local:old.mp4"))
+        var entries = [EntryItem(id: "old", title: "old", type: "local", fileName: "old.mp4", url: nil)]
+        _ = await service.refreshKeys(entries: entries)
+        service.refreshThumbnails(entries: entries, mediaDirectory: files)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        entries.append(EntryItem(id: "new", title: "new", type: "local", fileName: "new.mp4", url: nil))
+        _ = await service.refreshKeys(entries: entries)
+        service.refreshThumbnails(entries: entries, mediaDirectory: files)
+        try await wait { artwork.isJudged("local:new.mp4", hasVideo: true) }
+        XCTAssertFalse(artwork.isJudged("local:old.mp4", hasVideo: true), "画像がある曲は、待つ")
+        service.thumbnailRefreshReady = { true }
+        try await wait { service.thumbnailRefresh.task == nil }
+        XCTAssertTrue(artwork.isJudged("local:old.mp4", hasVideo: true))
+    }
+
+    /// 一括更新：並列でも、間隔をあけて1件ずつ問い合わせる。取得に失敗した曲は、更新した数に入れない。
+    func testBulkReselectionSpacesRequestsAndCountsFailures() async throws {
+        let covers = directory.appendingPathComponent("thumbnails", isDirectory: true), mediaDir = directory.appendingPathComponent("downloads", isDirectory: true)
+        for folder in [covers, mediaDir] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        StubProtocol.install { request in
+            request.url?.query?.contains("BV1ddddddddd") == true ? (503, Data()) : (200, Data(#"{"code":-404,"message":"gone"}"#.utf8))
+        }
+        let artwork = ArtworkStore(directory: covers, configuration: StubProtocol.session().configuration)
+        let service = try await makeService(artwork: artwork, mediaDirectory: mediaDir)
+        service.artworkRefreshInterval = 0.4
+        let entries = ["BV1aaaaaaaaa", "BV1ccccccccc", "BV1ddddddddd"].map { EntryItem(id: $0, title: $0, type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/\($0)/") }
+        let keys = await service.refreshKeys(entries: entries)
+        let old = try XCTUnwrap(pattern(320, 180).jpegData(compressionQuality: 0.85))
+        for key in keys.values { try old.write(to: artwork.coverFile(key)) }
+        let start = Date()
+        service.rebuildAllArtwork(entries: entries, mediaDirectory: mediaDir, reselect: true)
+        try await wait { service.artworkRefresh?.isRunning == false }
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(start), 0.75)
+        XCTAssertEqual(StubProtocol.requests.count, 3)
+        XCTAssertEqual(service.artworkRefresh?.updated, 2)
+        XCTAssertEqual(service.artworkRefresh?.failed, 1)
+        for key in keys.values { XCTAssertEqual(try Data(contentsOf: artwork.coverFile(key)), old) }
+    }
+
+    /// 音声だけの保存：配信先から制限の応答があれば、その曲でも次の曲でも、場面を取得しない。
+    func testRefusedAnswersStopSceneRequests() async throws {
+        let covers = directory.appendingPathComponent("covers", isDirectory: true)
+        try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
+        let picture = try XCTUnwrap(pattern(640, 360).jpegData(compressionQuality: 0.85))
+        let stream = ThumbnailVideoStream(urls: ["https://a.bilivideo.com/v.m4s", "https://b.bilivideo.com/v.m4s"], height: 360, initStart: 0, initEnd: 99, indexStart: 100, indexEnd: 199)
+        func requests(to host: String) -> Int { StubProtocol.requests.filter { $0.url?.host?.hasSuffix(host) == true }.count }
+
+        // 表紙の取得で制限の応答：場面も取得しない
+        StubProtocol.install { _ in (412, Data()) }
+        var store = ArtworkStore(directory: covers, configuration: StubProtocol.session().configuration)
+        await store.prepareForDownloadedAudio(key: "bili:BV1one:p1", coverURL: "https://i0.hdslb.com/a.jpg", duration: 200, probeVideo: stream, thumbnailVideo: stream)
+        XCTAssertEqual(StubProtocol.requests.count, 1)
+        XCTAssertTrue(store.scenesOff)
+
+        // 場面の取得で制限の応答：別の配信先へ要求し直さず、次の曲では表紙だけを取得する
+        StubProtocol.install { request in request.url?.host == "i0.hdslb.com" ? (200, picture) : (429, Data()) }
+        store = ArtworkStore(directory: covers, configuration: StubProtocol.session().configuration)
+        await store.prepareForDownloadedAudio(key: "bili:BV1two:p1", coverURL: "https://i0.hdslb.com/b.jpg", duration: 200, probeVideo: stream, thumbnailVideo: stream)
+        XCTAssertEqual(requests(to: "bilivideo.com"), 1)
+        XCTAssertTrue(store.isJudged("bili:BV1two:p1", hasVideo: false), "顔のない表紙でも、使える画像なので採用する")
+        await store.prepareForDownloadedAudio(key: "bili:BV1three:p1", coverURL: "https://i0.hdslb.com/c.jpg", duration: 200, probeVideo: stream, thumbnailVideo: stream)
+        XCTAssertEqual(requests(to: "bilivideo.com"), 1)
+        XCTAssertEqual(requests(to: "hdslb.com"), 2)
+        XCTAssertTrue(store.hasCover(for: "bili:BV1three:p1"))
+    }
+
     /// 起動後の選び直し：画像がある曲だけを1度ずつ確かめ、失敗しても画像を残す。複数パートの曲は、表紙を取り直さない。
     func testBackgroundReselectionChecksEachPublishedCoverOnce() async throws {
         let covers = directory.appendingPathComponent("thumbnails", isDirectory: true), mediaDir = directory.appendingPathComponent("downloads", isDirectory: true)
@@ -510,25 +616,8 @@ final class ArtworkTests: XCTestCase {
             default: return (404, Data())
             }
         }
-        let core = try SharedCore(bundle: Bundle(for: SharedCore.self))
-        let biliCore = try BiliCore(bundle: Bundle(for: SharedCore.self), host: BilibiliHost(cookies: BilibiliCookieVault(vault: MemoryVault()), session: StubProtocol.session()))
         let artwork = ArtworkStore(directory: covers, configuration: StubProtocol.session().configuration)
-        let service = DownloadService(
-            catalog: DownloadCatalog(url: directory.appendingPathComponent("downloads.json"), mediaDirectory: mediaDir),
-            bilibili: BilibiliService(core: biliCore),
-            downloader: MediaDownloader(configuration: StubProtocol.session().configuration),
-            transfers: BackgroundTransfers(configuration: StubProtocol.session().configuration, identifier: "test-bg-\(UUID().uuidString)", jobsDirectory: directory.appendingPathComponent("jobs"), stagingRoot: mediaDir),
-            core: core,
-            directory: mediaDir,
-            cacheDirectory: directory.appendingPathComponent("cache")
-        )
-        service.artwork = artwork
-        service.thumbnailStartDelayNanoseconds = 0
-        service.thumbnailIntervalNanoseconds = 0
-        service.thumbnailCoverInterval = 0
-        service.thumbnailRefreshReady = { true }
-        service.thumbnailNetworkReady = { true }
-        await service.start()
+        let service = try await makeService(artwork: artwork, mediaDirectory: mediaDir)
         // a：取り直せる　b：画像がない（対象外）　c：削除済み　d：一時的な失敗　e：複数パート
         let urls = ["a": "BV1aaaaaaaaa/", "b": "BV1bbbbbbbbb/", "c": "BV1ccccccccc/", "d": "BV1ddddddddd/", "e1": "BV1eeeeeeeee/", "e2": "BV1eeeeeeeee/?p=2"]
         let entries = urls.sorted { $0.key < $1.key }.map { EntryItem(id: $0.key, title: $0.key, type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/" + $0.value) }

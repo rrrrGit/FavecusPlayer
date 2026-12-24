@@ -438,6 +438,9 @@ final class ArtworkStore: ObservableObject {
 
     // MARK: サムネイルの決定と差し替え
 
+    /// 配信先から制限の応答があった。この一括保存の残りでは、配信から場面を取得しない（表紙と、保存した動画だけで選ぶ）。
+    var scenesOff = false
+
     /// 材料から規則どおりに決め、新しい画像を用意できたら差し替える。同じ曲の処理が動いていれば、終わってから始める。
     /// 戻り値：決め終えて、画像があるとき true。失敗・中止のときは、今の画像も、決めた結果も変えない。
     @discardableResult
@@ -445,11 +448,15 @@ final class ArtworkStore: ObservableObject {
         await waitForWork(on: key)
         guard !Task.isCancelled else { return false }
         let files = [videoFrameFile(key), coverFile(key), frameFile(key)], config = configuration
-        let worker = Task.detached(priority: .utility) { await Self.decide(request, current: files, configuration: config) }
+        var request = request
+        if scenesOff { request.probeVideo = nil; request.thumbnailVideo = nil }
+        let material = request
+        let worker = Task.detached(priority: .utility) { await Self.decide(material, current: files, configuration: config) }
         let task = Task { @MainActor [weak self] () -> Bool in
             let decided = await worker.value
             guard let self else { return false }
             defer { self.inFlight[key] = nil }
+            if decided?.refused == true { self.scenesOff = true }
             guard let decision = decided, !Task.isCancelled else { return false }
             if let image = decision.image {
                 guard await self.storeCanonicalImage(image, key: key) else { return false }
@@ -490,7 +497,8 @@ final class ArtworkStore: ObservableObject {
     ) async {
         await waitForWork(on: key)
         if isJudged(key, hasVideo: true) { return }
-        await choose(ThumbnailRequest(coverURL: hasCheckedCover(key) ? nil : coverURL, file: file, duration: duration, height: videoHeight, thumbnailVideo: thumbnailVideo, referer: referer), for: key)
+        let checked = hasCheckedCover(key)
+        await choose(ThumbnailRequest(coverURL: checked ? nil : coverURL, file: file, duration: duration, height: videoHeight, thumbnailVideo: thumbnailVideo, referer: referer, wait: !checked && coverURL == nil), for: key)
     }
 
     /// 音声だけを保存したとき。表紙に顔がなければ、配信から数場面だけを部分取得して調べる。
@@ -504,7 +512,8 @@ final class ArtworkStore: ObservableObject {
     ) async {
         await waitForWork(on: key)
         if isJudged(key, hasVideo: true) { return }
-        await choose(ThumbnailRequest(coverURL: hasCheckedCover(key) ? nil : coverURL, duration: duration, probeVideo: probeVideo, thumbnailVideo: thumbnailVideo, referer: referer), for: key)
+        let checked = hasCheckedCover(key)
+        await choose(ThumbnailRequest(coverURL: checked ? nil : coverURL, duration: duration, probeVideo: probeVideo, thumbnailVideo: thumbnailVideo, referer: referer, wait: !checked && coverURL == nil), for: key)
     }
 
     /// 動画ファイルの曲（ローカル）のサムネイル。戻り値：画像があるとき true。force：決め終えていても、選び直す。

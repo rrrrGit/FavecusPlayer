@@ -137,6 +137,14 @@ enum DashFrameFetcher {
         return last
     }
 
+    /// 取り出したコマ。refused：制限の応答があった（続けて要求しない）。
+    struct Frames: Sendable {
+        var items: [(seconds: Double, image: UIImage)] = []
+        var refused = false
+    }
+
+    private struct Refused: Error {}
+
     /// 複数時点の高画質フレームを 1080p DASH ストリームから Range 取得する（init + sidx は 1 回だけ取得）。
     nonisolated static func fetchFrames(
         stream: ThumbnailVideoStream,
@@ -144,10 +152,26 @@ enum DashFrameFetcher {
         secondsList: [Double],
         maxSide: CGFloat = 1920,
         configuration: URLSessionConfiguration = .ephemeral
-    ) async -> [(seconds: Double, image: UIImage)] {
-        guard !secondsList.isEmpty, !stream.urls.isEmpty else { return [] }
+    ) async -> Frames {
+        var frames = Frames()
+        do {
+            try await readFrames(stream: stream, referer: referer, secondsList: secondsList, maxSide: maxSide, configuration: configuration, into: &frames.items)
+        } catch { frames.refused = true }
+        return frames
+    }
+
+    /// 投げるのは、制限の応答（Refused）だけ。それまでに取り出したコマは、results に残る。
+    nonisolated private static func readFrames(
+        stream: ThumbnailVideoStream,
+        referer: String?,
+        secondsList: [Double],
+        maxSide: CGFloat,
+        configuration: URLSessionConfiguration,
+        into results: inout [(seconds: Double, image: UIImage)]
+    ) async throws {
+        guard !secondsList.isEmpty, !stream.urls.isEmpty else { return }
         guard stream.initStart >= 0, stream.initEnd >= stream.initStart,
-              stream.indexStart >= 0, stream.indexEnd >= stream.indexStart else { return [] }
+              stream.indexStart >= 0, stream.indexEnd >= stream.indexStart else { return }
 
         let copy = configuration.copy() as? URLSessionConfiguration ?? .ephemeral
         copy.httpCookieStorage = nil
@@ -162,44 +186,32 @@ enum DashFrameFetcher {
         let initData: Data
         let indexData: Data
         if maxEnd - minStart + 1 <= maxHeaderBytes {
-            guard let merged = await fetchRange(session: session, urls: stream.urls, start: minStart, end: maxEnd, referer: referer, maxBytes: maxHeaderBytes) else { return [] }
+            guard let merged = try await fetchRange(session: session, urls: stream.urls, start: minStart, end: maxEnd, referer: referer, maxBytes: maxHeaderBytes) else { return }
             let iStart = stream.initStart - minStart, iEnd = stream.initEnd - minStart + 1
             let xStart = stream.indexStart - minStart, xEnd = stream.indexEnd - minStart + 1
-            guard iStart >= 0, iEnd <= merged.count, xStart >= 0, xEnd <= merged.count else { return [] }
+            guard iStart >= 0, iEnd <= merged.count, xStart >= 0, xEnd <= merged.count else { return }
             initData = merged.subdata(in: iStart..<iEnd)
             indexData = merged.subdata(in: xStart..<xEnd)
         } else {
-            guard let iData = await fetchRange(session: session, urls: stream.urls, start: stream.initStart, end: stream.initEnd, referer: referer, maxBytes: maxHeaderBytes),
-                  let xData = await fetchRange(session: session, urls: stream.urls, start: stream.indexStart, end: stream.indexEnd, referer: referer, maxBytes: maxHeaderBytes) else { return [] }
+            guard let iData = try await fetchRange(session: session, urls: stream.urls, start: stream.initStart, end: stream.initEnd, referer: referer, maxBytes: maxHeaderBytes),
+                  let xData = try await fetchRange(session: session, urls: stream.urls, start: stream.indexStart, end: stream.indexEnd, referer: referer, maxBytes: maxHeaderBytes) else { return }
             initData = iData
             indexData = xData
         }
-        guard !initData.isEmpty, let sidx = parseSidx(indexData, indexEnd: stream.indexEnd) else { return [] }
+        guard !initData.isEmpty, let sidx = parseSidx(indexData, indexEnd: stream.indexEnd) else { return }
 
-        var results: [(seconds: Double, image: UIImage)] = []
         var fetchedSegments: Set<Int> = []
         for seconds in secondsList {
             if Task.isCancelled { break }
             guard let seg = pickSegment(in: sidx, at: seconds),
                   seg.endByte - seg.startByte + 1 <= maxSegmentBytes else { continue }
             if !fetchedSegments.insert(seg.startByte).inserted { continue }
-            // 取得できなければ、残りの時点も要求しない（制限の応答の可能性がある）
-            guard let segData = await fetchRange(session: session, urls: stream.urls, start: seg.startByte, end: seg.endByte, referer: referer, maxBytes: maxSegmentBytes) else { break }
+            // 取得できなければ、残りの時点も要求しない
+            guard let segData = try await fetchRange(session: session, urls: stream.urls, start: seg.startByte, end: seg.endByte, referer: referer, maxBytes: maxSegmentBytes) else { break }
             if let image = await decodeFrame(initData: initData, segmentData: segData, targetSeconds: seconds, segmentStart: seg.startTime, maxSide: maxSide) {
                 results.append((seconds, image))
             }
         }
-        return results
-    }
-
-    nonisolated static func fetchFrame(
-        stream: ThumbnailVideoStream,
-        referer: String?,
-        seconds: Double,
-        maxSide: CGFloat = 1920,
-        configuration: URLSessionConfiguration = .ephemeral
-    ) async -> UIImage? {
-        await fetchFrames(stream: stream, referer: referer, secondsList: [seconds], maxSide: maxSide, configuration: configuration).first?.image
     }
 
     nonisolated static func decodeFrame(initData: Data, segmentData: Data, targetSeconds: Double, segmentStart: Double, maxSide: CGFloat = 1920) async -> UIImage? {
@@ -240,7 +252,7 @@ enum DashFrameFetcher {
         end: Int,
         referer: String?,
         maxBytes: Int
-    ) async -> Data? {
+    ) async throws -> Data? {
         let wanted = end - start + 1
         guard start >= 0, end >= start, wanted <= maxBytes else { return nil }
         var seen: Set<String> = []
@@ -261,7 +273,7 @@ enum DashFrameFetcher {
                 let (fileURL, response) = try await session.download(for: request)
                 defer { try? FileManager.default.removeItem(at: fileURL) }
                 guard let http = response as? HTTPURLResponse else { continue }
-                if [401, 412, 429].contains(http.statusCode) { return nil }
+                if [401, 412, 429].contains(http.statusCode) { throw Refused() }
                 let fileSize = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? NSNumber)?.int64Value ?? -1
                 guard fileSize > 0, fileSize <= Int64(maxBytes) else { continue }
                 if http.statusCode == 206 {
@@ -273,6 +285,8 @@ enum DashFrameFetcher {
                     let sliceEnd = min(data.count, end + 1)
                     return data.subdata(in: start..<sliceEnd)
                 }
+            } catch let error as Refused {
+                throw error
             } catch {
                 continue
             }

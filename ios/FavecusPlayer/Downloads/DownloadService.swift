@@ -74,7 +74,7 @@ final class DownloadService: ObservableObject, MediaProvider {
     private var batchTask: Task<Void, Never>?
     /// 保存済みのサムネイルの選び直し（DownloadService+Thumbnails.swift）。間隔・条件は、テストで差し替える。
     let thumbnailRefresh = ThumbnailRefreshState()
-    var thumbnailStartDelayNanoseconds: UInt64 = 10_000_000_000
+    var thumbnailStartDelay: TimeInterval = 10
     var thumbnailIntervalNanoseconds: UInt64 = 300_000_000
     var thumbnailCoverInterval: TimeInterval = 4
     var thumbnailRefreshReady: (() -> Bool)?
@@ -99,7 +99,7 @@ final class DownloadService: ObservableObject, MediaProvider {
 
     @Published var artworkRefresh: ArtworkRefreshState?
     var artworkRefreshTask: Task<Void, Never>?
-    var artworkRefreshIntervalNanoseconds: UInt64 = 800_000_000
+    var artworkRefreshInterval: TimeInterval = 1 // 一括更新で、公開されているサムネイルを1件ずつ問い合わせる間隔
     /// プレイリスト単位の保存の進み具合（保存を始めた曲数／全体）。実行していなければnil。
     @Published private(set) var batch: (done: Int, total: Int)?
     /// プレイリスト単位の自動オフライン保存（端末内専用）。
@@ -441,6 +441,7 @@ final class DownloadService: ObservableObject, MediaProvider {
         let label = kind == "video" ? "動画" : "音声"
         let stillFallback = kind == "video" && audioForStillVideo
         batchStopped = false
+        if downloadQueue.isEmpty, activeDownloadCount == 0 { artwork?.scenesOff = false }
         let previous = chain
         let task = Task { [weak self] in
             await previous?.value
@@ -484,6 +485,7 @@ final class DownloadService: ObservableObject, MediaProvider {
         let height = kind == "video" ? height : 720
         let stillFallback = kind == "video" && audioForStillVideo
         batchStopped = false
+        if downloadQueue.isEmpty, activeDownloadCount == 0 { artwork?.scenesOff = false }
         batchKind = kind
         let existingIds = Set(batchTargets.map(\.id))
         for entry in targets where !existingIds.contains(entry.id) {

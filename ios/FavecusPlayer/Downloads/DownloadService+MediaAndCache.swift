@@ -148,12 +148,15 @@ extension DownloadService {
                 artwork.forgetPicks(for: targets.map(\.key))
                 self.thumbnailRefresh.handled.subtract(targets.map(\.key))
             }
+            // 利用者が押したときは、前に止めた問い合わせも、もう一度試す
+            self.thumbnailRefresh.networkOff = false
+            self.thumbnailRefresh.networkFailures = 0
             let multiPart = self.multiPartKeys()
             let total = targets.count
             self.artworkRefresh = ArtworkRefreshState(isRunning: true, done: 0, total: total, updated: 0, failed: 0, currentTitle: "", statusMessage: nil)
 
             let cursor = ArtworkRefreshCursor()
-            // ローカル動画・保存済みのみは4並列、Bilibili API 通信を伴う場合は安全に3並列で処理する。
+            // ローカル動画・保存済みのみは4並列、通信を伴う場合は3並列。問い合わせは、並列でも間隔をあけて1件ずつ始める。
             let needsRemote = targets.contains { $0.entry.type == "bilibili" && (reselect || !artwork.hasCover(for: $0.key)) }
             let workerCount = min(needsRemote ? 3 : 4, targets.count)
 
@@ -169,7 +172,8 @@ extension DownloadService {
 
                         if item.entry.type == "local", let name = item.entry.fileName {
                             let file = mediaDirectory.appendingPathComponent(name)
-                            if await artwork.makeFrame(fromFile: file, key: item.key, force: reselect) {
+                            await artwork.makeFrame(fromFile: file, key: item.key, force: reselect)
+                            if artwork.isJudged(item.key, hasVideo: true) {
                                 cursor.updated += 1
                             } else if !artwork.knownWithoutFrame(item.key) {
                                 cursor.failed += 1
@@ -180,31 +184,27 @@ extension DownloadService {
                             let savedVideo = self.savedFile(key: item.key, kind: "video")
                             var official: UIImage?
                             let requestedAPI = !artwork.hasCover(for: item.key) || (reselect && !multiPart.contains(item.key))
-                            var wait = false
+                            // 公開されているサムネイルを確かめずに決めた曲は、あとで裏で確かめる
+                            var wait = !requestedAPI && !multiPart.contains(item.key) && !artwork.hasCheckedCover(item.key), failed = false
                             if requestedAPI {
-                                switch await self.officialCover(url: url) {
+                                switch await self.spacedOfficialCover(url: url, interval: self.artworkRefreshInterval) {
                                 case .image(let image): official = image
                                 case .unavailable: break
-                                case .failed: wait = true
-                                case .refused:
-                                    cursor.stoppedByLimit = true
-                                    self.thumbnailRefresh.networkOff = true
+                                case .failed: wait = true; failed = true
+                                case .refused: cursor.stoppedByLimit = true
                                 }
                             }
                             if Task.isCancelled || cursor.stoppedByLimit { break }
                             if official != nil || savedVideo != nil || artwork.hasImage(for: item.key) {
                                 await artwork.choose(ArtworkStore.ThumbnailRequest(official: official, file: savedVideo, wait: wait), for: item.key)
                             }
-                            if artwork.hasCover(for: item.key) || artwork.hasVideoFrame(for: item.key) {
+                            if !failed, artwork.isJudged(item.key, hasVideo: savedVideo != nil) {
                                 cursor.updated += 1
                             } else {
                                 cursor.failed += 1
                             }
                             cursor.done += 1
                             self.artworkRefresh = ArtworkRefreshState(isRunning: true, done: cursor.done, total: total, updated: cursor.updated, failed: cursor.failed, currentTitle: title, statusMessage: nil)
-                            if requestedAPI, cursor.index < targets.count, !Task.isCancelled, !cursor.stoppedByLimit, self.artworkRefreshIntervalNanoseconds > 0 {
-                                try? await Task.sleep(nanoseconds: self.artworkRefreshIntervalNanoseconds)
-                            }
                         }
                     }
                 }
@@ -229,7 +229,7 @@ extension DownloadService {
             } else if stoppedByLimit {
                 status = "Bilibiliから制限の応答があったため停止しました（\(updated)件更新済み）。\(reselect ? rest : "時間を置いて「未取得のサムネイルのみ取得」から続きを再開してください。")"
             } else if failed > 0 {
-                status = "サムネイルの更新が完了しました（\(updated)件更新・\(failed)件未取得）。"
+                status = "サムネイルの更新が完了しました（\(updated)件更新・\(failed)件は用意できませんでした）。"
             } else {
                 status = "サムネイルの更新が完了しました（\(updated)件更新）。"
             }
