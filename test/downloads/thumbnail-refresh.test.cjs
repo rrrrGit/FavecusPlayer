@@ -96,6 +96,22 @@ test('a video without a better stream keeps the saved scene for good, and one re
   }
 });
 
+test('scene failures are counted apart from covers, and a refusal while saving also stops the requests of the same start', async t => {
+  const h = Fixture(t, { pick: () => scene(5), sharp: () => { throw new Error('通信に失敗しました。'); } });
+  for (let i = 0; i < 5; i++) h.seed(`av24${i}`, { thumbnailURL: FIRST, height: 360 });
+  await h.open().Run(); assert.equal(h.sharp.length, 3, '表紙を取得できていても、場面の失敗が続けば止める'); assert.equal(h.details.length, 3);
+  const off = Fixture(t, { pick: () => scene(5), sharp: () => Jpeg(9) }), song = off.seed('av250', { thumbnailURL: FIRST, height: 360 }); off.library.scenesOff = true; await off.open().Run();
+  assert.equal(off.details.length + off.sharp.length, 0); assert.equal(cover(off, song), Jpeg(1)); assert.deepEqual(off.get(song).thumbnailPick, { rule: THUMBNAIL_RULE, face: 'anime', scanned: true, wait: true, rough: 5 });
+});
+
+test('a rough scene is made again from a video saved later, and the mark stays while the picture stays', async t => {
+  const rough = { rule: THUMBNAIL_RULE, face: 'anime', scanned: false, rough: 8 };
+  const h = Fixture(t, { sharp: () => Jpeg(9) }), song = h.seed('av260', { height: 1080, thumbnailPick: rough }); await h.open().Run();
+  assert.deepEqual(h.extracted, [8]); assert.equal(h.sharp.length, 0); assert.equal(cover(h, song), Jpeg(1)); assert.deepEqual(h.get(song).thumbnailPick, { rule: THUMBNAIL_RULE, face: 'anime', scanned: false });
+  const old = Fixture(t, { pick: () => keep('anime') }), kept = old.seed('av261', { height: 360, thumbnailPick: { ...rough, rule: THUMBNAIL_RULE - 1 } }); await old.open().Run();
+  assert.equal(old.get(kept).thumbnailPick.rough, 8);
+});
+
 test('songs whose picture stays are marked together, and failures leave the picture for the next start', async t => {
   let writes = 0; const h = Fixture(t, { pick: request => /av3/.test(request.file) ? new Error('ffmpeg') : keep(/av1/.test(request.file) ? 'real' : null) });
   const songs = [h.seed('av1'), h.seed('av2'), h.seed('av3')], commit = h.library.CommitRecords.bind(h.library); h.library.CommitRecords = (...args) => { writes++; return commit(...args); };

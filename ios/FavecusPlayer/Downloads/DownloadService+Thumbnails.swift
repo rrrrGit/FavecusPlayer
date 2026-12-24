@@ -17,7 +17,7 @@ extension DownloadService {
         var handled: Set<String> = []
         var networkOff = false
         var refused = false // 制限の応答があった
-        var networkFailures = 0
+        var coverFailures = 0, sceneFailures = 0 // 続けて失敗した回数（表紙・場面）
         var nextRequest = Date.distantPast
         var task: Task<Void, Never>?
     }
@@ -149,7 +149,7 @@ extension DownloadService {
         let file = savedFile(key: item.key, kind: "video")
         guard file != nil || artwork.hasImage(for: item.key) else { return }
         let ask = sceneStreamSource(url: url, interval: thumbnailCoverInterval, coverAsked: item.checksCover)
-        await artwork.choose(ArtworkStore.ThumbnailRequest(official: official, file: file, height: savedHeight(item.key), referer: url, wait: wait, sceneStream: ask), for: item.key)
+        await artwork.choose(ArtworkStore.ThumbnailRequest(official: official, file: file, height: savedHeight(item.key), referer: url, wait: wait, sceneStream: ask, sceneFetched: sceneFetched()), for: item.key)
     }
 
     private var thumbnailNetworkAllowed: Bool { thumbnailNetworkReady?() ?? wifiMonitor.isOnWiFi }
@@ -158,15 +158,33 @@ extension DownloadService {
 
     /// 決め終えた場面の画像だけを、高画質の配信から取り直す。
     private func sharpen(_ key: String, url: String, pick: ArtworkStore.Pick, coverAsked: Bool, artwork: ArtworkStore) async {
-        switch await spacedSceneStream(url: url, interval: thumbnailCoverInterval, coverAsked: coverAsked) {
-        case .stream(let stream) where stream.height > savedHeight(key):
-            await artwork.choose(ArtworkStore.ThumbnailRequest(thumbnailVideo: stream, referer: url, sharpens: pick), for: key)
-        case .stream, .unavailable:
+        let height = savedHeight(key)
+        var stream: ThumbnailVideoStream?
+        if height < ArtworkStore.sharpHeight {
+            switch await spacedSceneStream(url: url, interval: thumbnailCoverInterval, coverAsked: coverAsked) {
+            case .stream(let found): if found.height > height { stream = found }
+            case .unavailable: break
+            case .later: return
+            }
+        }
+        let file = savedFile(key: key, kind: "video")
+        if stream != nil || file != nil {
+            // 高画質の配信がなければ、保存した動画から同じ場面を作り直す（あとから動画を保存した曲は、そのほうが高画質なこともある）
+            await artwork.choose(ArtworkStore.ThumbnailRequest(file: file, thumbnailVideo: stream, referer: url, sceneFetched: sceneFetched(), sharpens: pick), for: key)
+        } else if artwork.pick(for: key) == pick { // 問い合わせている間に選び直されていない
             var pick = pick
             pick.rough = nil
             artwork.remember(pick, for: key)
-        case .later: break
         }
+    }
+
+    /// 高画質の配信から場面を取得した結果を数える処理（ThumbnailRequest に渡す）。
+    func sceneFetched() -> @Sendable (Bool, Bool) async -> Void {
+        { [weak self] failed, refused in await self?.noteScene(failed: failed, refused: refused) }
+    }
+
+    private func noteScene(failed: Bool, refused: Bool) {
+        if failed || refused { noteNetworkFailure(refused: refused, scene: true) } else { thumbnailRefresh.sceneFailures = 0 }
     }
 
     /// 場面を選んだあとで、高画質の配信を問い合わせる処理（ThumbnailRequest に渡す）。
@@ -180,13 +198,15 @@ extension DownloadService {
         guard thumbnailNetworkAllowed, await waitForTurn(interval: coverAsked ? interval : interval * 2) else { return .later }
         do {
             let stream = try await bilibili.sceneStream(url: url)
-            thumbnailRefresh.networkFailures = 0
-            guard let stream else { return .unavailable }
+            guard let stream else {
+                thumbnailRefresh.sceneFailures = 0
+                return .unavailable
+            }
             return .stream(stream)
         } catch {
             let error = error as? BilibiliError
             if let code = error?.apiCode, Self.gone.contains(code) { return .unavailable }
-            noteNetworkFailure(refused: error?.stopBatch == true)
+            noteNetworkFailure(refused: error?.stopBatch == true, scene: true)
             return .later
         }
     }
@@ -195,6 +215,7 @@ extension DownloadService {
     /// 間隔と、制限の応答・続けての失敗でやめる状態は、表紙・場面と、裏の選び直し・一括更新のすべてで共有する。
     private func waitForTurn(interval: TimeInterval) async -> Bool {
         let state = thumbnailRefresh
+        if artwork?.scenesOff == true { noteNetworkFailure(refused: true, scene: true) } // 曲の保存中に、制限の応答があった
         guard !state.networkOff else { return false }
         let start = max(Date(), state.nextRequest)
         state.nextRequest = start.addingTimeInterval(interval)
@@ -203,11 +224,11 @@ extension DownloadService {
         return !Task.isCancelled && !state.networkOff
     }
 
-    private func noteNetworkFailure(refused: Bool) {
+    private func noteNetworkFailure(refused: Bool, scene: Bool) {
         let state = thumbnailRefresh
-        state.networkFailures += 1
+        if scene { state.sceneFailures += 1 } else { state.coverFailures += 1 }
         if refused { state.refused = true }
-        if refused || state.networkFailures >= Self.maxNetworkFailures { state.networkOff = true }
+        if refused || max(state.coverFailures, state.sceneFailures) >= Self.maxNetworkFailures { state.networkOff = true }
     }
 
     /// 公開されているサムネイルを、間隔をあけて1件ずつ取得する。
@@ -215,9 +236,9 @@ extension DownloadService {
         guard await waitForTurn(interval: interval) else { return .failed }
         let cover = await officialCover(url: url)
         switch cover {
-        case .image, .unavailable: thumbnailRefresh.networkFailures = 0
-        case .refused: noteNetworkFailure(refused: true)
-        case .failed: noteNetworkFailure(refused: false)
+        case .image, .unavailable: thumbnailRefresh.coverFailures = 0
+        case .refused: noteNetworkFailure(refused: true, scene: false)
+        case .failed: noteNetworkFailure(refused: false, scene: false)
         }
         return cover
     }

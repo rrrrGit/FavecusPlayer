@@ -3,7 +3,7 @@
 // ・画面と再生を止めない：計算は別スレッド。保存・取り込みの間は待つ。途中で終了しても、次の起動で続きから行う。
 // ・先に新しい画像を用意してから差し替える。取得や選び直しに失敗した曲は、今の画像を残す。
 // ・公開されている動画のサムネイルを表紙にしていない曲（先頭コマで保存されたもの）だけ、間隔をあけて1件ずつ取得する。
-//   制限の応答があればすぐに、通信の失敗は続けて3回で、その起動中の問い合わせをやめ、保存済みのファイルだけで選ぶ。
+//   制限の応答があればすぐに（曲の保存中に受けたものも含む）、通信の失敗は表紙・場面のどちらかで続けて3回で、その起動中の問い合わせをやめ、保存済みのファイルだけで選ぶ。
 //   取得できなかった曲（wait）は、次の起動でもう一度確かめる。同じ動画を、1回の起動で2度は問い合わせない。
 // ・動画の中の場面を選んだ曲は、その1場面だけを、保存した画質より高画質な配信（1080pまで）から取り出す。
 //   今は取得できないときは、保存したファイルから取り出しておき（rough＝場面の時刻）、次の起動で高画質の画像に替える。
@@ -20,7 +20,7 @@ class ThumbnailRefresh {
   // pick：ThumbnailPicker の Pick。extract(file, seconds)：動画から1場面。details(videoId)：動画の情報。loadImage(url)：画像（data URL）。sharp({ record, details, seconds, face, signal })：高画質の配信からの1場面（なければ null）。changed(record)：画像が替わった通知。
   constructor({ library, pick, extract, details, loadImage, sharp = null, changed = () => {}, coverInterval = COVER_INTERVAL_MS, songInterval = SONG_INTERVAL_MS, retry = RETRY_MS }) {
     Object.assign(this, { library, pick, extract, details, loadImage, sharp, changed, coverInterval, songInterval, retry });
-    this.first = new Set(); this.failures = new Map(); this.marks = []; this.asked = new Set(); this.askedScene = new Set(); this.networkOff = false; this.networkFailures = 0; this.halted = false; this.nextRequest = 0; this.known = null; this.controller = new AbortController(); this.running = null; this.timer = null;
+    this.first = new Set(); this.failures = new Map(); this.marks = []; this.asked = new Set(); this.askedScene = new Set(); this.networkOff = false; this.networkFailures = { cover: 0, scene: 0 }; this.halted = false; this.nextRequest = 0; this.known = null; this.controller = new AbortController(); this.running = null; this.timer = null;
   }
   get closed() { return this.controller.signal.aborted; }
   Busy() { const { library } = this; return !!(library.controller || library.importing || library.organizing || library.migrationDone || library.indexError); }
@@ -52,6 +52,7 @@ class ThumbnailRefresh {
       try {
         while (!this.closed && !this.halted) {
           if (this.Busy()) { again = true; break; }
+          if (this.library.scenesOff) this.networkOff = true; // 曲の保存中に、制限の応答があった
           const record = this.Next(); if (!record) break;
           try { await this.Refresh(record); }
           catch { if (this.closed) break; if (this.Busy()) continue; /* 保存・取り込みが始まっただけなので、終わってからやり直す */ this.failures.set(record.token, (this.failures.get(record.token) || 0) + 1); }
@@ -94,12 +95,12 @@ class ThumbnailRefresh {
     await this.Turn();
     const video = ParseBilibili(record.url); let url;
     try { const details = await this.details(video.videoId); this.known.details = details; url = CoverURL(details, details.pages.find(page => page.page === video.part)); }
-    catch (error) { this.known.gone = GONE.has(error?.apiCode); return this.known.gone ? null : this.NetworkFailed(error, error?.apiCode !== undefined); }
-    if (!url || url === record.thumbnailURL) { this.networkFailures = 0; return null; }
-    try { const image = await this.loadImage(url); this.networkFailures = 0; return { url, image }; }
+    catch (error) { this.known.gone = GONE.has(error?.apiCode); return this.known.gone ? null : this.NetworkFailed(error, 'cover', error?.apiCode !== undefined); }
+    if (!url || url === record.thumbnailURL) { this.networkFailures.cover = 0; return null; }
+    try { const image = await this.loadImage(url); this.networkFailures.cover = 0; return { url, image }; }
     catch (error) {
       const unusable = error?.httpStatus ? NO_IMAGE.has(error.httpStatus) : /^サムネイル/.test(error?.message || ''); // 画像がない・形式や大きさが合わない
-      return unusable ? null : this.NetworkFailed(error);
+      return unusable ? null : this.NetworkFailed(error, 'cover');
     }
   }
   // 選んだ場面を、保存した画質より高画質な配信から取り出す。戻り値：{ image }・{ wait: true }（今は取得できない）・null（高画質の配信がない）。
@@ -113,17 +114,17 @@ class ThumbnailRefresh {
     try {
       if (!details) { await this.Turn(); details = await this.details(ParseBilibili(record.url).videoId); }
       await this.Turn();
-      const image = await this.sharp({ record, details, seconds, face, signal }); this.networkFailures = 0;
+      const image = await this.sharp({ record, details, seconds, face, signal }); this.networkFailures.scene = 0;
       return image ? { image } : null;
     } catch (error) {
       signal.throwIfAborted();
       // 動画の情報は取得できて、配信だけがエラーコード付きで断られたときは、その動画だけの事情（会員限定など）もあるため、続けて失敗したときに止める。
-      return GONE.has(error?.apiCode) ? null : this.NetworkFailed(error, !details && error?.apiCode !== undefined);
+      return GONE.has(error?.apiCode) ? null : this.NetworkFailed(error, 'scene', !details && error?.apiCode !== undefined);
     }
   }
   // stop：動画の情報の取得が、エラーコード付きで断られたとき（制限の可能性がある）。
-  NetworkFailed(error, stop = false) {
-    if (stop || error?.stopBatch || ++this.networkFailures >= MAX_NETWORK_FAILURES) this.networkOff = true;
+  NetworkFailed(error, kind, stop = false) {
+    if (stop || error?.stopBatch || ++this.networkFailures[kind] >= MAX_NETWORK_FAILURES) this.networkOff = true;
     return { wait: true };
   }
   async Refresh(record) {
@@ -135,7 +136,9 @@ class ThumbnailRefresh {
       const { rule, wait, rough, ...pick } = record.thumbnailPick, better = rough === undefined ? null : await this.Sharpen(record, rough, pick.face);
       if (official?.wait) pick.wait = true;
       if (better?.wait) pick.rough = rough;
-      if (better?.image) await this.Replace(record, better.image, { pick });
+      // 高画質の配信がない：あとから動画を保存した曲は、保存したファイルのほうが高画質なこともあるため、同じ場面を作り直す。
+      const image = better ? better.image : rough !== undefined && record.kind === 'video' ? await this.extract(saved.path, rough) : null;
+      if (image) await this.Replace(record, image, { pick });
       else if (pick.wait !== wait || pick.rough !== rough) this.marks.push({ seen: record, pick });
       return;
     }
@@ -154,7 +157,7 @@ class ThumbnailRefresh {
       if (!now || now.face) { image = null; pick.face = now?.face || null; }
     }
     signal.throwIfAborted();
-    if (!image) { this.marks.push({ seen: record, pick }); return; }
+    if (!image) { const rough = record.thumbnailPick?.rough; this.marks.push({ seen: record, pick: rough === undefined ? pick : { ...pick, rough } }); return; } // 画像が前のままなら、取得待ちの印も残す
     await this.Replace(record, image, { url: official?.url || null, pick });
   }
   async Replace(record, image, options) {

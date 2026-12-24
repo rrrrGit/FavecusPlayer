@@ -105,9 +105,12 @@ final class ArtworkStore: ObservableObject {
 
     /// 決めた結果を忘れ、次の機会に選び直す（画像は残す）。
     func forgetPicks(for keys: [String]) {
-        let before = picks.count
-        for key in keys { picks[key] = nil }
-        if picks.count != before { savePicks() }
+        let before = picks
+        // 高画質の場面の取得待ち（rough）は、今の画像の印なので、画像を替えるまで残す
+        for key in keys {
+            if let rough = picks[key]?.rough { picks[key] = Pick(rule: 0, rough: rough) } else { picks[key] = nil }
+        }
+        if picks != before { savePicks() }
     }
 
     /// 今の規則で決め終えているか。hasVideo：動画を保存している曲・動画ファイルの曲は、動画の中まで調べ終えて（または顔のある画像に決まって）いること。
@@ -446,7 +449,7 @@ final class ArtworkStore: ObservableObject {
     @discardableResult
     func choose(_ request: ThumbnailRequest, for key: String) async -> Bool {
         await waitForWork(on: key)
-        guard !Task.isCancelled else { return false }
+        guard !Task.isCancelled, canSharpen(request.sharpens, key: key) else { return false }
         let files = [videoFrameFile(key), coverFile(key), frameFile(key)], config = configuration
         var request = request
         if scenesOff {
@@ -460,12 +463,14 @@ final class ArtworkStore: ObservableObject {
             guard let self else { return false }
             defer { self.inFlight[key] = nil }
             if decided?.refused == true { self.scenesOff = true }
-            guard let decision = decided, !Task.isCancelled else { return false }
+            guard let decision = decided, !Task.isCancelled, self.canSharpen(material.sharpens, key: key) else { return false }
+            var pick = decision.pick
             if let image = decision.image {
                 guard await self.storeCanonicalImage(image, key: key) else { return false }
             }
             guard self.hasImage(for: key) else { return false }
-            self.remember(decision.pick, for: key)
+            if decision.image == nil, material.sharpens == nil { pick.rough = self.pick(for: key)?.rough }
+            self.remember(pick, for: key)
             return true
         }
         inFlight[key] = task
@@ -475,6 +480,11 @@ final class ArtworkStore: ObservableObject {
             worker.cancel()
             task.cancel()
         }
+    }
+
+    /// 画像だけの取り直し（sharpens）は、待っている間に選び直された曲・画像を整理した曲には行わない。
+    private func canSharpen(_ sharpens: Pick?, key: String) -> Bool {
+        sharpens == nil || (picks[key] == sharpens && hasImage(for: key))
     }
 
     private func waitForWork(on key: String) async {

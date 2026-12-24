@@ -151,7 +151,9 @@ extension DownloadService {
             // 利用者が押したときは、前に止めた問い合わせも、もう一度試す
             self.thumbnailRefresh.networkOff = false
             self.thumbnailRefresh.refused = false
-            self.thumbnailRefresh.networkFailures = 0
+            self.thumbnailRefresh.coverFailures = 0
+            self.thumbnailRefresh.sceneFailures = 0
+            if self.activeDownloadCount == 0 { artwork.scenesOff = false }
             let multiPart = self.multiPartKeys()
             let total = targets.count
             self.artworkRefresh = ArtworkRefreshState(isRunning: true, done: 0, total: total, updated: 0, failed: 0, currentTitle: "", statusMessage: nil)
@@ -199,7 +201,7 @@ extension DownloadService {
                             if official != nil || savedVideo != nil || artwork.hasImage(for: item.key) {
                                 // 場面を選んだ曲は、その1場面だけを高画質の配信から取り出す
                                 let ask = self.sceneStreamSource(url: url, interval: self.artworkRefreshInterval, coverAsked: requestedAPI)
-                                await artwork.choose(ArtworkStore.ThumbnailRequest(official: official, file: savedVideo, height: self.savedHeight(item.key), referer: url, wait: wait, sceneStream: ask), for: item.key)
+                                await artwork.choose(ArtworkStore.ThumbnailRequest(official: official, file: savedVideo, height: self.savedHeight(item.key), referer: url, wait: wait, sceneStream: ask, sceneFetched: self.sceneFetched()), for: item.key)
                             }
                             if self.thumbnailRefresh.refused { cursor.stoppedByLimit = true } // この曲は手元の画像で決め、残りの曲は始めない
                             if !failed, artwork.isJudged(item.key, hasVideo: savedVideo != nil) {

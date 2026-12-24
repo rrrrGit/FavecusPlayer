@@ -38,8 +38,9 @@ extension ArtworkStore {
         var referer: String?
         var wait = false
         var sceneStream: (@Sendable () async -> SceneStream)? // thumbnailVideo がまだ分からないとき、場面を選んだあとで問い合わせる
+        var sceneFetched: (@Sendable (_ failed: Bool, _ refused: Bool) async -> Void)? // 高画質の配信から取得した結果の知らせ
         var scenesOff = false                    // 制限の応答があったため、高画質の配信から取得しない
-        var sharpens: Pick?                      // 決め終えた場面（rough）の、高画質の画像だけを取り直す
+        var sharpens: Pick?                      // 決め終えた場面（rough）の、高画質の画像だけを取り直す（thumbnailVideo がなければ、保存した動画から）
     }
 
     /// これ以上の画質で保存した動画は、保存したファイルから取り出す。
@@ -135,6 +136,7 @@ extension ArtworkStore {
             if improvable, !later, let stream, request.file == nil ? request.probeVideo != nil : stream.height > request.height {
                 let found = await highQualityFrame(stream, seconds: scene.time.seconds, face: pick.face, referer: request.referer, configuration: configuration)
                 image = found.image; refused = found.refused; later = found.failed
+                await request.sceneFetched?(found.failed, found.refused)
             }
             if image == nil {
                 if improvable, later { result.rough = scene.time.seconds }
@@ -198,10 +200,16 @@ extension ArtworkStore {
 
     /// 決め終えた場面の画像だけを、高画質の配信から取り直す。取得できなければ、今の画像と印を残す。
     nonisolated private static func sharpen(_ pick: Pick, request: ThumbnailRequest, configuration: URLSessionConfiguration) async -> Decision? {
-        guard let seconds = pick.rough, let stream = request.thumbnailVideo else { return nil }
-        let found = await highQualityFrame(stream, seconds: seconds, face: pick.face, referer: request.referer, configuration: configuration)
-        if Task.isCancelled { return nil }
+        guard let seconds = pick.rough else { return nil }
         var result = pick
+        guard let stream = request.thumbnailVideo else {
+            guard let file = request.file, let image = await exactFrame(from: file, at: CMTime(seconds: seconds, preferredTimescale: 600)), !Task.isCancelled else { return nil }
+            result.rough = nil
+            return Decision(image: image, pick: result)
+        }
+        let found = await highQualityFrame(stream, seconds: seconds, face: pick.face, referer: request.referer, configuration: configuration)
+        await request.sceneFetched?(found.failed, found.refused)
+        if Task.isCancelled { return nil }
         if !found.failed { result.rough = nil }
         return Decision(image: found.image, pick: result, refused: found.refused)
     }

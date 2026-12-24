@@ -694,6 +694,53 @@ final class ArtworkTests: XCTestCase {
         XCTAssertEqual(StubProtocol.requests.count, count)
     }
 
+    /// 高画質の配信が制限の応答を返したら、その起動中は、ほかの曲の問い合わせも始めない。待っている間に選び直した曲・画像を整理した曲は、古い結果で上書きしない。
+    func testRefusedSceneStopsRequestsAndStaleSceneIsNotWritten() async throws {
+        let covers = directory.appendingPathComponent("thumbnails", isDirectory: true), mediaDir = directory.appendingPathComponent("downloads", isDirectory: true)
+        for folder in [covers, mediaDir] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let dash = try Data(contentsOf: XCTUnwrap(Bundle(for: ArtworkTests.self).url(forResource: "scene-dash", withExtension: "mp4")))
+        let old = try XCTUnwrap(pattern(320, 180).jpegData(compressionQuality: 0.85))
+        let audio: [String: Any] = ["id": 30280, "bandwidth": 192000, "codecs": "mp4a.40.2", "baseUrl": "https://a.bilivideo.com/audio.m4s"]
+        let picture: [String: Any] = ["id": 80, "height": 1080, "bandwidth": 1000, "codecs": "avc1.640028", "baseUrl": "https://a.bilivideo.com/scene.m4s", "segment_base": ["initialization": "0-779", "index_range": "780-843"]]
+        StubProtocol.install { request in
+            switch (request.url?.host, request.url?.path ?? "") {
+            case ("api.bilibili.com", "/x/web-interface/view"):
+                return (200, try! JSONSerialization.data(withJSONObject: ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "title": "t", "duration": 4, "pages": [["page": 1, "cid": 7, "duration": 4]]]]))
+            case ("api.bilibili.com", "/x/player/playurl"):
+                return (200, try! JSONSerialization.data(withJSONObject: ["code": 0, "data": ["timelength": 4000, "dash": ["audio": [audio], "video": [picture]]]]))
+            default: return (412, Data())
+            }
+        }
+        let artwork = ArtworkStore(directory: covers, configuration: StubProtocol.session().configuration)
+        let service = try await makeService(artwork: artwork, mediaDirectory: mediaDir)
+        let entries = ["BV1aaaaaaaaa", "BV1bbbbbbbbb"].map { EntryItem(id: $0, title: $0, type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/\($0)/") }
+        let keys = await service.refreshKeys(entries: entries), rough = ArtworkStore.Pick(face: nil, scanned: true, rough: 2)
+        for key in keys.values { try old.write(to: artwork.coverFile(key)); artwork.remember(rough, for: key) }
+        service.refreshThumbnails(entries: entries, mediaDirectory: directory.appendingPathComponent("media"))
+        try await wait { service.thumbnailRefresh.task == nil }
+        XCTAssertTrue(service.thumbnailRefresh.networkOff)
+        XCTAssertEqual(StubProtocol.requests.filter { $0.url?.path == "/x/player/playurl" }.count, 1)
+        for key in keys.values {
+            XCTAssertEqual(artwork.pick(for: key), rough)
+            XCTAssertEqual(try Data(contentsOf: artwork.coverFile(key)), old)
+        }
+
+        // 選び直した曲・画像を整理した曲
+        StubProtocol.install { Self.part(of: dash, for: $0) }
+        artwork.scenesOff = false
+        let changed = try XCTUnwrap(keys["BV1aaaaaaaaa"]), removed = "bili:BV1removed:p1", new = ArtworkStore.Pick(face: .anime, scanned: true)
+        artwork.remember(new, for: changed)
+        artwork.remember(rough, for: removed)
+        for key in [changed, removed] { await artwork.choose(ArtworkStore.ThumbnailRequest(thumbnailVideo: sceneDash, sharpens: rough), for: key) }
+        XCTAssertEqual(artwork.pick(for: changed), new)
+        XCTAssertEqual(try Data(contentsOf: artwork.coverFile(changed)), old)
+        XCTAssertFalse(artwork.hasImage(for: removed))
+        // 選び直しの対象にしても、画像を替えるまで、取得待ちの印は残る
+        artwork.forgetPicks(for: Array(keys.values))
+        XCTAssertEqual(artwork.pick(for: try XCTUnwrap(keys["BV1bbbbbbbbb"]))?.rough, 2)
+        XCTAssertNil(artwork.pick(for: changed))
+    }
+
     /// 起動後の選び直し：画像がある曲だけを1度ずつ確かめ、失敗しても画像を残す。複数パートの曲は、表紙を取り直さない。
     func testBackgroundReselectionChecksEachPublishedCoverOnce() async throws {
         let covers = directory.appendingPathComponent("thumbnails", isDirectory: true), mediaDir = directory.appendingPathComponent("downloads", isDirectory: true)
