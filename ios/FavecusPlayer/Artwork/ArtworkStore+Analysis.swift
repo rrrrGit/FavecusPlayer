@@ -67,10 +67,11 @@ extension ArtworkStore {
             if !foundClear, !look.flat { unclear.append((scenes.count - 1, image)) }
         }
 
-        mutating func finish() -> [Scene] {
+        mutating func finish() async -> [Scene] {
             for item in unclear {
                 if Task.isCancelled { break }
-                scenes[item.index].look.realBonus = ArtworkStore.realFaceBonus(in: item.image)
+                let bonus = await ArtworkStore.realFaceBonus(in: item.image)
+                scenes[item.index].look.realBonus = bonus
             }
             unclear.removeAll()
             return scenes
@@ -88,7 +89,7 @@ extension ArtworkStore {
             case .failed(let stop): wait = true; refused = stop
             }
         }
-        let cover = lookAtCover(official ?? current)
+        let cover = await lookAtCover(official ?? current)
         var pick = ThumbnailRule.pick(cover: cover?.look)
         var scenes: [Scene] = [], scanned = false
         if pick.face == nil {
@@ -119,7 +120,8 @@ extension ArtworkStore {
         // 取り直した表紙にも動画の中にも顔がないとき：表紙が不良か、今の画像に顔があれば、今の画像を残す
         if pick.face == nil, let current {
             if cover?.look.flat ?? true { return Decision(image: nil, pick: result, refused: refused) }
-            if let face = ThumbnailRule.pick(cover: lookAtCover(current)?.look).face {
+            let kept = await lookAtCover(current)
+            if let face = ThumbnailRule.pick(cover: kept?.look).face {
                 result.face = face
                 return Decision(image: nil, pick: result, refused: refused)
             }
@@ -150,7 +152,7 @@ extension ArtworkStore {
         }
         // 画面を閉じた・ほかの処理に映像の読み取りを取られたなどで、半分も読めなければ、調べ終えたことにしない
         guard read * 2 >= times.count, !Task.isCancelled else { return nil }
-        let scenes = collector.finish()
+        let scenes = await collector.finish()
         return Task.isCancelled ? nil : scenes
     }
 
@@ -163,7 +165,8 @@ extension ArtworkStore {
             guard let image = frame.image.cgImage else { continue }
             collector.add(image, at: CMTime(seconds: frame.seconds, preferredTimescale: 600), keeping: frame.image)
         }
-        return (collector.finish(), frames.refused)
+        let scenes = await collector.finish()
+        return (scenes, frames.refused)
     }
 
     /// 高画質の配信から1場面を取り出す。選んだ場面と同じ条件（不良でない・顔がある）を満たすときだけ使う。
@@ -171,7 +174,8 @@ extension ArtworkStore {
         let frames = await DashFrameFetcher.fetchFrames(stream: stream, referer: referer, secondsList: [seconds], maxSide: maxSavedSide, configuration: configuration)
         guard let image = frames.items.first?.image, let picture = image.cgImage else { return (nil, frames.refused) }
         let look = lookAt(picture).look
-        let keepsFace = face == nil || look.clear || (face == .real && realFaceBonus(in: picture) > 0)
+        var keepsFace = face == nil || look.clear
+        if !keepsFace, face == .real { keepsFace = await realFaceBonus(in: picture) > 0 }
         return (look.flat || !keepsFace ? nil : image, frames.refused)
     }
 
@@ -192,11 +196,11 @@ extension ArtworkStore {
     }
 
     /// 表紙を調べる。アニメ・イラストの顔は傾きを変えて探し、なければ実写の顔を探す。
-    nonisolated private static func lookAtCover(_ image: UIImage?) -> CoverLook? {
+    nonisolated private static func lookAtCover(_ image: UIImage?) async -> CoverLook? {
         guard let picture = image?.cgImage, picture.height > 0 else { return nil }
         let found = lookAt(picture, isCover: true)
         var look = found.look
-        if !look.flat, !look.clear { look.realBonus = realFaceBonus(in: picture) }
+        if !look.flat, !look.clear { look.realBonus = await realFaceBonus(in: picture) }
         return CoverLook(look: look, aspect: Double(picture.width) / Double(picture.height), print: found.print)
     }
 
@@ -220,8 +224,18 @@ extension ArtworkStore {
         }
     }
 
+    /// Vision は、結果が出るまで呼び出したスレッドを止める。並行処理の共有スレッドで何枚も同時に呼ぶと、空きがなくなってアプリ全体の処理が進まなくなるため、専用の列で1枚ずつ呼ぶ。
+    nonisolated private static let realFaceQueue = DispatchQueue(label: "dev.favecus.player.real-face", qos: .utility, autoreleaseFrequency: .workItem)
+
     /// 実写の顔（Vision）の点数。見つからない・使えないときは 0。
-    nonisolated static func realFaceBonus(in image: CGImage) -> Double {
+    nonisolated static func realFaceBonus(in image: CGImage) async -> Double {
+        if Task.isCancelled { return 0 }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Double, Never>) in
+            realFaceQueue.async { continuation.resume(returning: detectRealFace(in: image)) }
+        }
+    }
+
+    nonisolated private static func detectRealFace(in image: CGImage) -> Double {
         let request = VNDetectFaceRectanglesRequest()
         do { try VNImageRequestHandler(cgImage: image, options: [:]).perform([request]) } catch { return 0 }
         return (request.results ?? []).map { ThumbnailRule.realFaceBonus(width: Double($0.boundingBox.width), centerX: Double($0.boundingBox.midX)) }.max() ?? 0

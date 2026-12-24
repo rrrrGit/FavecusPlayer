@@ -160,7 +160,7 @@ final class ArtworkTests: XCTestCase {
     func testVideoScenesReplaceOnlyBadPicturesAndFailuresKeepTheOldOne() async throws {
         let covers = directory.appendingPathComponent("covers", isDirectory: true)
         try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
-        let video = try await makeVideo(seconds: 6, darkUntil: 3), broken = directory.appendingPathComponent("broken.mp4")
+        let video = try await makeVideo(seconds: 3, darkUntil: 1.5), broken = directory.appendingPathComponent("broken.mp4")
         try Data("broken".utf8).write(to: broken)
         let black = try XCTUnwrap(makeImage(width: 320, height: 180) { _, _ in (0, 0, 0) }.jpegData(compressionQuality: 0.9))
         let good = try XCTUnwrap(pattern(640, 360, (240, 60, 60), (20, 60, 120)).jpegData(compressionQuality: 0.9))
@@ -168,18 +168,18 @@ final class ArtworkTests: XCTestCase {
         let bad = "bili:BV1bad:p1", kept = "bili:BV1kept:p1", unreadable = "bili:BV1broken:p1", empty = "local:new.mp4"
         try black.write(to: store.coverFile(bad)); try good.write(to: store.coverFile(kept)); try black.write(to: store.coverFile(unreadable))
 
-        await store.prepareForDownloadedVideo(file: video, key: bad, duration: 6, videoHeight: 180)
+        await store.prepareForDownloadedVideo(file: video, key: bad, duration: 3, videoHeight: 180)
         XCTAssertNotEqual(try Data(contentsOf: store.coverFile(bad)), black)
         XCTAssertFalse(ArtworkStore.isFlat(try XCTUnwrap(store.image(for: bad))), "真っ黒な前半ではなく、後半の場面を選ぶ")
         XCTAssertEqual(store.pick(for: bad), ArtworkStore.Pick(face: nil, scanned: true, wait: true), "公開されているサムネイルを確かめずに決めたことを残す")
         XCTAssertFalse(store.hasCheckedCover(bad))
         XCTAssertTrue(store.isJudged(bad, hasVideo: true))
 
-        await store.prepareForDownloadedVideo(file: video, key: kept, duration: 6, videoHeight: 180)
+        await store.prepareForDownloadedVideo(file: video, key: kept, duration: 3, videoHeight: 180)
         XCTAssertEqual(try Data(contentsOf: store.coverFile(kept)), good, "顔のある場面がなければ、使える画像は替えない")
         XCTAssertTrue(store.isJudged(kept, hasVideo: true))
 
-        await store.prepareForDownloadedVideo(file: broken, key: unreadable, duration: 6, videoHeight: 180)
+        await store.prepareForDownloadedVideo(file: broken, key: unreadable, duration: 3, videoHeight: 180)
         XCTAssertEqual(try Data(contentsOf: store.coverFile(unreadable)), black)
         XCTAssertFalse(store.isJudged(unreadable, hasVideo: true), "読めなかった動画は、調べ終えたことにしない")
 
@@ -463,7 +463,7 @@ final class ArtworkTests: XCTestCase {
         ]
         service.rebuildAllArtwork(entries: entries, mediaDirectory: directory.appendingPathComponent("media"), reselect: true)
 
-        let deadline = Date().addingTimeInterval(30)
+        let deadline = Date().addingTimeInterval(Self.limit)
         while Date() < deadline {
             if let state = service.artworkRefresh, !state.isRunning { break }
             try await Task.sleep(nanoseconds: 50_000_000)
@@ -485,7 +485,7 @@ final class ArtworkTests: XCTestCase {
         XCTAssertTrue(artwork.isJudged(key, hasVideo: false))
         StubProtocol.install { _ in (412, Data()) }
         service.rebuildAllArtwork(entries: entries, mediaDirectory: directory.appendingPathComponent("media"), reselect: true)
-        let end = Date().addingTimeInterval(30)
+        let end = Date().addingTimeInterval(Self.limit)
         while Date() < end, service.artworkRefresh?.isRunning == true { try await Task.sleep(nanoseconds: 50_000_000) }
         XCTAssertEqual(service.artworkRefresh?.statusMessage?.contains("制限の応答"), true)
         XCTAssertEqual(StubProtocol.requests.count, 1)
@@ -516,8 +516,11 @@ final class ArtworkTests: XCTestCase {
         return service
     }
 
-    private func wait(_ seconds: Double = 60, until done: () -> Bool) async throws {
-        let end = Date().addingTimeInterval(seconds)
+    /// 待つ上限（秒）。シミュレーターでは、実写の顔の確認（Vision）に1枚あたり数秒かかる。
+    private static let limit = 180.0
+
+    private func wait(until done: () -> Bool) async throws {
+        let end = Date().addingTimeInterval(Self.limit)
         while !done(), Date() < end { try await Task.sleep(nanoseconds: 20_000_000) }
         XCTAssertTrue(done())
     }
@@ -526,7 +529,7 @@ final class ArtworkTests: XCTestCase {
     func testNewLocalVideoGetsAPictureWhileReselectionIsPaused() async throws {
         let covers = directory.appendingPathComponent("thumbnails", isDirectory: true), mediaDir = directory.appendingPathComponent("downloads", isDirectory: true), files = directory.appendingPathComponent("media", isDirectory: true)
         for folder in [covers, mediaDir, files] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
-        let video = try await makeVideo(seconds: 6, darkUntil: 3)
+        let video = try await makeVideo(seconds: 3, darkUntil: 1.5)
         for name in ["old.mp4", "new.mp4"] { try FileManager.default.copyItem(at: video, to: files.appendingPathComponent(name)) }
         StubProtocol.install { _ in (404, Data()) }
         let artwork = ArtworkStore(directory: covers, configuration: StubProtocol.session().configuration)
@@ -548,6 +551,7 @@ final class ArtworkTests: XCTestCase {
     }
 
     /// 一括更新：並列でも、間隔をあけて1件ずつ問い合わせる。取得に失敗した曲は、更新した数に入れない。
+    /// 3曲の顔の確認が同時に始まるので、Vision が並行処理の共有スレッドをふさいで進まなくなる不具合も、ここで見つかる。
     func testBulkReselectionSpacesRequestsAndCountsFailures() async throws {
         let covers = directory.appendingPathComponent("thumbnails", isDirectory: true), mediaDir = directory.appendingPathComponent("downloads", isDirectory: true)
         for folder in [covers, mediaDir] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
@@ -627,7 +631,7 @@ final class ArtworkTests: XCTestCase {
 
         func settle() async throws {
             service.refreshThumbnails(entries: entries, mediaDirectory: directory.appendingPathComponent("media"))
-            let end = Date().addingTimeInterval(60)
+            let end = Date().addingTimeInterval(Self.limit)
             while service.thumbnailRefresh.task != nil, Date() < end { try await Task.sleep(nanoseconds: 20_000_000) }
             XCTAssertNil(service.thumbnailRefresh.task)
         }
