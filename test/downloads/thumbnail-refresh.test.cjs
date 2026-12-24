@@ -53,6 +53,9 @@ test('a scene with a face replaces the old picture for the video and its audio, 
   assert.equal(h.images(video).length, 1); assert.ok(h.library.File(video.token)); assert.ok(h.library.File(audio.token));
   // 起動し直しても、もう一度は調べない
   const count = h.asked.length; await h.open().Run(); assert.equal(h.asked.length, count);
+  // 印を書き込む前でも、画像を共有する音声は調べない
+  const shared = Fixture(t), pair = shared.seed('av124'); shared.seed('av124', { kind: 'audio', cover: pair.thumbnail.file }); await shared.open().Run();
+  assert.equal(shared.asked.length, 1); assert.equal(shared.get(pair).thumbnailPick.scanned, true);
   const saved = JSON.parse(fs.readFileSync(path.join(h.library.directory, 'index.json'), 'utf8')).files; assert.ok(saved.every(record => record.thumbnailPick.rule === THUMBNAIL_RULE));
 });
 
@@ -93,10 +96,26 @@ test('a refused request stops every further request, songs are still judged, and
 
 test('a deleted video keeps its judged picture without asking again, and an unreachable picture waits for the next start', async t => {
   let answer = 'gone';
-  const h = Fixture(t, { details: () => { if (answer === 'gone') throw Object.assign(new Error('Bilibili: 啥都木有'), { apiCode: -404 }); return { pic: PUBLIC, pages: [{ page: 1 }] }; }, loadImage: () => { throw answer === 'missing' ? new Error('サムネイル: 404') : new Error('fetch failed'); } });
+  const h = Fixture(t, { details: () => { if (answer === 'gone') throw Object.assign(new Error('Bilibili: 啥都木有'), { apiCode: -404 }); return { pic: PUBLIC, pages: [{ page: 1 }] }; }, loadImage: () => { throw answer === 'missing' ? Object.assign(new Error('サムネイルを取得できません（HTTP 404）。'), { httpStatus: 404 }) : Number(answer) ? Object.assign(new Error(`サムネイルを取得できません（HTTP ${answer}）。`), { httpStatus: answer }) : new Error('fetch failed'); } });
   const gone = h.seed('av31', { thumbnailURL: FIRST }); await h.open().Run(); assert.deepEqual(h.get(gone).thumbnailPick, { rule: THUMBNAIL_RULE, face: null, scanned: true });
-  answer = 'offline'; const waiting = h.seed('av32', { thumbnailURL: FIRST }); await h.open().Run(); assert.equal(h.get(waiting).thumbnailPick.wait, true); assert.equal(h.details.length, 2);
+  for (const status of [503, 408]) { answer = status; const later = h.seed(`av3${status}`, { thumbnailURL: FIRST }); await h.open().Run(); assert.equal(h.get(later).thumbnailPick.wait, true, '一時的な失敗は、画像なしと決めつけない'); h.library.records.delete(later.token); }
+  h.details.length = 1; answer = 'offline'; const waiting = h.seed('av32', { thumbnailURL: FIRST }); await h.open().Run(); assert.equal(h.get(waiting).thumbnailPick.wait, true); assert.equal(h.details.length, 2);
   answer = 'missing'; h.asked.length = 0; await h.open().Run(); assert.equal(h.get(waiting).thumbnailPick.wait, undefined); assert.equal(h.asked.length, 0, '表紙が得られなければ、動画は調べ直さない'); assert.deepEqual(h.images(waiting), ['cover-video.png']);
+});
+
+test('requests stop after three failures in a row, or at once when Bilibili refuses with a code', async t => {
+  const run = async (details, loadImage) => { const h = Fixture(t, { details, loadImage }); for (let i = 1; i <= 6; i++) h.seed(`av90${i}`, { thumbnailURL: FIRST }); await h.open().Run(); assert.equal(h.asked.length, 6); return h.details.length; };
+  assert.equal(await run(() => { throw new Error('timeout'); }), 3); assert.equal(await run(undefined, () => { throw new Error('fetch failed'); }), 3);
+  assert.equal(await run(() => { throw Object.assign(new Error('risk'), { apiCode: -352 }); }), 1);
+  let count = 0; assert.equal(await run(undefined, () => { if (++count % 3) throw new Error('fetch failed'); return Jpeg(2); }), 6, '間に成功があれば続ける');
+});
+
+test('when the list cannot be written the work halts instead of judging and asking again', async t => {
+  const h = Fixture(t); for (let i = 1; i <= 25; i++) h.seed(`av80${i}`, { thumbnailURL: i > 3 ? FIRST : PUBLIC, cover: null });
+  h.library.CommitRecords = () => { throw new Error('ENOSPC'); }; h.library.CommitRecord = () => { throw new Error('ENOSPC'); };
+  const refresh = h.open({ loadImage: async () => { throw Object.assign(new Error('サムネイルを取得できません（HTTP 404）。'), { httpStatus: 404 }); } }); await refresh.Run();
+  assert.ok(h.asked.length <= 25, String(h.asked.length)); assert.equal(new Set(h.details).size, h.details.length); const count = h.asked.length;
+  refresh.Start(); await new Promise(resolve => setTimeout(resolve, 20)); assert.equal(h.asked.length, count);
 });
 
 test('an audio download keeps a usable picture when the published thumbnail has no face', async t => {
@@ -126,6 +145,14 @@ test('a picture in use is kept until it is released, and a failed save of the li
   const failed = h.seed('av62'), commit = h.library.CommitRecord; h.library.CommitRecord = () => { throw new Error('disk full'); };
   await assert.rejects(h.library.ReplaceCover(h.get(failed), Jpeg(1), { pick: {} }), /disk full/); h.library.CommitRecord = commit;
   assert.deepEqual(h.images(failed), ['cover-video.png']); assert.equal(h.get(failed).thumbnail.file, failed.thumbnail.file);
+});
+
+test('a changed download folder or a running clean-up is never written to', async t => {
+  const h = Fixture(t, { pick: () => scene(5) }), record = h.seed('av63'), other = path.join(h.root, 'other'); fs.cpSync(h.library.directory, other, { recursive: true });
+  const save = h.library.SaveCoverData.bind(h.library), from = h.library.directory; h.library.SaveCoverData = async (...args) => { const made = await save(...args); h.library.SetDirectory(other); return made; };
+  assert.equal(await h.library.ReplaceCover(record, Jpeg(1), { pick: {} }), false); assert.equal(h.library.directory, other); assert.equal(h.get(record).thumbnail.file, record.thumbnail.file);
+  assert.ok(cover(h, record)); assert.deepEqual(fs.readdirSync(path.dirname(path.join(from, record.file))).sort(), ['cover-video.png', 'video.mp4']);
+  h.library.SaveCoverData = save; h.library.organizing = true; assert.equal(h.open().Busy(), true); assert.equal(await h.library.ReplaceCover(h.get(record), Jpeg(1), { pick: {} }), false); assert.equal(h.library.MarkCovers([]), false);
 });
 
 test('songs on screen go first, and closing stops the work and keeps finished marks', async t => {

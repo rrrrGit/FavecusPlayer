@@ -6,7 +6,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { FrameQuality } = require('./thumbnail.cjs');
 const { DetectAnimeFaces, DetectCenterPillarbox, DetectPortraitHint, FaceBonus } = require('./anime-face.cjs');
-const { SCENE_LIMIT, PRINT_SIDE, ClearFace, RealFaceBonus, SamePrint, PickThumbnail } = require('./thumbnail-rule.cjs');
+const { SCENE_LIMIT, PRINT_SIDE, COVER_ANGLES, ClearFace, CoverFace, RealFaceBonus, SamePrint, PickThumbnail } = require('./thumbnail-rule.cjs');
 
 const SCAN_SIDE = 640, FACE_SIDE = 320, QUALITY_W = 64, QUALITY_H = 36;
 const STALL_TIMEOUT_MS = 60000; // 出力が進まないまま、この時間がたったら止める
@@ -45,12 +45,28 @@ function Print(rgb, width, height, aspect = width / height) {
   }
   return out;
 }
-// 1枚の画像を調べる。aspect は、見比べる相手（表紙）の比率。gray は、アニメ・イラストの顔がはっきりしないときだけ付ける（あとで実写の顔を探すため）。
-function AnalyzeScene(rgb, width, height, aspect) {
+// 画像（BGRA）を中心のまわりに傾ける。外側は灰色で埋める。
+function RotateBGRA(source, width, height, degrees) {
+  const angle = degrees * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
+  const Size = (a, b) => Math.ceil(Math.abs(a) + Math.abs(b) - 1e-6), w = Size(width * cos, height * sin), h = Size(width * sin, height * cos), out = Buffer.alloc(w * h * 4, 128);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const dx = x + 0.5 - w / 2, dy = y + 0.5 - h / 2, sx = Math.floor(dx * cos + dy * sin + width / 2), sy = Math.floor(dy * cos - dx * sin + height / 2), o = (y * w + x) * 4;
+    if (sx >= 0 && sy >= 0 && sx < width && sy < height) { const from = (sy * width + sx) * 4; out[o] = source[from]; out[o + 1] = source[from + 1]; out[o + 2] = source[from + 2]; }
+    out[o + 3] = 255;
+  }
+  return { image: out, width: w, height: h };
+}
+// 表紙に顔があるか、傾きを変えながら探す。faces：傾けない画像で見つかった顔。
+function FindCoverFace(image, width, height, faces) {
+  if (CoverFace(faces)) return true;
+  return COVER_ANGLES.some(angle => { if (!angle) return false; const turned = RotateBGRA(image, width, height, angle); return CoverFace(DetectAnimeFaces(turned.image, turned.width, turned.height), turned.width / width); });
+}
+// 1枚の画像を調べる。isCover は、表紙のとき true。aspect は、見比べる相手（表紙）の比率。gray は、アニメ・イラストの顔がはっきりしないときだけ付ける（あとで実写の顔を探すため）。
+function AnalyzeScene(rgb, width, height, aspect, isCover = false) {
   const quality = FrameQuality(ShrinkToBGRA(rgb, width, height, QUALITY_W, QUALITY_H), QUALITY_W, QUALITY_H);
   if (quality.flat) return { flat: true, score: 0, faceBonus: 0, clear: false, realBonus: 0 };
   const scale = Math.min(FACE_SIDE / Math.max(width, height), 1), w = Math.max(32, Math.round(width * scale)), h = Math.max(32, Math.round(height * scale));
-  const image = ShrinkToBGRA(rgb, width, height, w, h), faces = DetectAnimeFaces(image, w, h), clear = ClearFace(faces, FaceBonus);
+  const image = ShrinkToBGRA(rgb, width, height, w, h), faces = DetectAnimeFaces(image, w, h), clear = ClearFace(faces, FaceBonus) || isCover && FindCoverFace(image, w, h, faces);
   let faceBonus = FaceBonus(faces);
   if (!faces.length && !quality.creditLike && !DetectCenterPillarbox(image, w, h)) faceBonus = DetectPortraitHint(image, w, h);
   return { flat: false, score: quality.score, faceBonus, clear, realBonus: 0, aspect: width / height, print: Print(rgb, width, height, aspect), ...(clear ? {} : { gray: Gray(rgb, width, height), width, height }) };
@@ -94,9 +110,9 @@ function ReadFrames({ ffmpeg, args, input = null, onFrame, signal, stallTimeout 
 const Fit = `scale=${SCAN_SIDE}:${SCAN_SIDE}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=area`;
 const Output = ['-an', '-sn', '-dn', '-c:v', 'ppm', '-f', 'image2pipe', 'pipe:1'];
 
-async function ScanImage({ ffmpeg, image, aspect, signal, read = ReadFrames }) {
+async function ScanImage({ ffmpeg, image, aspect, isCover, signal, read = ReadFrames }) {
   let found = null;
-  await read({ ffmpeg, signal, input: image, args: ['-v', 'error', '-i', 'pipe:0', '-map', '0:v:0', '-frames:v', '1', '-vf', Fit, ...Output], onFrame: (rgb, width, height) => { found ||= AnalyzeScene(rgb, width, height, aspect); } });
+  await read({ ffmpeg, signal, input: image, args: ['-v', 'error', '-i', 'pipe:0', '-map', '0:v:0', '-frames:v', '1', '-vf', Fit, ...Output], onFrame: (rgb, width, height) => { found ||= AnalyzeScene(rgb, width, height, aspect, isCover); } });
   if (!found) throw new Error('画像を読み取れませんでした。');
   return found;
 }
@@ -138,7 +154,7 @@ async function MarkRealFaces(faces, scenes) {
 async function ChooseThumbnail({ ffmpeg, image = null, file = null, duration = 0, frames = null, faces = null, signal, read = ReadFrames }) {
   let cover = null;
   if (image) {
-    try { cover = await ScanImage({ ffmpeg, image, signal, read }); } catch (error) { if (signal?.aborted) throw error; }
+    try { cover = await ScanImage({ ffmpeg, image, isCover: true, signal, read }); } catch (error) { if (signal?.aborted) throw error; }
     if (cover && !cover.flat && !cover.clear) await MarkRealFaces(faces, [cover]);
   }
   let scenes = [], pick = PickThumbnail(cover, scenes);
@@ -155,4 +171,4 @@ async function ChooseThumbnail({ ffmpeg, image = null, file = null, duration = 0
   const use = pick.use === 'none' && image ? 'cover' : pick.use;
   return { use, seconds: use === 'scene' ? scenes[pick.index].seconds : null, face: pick.face, flat: !cover || cover.flat };
 }
-module.exports = { ShrinkToBGRA, AnalyzeScene, ReadFrames, ScanImage, ScanVideo, MarkRealFaces, ChooseThumbnail };
+module.exports = { ShrinkToBGRA, RotateBGRA, AnalyzeScene, ReadFrames, ScanImage, ScanVideo, MarkRealFaces, ChooseThumbnail };

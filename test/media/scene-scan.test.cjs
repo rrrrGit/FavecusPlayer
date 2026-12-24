@@ -6,7 +6,7 @@ const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const { spawnSync } = require('node:child_process');
 const { Needs, Skip } = require('../support/env.cjs');
-const { ReadFrames, ScanVideo, ChooseThumbnail } = require('../../src/core/media/scene-scan.cjs');
+const { ReadFrames, RotateBGRA, ScanVideo, ChooseThumbnail } = require('../../src/core/media/scene-scan.cjs');
 const { WindowsFaces } = require('../../src/core/media/windows-face.cjs');
 const { ThumbnailPicker } = require('../../src/core/media/thumbnail-picker.cjs');
 
@@ -61,6 +61,13 @@ test('a video whose length is unknown is measured first, and mismatched times ar
   const calls = [], scenes = [[3, Picture(2)], [9, Picture(4)]];
   assert.deepEqual((await ScanVideo({ ffmpeg: 'ffmpeg', file: 'a.mp4', read: Reader(null, scenes, calls) })).map(scene => scene.seconds), [3, 9]); assert.deepEqual(calls, ['info', 'video']);
   await assert.rejects(ScanVideo({ ffmpeg: 'ffmpeg', file: 'a.mp4', duration: 10, read: async ({ onFrame }) => { onFrame(Picture(1), W, H); return ''; } }), /時刻/);
+});
+
+test('a tilted picture keeps its centre, size and colours', () => {
+  const source = Buffer.alloc(8 * 4 * 4, 255); source[(1 * 8 + 6) * 4] = 7; // 右上寄りの1画素
+  const half = RotateBGRA(source, 8, 4, 180); assert.deepEqual([half.width, half.height], [8, 4]); assert.equal(half.image[(2 * 8 + 1) * 4], 7);
+  const quarter = RotateBGRA(source, 8, 4, 90); assert.deepEqual([quarter.width, quarter.height], [4, 8]); assert.equal(quarter.image[(6 * 4 + 2) * 4], 7);
+  const tilted = RotateBGRA(source, 8, 4, 20); assert.ok(tilted.width > 8 && tilted.height > 4); assert.deepEqual([...tilted.image.subarray(0, 4)], [128, 128, 128, 255], '外側は灰色');
 });
 
 function Child() {

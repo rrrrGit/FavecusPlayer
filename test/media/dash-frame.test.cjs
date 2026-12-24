@@ -236,6 +236,29 @@ test('ImproveDownloadedThumbnail looks into the stream for audio only when the c
   assert.deepEqual([stream.image, asked.length], ['cover', 1], '配信先がなければ表紙のまま');
 });
 
+test('after a refused request the rest of the job saves songs without fetching scenes, and a shared picture survives', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-refused-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); const ffmpeg = path.join(dir, 'ffmpeg.exe'); fs.writeFileSync(ffmpeg, 'stub');
+  const calls = []; let refuseCover = false, coverURL = 'https://i0.hdslb.com/bfs/storyff/a.png';
+  const lib = new OfflineLibrary({
+    directory: path.join(dir, 'dl'), settingsFile: path.join(dir, 'settings.json'), ffmpeg, concurrency: 1, fetch: async () => new Response(PNG_1X1),
+    libraryData: () => ({ settings: {}, playlists: [{ id: 'p1', name: 'List', entries: [] }], videoAliases: [] }),
+    resolve: async (entry, kind) => ({ layout: 'dash', kind, height: kind === 'video' ? 360 : null, duration: 120, url: entry.url, aliases: [entry.url], thumbnailURL: coverURL, thumbnailVideo: { height: 1080 }, probeVideo: { height: 360 }, streams: Array(kind === 'video' ? 2 : 1).fill({ urls: ['https://upos.bilivideo.com/a.m4s'], size: 50 }) }),
+    transfer: async (_fetch, _stream, file) => { fs.writeFileSync(file, 'media'); return 5; }, assemble: async (_ffmpeg, _plan, _files, output) => { fs.writeFileSync(output, 'assembled'); return 120; },
+    thumbnail: async () => { if (refuseCover) throw Object.assign(new Error('412'), { stopBatch: true, httpStatus: 412 }); return PNG_DATA_URL; },
+    improveCover: async ({ plan, coverData }) => { calls.push(!!plan.probeVideo); if (plan.probeVideo) throw Object.assign(new Error('412'), { stopBatch: true }); return { image: coverData, improved: true, pick: { face: null, scanned: false } }; }
+  });
+  t.after(() => lib.cleanup.Dispose());
+  const entries = ['BV1xx411c7mD', 'BV1GJ411x7h7', 'BV1Q541167Qg'].map((videoId, i) => ({ id: `e${i}`, type: 'bilibili', title: videoId, url: `https://www.bilibili.com/video/${videoId}/`, videoId, part: 1, playlistId: 'p1' }));
+  const save = async (list, kind) => { lib.Start(list, { kind, height: 360, playlistId: 'p1', playlistName: 'List' }); await lib.done; assert.equal(lib.job.status, 'completed'); };
+  await save(entries, 'audio');
+  assert.deepEqual(calls, [true, false, false, false], '制限のあとは、場面を取得しない'); for (const entry of entries) assert.equal(lib.Find(entry, 'audio', true).thumbnailPick.face, null);
+
+  // 前の規則の音声があり、動画の保存で公開サムネイルの取得が断られたとき：音声と同じ画像を使う
+  const [entry] = entries, audio = lib.Find(entry, 'audio', true), { path: _path, thumbnailPick: _pick, ...old } = audio; lib.records.set(audio.token, old); lib.CommitRecords(new Map(lib.records));
+  refuseCover = true; coverURL = 'https://i0.hdslb.com/bfs/archive/public.png'; calls.length = 0; await save([entry], 'video');
+  const video = lib.Find(entry, 'video', true); assert.equal(video.thumbnail.file, audio.thumbnail.file); lib.FlushCleanup(); assert.equal(lib.Cover(video.token), PNG_DATA_URL); assert.deepEqual(calls, [false]);
+});
+
 test('OfflineLibrary SaveEntry stores upgraded 1080p thumbnail and marks thumbnailImproved', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-dash-off-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

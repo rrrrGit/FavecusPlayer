@@ -20792,6 +20792,65 @@
   "expect": 46.2
  },
  {
+  "name": "thumbnail: a small but certain face is enough on a cover",
+  "call": "ThumbnailCoverFace",
+  "args": [
+   [
+    {
+     "neighbors": 3,
+     "w": 0.3
+    },
+    {
+     "neighbors": 6,
+     "w": 0.06
+    }
+   ],
+   1
+  ],
+  "expect": true
+ },
+ {
+  "name": "thumbnail: an uncertain or tiny face on a cover is ignored",
+  "call": "ThumbnailCoverFace",
+  "args": [
+   [
+    {
+     "neighbors": 5,
+     "w": 0.3
+    },
+    {
+     "neighbors": 40,
+     "w": 0.04
+    }
+   ],
+   1
+  ],
+  "expect": false
+ },
+ {
+  "name": "thumbnail: the width of a face on a tilted cover is measured against the original",
+  "call": "ThumbnailCoverFace",
+  "args": [
+   [
+    {
+     "neighbors": 12,
+     "w": 0.045
+    }
+   ],
+   1.2
+  ],
+  "expect": true
+ },
+ {
+  "name": "thumbnail: no face on a cover",
+  "call": "ThumbnailCoverFace",
+  "args": [
+   [],
+   1
+  ],
+  "expect": false
+ },
+ {
   "name": "thumbnail: the same picture",
   "call": "ThumbnailSamePrint",
   "args": [

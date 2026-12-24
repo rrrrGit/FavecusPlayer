@@ -3,34 +3,36 @@
 // ・画面と再生を止めない：計算は別スレッド。保存・取り込みの間は待つ。途中で終了しても、次の起動で続きから行う。
 // ・先に新しい画像を用意してから差し替える。取得や選び直しに失敗した曲は、今の画像を残す。
 // ・公開されている動画のサムネイルを表紙にしていない曲（先頭コマで保存されたもの）だけ、間隔をあけて1件ずつ取得する。
-//   制限の応答・通信の失敗があれば、その起動中はもう問い合わせず、保存済みのファイルだけで選ぶ。取得できなかった曲（wait）は、次の起動でもう一度確かめる。
+//   制限の応答があればすぐに、通信の失敗は続けて3回で、その起動中の問い合わせをやめ、保存済みのファイルだけで選ぶ。
+//   取得できなかった曲（wait）は、次の起動でもう一度確かめる。同じ動画を、1回の起動で2度は問い合わせない。
 const { ParseBilibili } = require('../bilibili/urls.cjs');
 const { CoverURL } = require('../bilibili/bilibili-resolve.cjs');
 const { THUMBNAIL_RULE } = require('../media/thumbnail-rule.cjs');
 
-const COVER_INTERVAL_MS = 4000, SONG_INTERVAL_MS = 500, RETRY_MS = 30000, MARK_BATCH = 20, MAX_FAILURES = 2;
+const COVER_INTERVAL_MS = 4000, SONG_INTERVAL_MS = 500, RETRY_MS = 30000, MARK_BATCH = 20, MAX_FAILURES = 2, MAX_NETWORK_FAILURES = 3;
 const GONE = new Set([-400, -403, -404, 62002, 62004, 62012]); // 削除・非公開など、待っても表紙を取得できないもの
+const NO_IMAGE = new Set([400, 403, 404, 410]);
 
 class ThumbnailRefresh {
   // pick：ThumbnailPicker の Pick。extract(file, seconds)：動画から1場面。details(videoId)：動画の情報。loadImage(url)：画像（data URL）。changed(record)：画像が替わった通知。
   constructor({ library, pick, extract, details, loadImage, changed = () => {}, coverInterval = COVER_INTERVAL_MS, songInterval = SONG_INTERVAL_MS, retry = RETRY_MS }) {
     Object.assign(this, { library, pick, extract, details, loadImage, changed, coverInterval, songInterval, retry });
-    this.first = new Set(); this.failures = new Map(); this.marks = []; this.asked = new Set(); this.networkOff = false; this.nextRequest = 0; this.controller = new AbortController(); this.running = null; this.timer = null;
+    this.first = new Set(); this.failures = new Map(); this.marks = []; this.asked = new Set(); this.networkOff = false; this.networkFailures = 0; this.halted = false; this.nextRequest = 0; this.controller = new AbortController(); this.running = null; this.timer = null;
   }
   get closed() { return this.controller.signal.aborted; }
-  Busy() { const { library } = this; return !!(library.controller || library.importing || library.migrationDone || library.indexError); }
+  Busy() { const { library } = this; return !!(library.controller || library.importing || library.organizing || library.migrationDone || library.indexError); }
   Start(delay = 0) {
-    if (this.closed || this.running || this.timer) return;
+    if (this.closed || this.halted || this.running || this.timer) return;
     this.timer = setTimeout(() => { this.timer = null; void this.Run(); }, delay); this.timer.unref?.();
   }
   // 画面に出ている曲を先に行う。
   Prefer(record) { if (record && !this.Settled(record)) { this.first.delete(record.token); this.first.add(record.token); while (this.first.size > 60) this.first.delete(this.first.values().next().value); } }
   // 今の規則で決め終えているか。音声と画像を共有していて、音声の側だけで決めた動画は、まだ中を調べていない。
   Judged(record) { const pick = record.thumbnailPick; return pick?.rule === THUMBNAIL_RULE && !!(record.kind !== 'video' || pick.face || pick.scanned); }
-  Settled(record) { return this.Judged(record) && !(record.thumbnailPick.wait && !this.networkOff && !this.asked.has(record.token)); }
+  Settled(record) { return this.Judged(record) && !(record.thumbnailPick.wait && !this.networkOff && !this.asked.has(record.url)); }
   Next() {
-    const waiting = new Set(this.marks.map(item => item.seen.token));
-    const open = record => record && !waiting.has(record.token) && !this.Settled(record) && (this.failures.get(record.token) || 0) < MAX_FAILURES;
+    const waiting = new Set(this.marks.flatMap(({ seen }) => [seen.token, seen.thumbnail?.file || seen.token])); // 画像を共有する音声にも、同じ印が付く
+    const open = record => record && !waiting.has(record.token) && !waiting.has(record.thumbnail?.file) && !this.Settled(record) && (this.failures.get(record.token) || 0) < MAX_FAILURES;
     for (const token of [...this.first].reverse()) { this.first.delete(token); const record = this.library.records.get(token); if (open(record)) return record; }
     const records = [...this.library.records.values()];
     return records.find(record => record.kind === 'video' && open(record)) || records.find(open) || null; // 動画の結果は、画像を共有する音声にも反映される
@@ -41,7 +43,7 @@ class ThumbnailRefresh {
       await null; // this.running に入ってから始める（すぐ終わっても、終わりの印が上書きされないように）
       let again = false;
       try {
-        while (!this.closed) {
+        while (!this.closed && !this.halted) {
           if (this.Busy()) { again = true; break; }
           const record = this.Next(); if (!record) break;
           try { await this.Refresh(record); }
@@ -63,7 +65,7 @@ class ThumbnailRefresh {
   Flush() {
     if (!this.marks.length || this.Busy()) return;
     const items = this.marks; this.marks = [];
-    try { this.library.MarkCovers(items); } catch { /* 印を付けられなければ、次の起動でもう一度調べる */ }
+    try { this.library.MarkCovers(items); } catch { this.halted = true; /* 保存一覧に書き込めない。続けても同じ曲を調べ直すだけなので、次の起動まで止める */ }
   }
   // 公開されている動画のサムネイルを、表紙として取り直す必要があるか。複数パートの動画は、全パート共通の画像になるため取り直さない。
   NeedsCover(record) {
@@ -75,20 +77,24 @@ class ThumbnailRefresh {
   // 戻り値：{ url, image }（取り直した表紙）・{ wait: true }（今は確かめられない）・null（今の画像が表紙）。
   async Cover(record) {
     if (!this.NeedsCover(record)) return null;
-    if (this.networkOff) return { wait: true };
-    this.asked.add(record.token);
+    if (this.networkOff || this.asked.has(record.url)) return { wait: true };
+    this.asked.add(record.url);
     await this.Wait(Math.max(0, this.nextRequest - Date.now())); this.controller.signal.throwIfAborted();
     this.nextRequest = Date.now() + this.coverInterval;
     const video = ParseBilibili(record.url); let url;
     try { const details = await this.details(video.videoId); url = CoverURL(details, details.pages.find(page => page.page === video.part)); }
-    catch (error) { if (GONE.has(error?.apiCode)) return null; this.networkOff = true; return { wait: true }; }
-    if (!url || url === record.thumbnailURL) return null;
-    try { return { url, image: await this.loadImage(url) }; }
+    catch (error) { return GONE.has(error?.apiCode) ? null : this.NetworkFailed(error, error?.apiCode !== undefined); }
+    if (!url || url === record.thumbnailURL) { this.networkFailures = 0; return null; }
+    try { const image = await this.loadImage(url); this.networkFailures = 0; return { url, image }; }
     catch (error) {
-      if (error?.stopBatch) this.networkOff = true;
-      const unusable = !error?.stopBatch && (error?.httpStatus || /^サムネイル/.test(error?.message || '')); // 画像がない・形式や大きさが合わない
-      return unusable ? null : { wait: true };
+      const unusable = error?.httpStatus ? NO_IMAGE.has(error.httpStatus) : /^サムネイル/.test(error?.message || ''); // 画像がない・形式や大きさが合わない
+      return unusable ? null : this.NetworkFailed(error);
     }
+  }
+  // stop：動画の情報の取得が、エラーコード付きで断られたとき（制限の可能性がある）。
+  NetworkFailed(error, stop = false) {
+    if (stop || error?.stopBatch || ++this.networkFailures >= MAX_NETWORK_FAILURES) this.networkOff = true;
+    return { wait: true };
   }
   async Refresh(record) {
     const { library, controller: { signal } } = this, saved = library.File(record.token);

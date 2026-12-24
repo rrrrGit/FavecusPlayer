@@ -13,6 +13,8 @@ const THUMBNAIL_RULE = 2;        // 規則の版。上げると、保存済み�
 const SCENE_LIMIT = 40;          // 1本の動画で調べる場面の上限
 const CLEAR_NEIGHBORS = 6;       // アニメ・イラストの顔：検出の一致数。5以下は、文字や模様への誤検出が混ざる
 const CLEAR_FACE_BONUS = 42;     // アニメ・イラストの顔：大きさ・位置・鮮明さの点数（FaceBonus）
+const COVER_ANGLES = [0, -20, 20, -40, 40]; // 表紙を調べる傾き（度）。1枚だけなので、傾いた顔も探す
+const COVER_FACE_WIDTH = 0.05;   // 表紙の顔の大きさの下限（幅に対する割合）
 const REAL_FACE_RATIO = 0.1;     // 実写の顔：調べた場面のうち、この割合以上（かつ REAL_FACE_SCENES 以上）で見つかったときだけ信用する
 const REAL_FACE_SCENES = 2;
 
@@ -31,6 +33,10 @@ function SceneTimes(duration, limit = SCENE_LIMIT) {
 
 // アニメ・イラストの顔が、はっきりしているか。faces：DetectAnimeFaces の結果、bonusOf：FaceBonus。
 const ClearFace = (faces, bonusOf) => (faces || []).some(face => face.neighbors >= CLEAR_NEIGHBORS && bonusOf([face]) >= CLEAR_FACE_BONUS);
+
+// 表紙に顔があるか。faces：ある傾きで見つかった顔。ratio：傾けた画像の幅÷元の幅。
+// 表紙は、動画を代表する画像として選ばれているため、確かに検出できていれば、位置や大きさの点数は問わない。
+const CoverFace = (faces, ratio = 1) => (faces || []).some(face => face.neighbors >= CLEAR_NEIGHBORS && face.w * ratio >= COVER_FACE_WIDTH);
 
 // 実写の顔の点数。width・centerX は、画像の幅に対する割合。小さすぎる顔は 0。
 function RealFaceBonus(width, centerX) {
@@ -78,4 +84,4 @@ function PickThumbnail(cover, scenes = []) {
   return plain >= 0 ? { use: 'scene', index: plain, face: null } : { use: cover ? 'cover' : 'none', index: -1, face: null };
 }
 
-module.exports = { THUMBNAIL_RULE, SCENE_LIMIT, PRINT_SIDE, SceneTimes, ClearFace, RealFaceBonus, SamePrint, PickThumbnail };
+module.exports = { THUMBNAIL_RULE, SCENE_LIMIT, PRINT_SIDE, COVER_ANGLES, SceneTimes, ClearFace, CoverFace, RealFaceBonus, SamePrint, PickThumbnail };

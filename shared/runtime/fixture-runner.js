@@ -95,6 +95,7 @@ const CALLS = {
   // 画像の明るさ（16×16）は、1画素2桁の16進数の文字列で渡す。
   ThumbnailPick: (cover, scenes) => thumbnailRule.PickThumbnail(cover, scenes),
   ThumbnailTimes: (duration, limit) => thumbnailRule.SceneTimes(duration, limit),
+  ThumbnailCoverFace: (faces, ratio) => thumbnailRule.CoverFace(faces, ratio),
   ThumbnailRealFace: (width, centerX) => thumbnailRule.RealFaceBonus(width, centerX),
   ThumbnailSamePrint: (a, b) => thumbnailRule.SamePrint(...[a, b].map(hex => (hex.match(/../g) || []).map(value => parseInt(value, 16)))),
   // 通信の順番：決まった応答を順に渡し、要求（endpoint・query）と最終結果を返す。

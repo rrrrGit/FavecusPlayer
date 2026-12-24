@@ -166,19 +166,19 @@ class OfflineLibrary {
       if (other?.thumbnail?.file && this.Cover(other.token)) { shared = { ...record, thumbnailURL: other.thumbnailURL || rawURL, thumbnail: other.thumbnail, ...CoverMarks(other) }; break; }
     }
     // 前の規則で決めた画像で、公開されている表紙のURLが分かったときは、表紙を取り直してから選び直す（取れなければ、今の画像を使う）。
-    if (shared && (shared.thumbnailPick?.rule === THUMBNAIL_RULE || !rawURL || shared.thumbnailURL === rawURL)) return shared;
+    if (shared && (shared.thumbnailPick?.rule === THUMBNAIL_RULE || !rawURL || shared.thumbnailURL === rawURL || this.scenesOff)) return shared;
     if (!rawURL) return record;
     try {
       const url = ImageURL(rawURL), data = await this.thumbnail(this.fetch, url, signal); signal.throwIfAborted();
       return await this.SaveCoverData(record, data, url);
-    } catch (error) { if (!shared || signal.aborted || error?.stopBatch) throw error; return shared; }
+    } catch (error) { if (error?.stopBatch) this.scenesOff = true; if (!shared || signal.aborted) throw error; return shared; }
   }
   // 保存済みの曲の画像を差し替える（裏での選び直し用）。新しい画像を作る → 記録を確定する → 元の画像を片付ける、の順に行い、途中で失敗したら元の画像と記録が残る。
   // seen：調べ始めたときの記録。その後に保存し直されていたら、何もしない（false）。
   async ReplaceCover(seen, image, { url = null, pick }) {
-    const fresh = () => { const record = this.records.get(seen.token); return record && record.file === seen.file && record.thumbnail?.file === seen.thumbnail?.file && !this.controller && !this.importing && !this.indexError ? record : null; };
+    const { directory } = this, fresh = () => { const record = this.records.get(seen.token); return record && this.directory === directory && record.file === seen.file && record.thumbnail?.file === seen.thumbnail?.file && !this.controller && !this.importing && !this.organizing && !this.indexError ? record : null; };
     if (!fresh()) return false;
-    const made = await this.SaveCoverData(seen, image, url), discard = () => fs.promises.rm(this.ResolvePath(made.thumbnail.file), { force: true }).catch(() => {});
+    const made = await this.SaveCoverData(seen, image, url), discard = () => fs.promises.rm(path.join(directory, ...made.thumbnail.file.split('/')), { force: true }).catch(() => {});
     const previous = fresh();
     if (!previous) { await discard(); return false; }
     const next = { ...previous, thumbnail: made.thumbnail, thumbnailURL: made.thumbnailURL, thumbnailImproved: true, thumbnailPick: { rule: THUMBNAIL_RULE, ...pick } }; let retired;
@@ -189,7 +189,7 @@ class OfflineLibrary {
   }
   // 画像を替えなかった曲に、調べ終えた印だけを付ける。items：[{ seen, pick }]
   MarkCovers(items) {
-    if (this.controller || this.importing || this.indexError) return false;
+    if (this.controller || this.importing || this.organizing || this.indexError) return false;
     const next = new Map(this.records); let changed = 0;
     for (const { seen, pick } of items) {
       const record = next.get(seen.token);
@@ -376,7 +376,7 @@ class OfflineLibrary {
     const partial = this.ResolvePath('.partial');
     if (fs.existsSync(partial)) for (const name of fs.readdirSync(partial)) if (/^favecus-[a-f0-9-]{36}$/.test(name)) { const old = this.ResolvePath(`.partial/${name}`); if (!fs.lstatSync(old).isSymbolicLink()) fs.rmSync(old, { recursive: true, force: true }); }
     const data = this.libraryData(), layoutData = data ? structuredClone(data) : null;
-    this.CancelEstimate(); this.controller = new AbortController(); this.cancelRequested = false; this.active.clear(); this.layoutData = layoutData;
+    this.CancelEstimate(); this.controller = new AbortController(); this.cancelRequested = false; this.scenesOff = false; this.active.clear(); this.layoutData = layoutData;
     const stillFallback = kind === 'video' && !entryId && !!audioForStillVideo;
     this.job = { id: randomUUID(), playlistId, playlistName, ...(entryId ? { entryId, entryURL } : {}), kind, height, audioForStillVideo: stillFallback, stillAudioCount: 0, status: 'running', concurrency: this.concurrency, startedAt: Date.now(), downloadedBytes: 0, estimate, total: selected.length, completed: 0, skipped: 0, failed: 0, finished: 0, title: '', phase: '準備中', bytes: 0, totalBytes: 0, failures: [], warnings: [], thumbnailFailed: 0 };
     this.liveEstimate = estimate ? null : new LiveEstimate(selected, { kind, height }, this.directory);
@@ -617,7 +617,10 @@ class OfflineLibrary {
           if (record.thumbnail?.file) {
             try { coverData = ImageData(await fs.promises.readFile(this.ResolvePath(record.thumbnail.file))); } catch {}
           }
-          const upgraded = await this.improveCover({ entry, plan, record, file: finalFile, coverData, signal });
+          // 場面の部分取得が制限の応答を受けたら、この一括保存の残りでは取得せず、手元の表紙と動画だけで選ぶ。
+          const improve = () => this.improveCover({ entry, plan: this.scenesOff ? { ...plan, thumbnailVideo: null, probeVideo: null } : plan, record, file: finalFile, coverData, signal });
+          let upgraded;
+          try { upgraded = await improve(); } catch (error) { if (signal.aborted || this.scenesOff || !error?.stopBatch) throw error; this.scenesOff = true; upgraded = await improve(); }
           signal.throwIfAborted();
           if (upgraded?.image && upgraded.image !== coverData) {
             const oldCreated = createdCoverFile;
