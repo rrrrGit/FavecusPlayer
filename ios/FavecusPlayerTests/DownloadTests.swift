@@ -1109,7 +1109,7 @@ final class DownloadTests: XCTestCase {
         }
         service.inUseFileNames = { ["playing.m4a"] }
         await service.start()
-        artwork.markVideoImproved(for: gone)
+        artwork.remember(ArtworkStore.Pick(face: .anime), for: gone)
         let document = try playlist([entry, EntryItem(id: "l", title: "l", type: "local", fileName: "keep.mp4", url: nil)])
 
         let first = await service.unreferencedDownloads(in: document)
@@ -1125,7 +1125,7 @@ final class DownloadTests: XCTestCase {
         for key in [used, playing, "local:keep.mp4"] { XCTAssertTrue(artwork.hasCover(for: key), key) }
         XCTAssertTrue(FileManager.default.fileExists(atPath: unknown.path))
         try Data([1]).write(to: artwork.coverFile(gone))
-        XCTAssertFalse(artwork.isVideoArtworkReady(for: gone), "取り直した画像を、評価済みとして扱わない")
+        XCTAssertFalse(artwork.isJudged(gone, hasVideo: false), "取り直した画像を、評価済みとして扱わない")
     }
 
     func testThumbnailsOfDownloadsThatRemainAreKeptEvenWhenTheirKeyUsesAnOlderAlias() async throws {

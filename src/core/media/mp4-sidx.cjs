@@ -114,21 +114,6 @@ function PickSegment(sidx, targetSeconds) {
   return { ...chosen, offsetInSegment: Math.max(0, target - chosen.startTime) };
 }
 
-// 音声のみ保存で表紙が未取得・不良のときに試す代表 3 時点（PC版・iPhone版で共通規則）。
-function RepresentativeSeconds(duration) {
-  const length = Number(duration);
-  if (!Number.isFinite(length) || length <= 0) return [25, 60, 100];
-  if (length < 2) return [0];
-  const maxSecond = Math.max(1, Math.floor(length) - 1);
-  const out = [];
-  const seen = new Set();
-  for (const ratio of [0.28, 0.54, 0.75]) {
-    const sec = Math.max(1, Math.min(maxSecond, Math.floor(length * ratio)));
-    if (!seen.has(sec)) { seen.add(sec); out.push(sec); }
-  }
-  return out;
-}
-
 // 完全な1枚絵（ほぼ静止画）動画の判別に使う2段階サンプリング時点（PC版・iPhone版で共通規則）。
 // 冒頭・末尾のフェードを避け、第1段階（25%, 70%）で動きがあれば即打ち切る。
 function StillImageProbeStages(duration) {
@@ -193,4 +178,4 @@ function CompareFrameBitmaps(bufA, bufB, width, height, channels = 4) {
   return { same, mad, changedRatio, maxBlockMad };
 }
 
-module.exports = { ParseByteRange, ParseSidx, PickSegment, RepresentativeSeconds, StillImageProbeStages, CompareFrameBitmaps, STILL_THRESHOLDS };
+module.exports = { ParseByteRange, ParseSidx, PickSegment, StillImageProbeStages, CompareFrameBitmaps, STILL_THRESHOLDS };

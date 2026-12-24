@@ -1,3 +1,4 @@
+import AVFoundation
 import Combine
 import SwiftUI
 import UIKit
@@ -43,13 +44,158 @@ final class ArtworkTests: XCTestCase {
         return UIImage(cgImage: cg)
     }
 
-    func testCandidateSecondsMatchesSharedRule() {
-        let stages = ArtworkStore.candidateStages(duration: 200)
-        XCTAssertEqual(stages.stage1, [30, 56, 82, 108, 134, 160])
-        XCTAssertEqual(stages.stage2, [42, 68, 94, 120, 146, 172])
-        XCTAssertEqual(ArtworkStore.candidateSeconds(duration: 200), stages.stage1)
-        XCTAssertEqual(ArtworkStore.candidateSeconds(duration: 1.5), [0])
-        XCTAssertEqual(ArtworkStore.candidateSeconds(duration: 0), [10, 25, 45, 70, 100, 140])
+    /// PC版と同じ共通テストデータ（shared/fixtures/cases.json の Thumbnail〜）で、同じ結果になること。
+    func testThumbnailRuleMatchesSharedCases() throws {
+        let url = try XCTUnwrap(Bundle(for: ArtworkTests.self).url(forResource: "cases", withExtension: "json"))
+        let cases = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+        func number(_ value: Any?) -> Double { (value as? NSNumber)?.doubleValue ?? 0 }
+        func look(_ value: Any?) -> ThumbnailRule.Look? {
+            guard let row = value as? [String: Any] else { return nil }
+            return ThumbnailRule.Look(flat: row["flat"] as? Bool == true, score: number(row["score"]), faceBonus: number(row["faceBonus"]), clear: row["clear"] as? Bool == true, realBonus: number(row["realBonus"]), same: row["same"] as? Bool == true)
+        }
+        func pixels(_ value: Any?) -> [Double] {
+            let text = Array(value as? String ?? "")
+            var out: [Double] = []
+            for index in stride(from: 0, to: text.count - 1, by: 2) { out.append(Double(Int(String(text[index...(index + 1)]), radix: 16) ?? 0)) }
+            return out
+        }
+        var checked: [String: Int] = [:]
+        for item in cases {
+            guard let call = item["call"] as? String, call.hasPrefix("Thumbnail"), let name = item["name"] as? String, let args = item["args"] as? [Any] else { continue }
+            let expect = item["expect"]
+            switch call {
+            case "ThumbnailPick":
+                let pick = ThumbnailRule.pick(cover: look(args[0]), scenes: (args[1] as? [Any] ?? []).compactMap { look($0) })
+                let wanted = try XCTUnwrap(expect as? [String: Any], name)
+                let use: (String, Int)
+                switch pick.use {
+                case .cover: use = ("cover", -1)
+                case .scene(let index): use = ("scene", index)
+                case .none: use = ("none", -1)
+                }
+                XCTAssertEqual(use.0, wanted["use"] as? String, name)
+                XCTAssertEqual(use.1, wanted["index"] as? Int, name)
+                XCTAssertEqual(pick.face?.rawValue, wanted["face"] as? String, name)
+            case "ThumbnailTimes":
+                let times = ThumbnailRule.sceneTimes(duration: number(args[0]), limit: Int(number(args[1])))
+                let wanted = (expect as? [Any] ?? []).map { number($0) }
+                XCTAssertEqual(times.count, wanted.count, name)
+                for (time, want) in zip(times, wanted) { XCTAssertEqual(time, want, accuracy: 0.0001, name) }
+            case "ThumbnailCoverFace":
+                let faces = (args[0] as? [[String: Any]] ?? []).map { (neighbors: Int(number($0["neighbors"])), width: number($0["w"])) }
+                XCTAssertEqual(ThumbnailRule.coverFace(faces, ratio: number(args[1])), expect as? Bool, name)
+            case "ThumbnailRealFace":
+                XCTAssertEqual(ThumbnailRule.realFaceBonus(width: number(args[0]), centerX: number(args[1])), number(expect), accuracy: 0.001, name)
+            case "ThumbnailSamePrint":
+                XCTAssertEqual(ThumbnailRule.samePrint(pixels(args[0]), pixels(args[1])), expect as? Bool, name)
+            default: XCTFail("確かめていない例：\(name)")
+            }
+            checked[call, default: 0] += 1
+        }
+        XCTAssertEqual(checked.count, 5)
+        XCTAssertGreaterThanOrEqual(checked["ThumbnailPick"] ?? 0, 15)
+    }
+
+    func testPicturePrintAndRotationKeepThePicture() {
+        // 上下を切り落とした表紙と、元の動画の場面を、同じ絵とみなす
+        func color(_ x: Int, _ y: Int) -> UInt8 { ((x / 20) * 7 + (y / 20) * 5) % 4 < 2 ? 220 : 30 }
+        func rgba(_ width: Int, _ height: Int, top: Int = 0) -> [UInt8] {
+            (0..<(width * height)).flatMap { index -> [UInt8] in let v = color(index % width, index / width + top); return [v, v, v, 255] }
+        }
+        let scene = rgba(320, 240), cover = rgba(320, 180, top: 30)
+        let a = ThumbnailRule.picturePrint(rgba: scene, width: 320, height: 240, aspect: 320.0 / 180)
+        XCTAssertEqual(a.count, 256)
+        XCTAssertTrue(ThumbnailRule.samePrint(a, ThumbnailRule.picturePrint(rgba: cover, width: 320, height: 180)))
+        XCTAssertFalse(ThumbnailRule.samePrint(ThumbnailRule.picturePrint(rgba: scene, width: 320, height: 240), ThumbnailRule.picturePrint(rgba: cover, width: 320, height: 180)))
+
+        var small = [UInt8](repeating: 255, count: 8 * 4 * 4)
+        small[(1 * 8 + 6) * 4] = 7 // 右上寄りの1画素
+        let half = ThumbnailRule.rotated(rgba: small, width: 8, height: 4, degrees: 180)
+        XCTAssertEqual([half.width, half.height], [8, 4])
+        XCTAssertEqual(half.rgba[(2 * 8 + 1) * 4], 7)
+        let tilted = ThumbnailRule.rotated(rgba: small, width: 8, height: 4, degrees: 20)
+        XCTAssertTrue(tilted.width > 8 && tilted.height > 4)
+        XCTAssertEqual(Array(tilted.rgba.prefix(4)), [128, 128, 128, 255], "外側は灰色")
+    }
+
+    /// 市松模様の画像（不良と判定されない）。
+    private func pattern(_ width: Int, _ height: Int, _ first: (UInt8, UInt8, UInt8) = (230, 120, 60), _ second: (UInt8, UInt8, UInt8) = (40, 90, 200)) -> UIImage {
+        makeImage(width: width, height: height) { x, y in (x * 16 / width + y * 9 / height).isMultiple(of: 2) ? first : second }
+    }
+
+    /// 前半は真っ黒、後半は市松模様の動画（10コマ/秒）。
+    private func makeVideo(seconds: Double, darkUntil: Double) async throws -> URL {
+        let url = directory.appendingPathComponent("video-\(UUID().uuidString).mp4")
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 180])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: 320, kCVPixelBufferHeightKey as String: 180])
+        writer.add(input)
+        XCTAssertTrue(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        for index in 0..<Int(seconds * 10) {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 5_000_000) }
+            var buffer: CVPixelBuffer?
+            CVPixelBufferCreate(nil, 320, 180, kCVPixelFormatType_32BGRA, nil, &buffer)
+            let pixel = try XCTUnwrap(buffer)
+            CVPixelBufferLockBaseAddress(pixel, [])
+            if let base = CVPixelBufferGetBaseAddress(pixel)?.assumingMemoryBound(to: UInt8.self) {
+                let row = CVPixelBufferGetBytesPerRow(pixel), dark = Double(index) / 10 < darkUntil
+                for y in 0..<180 {
+                    for x in 0..<320 {
+                        let o = y * row + x * 4, first = (x / 20 + y / 20).isMultiple(of: 2)
+                        base[o] = dark ? 0 : (first ? 60 : 200); base[o + 1] = dark ? 0 : (first ? 120 : 90); base[o + 2] = dark ? 0 : (first ? 230 : 40); base[o + 3] = 255
+                    }
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(pixel, [])
+            XCTAssertTrue(adaptor.append(pixel, withPresentationTime: CMTime(value: CMTimeValue(index), timescale: 10)))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed, "\(String(describing: writer.error))")
+        return url
+    }
+
+    /// 画像が不良の曲は、動画の中の場面に替わる。使える画像・読めない動画・中止のときは、今の画像を残す。
+    func testVideoScenesReplaceOnlyBadPicturesAndFailuresKeepTheOldOne() async throws {
+        let covers = directory.appendingPathComponent("covers", isDirectory: true)
+        try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
+        let video = try await makeVideo(seconds: 6, darkUntil: 3), broken = directory.appendingPathComponent("broken.mp4")
+        try Data("broken".utf8).write(to: broken)
+        let black = try XCTUnwrap(makeImage(width: 320, height: 180) { _, _ in (0, 0, 0) }.jpegData(compressionQuality: 0.9))
+        let good = try XCTUnwrap(pattern(640, 360, (240, 60, 60), (20, 60, 120)).jpegData(compressionQuality: 0.9))
+        let store = ArtworkStore(directory: covers)
+        let bad = "bili:BV1bad:p1", kept = "bili:BV1kept:p1", unreadable = "bili:BV1broken:p1", empty = "local:new.mp4"
+        try black.write(to: store.coverFile(bad)); try good.write(to: store.coverFile(kept)); try black.write(to: store.coverFile(unreadable))
+
+        await store.prepareForDownloadedVideo(file: video, key: bad, duration: 6, videoHeight: 180)
+        XCTAssertNotEqual(try Data(contentsOf: store.coverFile(bad)), black)
+        XCTAssertFalse(ArtworkStore.isFlat(try XCTUnwrap(store.image(for: bad))), "真っ黒な前半ではなく、後半の場面を選ぶ")
+        XCTAssertEqual(store.pick(for: bad), ArtworkStore.Pick(face: nil, scanned: true))
+        XCTAssertTrue(store.isJudged(bad, hasVideo: true))
+
+        await store.prepareForDownloadedVideo(file: video, key: kept, duration: 6, videoHeight: 180)
+        XCTAssertEqual(try Data(contentsOf: store.coverFile(kept)), good, "顔のある場面がなければ、使える画像は替えない")
+        XCTAssertTrue(store.isJudged(kept, hasVideo: true))
+
+        await store.prepareForDownloadedVideo(file: broken, key: unreadable, duration: 6, videoHeight: 180)
+        XCTAssertEqual(try Data(contentsOf: store.coverFile(unreadable)), black)
+        XCTAssertFalse(store.isJudged(unreadable, hasVideo: true), "読めなかった動画は、調べ終えたことにしない")
+
+        let made = await store.makeFrame(fromFile: video, key: empty)
+        XCTAssertTrue(made)
+        XCTAssertTrue(store.isJudged(empty, hasVideo: true))
+
+        // 結果は、起動し直しても残る。0.8.1までの記録（version 1）は読まず、画像を残して選び直す
+        let state = directory.appendingPathComponent("artwork-state.json")
+        let end = Date().addingTimeInterval(5)
+        while ArtworkStore(directory: covers).pick(for: empty) == nil, Date() < end { try await Task.sleep(nanoseconds: 20_000_000) }
+        let again = ArtworkStore(directory: covers)
+        XCTAssertTrue(again.isJudged(bad, hasVideo: true) && again.isJudged(empty, hasVideo: true))
+        try Data(#"{"version":1,"improvedKeys":["bili:BV1kept:p1"]}"#.utf8).write(to: state)
+        let old = ArtworkStore(directory: covers)
+        XCTAssertFalse(old.isJudged(kept, hasVideo: false))
+        XCTAssertNotNil(old.image(for: kept))
     }
 
     func testFrameQualityRejectsFlatAndDarkImagesAndScoresRichImages() {
@@ -74,19 +220,8 @@ final class ArtworkTests: XCTestCase {
         XCTAssertGreaterThan(quality.score, 0)
     }
 
-    func testAnimeFaceDetectorLoadsCascadeAndProtectsCenterPillarbox() {
+    func testAnimeFaceDetectorLoadsCascadeAndScoresFaces() {
         XCTAssertTrue(AnimeFaceDetector.isAvailable, "共通 lbpcascade_animeface.json をバンドルから読み込める")
-        let jacket = makeImage(width: 160, height: 90) { x, y in
-            if x >= 35 && x < 125 {
-                let s = (x + y).isMultiple(of: 2)
-                return s ? (230, 200, 180) : (120, 80, 60)
-            }
-            return (140, 150, 160)
-        }
-        let rendered = AnimeFaceDetector.renderRGBA(cgImage: jacket.cgImage!, maxSide: 256)!
-        XCTAssertTrue(AnimeFaceDetector.detectCenterPillarbox(rgba: rendered.rgba, width: rendered.width, height: rendered.height))
-        XCTAssertEqual(ArtworkStore.detectFocus(for: jacket.cgImage!), .center)
-
         let bonus = AnimeFaceDetector.faceBonus(for: [
             AnimeFaceDetector.Face(x: 0.35, y: 0.2, width: 0.25, height: 0.4, cx: 0.475, cy: 0.4, neighbors: 30, areaRatio: 0.1, faceStd: 50, faceEdge: 28, clarity: 1.0)
         ])
@@ -201,10 +336,7 @@ final class ArtworkTests: XCTestCase {
         XCTAssertNil(DashFrameFetcher.parseSidx(Data([0, 1, 2, 3]), indexEnd: 100))
     }
 
-    func testRepresentativeSecondsAllowedURLsAnd1920Cap() throws {
-        XCTAssertEqual(DashFrameFetcher.representativeSeconds(duration: 200), [56, 108, 150])
-        XCTAssertEqual(DashFrameFetcher.representativeSeconds(duration: 0), [25, 60, 100])
-        XCTAssertEqual(DashFrameFetcher.representativeSeconds(duration: 1.5), [0])
+    func testAllowedURLsAnd1920Cap() throws {
         XCTAssertEqual(ArtworkStore.maxSavedSide, 1920)
 
         XCTAssertTrue(DashFrameFetcher.isAllowedMediaURL(URL(string: "https://upos-sz-mirrorcos.bilivideo.com/a.m4s")!))
@@ -216,10 +348,11 @@ final class ArtworkTests: XCTestCase {
         let legacyJSON = #"{"id":"j1","key":"bili:BV1xx411c7mD:p1","kind":"video","title":"t","quality":360,"duration":120,"layout":"dash","streams":[],"createdAt":1}"#
         let decoded = try JSONDecoder().decode(DownloadJob.self, from: Data(legacyJSON.utf8))
         XCTAssertNil(decoded.thumbnailVideo)
+        XCTAssertNil(decoded.probeVideo)
         XCTAssertNil(decoded.referer)
     }
 
-    func testClearAllAndLegacyConsolidationKeepSingleImagePerTrackAndPreserveOtherFiles() async throws {
+    func testLegacyConsolidationKeepsSingleImagePerTrackAndPreservesOtherFiles() async throws {
         let coversDir = directory.appendingPathComponent("thumbnails", isDirectory: true)
         let videoFramesDir = directory.appendingPathComponent("video-frames", isDirectory: true)
         let framesDir = directory.appendingPathComponent("frames", isDirectory: true)
@@ -260,18 +393,11 @@ final class ArtworkTests: XCTestCase {
         let mergedImage = try XCTUnwrap(store.image(for: key))
         XCTAssertEqual(Int(mergedImage.size.width), 64, "優先されていた video-frames 側が正本へ引き継がれる")
 
-        let revBefore = store.revision
-        let cleared = store.clearAll()
-        XCTAssertEqual(cleared.files, 2, "採用画像1枚と .none マーカーを削除")
-        XCTAssertEqual(store.cacheSummary().files, 0)
-        XCTAssertGreaterThan(store.revision, revBefore)
-        XCTAssertNil(store.image(for: key))
-        XCTAssertFalse(store.hasImage(for: key))
         XCTAssertTrue(FileManager.default.fileExists(atPath: unmanaged.path), "管理外の拡張子ファイルは消さない")
         XCTAssertTrue(FileManager.default.fileExists(atPath: mediaFile.path), "保存済みメディアファイルは消さない")
     }
 
-    func testRebuildAllArtworkClearsLegacyImagesAndFetchesHighResCovers() async throws {
+    func testReselectingAllArtworkReplacesOldImagesAndKeepsThemWhenRefused() async throws {
         let coversDir = directory.appendingPathComponent("thumbnails", isDirectory: true)
         let framesDir = directory.appendingPathComponent("frames", isDirectory: true)
         let mediaDir = directory.appendingPathComponent("downloads", isDirectory: true)
@@ -287,9 +413,7 @@ final class ArtworkTests: XCTestCase {
         try makeImage(width: 16, height: 9) { _, _ in (20, 20, 200) }.jpegData(compressionQuality: 0.8)!.write(to: legacyFrame)
         try makeImage(width: 64, height: 36) { _, _ in (200, 20, 20) }.jpegData(compressionQuality: 0.8)!.write(to: legacyCover)
 
-        let hiResData = makeImage(width: 1280, height: 720) { x, y in
-            (UInt8((x * 255) / 1280), UInt8((y * 255) / 720), 180)
-        }.jpegData(compressionQuality: 0.85)!
+        let hiResData = pattern(1280, 720).jpegData(compressionQuality: 0.85)!
         let view: [String: Any] = [
             "code": 0,
             "data": [
@@ -336,9 +460,9 @@ final class ArtworkTests: XCTestCase {
             EntryItem(id: "e1", title: "曲A", type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/BV1aaaaaaaaa/"),
             EntryItem(id: "e2", title: "曲A（別リスト）", type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/BV1aaaaaaaaa/")
         ]
-        service.rebuildAllArtwork(entries: entries, mediaDirectory: directory.appendingPathComponent("media"), clearExisting: true)
+        service.rebuildAllArtwork(entries: entries, mediaDirectory: directory.appendingPathComponent("media"), reselect: true)
 
-        let deadline = Date().addingTimeInterval(15)
+        let deadline = Date().addingTimeInterval(30)
         while Date() < deadline {
             if let state = service.artworkRefresh, !state.isRunning { break }
             try await Task.sleep(nanoseconds: 50_000_000)
@@ -354,6 +478,86 @@ final class ArtworkTests: XCTestCase {
         XCTAssertEqual(Int(updatedImage.size.width * updatedImage.scale), 1280, "1280px の最新表紙へ置き換わっている")
         let viewCalls = StubProtocol.requests.filter { $0.url?.path == "/x/web-interface/view" }.count
         XCTAssertEqual(viewCalls, 1)
+
+        // 制限の応答があれば止まり、今の画像は残る。決め終えた印は外れているので、あとで選び直される
+        let bytes = try Data(contentsOf: legacyCover)
+        XCTAssertTrue(artwork.isJudged(key, hasVideo: false))
+        StubProtocol.install { _ in (412, Data()) }
+        service.rebuildAllArtwork(entries: entries, mediaDirectory: directory.appendingPathComponent("media"), reselect: true)
+        let end = Date().addingTimeInterval(30)
+        while Date() < end, service.artworkRefresh?.isRunning == true { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertEqual(service.artworkRefresh?.statusMessage?.contains("制限の応答"), true)
+        XCTAssertEqual(StubProtocol.requests.count, 1)
+        XCTAssertEqual(try Data(contentsOf: legacyCover), bytes)
+        XCTAssertFalse(artwork.isJudged(key, hasVideo: false))
+    }
+
+    /// 起動後の選び直し：画像がある曲だけを1度ずつ確かめ、失敗しても画像を残す。複数パートの曲は、表紙を取り直さない。
+    func testBackgroundReselectionChecksEachPublishedCoverOnce() async throws {
+        let covers = directory.appendingPathComponent("thumbnails", isDirectory: true), mediaDir = directory.appendingPathComponent("downloads", isDirectory: true)
+        for folder in [covers, mediaDir] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let published = try XCTUnwrap(pattern(1280, 720).jpegData(compressionQuality: 0.85))
+        let old = try XCTUnwrap(pattern(320, 180, (240, 60, 60), (20, 60, 120)).jpegData(compressionQuality: 0.85))
+        StubProtocol.install { request in
+            let query = request.url?.query ?? ""
+            switch (request.url?.host, request.url?.path ?? "") {
+            case ("api.bilibili.com", "/x/web-interface/view"):
+                if query.contains("BV1ccccccccc") { return (200, Data(#"{"code":-404,"message":"gone"}"#.utf8)) }
+                if query.contains("BV1ddddddddd") { return (503, Data()) }
+                let id = query.contains("BV1aaaaaaaaa") ? "BV1aaaaaaaaa" : "BV1bbbbbbbbb"
+                return (200, try! JSONSerialization.data(withJSONObject: ["code": 0, "data": ["bvid": id, "aid": 1, "title": "t", "duration": 120, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 120]]]]))
+            case ("i0.hdslb.com", "/pic.jpg"): return (200, published)
+            default: return (404, Data())
+            }
+        }
+        let core = try SharedCore(bundle: Bundle(for: SharedCore.self))
+        let biliCore = try BiliCore(bundle: Bundle(for: SharedCore.self), host: BilibiliHost(cookies: BilibiliCookieVault(vault: MemoryVault()), session: StubProtocol.session()))
+        let artwork = ArtworkStore(directory: covers, configuration: StubProtocol.session().configuration)
+        let service = DownloadService(
+            catalog: DownloadCatalog(url: directory.appendingPathComponent("downloads.json"), mediaDirectory: mediaDir),
+            bilibili: BilibiliService(core: biliCore),
+            downloader: MediaDownloader(configuration: StubProtocol.session().configuration),
+            transfers: BackgroundTransfers(configuration: StubProtocol.session().configuration, identifier: "test-bg-\(UUID().uuidString)", jobsDirectory: directory.appendingPathComponent("jobs"), stagingRoot: mediaDir),
+            core: core,
+            directory: mediaDir,
+            cacheDirectory: directory.appendingPathComponent("cache")
+        )
+        service.artwork = artwork
+        service.thumbnailStartDelayNanoseconds = 0
+        service.thumbnailIntervalNanoseconds = 0
+        service.thumbnailCoverInterval = 0
+        service.thumbnailRefreshReady = { true }
+        service.thumbnailNetworkReady = { true }
+        await service.start()
+        // a：取り直せる　b：画像がない（対象外）　c：削除済み　d：一時的な失敗　e：複数パート
+        let urls = ["a": "BV1aaaaaaaaa/", "b": "BV1bbbbbbbbb/", "c": "BV1ccccccccc/", "d": "BV1ddddddddd/", "e1": "BV1eeeeeeeee/", "e2": "BV1eeeeeeeee/?p=2"]
+        let entries = urls.sorted { $0.key < $1.key }.map { EntryItem(id: $0.key, title: $0.key, type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/" + $0.value) }
+        let keys = await service.refreshKeys(entries: entries)
+        XCTAssertEqual(keys.count, 6)
+        for id in ["a", "c", "d", "e1", "e2"] { try old.write(to: artwork.coverFile(try XCTUnwrap(keys[id]))) }
+
+        func settle() async throws {
+            service.refreshThumbnails(entries: entries, mediaDirectory: directory.appendingPathComponent("media"))
+            let end = Date().addingTimeInterval(60)
+            while service.thumbnailRefresh.task != nil, Date() < end { try await Task.sleep(nanoseconds: 20_000_000) }
+            XCTAssertNil(service.thumbnailRefresh.task)
+        }
+        try await settle()
+        func views() -> Int { StubProtocol.requests.filter { $0.url?.path == "/x/web-interface/view" }.count }
+        XCTAssertEqual(views(), 3, "画像のない曲・複数パートの曲は問い合わせない")
+        XCTAssertEqual(Int(artwork.image(for: keys["a"])?.size.width ?? 0), 1280)
+        XCTAssertFalse(artwork.hasKnownImage(for: keys["b"]))
+        for id in ["c", "d", "e1", "e2"] {
+            let key = try XCTUnwrap(keys[id])
+            XCTAssertEqual(try Data(contentsOf: artwork.coverFile(key)), old, id)
+            XCTAssertTrue(artwork.isJudged(key, hasVideo: false), id)
+            XCTAssertEqual(artwork.pick(for: key)?.wait, id == "d" ? true : nil, "一時的な失敗だけを、次の起動で確かめ直す")
+        }
+        try await settle()
+        XCTAssertEqual(views(), 3, "同じ起動の間は、二度問い合わせない")
+        service.thumbnailRefresh.handled.removeAll()
+        try await settle()
+        XCTAssertEqual(views(), 4, "次の起動では、確かめられなかった曲だけを問い合わせる")
     }
 
     func testSquareCover16x10KeepsBoundsWithWide16x9Image() {
@@ -394,7 +598,7 @@ final class ArtworkTests: XCTestCase {
         XCTAssertLessThanOrEqual(longest, ArtworkStore.listThumbnailMaxPixel + 1, "一覧用縮小サイズ上限へ収まる")
         XCTAssertGreaterThan(longest, 100)
 
-        await artwork.clearArtwork(for: key)
+        XCTAssertEqual(artwork.removeImages(named: [ArtworkStore.name(key)]).count, 1)
         XCTAssertFalse(artwork.hasKnownImage(for: key))
         XCTAssertNil(artwork.thumbnailImage(for: key))
     }
@@ -440,10 +644,10 @@ final class ArtworkTests: XCTestCase {
         artwork.rows.prefetch([late])
         try await waitUntil { artwork.rows.cached(late) != nil }
 
-        // 整理・全削除のあとに、古い画像を出さない
+        // 整理のあとに、古い画像を出さない
         _ = artwork.removeImages(named: [ArtworkStore.name(keys[0])])
         XCTAssertNil(artwork.rows.cached(keys[0]))
-        _ = artwork.clearAll()
+        _ = artwork.removeImages(named: [ArtworkStore.name(late)])
         XCTAssertNil(artwork.rows.cached(late))
     }
 
@@ -513,9 +717,7 @@ final class ArtworkTests: XCTestCase {
         let coversDir = directory.appendingPathComponent("covers", isDirectory: true)
         try FileManager.default.createDirectory(at: coversDir, withIntermediateDirectories: true)
         let key = "bili:BV1samecover:p1"
-        let audioCover = makeImage(width: 640, height: 360) { x, y in
-            (UInt8((x * 255) / 640), UInt8((y * 255) / 360), 160)
-        }
+        let audioCover = pattern(640, 360)
         let coverData = try XCTUnwrap(audioCover.jpegData(compressionQuality: 0.9))
         let coverFile = coversDir.appendingPathComponent("bili_BV1samecover_p1.jpg")
         try coverData.write(to: coverFile)
@@ -523,10 +725,11 @@ final class ArtworkTests: XCTestCase {
         let store = ArtworkStore(directory: coversDir)
         // 1) 音声のみ保存時に正常表紙を確定
         await store.prepareForDownloadedAudio(key: key, duration: 120)
-        XCTAssertTrue(store.isVideoArtworkReady(for: key))
+        XCTAssertTrue(store.isJudged(key, hasVideo: false))
+        XCTAssertFalse(store.isJudged(key, hasVideo: true), "顔のない表紙は、動画を保存したときに、動画の中を調べる")
         let bytesAfterAudio = try Data(contentsOf: coverFile)
 
-        // 2) 後から動画を追加保存しても、音声時に確定したサムネイルがそのまま維持され画像ファイルも増えない
+        // 2) 後から保存した動画に顔のある場面がなければ（ここでは読めない動画）、画像はそのままで、ファイルも増えない
         let dummyVideo = directory.appendingPathComponent("dummy.mp4")
         try Data("not-needed".utf8).write(to: dummyVideo)
         await store.prepareForDownloadedVideo(file: dummyVideo, key: key, duration: 120, videoHeight: 720)

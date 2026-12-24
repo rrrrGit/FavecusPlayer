@@ -930,7 +930,7 @@ struct TitleCleanupWordsView: View {
     }
 }
 
-/// 古いサムネイルキャッシュを一括削除して全曲を最新画質（最大1920px・1曲1枚）で再取得・再生成する管理画面。
+/// サムネイルの一括の選び直し・未取得分の取得をする管理画面。
 struct ArtworkRefreshView: View {
     @ObservedObject var store: LibraryStore
     @ObservedObject var artwork: ArtworkStore
@@ -993,7 +993,7 @@ private struct ArtworkRefreshContent: View {
             } header: {
                 Text("現在の状態")
             } footer: {
-                Text("旧版で保存された低画質サムネイルを含むサムネイル専用キャッシュのみが対象です。曲・プレイリスト・保存済みの動画や音声ファイルは削除されません。")
+                Text("サムネイルは、人物の顔がある画像を優先して自動で選びます。まだ選び直していない曲は、アプリを開いている間に少しずつ選び直します。")
             }
 
             if let progress = downloads.artworkRefresh {
@@ -1039,12 +1039,12 @@ private struct ArtworkRefreshContent: View {
                 Button {
                     confirmRebuild = true
                 } label: {
-                    Label("古いサムネイルを削除してすべて更新", systemImage: "arrow.triangle.2.circlepath")
+                    Label("すべてのサムネイルを選び直す", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .disabled(isRunning)
 
                 Button {
-                    downloads.rebuildAllArtwork(entries: allEntries, mediaDirectory: store.mediaDirectory, clearExisting: false)
+                    downloads.rebuildAllArtwork(entries: allEntries, mediaDirectory: store.mediaDirectory, reselect: false)
                 } label: {
                     Label("未取得のサムネイルのみ取得", systemImage: "photo.badge.plus")
                 }
@@ -1052,7 +1052,7 @@ private struct ArtworkRefreshContent: View {
             } header: {
                 Text("操作")
             } footer: {
-                Text("「古いサムネイルを削除してすべて更新」は、古い低画質画像をすべて削除したあと、ライブラリ内の全曲を最新画質（最大1920px・1曲1枚保存）で取得し直します。1:1枠は常に中央を切り抜きます。途中で中止した場合や制限がかかった場合は、「未取得のサムネイルのみ取得」から続きを再開できます。")
+                Text("「すべてのサムネイルを選び直す」は、公開されている動画のサムネイルを取得し直し、人物の顔がなければ、保存した動画の中から顔のある場面を探します。新しい画像を用意できた曲だけを差し替え、用意できない曲は今の画像を残します。途中で中止した場合は、残りの曲を、あとで少しずつ選び直します。")
             }
         }
         .scrollContentBackground(.hidden)
@@ -1070,12 +1070,12 @@ private struct ArtworkRefreshContent: View {
             }
         }
         .confirmationDialog(
-            "保存済みのサムネイル画像（古い低画質画像を含む）をすべて削除し、ライブラリ内の全曲を最新画質で取得し直します。曲・プレイリスト・保存済みの動画や音声は消えません。",
+            "ライブラリ内の全曲のサムネイルを選び直します。曲が多いと時間がかかり、画像の取得に通信を使います。新しい画像を用意できない曲は、今の画像が残ります。",
             isPresented: $confirmRebuild,
             titleVisibility: .visible
         ) {
-            Button("削除してすべて更新", role: .destructive) {
-                downloads.rebuildAllArtwork(entries: allEntries, mediaDirectory: store.mediaDirectory, clearExisting: true)
+            Button("すべて選び直す") {
+                downloads.rebuildAllArtwork(entries: allEntries, mediaDirectory: store.mediaDirectory, reselect: true)
             }
             Button("キャンセル", role: .cancel) {}
         }

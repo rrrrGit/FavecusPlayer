@@ -254,11 +254,11 @@ struct PlaylistDetail: View {
         .disabled(services.player == nil)
     }
 
-    private func refreshArtwork(clear: Bool) {
+    private func refreshArtwork(reselect: Bool) {
         guard let document = store.document, let downloads = services.downloads else { return }
         let target = includeChildArtwork ? document.branch(parentId).flatMap(\.entries) : entries
         downloads.rebuildAllArtwork(entries: document.playlists.flatMap(\.entries), mediaDirectory: store.mediaDirectory,
-                                    clearExisting: clear, scope: Set(target.map(\.id)))
+                                    reselect: reselect, scope: Set(target.map(\.id)))
         activeSheet = nil
     }
 
@@ -266,9 +266,9 @@ struct PlaylistDetail: View {
         NavigationStack {
             Form {
                 Toggle("子プレイリストも対象にする", isOn: $includeChildArtwork).disabled(parent?.childIds.isEmpty != false)
-                Button("未取得のサムネイルのみ取得") { refreshArtwork(clear: false) }
-                Button("古いサムネイルを削除してすべて更新", role: .destructive) { refreshArtwork(clear: true) }
-                Text("同じ曲の画像はほかのリストでも更新されます。進捗は設定から確認できます。").font(.footnote)
+                Button("未取得のサムネイルのみ取得") { refreshArtwork(reselect: false) }
+                Button("すべてのサムネイルを選び直す") { refreshArtwork(reselect: true) }
+                Text("選び直しでは、人物の顔がある画像を優先します。新しい画像を用意できない曲は、今の画像が残ります。同じ曲の画像はほかのリストでも更新されます。進捗は設定から確認できます。").font(.footnote)
             }
             .scrollContentBackground(.hidden)
             .background(Theme.background)

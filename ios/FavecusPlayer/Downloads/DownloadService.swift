@@ -72,7 +72,13 @@ final class DownloadService: ObservableObject, MediaProvider {
     private var jobRecords: [String: String] = [:] // ジョブID → 記録ID（進み具合の表示用）
     var fetching: [String: Task<URL, Error>] = [:]
     private var batchTask: Task<Void, Never>?
-    var localFrameTask: Task<Void, Never>?
+    /// 保存済みのサムネイルの選び直し（DownloadService+Thumbnails.swift）。間隔・条件は、テストで差し替える。
+    let thumbnailRefresh = ThumbnailRefreshState()
+    var thumbnailStartDelayNanoseconds: UInt64 = 10_000_000_000
+    var thumbnailIntervalNanoseconds: UInt64 = 300_000_000
+    var thumbnailCoverInterval: TimeInterval = 4
+    var thumbnailRefreshReady: (() -> Bool)?
+    var thumbnailNetworkReady: (() -> Bool)?
     var framesTask: Task<Void, Never>?
     var frameFailures: [String: Date] = [:]
     private var batchID = 0
@@ -106,7 +112,7 @@ final class DownloadService: ObservableObject, MediaProvider {
     private var autoDownloadPaused = false
     private var autoDownloadTask: Task<Void, Never>?
     private var autoDownloadDocumentProvider: (() -> LibraryDocument?)?
-    private let wifiMonitor = WiFiStatusMonitor()
+    let wifiMonitor = WiFiStatusMonitor()
     var served: [URL] = []                // 直近に再生へ渡した一時ファイル（容量の整理で消さない）
     static let cacheLimit: Int64 = 500 * 1024 * 1024
     static let defaultMaxRetries = 4
@@ -1025,7 +1031,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 JobStream(urls: stream.urls, size: stream.size, ext: effectiveKind == "audio" || (media.layout == "dash" && chosenStreams.count == 2 && index == 1) ? "m4a" : "mp4")
             }
             try Task.checkCancellation() // ここから先は、ジョブを作って取得を始める
-            var made = DownloadJob(id: UUID().uuidString.lowercased(), key: key, kind: effectiveKind, title: title, quality: chosenHeight, duration: media.duration, layout: useLocalAudio ? "dash-local" : media.layout, streams: streams, createdAt: Date().timeIntervalSince1970, referer: url, thumbnailURL: media.thumbnailURL, thumbnailVideo: media.thumbnailVideo, retryCount: currentAttempt, requestedHeight: effectiveKind == "video" ? height : 720, codec: effectiveKind == "video" ? media.codec : nil, preferHevc: useHevc)
+            var made = DownloadJob(id: UUID().uuidString.lowercased(), key: key, kind: effectiveKind, title: title, quality: chosenHeight, duration: media.duration, layout: useLocalAudio ? "dash-local" : media.layout, streams: streams, createdAt: Date().timeIntervalSince1970, referer: url, thumbnailURL: media.thumbnailURL, thumbnailVideo: media.thumbnailVideo, probeVideo: effectiveKind == "audio" ? media.probeVideo : nil, retryCount: currentAttempt, requestedHeight: effectiveKind == "video" ? height : 720, codec: effectiveKind == "video" ? media.codec : nil, preferHevc: useHevc)
             if effectiveKind == "video" { made.hevcFailure = hevcFailure }
             job = made
             jobRecords[made.id] = made.recordId
@@ -1262,13 +1268,13 @@ final class DownloadService: ObservableObject, MediaProvider {
                 if let failure = job.hevcFailure { record.codecNote = "HEVCを結合できず、\(saved)で保存しました：\(failure)" }
                 else if job.preferHevc, job.codec == nil { record.codecNote = "HEVCの配信がないため、\(saved)で保存しました。" }
             }
-            // 案A／案2：動画保存はローカル2段階探索→勝った1箇所を1080p Range取得（360p/720p保存時）、音声保存は表紙不良時のみ代表3時点を1080p Range取得する
+            // サムネイル（規則は ThumbnailRule）：動画は保存したファイルの中を調べ、選んだ1場面だけを高画質の配信から取り出す。音声だけの保存は、表紙に顔がないときだけ、低画質の数場面を部分取得して調べる
             if let artwork {
-                let key = job.key, length = job.duration, thumbURL = job.thumbnailURL, thumbVideo = job.thumbnailVideo, referer = job.referer, quality = job.quality
+                let key = job.key, length = job.duration, thumbURL = job.thumbnailURL, thumbVideo = job.thumbnailVideo, probeVideo = job.probeVideo, referer = job.referer, quality = job.quality
                 if job.kind == "video" {
                     enqueueArtworkPost { await artwork.prepareForDownloadedVideo(file: destination, key: key, coverURL: thumbURL, duration: length, videoHeight: quality, thumbnailVideo: thumbVideo, referer: referer) }
                 } else {
-                    enqueueArtworkPost { await artwork.prepareForDownloadedAudio(key: key, coverURL: thumbURL, duration: length, thumbnailVideo: thumbVideo, referer: referer) }
+                    enqueueArtworkPost { await artwork.prepareForDownloadedAudio(key: key, coverURL: thumbURL, duration: length, probeVideo: probeVideo, thumbnailVideo: thumbVideo, referer: referer) }
                 }
             }
         } catch {

@@ -29,22 +29,27 @@ struct ResolvedMedia: Decodable, Equatable {
 
 enum BilibiliError: Error, CustomStringConvertible {
     /// stopBatch：続けて別の動画を試さず、止めて知らせる（ログイン要・リスク制御・混雑）。
-    case failed(String, stopBatch: Bool, httpStatus: Int? = nil, retryable: Bool = false)
+    /// apiCode：APIが返したエラーコード（削除・非公開などの見分けに使う）。
+    case failed(String, stopBatch: Bool, httpStatus: Int? = nil, retryable: Bool = false, apiCode: Int? = nil)
 
     var description: String {
-        switch self { case .failed(let message, _, _, _): return message }
+        switch self { case .failed(let message, _, _, _, _): return message }
     }
 
     var stopBatch: Bool {
-        switch self { case .failed(_, let stop, _, _): return stop }
+        switch self { case .failed(_, let stop, _, _, _): return stop }
     }
 
     var httpStatus: Int? {
-        switch self { case .failed(_, _, let status, _): return status }
+        switch self { case .failed(_, _, let status, _, _): return status }
     }
 
     var retryable: Bool {
-        switch self { case .failed(_, _, _, let canRetry): return canRetry }
+        switch self { case .failed(_, _, _, let canRetry, _): return canRetry }
+    }
+
+    var apiCode: Int? {
+        switch self { case .failed(_, _, _, _, let code): return code }
     }
 }
 
@@ -63,10 +68,10 @@ final class BilibiliService: @unchecked Sendable {
 
     /// 動画の情報だけを取得する（view API）。拒否・制限は、そのまま知らせる。
     func info(url: String) async throws -> VideoInfo {
-        struct Reply: Decodable { var title: String?; var duration: Double?; var thumbnailURL: String?; var error: String?; var stopBatch: Bool?; var httpStatus: Int?; var retryable: Bool? }
+        struct Reply: Decodable { var title: String?; var duration: Double?; var thumbnailURL: String?; var error: String?; var stopBatch: Bool?; var httpStatus: Int?; var retryable: Bool?; var apiCode: Int? }
         let request = String(decoding: try JSONSerialization.data(withJSONObject: ["url": url]), as: UTF8.self)
         let reply = try JSONDecoder().decode(Reply.self, from: Data(try await core.call("BiliInfo", request).utf8))
-        if let message = reply.error { throw BilibiliError.failed(message, stopBatch: reply.stopBatch == true, httpStatus: reply.httpStatus, retryable: reply.retryable == true) }
+        if let message = reply.error { throw BilibiliError.failed(message, stopBatch: reply.stopBatch == true, httpStatus: reply.httpStatus, retryable: reply.retryable == true, apiCode: reply.apiCode) }
         return VideoInfo(title: reply.title ?? "", duration: reply.duration ?? 0, thumbnailURL: reply.thumbnailURL)
     }
 

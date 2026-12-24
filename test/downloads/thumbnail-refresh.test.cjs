@@ -104,7 +104,7 @@ test('a deleted video keeps its judged picture without asking again, and an unre
 });
 
 test('requests stop after three failures in a row, or at once when Bilibili refuses with a code', async t => {
-  const run = async (details, loadImage) => { const h = Fixture(t, { details, loadImage }); for (let i = 1; i <= 6; i++) h.seed(`av90${i}`, { thumbnailURL: FIRST }); await h.open().Run(); assert.equal(h.asked.length, 6); return h.details.length; };
+  const run = async (details, loadImage) => { const h = Fixture(t, { details, loadImage }); for (let i = 1; i <= 6; i++) h.seed(`av90${i}`, { thumbnailURL: FIRST }); await h.open().Run(); assert.equal(h.asked.filter(request => request.file).length, 6); return h.details.length; };
   assert.equal(await run(() => { throw new Error('timeout'); }), 3); assert.equal(await run(undefined, () => { throw new Error('fetch failed'); }), 3);
   assert.equal(await run(() => { throw Object.assign(new Error('risk'), { apiCode: -352 }); }), 1);
   let count = 0; assert.equal(await run(undefined, () => { if (++count % 3) throw new Error('fetch failed'); return Jpeg(2); }), 6, '間に成功があれば続ける');
@@ -118,9 +118,16 @@ test('when the list cannot be written the work halts instead of judging and aski
   refresh.Start(); await new Promise(resolve => setTimeout(resolve, 20)); assert.equal(h.asked.length, count);
 });
 
-test('an audio download keeps a usable picture when the published thumbnail has no face', async t => {
-  const h = Fixture(t), record = h.seed('av41', { kind: 'audio', thumbnailURL: FIRST }); await h.open().Run();
-  assert.equal(h.asked[0].file, null); assert.equal(h.get(record).thumbnail.file, record.thumbnail.file); assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, face: null, scanned: false });
+test('without a face anywhere the published thumbnail is used unless it is bad or the old picture has a face', async t => {
+  for (const kind of ['video', 'audio']) for (const [published, now, replaced, face] of [[keep(), keep(), true, null], [keep(), keep(null, true), true, null], [keep(null, true), keep(), false, null], [keep(), keep('anime'), false, 'anime']]) {
+    const h = Fixture(t, { pick: request => request.image === Jpeg(2) ? published : now }), record = h.seed('av42', { kind, thumbnailURL: FIRST }); await h.open().Run();
+    assert.equal(cover(h, record) === Jpeg(2), replaced, `${kind} ${JSON.stringify([published, now])}`); assert.ok(cover(h, record)); assert.equal(h.get(record).thumbnailPick.face, face);
+  }
+});
+
+test('an audio download keeps a picture with a face when the published thumbnail has none', async t => {
+  const h = Fixture(t, { pick: request => request.image === Jpeg(2) || request.file ? keep() : keep('anime') }), record = h.seed('av41', { kind: 'audio', thumbnailURL: FIRST }); await h.open().Run();
+  assert.equal(h.asked[0].file, null); assert.equal(h.get(record).thumbnail.file, record.thumbnail.file); assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, face: 'anime', scanned: false });
   // 音声の側だけで決めた印が動画にも写っていたら、動画の中を調べる
   const video = h.seed('av42', { thumbnailPick: { rule: THUMBNAIL_RULE, face: null, scanned: false } }); await h.open().Run();
   assert.equal(path.basename(h.asked.at(-1).file), 'video.mp4'); assert.equal(h.get(video).thumbnailPick.scanned, true);

@@ -137,20 +137,6 @@ enum DashFrameFetcher {
         return last
     }
 
-    /// 音声のみ保存で表紙が未取得・不良のときに試す代表 3 時点（PC版 mp4-sidx.cjs と同一規則）。
-    nonisolated static func representativeSeconds(duration: Double) -> [Double] {
-        guard duration.isFinite, duration > 0 else { return [25, 60, 100] }
-        if duration < 2 { return [0] }
-        let maxSecond = max(1, floor(duration) - 1)
-        var seen: Set<Double> = []
-        var out: [Double] = []
-        for ratio in [0.28, 0.54, 0.75] {
-            let sec = max(1, min(maxSecond, floor(duration * ratio)))
-            if seen.insert(sec).inserted { out.append(sec) }
-        }
-        return out
-    }
-
     /// 複数時点の高画質フレームを 1080p DASH ストリームから Range 取得する（init + sidx は 1 回だけ取得）。
     nonisolated static func fetchFrames(
         stream: ThumbnailVideoStream,
@@ -197,7 +183,8 @@ enum DashFrameFetcher {
             guard let seg = pickSegment(in: sidx, at: seconds),
                   seg.endByte - seg.startByte + 1 <= maxSegmentBytes else { continue }
             if !fetchedSegments.insert(seg.startByte).inserted { continue }
-            guard let segData = await fetchRange(session: session, urls: stream.urls, start: seg.startByte, end: seg.endByte, referer: referer, maxBytes: maxSegmentBytes) else { continue }
+            // 取得できなければ、残りの時点も要求しない（制限の応答の可能性がある）
+            guard let segData = await fetchRange(session: session, urls: stream.urls, start: seg.startByte, end: seg.endByte, referer: referer, maxBytes: maxSegmentBytes) else { break }
             if let image = await decodeFrame(initData: initData, segmentData: segData, targetSeconds: seconds, segmentStart: seg.startTime, maxSide: maxSide) {
                 results.append((seconds, image))
             }

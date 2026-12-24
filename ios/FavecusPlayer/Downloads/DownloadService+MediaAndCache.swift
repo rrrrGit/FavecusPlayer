@@ -15,11 +15,6 @@ extension DownloadService {
         var stoppedByLimit = false
     }
 
-    @MainActor
-    private final class LocalFrameCursor {
-        var index = 0
-    }
-
     /// 曲を追加するときの動画情報（曲名・長さ）。
     func videoInfo(url: String) async throws -> VideoInfo { try await bilibili.info(url: url) }
 
@@ -29,16 +24,15 @@ extension DownloadService {
         await ensureFrame(key: key, url: url, coverURL: thumbnailURL)
     }
 
-    /// 曲のサムネイルを用意する（表紙優先・PC版と統一）。
-    /// ・未ダウンロード／音声のみ保存：高画質の表紙（pic）を取得（低解像度 videoshot 通信は行わない）。
-    /// ・ダウンロード済み動画あり（条件A）：表紙が単色・暗転・未取得のときだけ動画ファイルから最良フレームを採用し、スマートクロップ焦点を算出。
+    /// 曲のサムネイルを用意する（規則は ThumbnailRule）。
+    /// ・動画を保存していない曲：画像がなければ、表紙（公開されているサムネイル）を取得する。
+    /// ・動画を保存した曲：表紙に顔がなければ、動画の中から顔のある場面を探す。
     /// 戻り値：制限（ログイン要・混雑など）が出て、続けて要求してはいけないとき true。
     @discardableResult
     func ensureFrame(key: String, url: String, coverURL: String?) async -> Bool {
         guard let artwork else { return false }
-        if artwork.isVideoArtworkReady(for: key), artwork.hasCover(for: key) { return false }
         let savedVideo = savedFile(key: key, kind: "video")
-        if savedVideo == nil, artwork.hasCover(for: key) { return false }
+        if artwork.isJudged(key, hasVideo: savedVideo != nil) || (savedVideo == nil && artwork.hasCover(for: key)) { return false }
         // 取得に失敗した動画は、60秒のあいだ同じ要求を繰り返さない
         if let failedAt = frameFailures[key], Date().timeIntervalSince(failedAt) < 60 { return false }
         var resolvedCover = coverURL
@@ -68,7 +62,7 @@ extension DownloadService {
             guard let url = entry.url, let key = entryKeys[entry.id] else { continue }
             let savedVideo = savedFile(key: key, kind: "video")
             if savedVideo == nil, artwork.hasCover(for: key) { continue }
-            if savedVideo != nil, artwork.isVideoArtworkReady(for: key) { continue }
+            if savedVideo != nil, artwork.isJudged(key, hasVideo: true) { continue }
             if await ensureFrame(key: key, url: url, coverURL: nil) {
                 message = "サムネイルの取得を止めました：Bilibiliから制限の応答がありました。時間を置いてください。"
                 return
@@ -80,27 +74,24 @@ extension DownloadService {
     }
 
     /// ライブラリ全曲のサムネイルを更新する。
-    /// clearExisting == true のときは、旧低画質画像（frames/ を含む）と既存キャッシュをすべて削除してから全曲を最新画質（最大1920px）で再取得・再生成する。
-    /// clearExisting == false のときは、既存の新規サムネイルを保ったまま未取得分だけを補完する。
-    func rebuildAllArtwork(entries: [EntryItem], mediaDirectory: URL, clearExisting: Bool, scope: Set<String>? = nil) {
+    /// reselect == true のときは、公開されているサムネイルを取り直し、全曲を今の規則で選び直す。新しい画像を用意できた曲だけ差し替え、用意できない曲は今の画像を残す。
+    /// reselect == false のときは、画像がない曲・まだ動画の中を調べていない曲だけを補う。
+    func rebuildAllArtwork(entries: [EntryItem], mediaDirectory: URL, reselect: Bool, scope: Set<String>? = nil) {
         guard let artwork, artworkRefreshTask == nil, framesTask == nil else { return }
-        localFrameTask?.cancel()
-        localFrameTask = nil
         artworkRefresh = ArtworkRefreshState(
             isRunning: true,
             done: 0,
             total: 0,
             updated: 0,
             failed: 0,
-            currentTitle: clearExisting ? "古いサムネイルを削除しています…" : "対象を確認しています…",
+            currentTitle: "対象を確認しています…",
             statusMessage: nil
         )
         artworkRefreshTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.artworkRefreshTask = nil }
-            if clearExisting && scope == nil {
-                await self.cancelAllArtworkPosts()
-                _ = artwork.clearAll()
+            defer {
+                self.artworkRefreshTask = nil
+                if let folder = self.thumbnailRefresh.mediaDirectory { self.refreshThumbnails(entries: self.thumbnailRefresh.entries, mediaDirectory: folder) }
             }
             self.frameFailures.removeAll()
             let computedKeys = await self.refreshKeys(entries: entries)
@@ -123,10 +114,10 @@ extension DownloadService {
             for entry in entries {
                 if let scope, !scope.contains(entry.id) { continue }
                 if entry.type == "bilibili", entry.url != nil, let key = computedKeys[entry.id], seenKeys.insert(key).inserted {
-                    if !clearExisting {
+                    if !reselect {
                         let savedVideo = self.savedFile(key: key, kind: "video")
                         if savedVideo == nil, artwork.hasCover(for: key) { continue }
-                        if savedVideo != nil, artwork.isVideoArtworkReady(for: key) { continue }
+                        if savedVideo != nil, artwork.isJudged(key, hasVideo: true) { continue }
                     }
                     targets.append((key, entry))
                 } else if entry.type == "local", let name = entry.fileName {
@@ -134,7 +125,7 @@ extension DownloadService {
                     guard seenKeys.insert(key).inserted else { continue }
                     let file = mediaDirectory.appendingPathComponent(name)
                     guard FileManager.default.fileExists(atPath: file.path) else { continue }
-                    if !clearExisting, artwork.isVideoArtworkReady(for: key) || artwork.knownWithoutFrame(key) { continue }
+                    if !reselect, artwork.isJudged(key, hasVideo: true) || artwork.knownWithoutFrame(key) { continue }
                     targets.append((key, entry))
                 }
             }
@@ -147,19 +138,23 @@ extension DownloadService {
                     updated: 0,
                     failed: 0,
                     currentTitle: "",
-                    statusMessage: clearExisting
-                        ? "古いサムネイルを削除しました。更新対象の曲はありません。"
-                        : "すべての曲のサムネイルが取得済みです。"
+                    statusMessage: reselect ? "更新対象の曲はありません。" : "すべての曲のサムネイルが取得済みです。"
                 )
                 return
             }
 
+            // 先に「決め終えた」印だけを外す（画像は残す）。途中で止まっても、残りの曲は、あとで選び直される
+            if reselect {
+                artwork.forgetPicks(for: targets.map(\.key))
+                self.thumbnailRefresh.handled.subtract(targets.map(\.key))
+            }
+            let multiPart = self.multiPartKeys()
             let total = targets.count
             self.artworkRefresh = ArtworkRefreshState(isRunning: true, done: 0, total: total, updated: 0, failed: 0, currentTitle: "", statusMessage: nil)
 
             let cursor = ArtworkRefreshCursor()
             // ローカル動画・保存済みのみは4並列、Bilibili API 通信を伴う場合は安全に3並列で処理する。
-            let needsRemote = targets.contains { $0.entry.type == "bilibili" && !artwork.hasCover(for: $0.key) }
+            let needsRemote = targets.contains { $0.entry.type == "bilibili" && (reselect || !artwork.hasCover(for: $0.key)) }
             let workerCount = min(needsRemote ? 3 : 4, targets.count)
 
             let workers: [Task<Void, Never>] = (0..<workerCount).map { _ in
@@ -169,14 +164,12 @@ extension DownloadService {
                         guard cursor.index < targets.count else { break }
                         let item = targets[cursor.index]
                         cursor.index += 1
-                        if clearExisting && scope != nil { await artwork.clearArtwork(for: item.key) }
-                        if Task.isCancelled || cursor.stoppedByLimit { break }
                         let title = item.entry.title.isEmpty ? "（無題）" : item.entry.title
                         self.artworkRefresh = ArtworkRefreshState(isRunning: true, done: cursor.done, total: total, updated: cursor.updated, failed: cursor.failed, currentTitle: title, statusMessage: nil)
 
                         if item.entry.type == "local", let name = item.entry.fileName {
                             let file = mediaDirectory.appendingPathComponent(name)
-                            if await artwork.makeFrame(fromFile: file, key: item.key, force: clearExisting) {
+                            if await artwork.makeFrame(fromFile: file, key: item.key, force: reselect) {
                                 cursor.updated += 1
                             } else if !artwork.knownWithoutFrame(item.key) {
                                 cursor.failed += 1
@@ -185,24 +178,22 @@ extension DownloadService {
                             self.artworkRefresh = ArtworkRefreshState(isRunning: true, done: cursor.done, total: total, updated: cursor.updated, failed: cursor.failed, currentTitle: title, statusMessage: nil)
                         } else if let url = item.entry.url {
                             let savedVideo = self.savedFile(key: item.key, kind: "video")
-                            var resolvedCover: String?
-                            var requestedAPI = false
-                            if !artwork.hasCover(for: item.key) {
-                                requestedAPI = true
-                                do {
-                                    resolvedCover = try await self.bilibili.info(url: url).thumbnailURL
-                                } catch {
-                                    if (error as? BilibiliError)?.stopBatch == true {
-                                        cursor.stoppedByLimit = true
-                                        break
-                                    }
+                            var official: UIImage?
+                            let requestedAPI = !artwork.hasCover(for: item.key) || (reselect && !multiPart.contains(item.key))
+                            var wait = false
+                            if requestedAPI {
+                                switch await self.officialCover(url: url) {
+                                case .image(let image): official = image
+                                case .unavailable: break
+                                case .failed: wait = true
+                                case .refused:
+                                    cursor.stoppedByLimit = true
+                                    self.thumbnailRefresh.networkOff = true
                                 }
                             }
                             if Task.isCancelled || cursor.stoppedByLimit { break }
-                            if let file = savedVideo {
-                                await artwork.prepareForDownloadedVideo(file: file, key: item.key, coverURL: resolvedCover)
-                            } else {
-                                await artwork.fetch(key: item.key, urlString: resolvedCover)
+                            if official != nil || savedVideo != nil || artwork.hasImage(for: item.key) {
+                                await artwork.choose(ArtworkStore.ThumbnailRequest(official: official, file: savedVideo, wait: wait), for: item.key)
                             }
                             if artwork.hasCover(for: item.key) || artwork.hasVideoFrame(for: item.key) {
                                 cursor.updated += 1
@@ -231,11 +222,12 @@ extension DownloadService {
             let failed = cursor.failed
             let stoppedByLimit = cursor.stoppedByLimit
 
+            let rest = reselect ? "残りの曲は、アプリを開いている間に少しずつ選び直します。" : "「未取得のサムネイルのみ取得」から続きを再開できます。"
             let status: String
             if Task.isCancelled {
-                status = "サムネイルの更新を中止しました（\(updated)件更新済み）。「未取得のサムネイルのみ取得」から続きを再開できます。"
+                status = "サムネイルの更新を中止しました（\(updated)件更新済み）。\(rest)"
             } else if stoppedByLimit {
-                status = "Bilibiliから制限の応答があったため停止しました（\(updated)件更新済み）。時間を置いて「未取得のサムネイルのみ取得」から続きを再開してください。"
+                status = "Bilibiliから制限の応答があったため停止しました（\(updated)件更新済み）。\(reselect ? rest : "時間を置いて「未取得のサムネイルのみ取得」から続きを再開してください。")"
             } else if failed > 0 {
                 status = "サムネイルの更新が完了しました（\(updated)件更新・\(failed)件未取得）。"
             } else {
@@ -256,39 +248,6 @@ extension DownloadService {
     /// 実行中の全曲サムネイル更新を中止する（それまでに更新された画像は残る）。
     func cancelArtworkRefresh() {
         artworkRefreshTask?.cancel()
-    }
-
-    /// ローカルの動画ファイルのサムネイル（目標の場面）を最大4並列で作成する。映像のないファイル（音声だけ）は調べ直さない。
-    func ensureLocalFrames(entries: [EntryItem], mediaDirectory: URL) {
-        guard let artwork else { return }
-        localFrameTask?.cancel()
-        let targets = entries.filter { $0.type == "local" && $0.fileName != nil }
-        guard !targets.isEmpty else { return }
-        localFrameTask = Task { @MainActor in
-            let cursor = LocalFrameCursor()
-            let workerCount = min(4, targets.count)
-            let workers: [Task<Void, Never>] = (0..<workerCount).map { _ in
-                Task { @MainActor in
-                    while !Task.isCancelled {
-                        guard cursor.index < targets.count else { break }
-                        let entry = targets[cursor.index]
-                        cursor.index += 1
-                        guard let name = entry.fileName else { continue }
-                        let key = "local:" + name
-                        let file = mediaDirectory.appendingPathComponent(name)
-                        if artwork.isVideoArtworkReady(for: key) || artwork.knownWithoutFrame(key) || !FileManager.default.fileExists(atPath: file.path) { continue }
-                        _ = await artwork.makeFrame(fromFile: file, key: key)
-                    }
-                }
-            }
-            await withTaskCancellationHandler {
-                for worker in workers {
-                    await worker.value
-                }
-            } onCancel: {
-                for worker in workers { worker.cancel() }
-            }
-        }
     }
 
     /// 保存済みの動画ファイル（再生画面の「動画」表示）。
@@ -467,14 +426,6 @@ extension DownloadService {
             }
             artworkPostTasks[id] = task
         }
-    }
-
-    func cancelAllArtworkPosts() async {
-        artworkPostQueue.removeAll()
-        let running = Array(artworkPostTasks.values)
-        for task in running { task.cancel() }
-        for task in running { await task.value }
-        artworkPostTasks.removeAll()
     }
 
     /// 一時ファイルが上限を超えたら、古いものから消す（いま取得したもの・直近に再生へ渡したものは消さない。自分のキャッシュだけ）。

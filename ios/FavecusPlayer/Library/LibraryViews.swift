@@ -111,7 +111,7 @@ struct LibraryRootView: View {
             player?.restoreLast() // 前回の曲を、一時停止の状態で表示する（鳴らさない）
             if let downloads, !downloads.isStarted { await downloads.start() } // 保存の記録を先に読み込み、アラーム再生やオフライン再生を待たせない
             await downloads?.refreshKeys(entries: initialEntries)
-            downloads?.ensureLocalFrames(entries: initialEntries, mediaDirectory: store.mediaDirectory)
+            downloads?.refreshThumbnails(entries: initialEntries, mediaDirectory: store.mediaDirectory)
             await onLibraryLoaded()
             await sync?.start() // 同期が有効なら、状態を読み込んで同期を始める
             // 画面確認用（シミュレーターのスクリーンショット）：起動引数で、タブ・階層・再生画面を指定する。通常の起動では何もしない。
@@ -138,7 +138,7 @@ struct LibraryRootView: View {
             let entries = document?.playlists.flatMap(\.entries) ?? []
             Task {
                 await downloads?.refreshKeys(entries: entries)
-                downloads?.ensureLocalFrames(entries: entries, mediaDirectory: store.mediaDirectory)
+                downloads?.refreshThumbnails(entries: entries, mediaDirectory: store.mediaDirectory)
                 await onDocumentChanged()
             }
         }

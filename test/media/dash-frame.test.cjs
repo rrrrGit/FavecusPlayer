@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { THUMBNAIL_RULE, SceneTimes } = require('../../src/core/media/thumbnail-rule.cjs');
-const { ParseByteRange, ParseSidx, PickSegment, RepresentativeSeconds } = require('../../src/core/media/mp4-sidx.cjs');
+const { ParseByteRange, ParseSidx, PickSegment } = require('../../src/core/media/mp4-sidx.cjs');
 const { SelectStreams } = require('../../src/core/bilibili/bilibili-resolve.cjs');
 const { CreateDashFrameExtractor, ImproveDownloadedThumbnail } = require('../../src/core/media/dash-frame.cjs');
 const { OfflineLibrary } = require('../../src/core/downloads/offline-library.cjs');
@@ -87,12 +87,6 @@ test('ParseByteRange and ParseSidx (v0 and v1) resolve exact segment byte offset
   assert.equal(parsed1.segments[0].startByte, 1100);
   assert.equal(parsed1.segments[0].startTime, 1);
   assert.equal(parsed1.segments[0].endTime, 3);
-});
-
-test('RepresentativeSeconds returns up to 3 deduplicated timestamps within video length', () => {
-  assert.deepEqual(RepresentativeSeconds(200), [56, 108, 150]);
-  assert.deepEqual(RepresentativeSeconds(0), [25, 60, 100]);
-  assert.deepEqual(RepresentativeSeconds(1.5), [0]);
 });
 
 test('SelectStreams attaches highest <=1080p thumbnailVideo when segment_base is present even for 360p or audio', () => {

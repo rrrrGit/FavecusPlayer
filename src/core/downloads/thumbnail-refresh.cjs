@@ -107,8 +107,12 @@ class ThumbnailRefresh {
     const cover = official?.image || current, file = record.kind === 'video' ? saved.path : null;
     const chosen = await this.pick({ image: cover, file, duration: record.duration || 0, signal });
     const pick = { face: chosen.face, scanned: !!file, ...(official?.wait ? { wait: true } : {}) };
-    // 音声だけの曲は動画を調べられない。取り直した表紙に顔がなく、今の画像が使えるなら、今の画像を残す。
-    const image = chosen.use === 'scene' ? await this.extract(file, chosen.seconds) : official?.image && (chosen.face || file && !chosen.flat || !current) ? official.image : null;
+    let image = chosen.use === 'scene' ? await this.extract(file, chosen.seconds) : official?.image || null;
+    // 取り直した表紙にも動画の中にも顔がないとき：表紙が不良か、今の画像に顔があれば、今の画像を残す。
+    if (image && chosen.use !== 'scene' && !chosen.face && current) {
+      const now = chosen.flat ? null : await this.pick({ image: current, signal });
+      if (!now || now.face) { image = null; pick.face = now?.face || null; }
+    }
     signal.throwIfAborted();
     if (!image) { this.marks.push({ seen: record, pick }); return; }
     if (!await library.ReplaceCover(record, image, { url: official?.url || null, pick })) throw new Error('保存データが更新されたため、あとでもう一度選び直します。');
