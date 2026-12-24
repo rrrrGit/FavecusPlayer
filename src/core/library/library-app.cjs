@@ -154,12 +154,38 @@ function Search(options) {
     return { total: result.total, page: result.page, pages: result.pages, items: result.items.map(item => ({ playlistId: item.playlistId, entryId: item.entry.id, path: item.pathText })) };
   } catch (error) { return { error: String(error && error.message || error) }; }
 }
-// 1つのリストの曲のうち、ほかのリストにもある曲の所在。options：{ text, playlistId }。返り値：{ entries: { 登録曲id: [{ playlistId, entryId, path, chain }] } }
+// リスト内の検索（PC版の「リスト内を検索」と同じ library-tree.js の Rows：子・孫の曲とリスト名も対象。一致しない子リストは出さず、一致した所までの階層を残す）。
+// 空白区切りのAND・パート番号・ファイル名での検索は、iPhone版だけの追加。
+// options：{ text, playlistId, query, children（{ リストID: 子リストのIDを、画面に出す順に }。ないリストは保存した順）, ids（並べ替え・絞り込みを選んでいるときの、曲のIDの並び） }
+// 返り値：{ rows: [{ key, depth, list, chain（playlistId から順のリストID） } | { key, depth, entry, owner, number }] }。key は行ごとに異なる（共有の子は、親ごとに出る）。
+function ListSearch(options) {
+  try {
+    const library = JSON.parse(options.text), scope = options.playlistId, list = library.playlists.find(p => p.id === scope);
+    const terms = Tree.Normalize(options.query).trim().split(/\s+/).filter(Boolean);
+    if (!list || !terms.length) return { rows: [] };
+    const children = new Map(Object.entries(options.children || {}));
+    for (const p of library.playlists) if (Array.isArray(children.get(p.id))) { const own = new Set(p.childIds); p.childIds = children.get(p.id).filter(id => own.has(id)); }
+    const rank = Array.isArray(options.ids) ? new Map(options.ids.map((id, index) => [id, index])) : null;
+    const arrange = rank && ((p, rows) => rows.filter(row => rank.has(row.entry.id)).sort((a, b) => rank.get(a.entry.id) - rank.get(b.entry.id)));
+    const matches = (text, query, entry) => {
+      const value = Tree.Normalize(entry ? `${text}${entry.part ? ` P${entry.part}` : ''} ${entry.fileName || ''}` : text);
+      return terms.every(term => value.includes(term));
+    };
+    const used = new Map(), key = id => { const n = used.get(id) || 0; used.set(id, n + 1); return n ? `${id}#${n}` : id; };
+    // 子リストの順は、画面（children）と保存した順。PC版だけの設定（playlistSort）は使わない。
+    const rows = Tree.Rows({ ...library, settings: { ...library.settings, playlistSort: 'manual' } }, scope, undefined, terms.join(' '), arrange, matches);
+    return { rows: rows.map(row => row.playlist
+      ? { key: row.path, depth: row.depth, list: row.playlist.id, chain: row.path.split('/') }
+      : { key: key(row.entry.id), depth: row.depth, entry: row.entry.id, owner: row.entry.playlistId, number: row.index + 1 }) };
+  } catch (error) { return { error: String(error && error.message || error) }; }
+}
+// 1つのリストの曲のうち、ほかのリストにもある曲の所在。options：{ text, playlistId, includeChildren（true なら子・孫の曲も） }。返り値：{ entries: { 登録曲id: [{ playlistId, entryId, path, chain }] } }
 function SongPlaces(options) {
   try {
     const library = JSON.parse(options.text), places = LibrarySearch.Places(library), entries = {}, chains = new Map();
     const chain = id => { if (!chains.has(id)) chains.set(id, Tree.Path(library, id).map(list => list.id)); return chains.get(id); };
-    for (const entry of library.playlists.find(p => p.id === options.playlistId)?.entries || []) {
+    const lists = options.includeChildren === true ? Tree.RawWalk(library, [options.playlistId]) : library.playlists.filter(p => p.id === options.playlistId);
+    for (const entry of lists.flatMap(p => p.entries || [])) {
       const found = places.get(LibrarySearch.MediaOf(entry));
       if (found) entries[entry.id] = found.map(item => ({ playlistId: item.playlistId, entryId: item.entryId, path: item.pathText, chain: chain(item.playlistId) }));
     }
@@ -523,4 +549,4 @@ function MediaKeys(options) {
     return { keys: (options.entries || []).map(entry => { try { return keyOf({ type: 'bilibili', url: entry.url }); } catch { return null; } }) };
   } catch (error) { return { error: String(error && error.message || error) }; }
 }
-module.exports = { MediaKeys, Open, Apply, TransferPrepare, TransferImport, TransferExport, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, QueueRun, ArrangeEntries, Search, SongPlaces, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerTransferKey, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop };
+module.exports = { MediaKeys, Open, Apply, TransferPrepare, TransferImport, TransferExport, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, QueueRun, ArrangeEntries, Search, ListSearch, SongPlaces, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerTransferKey, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop };

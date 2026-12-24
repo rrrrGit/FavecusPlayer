@@ -238,6 +238,7 @@ jobs:
           shot 12-save -FavecusDemoPath $P1 -FavecusDemoSave YES
           shot 13-playing -FavecusDemoPath $P1 -FavecusDemoMini YES
           shot 14-search -FavecusDemoSearch Lo-fi
+          shot 27-list-search -FavecusDemoPath $P1 -FavecusDemoListSearch ノイズ
           shot 10-home-edit -FavecusDemoHomeEdit YES
           shot 11-sync -FavecusDemoSync YES
           shot 20-select -FavecusDemoPath $P1 -FavecusDemoSelect YES

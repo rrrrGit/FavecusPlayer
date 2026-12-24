@@ -298,6 +298,8 @@ struct SongRow: View {
     var context: String?
     /// このリストから曲を外す（nil なら出さない）。
     var onRemove: (() -> Void)?
+    /// 外す操作の名前（nil なら「このリストから外す」）。開いているリストと、曲を持つリストが違うときに指定する。
+    var removeTitle: String?
     /// 曲の操作に足す項目（曲名の変更・別のリストへ移動など）。メニューを開いたときだけ構築する。
     var extra: () -> [RowAction] = { [] }
     /// この曲があるリストの数（2つ以上のときだけ指定する）と、押したときの動き。
@@ -309,9 +311,9 @@ struct SongRow: View {
     var body: some View {
         if let player = services.player {
             if entry.type == "bilibili", let downloads = services.downloads {
-                BiliSongRow(entry: entry, scope: scope, number: number, context: context, player: player, downloads: downloads, artwork: services.artwork, onRemove: onRemove, extra: extra, placeCount: placeCount, showPlaces: showPlaces, onOpenContext: onOpenContext)
+                BiliSongRow(entry: entry, scope: scope, number: number, context: context, player: player, downloads: downloads, artwork: services.artwork, onRemove: onRemove, removeTitle: removeTitle, extra: extra, placeCount: placeCount, showPlaces: showPlaces, onOpenContext: onOpenContext)
             } else {
-                LocalSongRow(entry: entry, scope: scope, number: number, context: context, player: player, artwork: services.artwork, key: services.downloads?.entryKeys[entry.id], onRemove: onRemove, extra: extra, placeCount: placeCount, showPlaces: showPlaces, onOpenContext: onOpenContext)
+                LocalSongRow(entry: entry, scope: scope, number: number, context: context, player: player, artwork: services.artwork, key: services.downloads?.entryKeys[entry.id], onRemove: onRemove, removeTitle: removeTitle, extra: extra, placeCount: placeCount, showPlaces: showPlaces, onOpenContext: onOpenContext)
             }
         } else {
             Text(entry.title.isEmpty ? "（無題）" : entry.title)
@@ -521,6 +523,7 @@ private struct LocalSongRow: View {
     let artwork: ArtworkStore
     let key: String?
     var onRemove: (() -> Void)?
+    var removeTitle: String?
     var extra: () -> [RowAction] = { [] }
     var placeCount: Int? = nil
     var showPlaces: () -> Void = {}
@@ -538,7 +541,7 @@ private struct LocalSongRow: View {
         if let fileURL = player.localFile(for: entry) {
             actions.append(RowAction(icon: "square.and.arrow.up", title: "共有・ファイルに保存", shares: [.init(label: "ファイル", source: fileURL)]) {})
         }
-        if let onRemove { actions.append(RowAction(icon: "minus.circle", title: "このリストから外す", destructive: true, run: onRemove)) }
+        if let onRemove { actions.append(RowAction(icon: "minus.circle", title: removeTitle ?? "このリストから外す", destructive: true, run: onRemove)) }
         return actions
     }
 
@@ -564,6 +567,7 @@ private struct BiliSongRow: View {
     let downloads: DownloadService
     let artwork: ArtworkStore
     var onRemove: (() -> Void)?
+    var removeTitle: String?
     var extra: () -> [RowAction] = { [] }
     var placeCount: Int? = nil
     var showPlaces: () -> Void = {}
@@ -593,7 +597,7 @@ private struct BiliSongRow: View {
                 result.append(RowAction(icon: "square.and.arrow.up", title: "共有・ファイルに保存", shares: choices) {})
             }
         }
-        if let onRemove { result.append(RowAction(icon: "minus.circle", title: "このリストから外す", destructive: true, run: onRemove)) }
+        if let onRemove { result.append(RowAction(icon: "minus.circle", title: removeTitle ?? "このリストから外す", destructive: true, run: onRemove)) }
         return result
     }
 

@@ -35,7 +35,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
   - `src/core/library/library-data.cjs`: v1〜v3 検証、`MAX_PLAYLISTS` / `MAX_ENTRIES`、`CleanText`、`FastParseBilibili`
   - `src/core/library/library-identity.cjs`: `IDENTITY_SCHEMA_VERSION`、`LibraryMediaKey` / `LibrarySyncKey` / `LibrarySyncKeyForms`、`PlanMediaIds`、`AuditIds`
   - `src/core/library/library-actions.cjs`: 階層・名前・並び順・曲削除/並べ替えの純粋な編集操作
-  - `src/core/library/library-app.cjs`: iOS 側入口（`Open` / `Apply` / `Queue*` / `Transfer*` 等）
+  - `src/core/library/library-app.cjs`: iOS 側入口（`Open` / `Apply` / `Queue*` / `Transfer*` / `Search` / `ListSearch`（リスト内検索。規則は `library-tree.js` の `Rows`）等）
   - `src/core/library/auto-lists.cjs` / `auto-list-settings.cjs`: 自動リスト選出（よく聴く・最近追加・未再生・お気に入り・最近聴いた）と設定規則
   - `src/core/library/favorites-core.cjs` / `trash.cjs` / `library-audit.cjs`: お気に入り規則・ゴミ箱規則・ライブラリ点検
   - `src/ui/library-tree.js` / `library-search.js` / `entry-view.js`: 親子 DAG 検証・パンくず経路・削除ロック・検索/所在・表示並び替え

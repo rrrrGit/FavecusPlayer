@@ -252,6 +252,32 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(shortPlacePath(places?.last?.path ?? ""), "親 ＞ 子")
     }
 
+    func testListSearchFindsSongsInCollapsedChildrenAndHidesOtherLists() async throws {
+        let core = try SharedCore(bundle: Bundle(for: SharedCore.self))
+        let library = #"{"version":3,"rootPlaylistIds":["p1"],"playlists":[{"id":"p1","name":"親","childIds":["p2","p3","p4"],"entries":[{"id":"a","type":"bilibili","title":"ホシゾラ","url":"https://www.bilibili.com/video/av5/"},{"id":"x","type":"bilibili","title":"別の曲","url":"https://www.bilibili.com/video/av6/"}]},{"id":"p2","name":"子","childIds":["p5"],"entries":[]},{"id":"p3","name":"別の子","childIds":["p5"],"entries":[]},{"id":"p4","name":"対象外","childIds":[],"entries":[]},{"id":"p5","name":"孫","childIds":[],"entries":[{"id":"y","type":"bilibili","title":"朝","url":"https://www.bilibili.com/video/av7/"},{"id":"b","type":"bilibili","title":"ほしぞらの歌","url":"https://www.bilibili.com/video/av8/"}]}],"settings":{}}"#
+        let request = String(decoding: try JSONSerialization.data(withJSONObject: ["text": library, "playlistId": "p1", "query": "ほしぞら", "children": ["p1": ["p3", "p2", "p4"]]] as [String: Any]), as: UTF8.self)
+        let reply = try await core.callAsync("ListSearch", request)
+        let rows = try JSONDecoder().decode(ListSearchReply.self, from: Data(reply.utf8)).rows
+        // 画面の子リストの順に、一致した所までの階層と曲だけが出る。最後に、このリスト自身の曲
+        XCTAssertEqual(rows.map { $0.list ?? $0.entry }, ["p3", "p5", "b", "p2", "p5", "b", "a"])
+        XCTAssertEqual(rows[1].chain, ["p1", "p3", "p5"])
+        XCTAssertEqual(rows[2], ListSearchRow(key: "b", depth: 2, entry: "b", owner: "p5", number: 2))
+
+        let document = try JSONDecoder().decode(LibraryDocument.self, from: Data(library.utf8))
+        let items = ListSearchItem.resolve(rows, in: document)
+        XCTAssertEqual(items.count, rows.count)
+        XCTAssertEqual(Set(items.map(\.id)).count, items.count, "共有の子リストが2回出ても、行の印は重ならない")
+        XCTAssertEqual(ListSearchItem.songs(items).map(\.id), ["b", "a"], "再生に使う曲は、重複しない")
+        // 検索のあとで曲が消えていたら、その行は出さない
+        var changed = document
+        changed.playlists = document.playlists.map { list in
+            var next = list
+            next.entries.removeAll { $0.id == "b" }
+            return next
+        }
+        XCTAssertEqual(ListSearchItem.songs(ListSearchItem.resolve(rows, in: changed)).map(\.id), ["a"])
+    }
+
     func testReplaceURLReturnsCanonicalSyncKeysAndPreservesMetadata() async throws {
         let store = try makeStore()
         await store.load()

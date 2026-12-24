@@ -13,6 +13,8 @@ struct PlaylistDetail: View {
     let services: Services
     let parentId: String
     @Binding var reveal: RevealTarget?
+    /// 今の画面の下へ、順のリスト（子 → 孫 …）を続けて開く。戻るときは、来た道を1つずつ戻る。
+    let openBelow: ([String]) -> Void
     /// 「この曲があるリスト」から選んだ場所を開く。
     let openPlace: (RevealTarget) -> Void
 
@@ -21,7 +23,7 @@ struct PlaylistDetail: View {
         case viewSetting
         case transfer(TransferRequest)
         case bulkAdd
-        case replaceURL(EntryItem)
+        case replaceURL(EntryItem, listId: String)
         case siblingPicker
         case addSong(fromClipboard: Bool)
         case save
@@ -34,7 +36,7 @@ struct PlaylistDetail: View {
             case .viewSetting: return "viewSetting"
             case .transfer(let req): return "transfer-\(req.id.uuidString)"
             case .bulkAdd: return "bulkAdd"
-            case .replaceURL(let entry): return "replaceURL-\(entry.id)"
+            case .replaceURL(let entry, _): return "replaceURL-\(entry.id)"
             case .siblingPicker: return "siblingPicker"
             case .addSong(let clip): return "addSong-\(clip)"
             case .save: return "save"
@@ -74,13 +76,13 @@ struct PlaylistDetail: View {
     }
 
     private enum ActiveAlert: Identifiable {
-        case renameSong(EntryItem)
+        case renameSong(EntryItem, listId: String)
         case createChild
         case renamePlaylist
 
         var id: String {
             switch self {
-            case .renameSong(let entry): return "renameSong-\(entry.id)"
+            case .renameSong(let entry, _): return "renameSong-\(entry.id)"
             case .createChild: return "createChild"
             case .renamePlaylist: return "renamePlaylist"
             }
@@ -98,8 +100,9 @@ struct PlaylistDetail: View {
     @State private var parentPath = ""
     @State private var places: [String: [SongPlace]] = [:]
     @State private var placesRequest: SongPlacesRequest?
-    /// 「Nリスト」を押した行の登録曲ID（閉じたあとの移動で使う）。
+    /// 「Nリスト」を押した行の登録曲IDと、その曲を持つリスト（閉じたあとの移動で使う）。
     @State private var placesEntryId: String?
+    @State private var placesOwnerId: String?
     @State private var pendingSiblingTarget: RevealTarget?
     @State private var editMode: EditMode = .inactive
     @State private var clipboardLink = false
@@ -122,6 +125,8 @@ struct PlaylistDetail: View {
     @State private var selection: Set<String> = []
     /// リスト内検索の入力文字列。
     @State private var searchQuery = ""
+    /// リスト内検索の結果（規則は共通JS。PC版と同じ）。検索していない間と、最初の結果が届くまでは nil。
+    @State private var searchResult: ListSearchResult?
     @State private var extrasRevision = 0
 
     private var extrasChanges: AnyPublisher<Int, Never> {
@@ -131,6 +136,8 @@ struct PlaylistDetail: View {
 
     struct TransferRequest: Identifiable {
         let id = UUID()
+        /// 曲を持つリスト（検索で見つけた子リストの曲は、その子リスト）。
+        let listId: String
         let entryIds: [String]
         let mode: String
     }
@@ -139,20 +146,43 @@ struct PlaylistDetail: View {
     private var entries: [EntryItem] { parent?.entries ?? [] }
     private var totalSongCount: Int { store.document?.totalSongCount(parentId) ?? entries.count }
     private var viewSetting: EntryViewSetting? { _ = viewTick; return services.player?.listViews.view(for: parentId) }
-    /// 画面に出す曲（並べ替え・絞り込みを選んでいれば、その結果。さらにリスト内検索があれば絞り込む）。
+    /// 画面に出す、このリストの曲（並べ替え・絞り込みを選んでいれば、その結果）。検索中は searchItems を使う。
     private var shown: [EntryItem] {
-        let base: [EntryItem]
-        if viewSetting != nil, let ids = arrangedIds {
-            var byId: [String: EntryItem] = [:]
-            for entry in entries { byId[entry.id] = entry }
-            base = ids.compactMap { byId[$0] }
-        } else {
-            base = entries
-        }
-        return PlaylistEntryFilter.filter(base, query: searchQuery)
+        guard viewSetting != nil, let ids = arrangedIds else { return entries }
+        var byId: [String: EntryItem] = [:]
+        for entry in entries { byId[entry.id] = entry }
+        return ids.compactMap { byId[$0] }
     }
     private var trimmedQuery: String { searchQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var isSearching: Bool { !trimmedQuery.isEmpty }
+    /// 曲順の編集中は、検索欄を隠し、保存した順のまま全部出す。
+    private var isSearching: Bool { !trimmedQuery.isEmpty && !editing }
+    /// リスト内検索の行：一致した子リスト・曲と、そこまでの階層。曲を選んでいる間は、まとめて操作できる、このリスト自身の曲だけにする。
+    private var searchItems: [ListSearchItem] {
+        guard isSearching, let searchResult else { return [] }
+        let items = ListSearchItem.resolve(searchResult.rows, in: store.document)
+        guard selecting else { return items }
+        return items.filter { item in
+            if case .song(_, let owner, _, _, _) = item { return owner == parentId }
+            return false
+        }
+    }
+
+    private func runListSearch(query: String, childIds: [String]) async {
+        guard !query.isEmpty else { searchResult = nil; return }
+        if searchResult?.query != query {
+            try? await Task.sleep(nanoseconds: 150_000_000) // 入力が続く間は待つ
+            if Task.isCancelled { return }
+        }
+        let rows = await services.player?.listSearch(playlistId: parentId, query: query, childIds: childIds)
+        if Task.isCancelled { return }
+        searchResult = ListSearchResult(query: query, rows: rows ?? ownMatches(query))
+    }
+
+    /// 共通の処理が使えないとき（画面確認用など）の、このリスト自身の曲だけの検索。
+    private func ownMatches(_ query: String) -> [ListSearchRow] {
+        let numbers = originalNumbers
+        return PlaylistEntryFilter.filter(shown, query: query).map { ListSearchRow(key: $0.id, depth: 0, entry: $0.id, owner: parentId, number: numbers[$0.id]) }
+    }
     private var originalNumbers: [String: Int] {
         var result: [String: Int] = [:]
         for (index, entry) in entries.enumerated() { result[entry.id] = index + 1 }
@@ -253,12 +283,14 @@ struct PlaylistDetail: View {
     private var coverInfo: (image: UIImage, focus: ArtworkFocus?)? { parent.flatMap { firstCoverInfo(of: $0, document: store.document, services: services, thumbnail: false) } }
 
     var body: some View {
-        let shownEntries = shown
+        let searching = isSearching
+        let foundItems = searchItems
+        let shownEntries = searching ? ListSearchItem.songs(foundItems) : shown
         let thumbnailKeys = shownEntries.prefix(RowThumbnailLoader.maxPrefetch).compactMap { services.downloads?.entryKeys[$0.id] }
         let childLists = children
         let childIds = childLists.map(\.id)
         let currentTrimmedQuery = trimmedQuery
-        let searching = !currentTrimmedQuery.isEmpty
+        let searchKey = searching ? ListSearchKey(query: currentTrimmedQuery, document: store.document, childIds: childIds, views: services.player?.listViews.views ?? [:], revision: extrasRevision) : ListSearchKey()
         ScrollViewReader { proxy in
             List {
                 hero
@@ -269,7 +301,7 @@ struct PlaylistDetail: View {
                     .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
                     .listRowSeparator(.hidden)
                     .listRowBackground(Theme.background)
-                if !entries.isEmpty && !editing {
+                if !(entries.isEmpty && parent?.childIds.isEmpty != false) && !editing {
                     searchBar
                         .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 4, trailing: 16))
                         .listRowSeparator(.hidden)
@@ -290,41 +322,28 @@ struct PlaylistDetail: View {
                         .listRowSeparator(.hidden)
                         .listRowBackground(Theme.background)
                 }
-                ForEach(childLists) { list in childCard(list, siblingIds: childIds) }
-                if entries.isEmpty && childLists.isEmpty {
-                    Text("曲はありません。右下の ＋ から追加できます。").font(.system(size: 13)).foregroundStyle(Theme.muted).listRowBackground(Theme.background)
-                } else if entries.isEmpty {
-                    Text("このリスト直下に曲はありません（子プレイリストに曲があります）。").font(.system(size: 12)).foregroundStyle(Theme.muted).listRowBackground(Theme.background)
-                }
-                if viewSetting != nil {
-                    Text("並べ替え・絞り込みを選んでいます（\(shownEntries.count)/\(entries.count)曲）。選んだ順で再生します。").font(.system(size: 12)).foregroundStyle(Theme.accent).listRowBackground(Theme.background)
-                }
-                if searching && shownEntries.isEmpty {
-                    HStack {
-                        Text("「\(currentTrimmedQuery)」に一致する曲がありません").font(.system(size: 13)).foregroundStyle(Theme.muted)
-                        Spacer()
-                        Button("クリア") { searchQuery = "" }.font(.system(size: 13))
-                    }
-                    .listRowBackground(Theme.background)
-                }
-                let numbers = originalNumbers
-                ForEach(shownEntries) { entry in
-                    let isSelected = selecting && selection.contains(entry.id)
-                    HStack(spacing: 8) {
-                        if selecting {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle").font(.system(size: 20)).foregroundStyle(isSelected ? Theme.accent : Theme.faint)
+                if searching {
+                    searchNotice(query: currentTrimmedQuery, items: foundItems, songCount: shownEntries.count)
+                    ForEach(foundItems) { item in
+                        switch item {
+                        case .list(let list, let chain, let depth, _): searchListCard(list, chain: chain, depth: depth)
+                        case .song(let entry, let owner, let number, let depth, _): songRow(entry, owner: owner, number: number).padding(.leading, Self.searchIndent(depth))
                         }
-                        SongRow(entry: entry, scope: parentId, services: services, number: numbers[entry.id], onRemove: {
-                            store.perform(["type": "remove", "playlistId": parentId, "entryId": entry.id])
-                        }, extra: selecting ? { [] } : { parentPlayActions(entry) + songActions(entry) }, placeCount: places[entry.id]?.count, showPlaces: {
-                            placesEntryId = entry.id
-                            placesRequest = SongPlacesRequest(id: entry.id, title: entry.title, listId: parentId, places: places[entry.id] ?? [])
-                        })
-                        .allowsHitTesting(!selecting) // 選んでいる間は、行を押すと、選ぶ・外すだけ（再生しない）
                     }
-                    .overlay { if selecting { Color.clear.contentShape(Rectangle()).onTapGesture { toggle(entry.id) } } }
+                } else {
+                    ForEach(childLists) { list in childCard(list, siblingIds: childIds) }
+                    if entries.isEmpty && childLists.isEmpty {
+                        Text("曲はありません。右下の ＋ から追加できます。").font(.system(size: 13)).foregroundStyle(Theme.muted).listRowBackground(Theme.background)
+                    } else if entries.isEmpty {
+                        Text("このリスト直下に曲はありません（子プレイリストに曲があります）。").font(.system(size: 12)).foregroundStyle(Theme.muted).listRowBackground(Theme.background)
+                    }
+                    if viewSetting != nil {
+                        Text("並べ替え・絞り込みを選んでいます（\(shownEntries.count)/\(entries.count)曲）。選んだ順で再生します。").font(.system(size: 12)).foregroundStyle(Theme.accent).listRowBackground(Theme.background)
+                    }
+                    let numbers = originalNumbers
+                    ForEach(shownEntries) { entry in songRow(entry, owner: parentId, number: numbers[entry.id]) }
+                        .onMove(perform: viewSetting != nil ? nil : moveEntries)
                 }
-                .onMove(perform: (viewSetting != nil || searching) ? nil : moveEntries)
                 Color.clear.frame(height: 90).listRowBackground(Theme.background).listRowSeparator(.hidden) // 右下の＋ボタンと再生バーに隠れないための余白
             }
             .listStyle(.plain)
@@ -338,6 +357,7 @@ struct PlaylistDetail: View {
                 let result = await player.arrangedIds(forEntries: arrangementEntries, view: view)
                 if !Task.isCancelled { arrangedIds = result }
             }
+            .task(id: searchKey) { await runListSearch(query: searchKey.query, childIds: searchKey.childIds) }
             .onReceive(extrasChanges) { extrasRevision = $0 }
             .onChange(of: editMode) { mode in
                 if mode == .active && selecting {
@@ -354,7 +374,7 @@ struct PlaylistDetail: View {
             .onChange(of: reveal) { _ in scrollToRevealed(proxy) }
             .modifier(PlaylistLocations(document: store.document, services: services, player: services.player, playlistId: parentId, parentPath: $parentPath, places: $places, request: $placesRequest) { place in
                 // 同じリストに同じ曲が複数あるときは、押した行へ戻る
-                let entryId = place.playlistId == parentId ? (placesEntryId ?? place.entryId) : place.entryId
+                let entryId = place.playlistId == placesOwnerId ? (placesEntryId ?? place.entryId) : place.entryId
                 openPlace(RevealTarget(chain: place.chain, listId: place.playlistId, entryId: entryId))
             })
             .onDrop(of: [.text], delegate: ClearDrag(dragging: $dragging))
@@ -405,13 +425,15 @@ struct PlaylistDetail: View {
             ) { alert in
                 alertButtons(alert)
             } message: { alert in
-                if case .renameSong = alert {
-                    Text("このリストでの曲名です。空にすると、動画IDの名前になります。")
+                if case .renameSong(_, let listId) = alert {
+                    let place = listId == parentId ? nil : store.document?.playlist(listId)?.name
+                    Text("\(place.map { "「\($0)」" } ?? "このリスト")での曲名です。空にすると、動画IDの名前になります。")
                 }
             }
             .onAppear {
                 #if DEBUG
                 let defaults = UserDefaults.standard
+                if let query = defaults.string(forKey: "FavecusDemoListSearch") { searchQuery = query }
                 if defaults.bool(forKey: "FavecusDemoEdit") { editMode = .active }
                 if defaults.bool(forKey: "FavecusDemoAdd") { activeSheet = .addSong(fromClipboard: false) }
                 if defaults.bool(forKey: "FavecusDemoSave") { activeSheet = .save }
@@ -448,18 +470,18 @@ struct PlaylistDetail: View {
                 Task { await services.player?.onListViewChanged(playlistId: parentId) }
             }
         case .transfer(let request):
-            PlaylistPickerSheet(document: store.document, services: services, exclude: [parentId], title: request.mode == "move" ? "移動先のリスト" : "追加先のリスト", actionLabel: request.mode == "move" ? "移動する" : "追加する") { destinations in
-                store.perform(["type": "entries-transfer", "playlistId": parentId, "entryIds": request.entryIds, "destinationIds": destinations, "mode": request.mode])
+            PlaylistPickerSheet(document: store.document, services: services, exclude: [request.listId], title: request.mode == "move" ? "移動先のリスト" : "追加先のリスト", actionLabel: request.mode == "move" ? "移動する" : "追加する") { destinations in
+                store.perform(["type": "entries-transfer", "playlistId": request.listId, "entryIds": request.entryIds, "destinationIds": destinations, "mode": request.mode])
                 selection = []
                 if request.mode == "move" { selecting = false }
             }
         case .bulkAdd:
             BulkAddSheet(store: store, downloads: services.downloads, playlistId: parentId, playlistName: parent?.name ?? "", isPresented: sheetDismissBinding)
-        case .replaceURL(let entry):
+        case .replaceURL(let entry, let listId):
             ReplaceURLSheet(
                 store: store,
                 services: services,
-                playlistId: parentId,
+                playlistId: listId,
                 entry: entry,
                 placeCount: places[entry.id]?.count ?? 1
             )
@@ -551,10 +573,10 @@ struct PlaylistDetail: View {
     @ViewBuilder
     private func alertButtons(_ alert: ActiveAlert) -> some View {
         switch alert {
-        case .renameSong(let target):
+        case .renameSong(let target, let listId):
             TextField("曲名", text: $renameSong)
             Button("保存") {
-                store.perform(["type": "title", "playlistId": parentId, "entryId": target.id, "title": renameSong.trimmingCharacters(in: .whitespacesAndNewlines)])
+                store.perform(["type": "title", "playlistId": listId, "entryId": target.id, "title": renameSong.trimmingCharacters(in: .whitespacesAndNewlines)])
                 activeAlert = nil
             }
             Button("キャンセル", role: .cancel) { activeAlert = nil }
@@ -593,8 +615,10 @@ struct PlaylistDetail: View {
         revealTask?.cancel()
         guard let target = reveal, target.listId == parentId else { return }
         guard let entryId = target.entryId, entries.contains(where: { $0.id == entryId }) else { reveal = nil; return }
+        let concealed = isSearching && !ListSearchItem.songs(searchItems).contains { $0.id == entryId }
+        if concealed { searchQuery = "" } // 検索で隠れている曲へは、検索を消してから移動する
         revealTask = Task { @MainActor in
-            await Task.yield()
+            if concealed { try? await Task.sleep(nanoseconds: 100_000_000) } else { await Task.yield() }
             guard !Task.isCancelled, reveal == target else { return }
             withAnimation { proxy.scrollTo(entryId, anchor: .center) }
             reveal = nil
@@ -834,27 +858,9 @@ struct PlaylistDetail: View {
     }
 
     /// 子のプレイリスト：幅いっぱいのカード（≡・サムネイル・名前・曲数・›）。長押しでつかんで並べ替える。
-    @ViewBuilder
     private func childCard(_ list: PlaylistItem, siblingIds: [String]) -> some View {
-        let cover = firstCoverInfo(of: list, document: store.document, services: services)
-        let card = HStack(spacing: 12) {
-            if viewSetting == nil { Image(systemName: "line.3.horizontal").font(.system(size: 14)).foregroundStyle(Theme.accent.opacity(0.85)) }
-            SquareCover(image: cover?.image, focus: cover?.focus, aspectRatio: 1, placeholderSize: 18)
-                .frame(width: 48, height: 48)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.coverLine, lineWidth: 1))
-                .allowsHitTesting(false)
-            Text(list.name).font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.text).lineLimit(1)
-            Spacer(minLength: 4)
-            PlaylistCount(list: list, document: store.document)
-            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.muted)
-        }
-        .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color(hex: 0x1C1F2B)))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.line, lineWidth: 1))
-        .opacity(dragging == list.id ? 0.4 : 1)
         ZStack {
-            card
+            cardFace(list, handle: viewSetting == nil).opacity(dragging == list.id ? 0.4 : 1)
             NavigationLink(value: list.id) { EmptyView() }.opacity(0) // 標準の矢印は出さず、カード全体を押せるようにする
         }
         .contentShape(RoundedRectangle(cornerRadius: 12))
@@ -873,15 +879,95 @@ struct PlaylistDetail: View {
         .listRowBackground(Theme.background)
     }
 
+    /// 子のプレイリストのカードの見た目。handle：並べ替えのつまみ（≡）を出す。
+    private func cardFace(_ list: PlaylistItem, handle: Bool) -> some View {
+        let cover = firstCoverInfo(of: list, document: store.document, services: services)
+        return HStack(spacing: 12) {
+            if handle { Image(systemName: "line.3.horizontal").font(.system(size: 14)).foregroundStyle(Theme.accent.opacity(0.85)) }
+            SquareCover(image: cover?.image, focus: cover?.focus, aspectRatio: 1, placeholderSize: 18)
+                .frame(width: 48, height: 48)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.coverLine, lineWidth: 1))
+                .allowsHitTesting(false)
+            Text(list.name).font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.text).lineLimit(1)
+            Spacer(minLength: 4)
+            PlaylistCount(list: list, document: store.document)
+            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.muted)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(hex: 0x1C1F2B)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.line, lineWidth: 1))
+    }
+
+    // MARK: リスト内検索
+
+    /// 階層の深さぶんの字下げ（深い階層でも、曲名の幅が残るように止める）。
+    private static func searchIndent(_ depth: Int) -> CGFloat { CGFloat(min(depth, 4)) * 12 }
+
+    /// 検索の途中・見つからない・並べ替えや絞り込みを選んでいるときの案内。
+    @ViewBuilder
+    private func searchNotice(query: String, items: [ListSearchItem], songCount: Int) -> some View {
+        if items.isEmpty && searchResult?.query != query { // 入力した語の結果が、まだ届いていない
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("検索しています…").font(.system(size: 13)).foregroundStyle(Theme.muted)
+            }
+            .listRowBackground(Theme.background)
+        } else if items.isEmpty {
+            HStack {
+                Text("「\(query)」に一致する曲がありません").font(.system(size: 13)).foregroundStyle(Theme.muted)
+                Spacer()
+                Button("クリア") { searchQuery = "" }.font(.system(size: 13))
+            }
+            .listRowBackground(Theme.background)
+        }
+        if viewSetting != nil {
+            Text("並べ替え・絞り込みを選んでいます（検索結果 \(songCount)曲）。選んだ順で再生します。").font(.system(size: 12)).foregroundStyle(Theme.accent).listRowBackground(Theme.background)
+        }
+        if selecting && parent?.childIds.isEmpty == false {
+            Text("曲を選んでいる間は、このリスト直下の曲だけを検索します。").font(.system(size: 12)).foregroundStyle(Theme.muted).listRowBackground(Theme.background)
+        }
+    }
+
+    /// 検索で見つかった子リスト（一致した曲がある所までの階層も出す）。途中のリストも通って開き、1つずつ戻れるようにする。
+    private func searchListCard(_ list: PlaylistItem, chain: [String], depth: Int) -> some View {
+        Button { openBelow(Array(chain.dropFirst())) } label: {
+            cardFace(list, handle: false).contentShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 4, leading: 16 + Self.searchIndent(depth), bottom: 4, trailing: 16))
+        .listRowSeparator(.hidden)
+        .listRowBackground(Theme.background)
+    }
+
+    /// 曲の1行。owner：その曲を持つリスト（検索で見つけた子リストの曲は、その子リスト）。再生は、開いているリスト全体の中で行う（PC版と同じ）。
+    private func songRow(_ entry: EntryItem, owner: String, number: Int?) -> some View {
+        let isSelected = selecting && selection.contains(entry.id)
+        return HStack(spacing: 8) {
+            if selecting {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle").font(.system(size: 20)).foregroundStyle(isSelected ? Theme.accent : Theme.faint)
+            }
+            SongRow(entry: entry, scope: parentId, services: services, number: number, onRemove: {
+                store.perform(["type": "remove", "playlistId": owner, "entryId": entry.id])
+            }, removeTitle: owner == parentId ? nil : store.document?.playlist(owner).map { "「\($0.name)」から外す" }, extra: selecting ? { [] } : { parentPlayActions(entry) + songActions(entry, owner: owner) }, placeCount: places[entry.id]?.count, showPlaces: {
+                placesEntryId = entry.id
+                placesOwnerId = owner
+                placesRequest = SongPlacesRequest(id: entry.id, title: entry.title, listId: parentId, places: places[entry.id] ?? [])
+            })
+            .allowsHitTesting(!selecting) // 選んでいる間は、行を押すと、選ぶ・外すだけ（再生しない）
+        }
+        .overlay { if selecting { Color.clear.contentShape(Rectangle()).onTapGesture { toggle(entry.id) } } }
+    }
+
     /// 曲の操作に足す項目：曲名の変更・別のリストへ移動/追加・リンク切れURL差し替え。
-    private func songActions(_ entry: EntryItem) -> [RowAction] {
+    private func songActions(_ entry: EntryItem, owner: String) -> [RowAction] {
         var actions = [
-            RowAction(icon: "pencil", title: "曲名を変更") { renameSong = entry.title; activeAlert = .renameSong(entry) },
-            RowAction(icon: "arrow.right.circle", title: "別のリストへ移動") { activeSheet = .transfer(TransferRequest(entryIds: [entry.id], mode: "move")) },
-            RowAction(icon: "plus.circle", title: "別のリストへ追加") { activeSheet = .transfer(TransferRequest(entryIds: [entry.id], mode: "copy")) }
+            RowAction(icon: "pencil", title: "曲名を変更") { renameSong = entry.title; activeAlert = .renameSong(entry, listId: owner) },
+            RowAction(icon: "arrow.right.circle", title: "別のリストへ移動") { activeSheet = .transfer(TransferRequest(listId: owner, entryIds: [entry.id], mode: "move")) },
+            RowAction(icon: "plus.circle", title: "別のリストへ追加") { activeSheet = .transfer(TransferRequest(listId: owner, entryIds: [entry.id], mode: "copy")) }
         ]
         if entry.type == "bilibili" {
-            actions.append(RowAction(icon: "link.badge.plus", title: "リンク切れURLを差し替え") { activeSheet = .replaceURL(entry) })
+            actions.append(RowAction(icon: "link.badge.plus", title: "リンク切れURLを差し替え") { activeSheet = .replaceURL(entry, listId: owner) })
         }
         return actions
     }
@@ -912,8 +998,8 @@ struct PlaylistDetail: View {
                 }.font(.system(size: 13))
             }
             HStack(spacing: 0) {
-                barButton("arrow.right.circle", "移動", enabled: !pickedIds.isEmpty) { activeSheet = .transfer(TransferRequest(entryIds: pickedIds, mode: "move")) }
-                barButton("plus.circle", "追加", enabled: !pickedIds.isEmpty) { activeSheet = .transfer(TransferRequest(entryIds: pickedIds, mode: "copy")) }
+                barButton("arrow.right.circle", "移動", enabled: !pickedIds.isEmpty) { activeSheet = .transfer(TransferRequest(listId: parentId, entryIds: pickedIds, mode: "move")) }
+                barButton("plus.circle", "追加", enabled: !pickedIds.isEmpty) { activeSheet = .transfer(TransferRequest(listId: parentId, entryIds: pickedIds, mode: "copy")) }
                 barButton("heart", "お気に入り", enabled: !picked.isEmpty) { Task { await services.player?.setFavorites(entries: picked, true) } }
                 barButton("heart.slash", "Fav解除", enabled: !picked.isEmpty) { Task { await services.player?.setFavorites(entries: picked, false) } }
                     .accessibilityLabel("お気に入りから外す")
@@ -950,7 +1036,7 @@ struct PlaylistDetail: View {
     private func play(shuffled: Bool) {
         guard let player = services.player else { return }
         if isSearching {
-            let visible = shown
+            let visible = ListSearchItem.songs(searchItems)
             guard !visible.isEmpty else { return }
             let visibleIds = visible.map(\.id)
             let startId = shuffled ? nil : visible.first(where: { player.canPlay($0) })?.id
@@ -972,7 +1058,7 @@ struct PlaylistDetail: View {
         }
     }
 
-    /// プレイリスト内の曲名・動画ID・パート絞り込みバー。
+    /// リスト内の検索バー（子・孫のリストの曲と、リスト名も対象）。
     private var searchBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")

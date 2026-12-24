@@ -102,6 +102,7 @@ ${parts.join(',\n')}
     QueueList: function (json) { return runner().QueueList(json); },
     ArrangeEntries: function (json) { return runner().ArrangeEntries(json); },
     Search: function (json) { return runner().Search(json); },
+    ListSearch: function (json) { return runner().ListSearch(json); },
     SongPlaces: function (json) { return runner().SongPlaces(json); },
     AutoLists: function (json) { return runner().AutoLists(json); },
     QueueReorder: function (json) { return runner().QueueReorder(json); },

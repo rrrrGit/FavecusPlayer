@@ -197,7 +197,11 @@ struct LibraryTab: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .navigationBarTrailing) { EditToggle(editing: $editing) } }
             .navigationDestination(for: String.self) { id in
-                PlaylistDetail(store: store, services: services, parentId: id, reveal: $reveal) { target in
+                PlaylistDetail(store: store, services: services, parentId: id, reveal: $reveal, openBelow: { ids in
+                    var next = path
+                    for child in ids { next.append(child) }
+                    path = next
+                }) { target in
                     if target.listId != id { path = NavigationPath(target.chain) }
                     reveal = target
                 }

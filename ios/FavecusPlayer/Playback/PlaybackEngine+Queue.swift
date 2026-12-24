@@ -186,12 +186,30 @@ extension PlaybackEngine {
               let result = try? JSONDecoder().decode(LibrarySearchResult.self, from: Data(reply.utf8)) else { return nil }
         return result
     }
+
+    /// リスト内の検索（PC版の「リスト内を検索」と同じ共通の規則：子・孫の曲とリスト名も対象。一致した所までの階層を残す）。
+    /// childIds は、画面に出ている子リストの順。子リストの並びを選んでいれば、孫から先も同じ並びにする（再生順の scopeArrangedIds と同じ）。
+    /// 曲は、並べ替え・絞り込みを選んでいれば、その順。返せなかったときは nil。
+    func listSearch(playlistId: String, query: String, childIds: [String]) async -> [ListSearchRow]? {
+        var children: [String: [String]] = [:]
+        if let order = listViews.view(for: playlistId)?.childSort, let document = store.document {
+            for list in document.branch(playlistId) where list.childIds.count > 1 { children[list.id] = document.sortedChildren(of: list.id, by: order).map(\.id) }
+        }
+        children[playlistId] = childIds
+        let ids = await scopeArrangedIds(playlistId)
+        var request: [String: Any] = ["text": store.currentText, "playlistId": playlistId, "query": query, "children": children]
+        if let ids { request["ids"] = ids }
+        guard let data = try? JSONSerialization.data(withJSONObject: request),
+              let reply = try? await core.callAsync("ListSearch", String(decoding: data, as: UTF8.self)),
+              let result = try? JSONDecoder().decode(ListSearchReply.self, from: Data(reply.utf8)) else { return nil }
+        return result.rows
+    }
 }
 
 extension PlaybackEngine {
-    /// 1つのリストの曲のうち、2つ以上のリストにある曲の所在（登録曲ID → 所在）。規則は共通JS（Windows版と同じ）。
+    /// 1つのリストと、その子・孫の曲のうち、2つ以上のリストにある曲の所在（登録曲ID → 所在）。規則は共通JS（Windows版と同じ）。
     func songPlaces(playlistId: String) async -> [String: [SongPlace]] {
-        let request = ["text": store.currentText, "playlistId": playlistId]
+        let request: [String: Any] = ["text": store.currentText, "playlistId": playlistId, "includeChildren": true]
         guard let data = try? JSONSerialization.data(withJSONObject: request),
               let reply = try? await core.callAsync("SongPlaces", String(decoding: data, as: UTF8.self)),
               let result = try? JSONDecoder().decode(SongPlacesReply.self, from: Data(reply.utf8)) else { return [:] }
