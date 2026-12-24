@@ -39,7 +39,7 @@ struct SceneShots {
         count += 1
         if current.map({ Self.distance(grid, $0.last) > Self.nextCut || Self.distance(grid, $0.first) > Self.driftCut }) ?? true {
             close()
-            current = Current(from: seconds, to: seconds, first: grid, last: grid)
+            current = Current(from: seconds, to: seconds, first: grid, last: grid, best: nil)
         }
         current?.last = grid
         current?.to = seconds
@@ -109,7 +109,8 @@ struct SceneShots {
             for y in y0..<y1 {
                 for x in 1..<width {
                     let at = (y * width + x) * 4
-                    if abs(Int(pixels[at]) - Int(pixels[at - 4])) + abs(Int(pixels[at + 1]) - Int(pixels[at - 3])) + abs(Int(pixels[at + 2]) - Int(pixels[at - 2])) > lyricEdge { edges += 1 }
+                    let r = abs(Int(pixels[at]) - Int(pixels[at - 4])), g = abs(Int(pixels[at + 1]) - Int(pixels[at - 3])), b = abs(Int(pixels[at + 2]) - Int(pixels[at - 2]))
+                    if r + g + b > lyricEdge { edges += 1 }
                 }
             }
         }
@@ -117,9 +118,14 @@ struct SceneShots {
     }
 
     private static func luma(_ rgba: [UInt8]) -> [Int] {
+        var out = [Int](repeating: 0, count: width * height)
         rgba.withUnsafeBufferPointer { pixels in
-            (0..<(width * height)).map { (Int(pixels[$0 * 4]) * 77 + Int(pixels[$0 * 4 + 1]) * 150 + Int(pixels[$0 * 4 + 2]) * 29) >> 8 }
+            for i in out.indices {
+                let r = Int(pixels[i * 4]) * 77, g = Int(pixels[i * 4 + 1]) * 150, b = Int(pixels[i * 4 + 2]) * 29
+                out[i] = (r + g + b) >> 8
+            }
         }
+        return out
     }
 
     /// 輪郭の強さ（縦と横の明るさの差）を、画面の端の2画素を除いて順に渡す。
@@ -128,7 +134,8 @@ struct SceneShots {
             for y in 2..<(height - 2) {
                 for x in 2..<(width - 2) {
                     let i = y * width + x
-                    body(x, y, abs(light[i + 1] - light[i - 1]) + abs(light[i + width] - light[i - width]))
+                    let across = abs(light[i + 1] - light[i - 1]), down = abs(light[i + width] - light[i - width])
+                    body(x, y, across + down)
                 }
             }
         }

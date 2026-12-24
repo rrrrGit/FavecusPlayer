@@ -65,16 +65,19 @@ enum ThumbnailRule {
     /// 1つの場面の点。sharp：鮮明さ、lyric：字幕の量（どちらも SceneShots.detail）、face：アニメの顔の点数（AnimeFaceDetector.faceBonus）。
     static func score(title: Double, brand: Double, person: Double, held: Double, sharp: Double, lyric: Double, face: Double) -> Score {
         let steady = clamp(held / 2, 0.5), covered = 1 - 0.18 * clamp(lyric / 0.1), clear = clamp((sharp - 60) / 90)
-        let logo = clamp(title * (1 - 0.8 * brand)) * (0.8 + 0.2 * steady) * (0.75 + 0.25 * clear) * covered
-        let people = person * (0.45 + 0.55 * clamp((face - 30) / 32)) * (0.7 + 0.3 * clear) * (0.9 + 0.1 * steady) * covered
+        // 1つの長い式にすると、コンパイルが終わらないことがある
+        let logoBase = clamp(title * (1 - 0.8 * brand)), logoHeld = 0.8 + 0.2 * steady, logoClear = 0.75 + 0.25 * clear
+        let personFace = 0.45 + 0.55 * clamp((face - 30) / 32), personClear = 0.7 + 0.3 * clear, personHeld = 0.9 + 0.1 * steady
+        let logo = logoBase * logoHeld * logoClear * covered, people = person * personFace * personClear * personHeld * covered
         return Score(title: logo, person: people, total: max(logo, people * 0.92) + 0.45 * min(logo, people))
     }
 
     /// 音声だけを保存した曲で、部分的に取得して調べる時刻（秒）。題名ロゴの出やすい、最初の約45秒と最後の数秒を中心にする。
     static func probeTimes(duration: Double) -> [Double] {
         guard duration.isFinite, duration > 0 else { return [2, 12, 17, 22, 32, 42, 72] }
+        let wanted: [Double] = [2, 12, 17, 22, 32, 42, 72, duration * 0.45, duration - 37, duration - 7]
         var times: [Double] = []
-        for at in [2, 12, 17, 22, 32, 42, 72, duration * 0.45, duration - 37, duration - 7] {
+        for at in wanted {
             let time = floor(clamp(at, 0, max(0, duration - 1)) * 10 + 0.5) / 10
             if times.allSatisfy({ abs($0 - time) >= 4 }) { times.append(time) }
         }
