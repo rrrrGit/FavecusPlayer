@@ -2,17 +2,8 @@ import AVFoundation
 import Foundation
 import ImageIO
 import UIKit
-import Vision
 
-/// 正方形カード・ヒーロー枠で中心に据える注目焦点（左上原点・0.0〜1.0）。
-struct ArtworkFocus: Codable, Equatable, Sendable {
-    var x: Double
-    var y: Double
-
-    static let center = ArtworkFocus(x: 0.5, y: 0.5)
-}
-
-/// 曲のサムネイル（1曲1枚）。どの画像を使うかは ThumbnailRule（PC版と同じ規則）：公開されているサムネイルに顔があればそれ、なければ保存した動画の中の顔のある場面。
+/// 曲のサムネイル（1曲1枚）。どの画像を使うかは ThumbnailRule（PC版と同じ規則）：公開されているサムネイルと、保存した動画の中の場面のうち、作品の題名ロゴか人物がはっきり分かるもの。
 /// ・採用したサムネイルは1曲につき covers/ の1枚（最大1920px JPEG）のみ保存し、1:1枠は表示時に中央の一定座標で切り抜く。
 /// ・新しい画像を用意できてから差し替える。取得や選び直しに失敗した曲は、今の画像を残す。
 /// ・旧版で残った video-frames/・frames/・focus/ は安全に整理・統合し、曲本体やメディアファイルには触れない。
@@ -106,17 +97,18 @@ final class ArtworkStore: ObservableObject {
     /// 決めた結果を忘れ、次の機会に選び直す（画像は残す）。
     func forgetPicks(for keys: [String]) {
         let before = picks
-        // 高画質の場面の取得待ち（rough）は、今の画像の印なので、画像を替えるまで残す
+        // 高画質の場面の取得待ち（rough・crop）と、公開されているサムネイルの印（published）は、今の画像の印なので、画像を替えるまで残す
         for key in keys {
-            if let rough = picks[key]?.rough { picks[key] = Pick(rule: 0, rough: rough) } else { picks[key] = nil }
+            guard let old = picks[key] else { continue }
+            picks[key] = old.rough == nil && old.published == nil ? nil : Pick(rule: 0, published: old.published, rough: old.rough, crop: old.crop)
         }
         if picks != before { savePicks() }
     }
 
-    /// 今の規則で決め終えているか。hasVideo：動画を保存している曲・動画ファイルの曲は、動画の中まで調べ終えて（または顔のある画像に決まって）いること。
+    /// 今の規則で決め終えているか。hasVideo：動画を保存している曲・動画ファイルの曲は、動画の中まで調べ終えていること。
     func isJudged(_ key: String?, hasVideo: Bool) -> Bool {
         guard let key, let pick = picks[key], pick.rule == ThumbnailRule.version, hasKnownImage(for: key) else { return false }
-        return !hasVideo || pick.face != nil || pick.scanned
+        return !hasVideo || pick.scanned
     }
 
     /// 今の画像が、公開されているサムネイルを確かめたうえで決めたものか。
@@ -149,11 +141,6 @@ final class ArtworkStore: ObservableObject {
     func hasVideoFrame(for key: String?) -> Bool {
         guard let key else { return false }
         return FileManager.default.fileExists(atPath: videoFrameFile(key).path)
-    }
-
-    func hasFrame(for key: String?) -> Bool {
-        guard let key else { return false }
-        return hasVideoFrame(for: key) || FileManager.default.fileExists(atPath: frameFile(key).path)
     }
 
     /// 旧版で別フォルダへ二重保存されていた video-frames/*.jpg・重複 frames/*.jpg・不要な focus/*.json を
@@ -223,12 +210,7 @@ final class ArtworkStore: ObservableObject {
         return hasVideoFrame(for: key) || hasCover(for: key) || FileManager.default.fileExists(atPath: frameFile(key).path)
     }
 
-    /// アプリ管理下のサムネイル画像キャッシュ件数と合計容量を返す（重複なしの採用画像ベース）。
-    func cacheSummary() -> (files: Int, bytes: Int64) {
-        Self.computeCacheSummary(directories: [covers, videoFrames, frames])
-    }
-
-    /// メインスレッドを塞がずバックグラウンドでキャッシュ件数・容量を集計する（P1-27）。
+    /// アプリ管理下のサムネイル画像の件数と合計容量（重複なしの採用画像）。メインスレッドを塞がず、バックグラウンドで集計する（P1-27）。
     func cacheSummaryAsync() async -> (files: Int, bytes: Int64) {
         await consolidateLegacyCaches()
         let dirs = [covers, videoFrames, frames]
@@ -434,11 +416,6 @@ final class ArtworkStore: ObservableObject {
         return nil
     }
 
-    /// 1:1切り抜きは中央の一定座標へ統一したため、常に nil（中央）を返す。
-    func focus(for key: String?) -> ArtworkFocus? {
-        nil
-    }
-
     // MARK: サムネイルの決定と差し替え
 
     /// 配信先から制限の応答があった。この一括保存の残りでは、配信から場面を取得しない（表紙と、保存した動画だけで選ぶ）。
@@ -452,6 +429,7 @@ final class ArtworkStore: ObservableObject {
         guard !Task.isCancelled, canSharpen(request.sharpens, key: key) else { return false }
         let files = [videoFrameFile(key), coverFile(key), frameFile(key)], config = configuration
         var request = request
+        request.keepsPublished = picks[key]?.published == true
         if scenesOff {
             request.scenesOff = request.thumbnailVideo != nil || request.sceneStream != nil
             request.probeVideo = nil; request.thumbnailVideo = nil; request.sceneStream = nil
@@ -469,7 +447,7 @@ final class ArtworkStore: ObservableObject {
                 guard await self.storeCanonicalImage(image, key: key) else { return false }
             }
             guard self.hasImage(for: key) else { return false }
-            if decision.image == nil, material.sharpens == nil { pick.rough = self.pick(for: key)?.rough }
+            if decision.image == nil, material.sharpens == nil, let old = self.pick(for: key) { pick.published = old.published; pick.rough = old.rough; pick.crop = old.crop } // 今の画像のまま
             self.remember(pick, for: key)
             return true
         }
@@ -498,7 +476,7 @@ final class ArtworkStore: ObservableObject {
         await choose(ThumbnailRequest(coverURL: urlString), for: key)
     }
 
-    /// 動画を保存したとき。すでに顔のある画像に決まっていれば、そのまま使う。
+    /// 動画を保存したとき。すでに動画の中まで調べて決めていれば、そのまま使う。
     func prepareForDownloadedVideo(
         file: URL,
         key: String,
@@ -514,7 +492,7 @@ final class ArtworkStore: ObservableObject {
         await choose(ThumbnailRequest(coverURL: checked ? nil : coverURL, file: file, duration: duration, height: videoHeight, thumbnailVideo: thumbnailVideo, referer: referer, wait: !checked && coverURL == nil), for: key)
     }
 
-    /// 音声だけを保存したとき。表紙に顔がなければ、配信から数場面だけを部分取得して調べる。
+    /// 音声だけを保存したとき。表紙で題名も人物も分からなければ、配信から数か所だけを部分取得して調べる。
     func prepareForDownloadedAudio(
         key: String,
         coverURL: String? = nil,
@@ -524,9 +502,8 @@ final class ArtworkStore: ObservableObject {
         referer: String? = nil
     ) async {
         await waitForWork(on: key)
-        if isJudged(key, hasVideo: true) { return }
-        let checked = hasCheckedCover(key)
-        await choose(ThumbnailRequest(coverURL: checked ? nil : coverURL, duration: duration, probeVideo: probeVideo, thumbnailVideo: thumbnailVideo, referer: referer, wait: !checked && coverURL == nil), for: key)
+        if hasCheckedCover(key) { return }
+        await choose(ThumbnailRequest(coverURL: coverURL, duration: duration, probeVideo: probeVideo, thumbnailVideo: thumbnailVideo, referer: referer, wait: coverURL == nil), for: key)
     }
 
     /// 動画ファイルの曲（ローカル）のサムネイル。戻り値：画像があるとき true。force：決め終えていても、選び直す。

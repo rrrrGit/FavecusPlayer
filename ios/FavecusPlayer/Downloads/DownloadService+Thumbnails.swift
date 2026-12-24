@@ -72,6 +72,11 @@ extension DownloadService {
             queue.removeFirst()
             state.handled.insert(item.key)
             await refreshThumbnail(item, artwork: artwork)
+            // 画面を閉じて動画を読めなくなった曲は、画面に戻ったら調べ直す
+            if item.file != nil, UIApplication.shared.applicationState != .active, !artwork.isJudged(item.key, hasVideo: true), state.handled.remove(item.key) != nil {
+                state.changed = true
+                while !Task.isCancelled, UIApplication.shared.applicationState != .active { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+            }
             try? await Task.sleep(nanoseconds: thumbnailIntervalNanoseconds)
         }
     }
@@ -173,7 +178,7 @@ extension DownloadService {
             await artwork.choose(ArtworkStore.ThumbnailRequest(file: file, thumbnailVideo: stream, referer: url, sceneFetched: sceneFetched(), sharpens: pick), for: key)
         } else if artwork.pick(for: key) == pick { // 問い合わせている間に選び直されていない
             var pick = pick
-            pick.rough = nil
+            pick.rough = nil; pick.crop = nil
             artwork.remember(pick, for: key)
         }
     }

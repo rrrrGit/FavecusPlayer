@@ -79,7 +79,6 @@ final class DownloadService: ObservableObject, MediaProvider {
     var thumbnailCoverInterval: TimeInterval = 4
     var thumbnailRefreshReady: (() -> Bool)?
     var thumbnailNetworkReady: (() -> Bool)?
-    var framesTask: Task<Void, Never>?
     var frameFailures: [String: Date] = [:]
     private var batchID = 0
     var refreshKeysGeneration = 0

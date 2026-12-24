@@ -1,8 +1,7 @@
-import CoreGraphics
 import Foundation
 
 /// PC版（src/core/media/anime-face.cjs）と同一の lbpcascade_animeface.json（MIT）および同一アルゴリズムで
-/// アニメ顔検出・顔スコア／焦点計算を行う純Swift実装。
+/// アニメ顔検出・顔の点数の計算を行う純Swift実装。
 enum AnimeFaceDetector {
     struct Face: Equatable, Sendable {
         var x: Double
@@ -57,8 +56,6 @@ enum AnimeFaceDetector {
 
     private static let cachedCascade: Cascade? = loadCascade()
 
-    static var isAvailable: Bool { cachedCascade != nil }
-
     private static func loadCascade() -> Cascade? {
         let bundles = [Bundle.main] + Bundle.allBundles
         let url = bundles.compactMap { $0.url(forResource: "lbpcascade_animeface", withExtension: "json") }.first
@@ -96,31 +93,6 @@ enum AnimeFaceDetector {
             return Stage(threshold: rs.threshold, count: count, fIdx: fIdx, l0: l0, l1: l1, subs: subs)
         }
         return Cascade(width: raw.w, height: raw.h, fx: fx, fy: fy, fw: fw, fh: fh, stages: stages)
-    }
-
-    /// CGImage を長辺 maxSide 以下に縮小し RGBA 配列を返す（R, G, B, A の順）。
-    static func renderRGBA(cgImage: CGImage, maxSide: Int = 320) -> (rgba: [UInt8], width: Int, height: Int)? {
-        let longest = max(cgImage.width, cgImage.height)
-        guard longest > 0 else { return nil }
-        let scale = min(Double(maxSide) / Double(longest), 1.0)
-        let width = max(4, Int((Double(cgImage.width) * scale).rounded()))
-        let height = max(4, Int((Double(cgImage.height) * scale).rounded()))
-        var rgba = [UInt8](repeating: 0, count: width * height * 4)
-        let ok = rgba.withUnsafeMutableBytes { buffer -> Bool in
-            guard let ctx = CGContext(
-                data: buffer.baseAddress,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: width * 4,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else { return false }
-            ctx.interpolationQuality = .medium
-            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        return ok ? (rgba, width, height) : nil
     }
 
     /// RGBA バッファからアニメ顔を検出し、鮮明度計測＋誤検出フィルタ後の顔配列を返す。
@@ -233,11 +205,6 @@ enum AnimeFaceDetector {
         )
     }
 
-    static func detectFaces(in cgImage: CGImage) -> [Face] {
-        guard let rendered = renderRGBA(cgImage: cgImage, maxSide: 320) else { return [] }
-        return detectFaces(rgba: rendered.rgba, width: rendered.width, height: rendered.height)
-    }
-
     static func faceBonus(for faces: [Face]) -> Double {
         guard !faces.isEmpty else { return 0 }
         var best = 0.0
@@ -254,43 +221,6 @@ enum AnimeFaceDetector {
             if total > best { best = total }
         }
         return best
-    }
-
-    static func faceFocus(for faces: [Face], imgWidth: Int, imgHeight: Int) -> ArtworkFocus? {
-        guard !faces.isEmpty, imgWidth > 0, imgHeight > 0 else { return nil }
-        let side = Double(min(imgWidth, imgHeight))
-        let cropRatioX = side / Double(imgWidth)
-        let cropRatioY = side / Double(imgHeight)
-
-        var minX = 1.0, maxX = 0.0, minY = 1.0, maxY = 0.0
-        var sumW = 0.0, sumCx = 0.0, sumCy = 0.0
-        var primary = faces[0], primaryScore = -1.0
-
-        for f in faces {
-            if f.x < minX { minX = f.x }
-            if f.x + f.width > maxX { maxX = f.x + f.width }
-            if f.y < minY { minY = f.y }
-            if f.y + f.height > maxY { maxY = f.y + f.height }
-            let weight = sqrt(max(0.001, f.areaRatio)) * (1.0 + min(4.0, log2(Double(f.neighbors + 1)))) * f.clarity
-            let score = weight * (1.0 - abs(f.cx - 0.5) * 0.4)
-            sumW += weight
-            sumCx += f.cx * weight
-            sumCy += min(0.85, f.cy + f.height * 0.15) * weight
-            if score > primaryScore { primaryScore = score; primary = f }
-        }
-
-        var fx: Double
-        var fy: Double
-        if maxX - minX <= cropRatioX * 0.94 && maxY - minY <= cropRatioY * 0.94 && sumW > 0 {
-            fx = sumCx / sumW
-            fy = sumCy / sumW
-        } else {
-            fx = primary.cx
-            fy = min(0.85, primary.cy + primary.height * 0.15)
-        }
-        if abs(fx - 0.5) < 0.05 { fx = 0.5 }
-        if abs(fy - 0.5) < 0.05 { fy = 0.5 }
-        return ArtworkFocus(x: min(0.95, max(0.05, fx)), y: min(0.95, max(0.05, fy)))
     }
 
     // MARK: 内部処理

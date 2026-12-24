@@ -280,7 +280,7 @@ struct PlaylistDetail: View {
         .presentationDetents([.medium, .large])
     }
     private var editing: Bool { editMode == .active }
-    private var coverInfo: (image: UIImage, focus: ArtworkFocus?)? { parent.flatMap { firstCoverInfo(of: $0, document: store.document, services: services, thumbnail: false) } }
+    private var heroCover: UIImage? { parent.flatMap { firstCover(of: $0, document: store.document, services: services, thumbnail: false) } }
 
     var body: some View {
         let searching = isSearching
@@ -633,8 +633,8 @@ struct PlaylistDetail: View {
             .frame(maxWidth: .infinity)
             .frame(height: 184 + Self.topInset)
             .overlay {
-                if let coverInfo {
-                    FocusedCoverImage(image: coverInfo.image, focus: coverInfo.focus)
+                if let heroCover {
+                    FilledCoverImage(image: heroCover)
                 } else {
                     Image(systemName: "music.note.list").font(.system(size: 48)).foregroundStyle(Color(hex: 0x50586F))
                 }
@@ -881,10 +881,10 @@ struct PlaylistDetail: View {
 
     /// 子のプレイリストのカードの見た目。handle：並べ替えのつまみ（≡）を出す。
     private func cardFace(_ list: PlaylistItem, handle: Bool) -> some View {
-        let cover = firstCoverInfo(of: list, document: store.document, services: services)
+        let cover = firstCover(of: list, document: store.document, services: services)
         return HStack(spacing: 12) {
             if handle { Image(systemName: "line.3.horizontal").font(.system(size: 14)).foregroundStyle(Theme.accent.opacity(0.85)) }
-            SquareCover(image: cover?.image, focus: cover?.focus, aspectRatio: 1, placeholderSize: 18)
+            SquareCover(image: cover, aspectRatio: 1, placeholderSize: 18)
                 .frame(width: 48, height: 48)
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.coverLine, lineWidth: 1))

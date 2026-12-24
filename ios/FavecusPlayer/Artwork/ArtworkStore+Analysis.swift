@@ -1,22 +1,22 @@
-import AVFoundation
 import Foundation
-import ImageIO
 import UIKit
-import Vision
 
-// サムネイルにする画像の決定（表紙・動画の場面を調べる）、画像品質の判定、表紙の取得。
+// サムネイルにする画像の決定（表紙の取得と、高画質の場面の取り出し）、画像の見栄えの判定。画像と動画の調べ方は SceneScan。
 // 本体（ArtworkStore.swift）から分けたもの。
 extension ArtworkStore {
     // MARK: サムネイルの決定（規則は ThumbnailRule）
 
-    /// 今の規則で決めた結果（artwork-state.json に、曲ごとに残す）。scanned：動画の中まで調べた。wait：公開されているサムネイルを、まだ確かめられていない。
-    /// rough：高画質の配信を取得できず、手元の画質で作った場面の時刻（秒）。あとで裏で取り直す。
+    /// 今の規則で決めた結果（artwork-state.json に、曲ごとに残す）。scanned：動画の中まで調べた。published：今の画像が、公開されているサムネイル。
+    /// wait：公開されているサムネイルを、まだ確かめられていない。
+    /// rough：高画質の配信を取得できず、手元の画質で作った場面の時刻（秒）。crop：その場面を切り抜く範囲。あとで裏で取り直す。
     struct Pick: Codable, Equatable, Sendable {
         var rule = ThumbnailRule.version
-        var face: ThumbnailRule.FaceKind?
+        var found: ThumbnailRule.Found?
         var scanned = false
+        var published: Bool?
         var wait: Bool?
         var rough: Double?
+        var crop: [Double]?
     }
 
     /// 選んだ1場面だけを取り出す高画質の配信の、問い合わせの結果。later：今は取得できない。
@@ -30,6 +30,7 @@ extension ArtworkStore {
     struct ThumbnailRequest: Sendable {
         var coverURL: String?                    // 公開されている動画のサムネイル（これから取得する）
         var official: UIImage?                   // 同じもの（取得済み）
+        var keepsPublished = false               // 今の画像が、公開されているサムネイル（choose が入れる）
         var file: URL?                           // 保存した動画
         var duration = 0.0
         var height = 0                           // 保存した動画の画質
@@ -53,51 +54,10 @@ extension ArtworkStore {
         var refused = false
     }
 
-    private struct CoverLook: Sendable {
-        var look: ThumbnailRule.Look
-        var aspect: Double
-        var print: [Double]
-    }
-
-    private struct Scene: Sendable {
-        var time: CMTime
-        var look: ThumbnailRule.Look
-        var image: UIImage?
-    }
-
-    /// 場面を1つずつ調べて集める。実写の顔は、アニメ・イラストの顔がどの場面にもはっきり見つからなかったときだけ探す。
-    private struct SceneCollector {
-        let cover: CoverLook?
-        private(set) var scenes: [Scene] = []
-        private var unclear: [(index: Int, image: CGImage)] = []
-        private var foundClear = false
-
-        init(cover: CoverLook?) { self.cover = cover }
-
-        mutating func add(_ image: CGImage, at time: CMTime, keeping kept: UIImage? = nil) {
-            let found = ArtworkStore.lookAt(image, aspect: cover?.aspect)
-            var look = found.look
-            look.same = cover.map { ThumbnailRule.samePrint($0.print, found.print) } ?? false
-            scenes.append(Scene(time: time, look: look, image: kept))
-            if look.clear { foundClear = true; unclear.removeAll() }
-            if !foundClear, !look.flat { unclear.append((scenes.count - 1, image)) }
-        }
-
-        mutating func finish() async -> [Scene] {
-            for item in unclear {
-                if Task.isCancelled { break }
-                let bonus = await ArtworkStore.realFaceBonus(in: item.image)
-                scenes[item.index].look.realBonus = bonus
-            }
-            unclear.removeAll()
-            return scenes
-        }
-    }
-
-    /// 材料から、サムネイルにする画像を決める。取得や読み取りに失敗したとき・中止されたときは nil（今の画像を変えない）。
+    /// 材料から、サムネイルにする画像を決める。中止されたとき・選んだ場面を取り出せないときは nil（今の画像を変えない）。
     nonisolated static func decide(_ request: ThumbnailRequest, current files: [URL], configuration: URLSessionConfiguration) async -> Decision? {
-        if let pick = request.sharpens { return await sharpen(pick, request: request, configuration: configuration) }
         let current = files.lazy.compactMap { UIImage(contentsOfFile: $0.path) }.first
+        if let pick = request.sharpens { return await sharpen(pick, request: request, current: current, configuration: configuration) }
         var official = request.official, wait = request.wait, refused = false
         if official == nil, let raw = request.coverURL {
             switch await downloadCover(raw, configuration: configuration) {
@@ -106,23 +66,29 @@ extension ArtworkStore {
             case .failed(let stop): wait = true; refused = stop
             }
         }
-        let cover = await lookAtCover(official ?? current)
-        var pick = ThumbnailRule.pick(cover: cover?.look)
-        var scenes: [Scene] = [], scanned = false
-        if pick.face == nil {
-            if let file = request.file {
-                if let found = await scanVideo(file, duration: request.duration, cover: cover) { scenes = found; scanned = true }
-            } else if !refused, let stream = request.probeVideo ?? request.thumbnailVideo {
-                (scenes, refused) = await scanStream(stream, request: request, cover: cover, configuration: configuration)
+        // 動画を保存した曲は、いつも動画の中まで調べる。音声だけの曲は、表紙で題名も人物も分からないときだけ、配信から数か所を取得して調べる
+        let cover = (official ?? current)?.cgImage, isOfficial = official != nil || request.keepsPublished
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("favecus-scenes-\(UUID().uuidString.lowercased())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var sources: [SceneScan.Source] = []
+        if let file = request.file, let video = await SceneScan.open(file) { sources = SceneScan.parts(of: video) }
+        guard var choice = await SceneScan.choose(image: cover, official: isOfficial, sources: sources) else { return nil }
+        let scanned = choice.scanned
+        if request.file == nil, choice.found == nil, !refused, let stream = request.probeVideo ?? request.thumbnailVideo {
+            let clips = await DashFrameFetcher.fetchClips(stream: stream, referer: request.referer, times: ThumbnailRule.probeTimes(duration: request.duration), folder: folder, configuration: configuration)
+            refused = clips.refused
+            for clip in clips.items { if let video = await SceneScan.open(clip.file) { sources.append(SceneScan.Source(video: video, offset: clip.start)) } }
+            if !sources.isEmpty {
+                guard let again = await SceneScan.choose(image: cover, official: isOfficial, sources: sources) else { return nil }
+                choice = again
             }
-            pick = ThumbnailRule.pick(cover: cover?.look, scenes: scenes.map(\.look))
         }
         if Task.isCancelled { return nil }
-        var result = Pick(face: pick.face, scanned: scanned, wait: wait ? true : nil)
+        var result = Pick(found: choice.found, scanned: scanned, wait: wait ? true : nil)
 
-        if case .scene(let index) = pick.use {
-            let scene = scenes[index]
-            var image: UIImage?
+        if let scene = choice.scene {
+            guard let local = await SceneScan.frame(in: sources, at: scene.seconds, side: Int(maxSavedSide), crop: scene.crop) else { return nil }
+            var image: CGImage?
             // 保存した画質より高画質な配信があれば、選んだ1場面だけをそこから取り出す。取得できなければ、手元の画質で作っておく（rough）
             var stream = request.thumbnailVideo, later = request.scenesOff || (refused && stream != nil)
             let improvable = request.file == nil || request.height < sharpHeight
@@ -134,179 +100,76 @@ extension ArtworkStore {
                 }
             }
             if improvable, !later, let stream, request.file == nil ? request.probeVideo != nil : stream.height > request.height {
-                let found = await highQualityFrame(stream, seconds: scene.time.seconds, face: pick.face, referer: request.referer, configuration: configuration)
+                let found = await highQualityFrame(stream, scene: scene, reference: local, referer: request.referer, configuration: configuration)
                 image = found.image; refused = found.refused; later = found.failed
                 await request.sceneFetched?(found.failed, found.refused)
             }
-            if image == nil {
-                if improvable, later { result.rough = scene.time.seconds }
-                if let file = request.file { image = await exactFrame(from: file, at: scene.time) } else { image = scene.image }
-            }
-            guard let chosen = image, !Task.isCancelled else { return nil }
-            return Decision(image: chosen, pick: result, refused: refused)
+            if Task.isCancelled { return nil }
+            if image == nil, improvable, later { result.rough = scene.seconds; result.crop = scene.crop }
+            return Decision(image: UIImage(cgImage: image ?? local), pick: result, refused: refused)
         }
         guard let published = official else { return Decision(image: nil, pick: result, refused: refused) }
-        // 取り直した表紙にも動画の中にも顔がないとき：表紙が不良か、今の画像に顔があれば、今の画像を残す
-        if pick.face == nil, let current {
-            if cover?.look.flat ?? true { return Decision(image: nil, pick: result, refused: refused) }
-            let kept = await lookAtCover(current)
-            if let face = ThumbnailRule.pick(cover: kept?.look).face {
-                result.face = face
+        // 取り直した表紙にも動画の中にも、題名も人物も見つからないとき：表紙が不良か、今の画像で分かるなら、今の画像を残す
+        if choice.found == nil, let current {
+            if choice.flat { return Decision(image: nil, pick: result, refused: refused) }
+            guard let kept = await SceneScan.choose(image: current.cgImage, official: request.keepsPublished) else { return nil }
+            if let found = kept.found {
+                result.found = found
                 return Decision(image: nil, pick: result, refused: refused)
             }
         }
+        result.published = true
         return Decision(image: published, pick: result, refused: refused)
     }
 
-    /// 保存した動画を等間隔に最大40場面まで調べる。映像がない・読み取れない・中止されたときは nil。
-    nonisolated private static func scanVideo(_ file: URL, duration: Double, cover: CoverLook?) async -> [Scene]? {
-        let asset = AVURLAsset(url: file)
-        guard let tracks = try? await asset.loadTracks(withMediaType: .video), !tracks.isEmpty else { return nil }
-        let measured = (try? await asset.load(.duration).seconds) ?? 0
-        let times = ThumbnailRule.sceneTimes(duration: measured.isFinite && measured > 0 ? measured : duration)
-        let generator = frameGenerator(for: asset, side: 640)
-        // 間隔の半分までずれてよい（近くのキーフレームを使えるので速い）。実際に取り出した時刻は actualTime で分かる
-        let slack = CMTime(seconds: times.count > 1 ? (times[1] - times[0]) * 0.49 : 1, preferredTimescale: 600)
-        generator.requestedTimeToleranceBefore = slack
-        generator.requestedTimeToleranceAfter = slack
-        var collector = SceneCollector(cover: cover), seen: Set<Int64> = [], read = 0
-        for seconds in times {
-            if Task.isCancelled { return nil }
-            guard let result = try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)) else { continue }
-            read += 1
-            let actual = result.actualTime.isNumeric ? result.actualTime : CMTime(seconds: seconds, preferredTimescale: 600)
-            guard seen.insert(Int64((actual.seconds * 1000).rounded())).inserted else { continue }
-            collector.add(result.image, at: actual)
-            await Task.yield()
-        }
-        // 画面を閉じた・ほかの処理に映像の読み取りを取られたなどで、半分も読めなければ、調べ終えたことにしない
-        guard read * 2 >= times.count, !Task.isCancelled else { return nil }
-        let scenes = await collector.finish()
-        return Task.isCancelled ? nil : scenes
-    }
-
-    /// 音声だけの保存：配信から数場面だけを部分取得して調べる。
-    nonisolated private static func scanStream(_ stream: ThumbnailVideoStream, request: ThumbnailRequest, cover: CoverLook?, configuration: URLSessionConfiguration) async -> (scenes: [Scene], refused: Bool) {
-        let times = ThumbnailRule.sceneTimes(duration: request.duration, limit: ThumbnailRule.audioScenes)
-        let frames = await DashFrameFetcher.fetchFrames(stream: stream, referer: request.referer, secondsList: times, maxSide: maxSavedSide, configuration: configuration)
-        var collector = SceneCollector(cover: cover)
-        for frame in frames.items {
-            guard let image = frame.image.cgImage else { continue }
-            collector.add(image, at: CMTime(seconds: frame.seconds, preferredTimescale: 600), keeping: frame.image)
-        }
-        let scenes = await collector.finish()
-        return (scenes, frames.refused)
-    }
-
     /// 決め終えた場面の画像だけを、高画質の配信から取り直す。取得できなければ、今の画像と印を残す。
-    nonisolated private static func sharpen(_ pick: Pick, request: ThumbnailRequest, configuration: URLSessionConfiguration) async -> Decision? {
+    /// 高画質の配信がなければ、保存した動画から同じ場面を作り直す（あとから動画を保存した曲は、そのほうが高画質なこともある）。
+    nonisolated private static func sharpen(_ pick: Pick, request: ThumbnailRequest, current: UIImage?, configuration: URLSessionConfiguration) async -> Decision? {
         guard let seconds = pick.rough else { return nil }
-        var result = pick
+        let scene = SceneScan.Choice.Scene(seconds: seconds, crop: pick.crop)
+        var result = pick, local: CGImage?
+        result.rough = nil; result.crop = nil
+        if let file = request.file, let video = await SceneScan.open(file) { local = await SceneScan.frame(in: [SceneScan.Source(video: video)], at: seconds, side: Int(maxSavedSide), crop: pick.crop) }
         guard let stream = request.thumbnailVideo else {
-            guard let file = request.file, let image = await exactFrame(from: file, at: CMTime(seconds: seconds, preferredTimescale: 600)), !Task.isCancelled else { return nil }
-            result.rough = nil
-            return Decision(image: image, pick: result)
+            guard let local, !Task.isCancelled else { return nil }
+            return Decision(image: UIImage(cgImage: local), pick: result)
         }
-        let found = await highQualityFrame(stream, seconds: seconds, face: pick.face, referer: request.referer, configuration: configuration)
+        guard let reference = local ?? current?.cgImage else { return nil }
+        let found = await highQualityFrame(stream, scene: scene, reference: reference, referer: request.referer, configuration: configuration)
         await request.sceneFetched?(found.failed, found.refused)
         if Task.isCancelled { return nil }
-        if !found.failed { result.rough = nil }
-        return Decision(image: found.image, pick: result, refused: found.refused)
+        if found.failed { return Decision(image: nil, pick: pick, refused: found.refused) }
+        return Decision(image: (found.image ?? local).map { UIImage(cgImage: $0) }, pick: result, refused: found.refused)
     }
 
-    /// 高画質の配信から1場面を取り出す。選んだ場面と同じ条件（不良でない・顔がある）を満たすときだけ使う。failed：取得できなかった（あとで取り直せる）。
-    nonisolated private static func highQualityFrame(_ stream: ThumbnailVideoStream, seconds: Double, face: ThumbnailRule.FaceKind?, referer: String?, configuration: URLSessionConfiguration) async -> (image: UIImage?, refused: Bool, failed: Bool) {
-        let frames = await DashFrameFetcher.fetchFrames(stream: stream, referer: referer, secondsList: [seconds], maxSide: maxSavedSide, configuration: configuration)
-        guard let image = frames.items.first?.image, let picture = image.cgImage else { return (nil, frames.refused, frames.failed) }
-        let look = lookAt(picture).look
-        var keepsFace = face == nil || look.clear
-        if !keepsFace, face == .real { keepsFace = await realFaceBonus(in: picture) > 0 }
-        return (look.flat || !keepsFace ? nil : image, frames.refused, false)
-    }
-
-    nonisolated private static func frameGenerator(for asset: AVURLAsset, side: CGFloat) -> AVAssetImageGenerator {
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: side, height: side)
-        return generator
-    }
-
-    /// 調べた場面と同じ1コマを、保存用の大きさ（最大1920px）で取り出す。
-    nonisolated private static func exactFrame(from file: URL, at time: CMTime) async -> UIImage? {
-        let generator = frameGenerator(for: AVURLAsset(url: file), side: maxSavedSide)
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        guard let result = try? await generator.image(at: time) else { return nil }
-        return UIImage(cgImage: result.image)
-    }
-
-    /// 表紙を調べる。アニメ・イラストの顔は傾きを変えて探し、なければ実写の顔を探す。
-    nonisolated private static func lookAtCover(_ image: UIImage?) async -> CoverLook? {
-        guard let picture = image?.cgImage, picture.height > 0 else { return nil }
-        let found = lookAt(picture, isCover: true)
-        var look = found.look
-        if !look.flat, !look.clear { look.realBonus = await realFaceBonus(in: picture) }
-        return CoverLook(look: look, aspect: Double(picture.width) / Double(picture.height), print: found.print)
-    }
-
-    /// 1枚の画像を調べる（見栄え・アニメ・イラストの顔・見比べるための明るさ）。aspect：見比べる相手（表紙）の比率。
-    nonisolated static func lookAt(_ image: CGImage, aspect: Double? = nil, isCover: Bool = false) -> (look: ThumbnailRule.Look, print: [Double]) {
-        let quality = frameQuality(UIImage(cgImage: image))
-        guard !quality.flat else { return (ThumbnailRule.Look(flat: true), []) }
-        guard let small = AnimeFaceDetector.renderRGBA(cgImage: image, maxSide: 320) else { return (ThumbnailRule.Look(score: quality.score), []) }
-        let faces = AnimeFaceDetector.detectFaces(rgba: small.rgba, width: small.width, height: small.height)
-        let clear = ThumbnailRule.clearFace(faces) || (isCover && hasCoverFace(small, faces: faces))
-        let look = ThumbnailRule.Look(score: quality.score, faceBonus: AnimeFaceDetector.faceBonus(for: faces), clear: clear)
-        return (look, ThumbnailRule.picturePrint(rgba: small.rgba, width: small.width, height: small.height, aspect: aspect))
-    }
-
-    nonisolated private static func hasCoverFace(_ image: (rgba: [UInt8], width: Int, height: Int), faces: [AnimeFaceDetector.Face]) -> Bool {
-        if ThumbnailRule.coverFace(faces.map { ($0.neighbors, $0.width) }) { return true }
-        return ThumbnailRule.coverAngles.contains { angle in
-            let turned = ThumbnailRule.rotated(rgba: image.rgba, width: image.width, height: image.height, degrees: angle)
-            let found = AnimeFaceDetector.detectFaces(rgba: turned.rgba, width: turned.width, height: turned.height)
-            return ThumbnailRule.coverFace(found.map { ($0.neighbors, $0.width) }, ratio: Double(turned.width) / Double(image.width))
-        }
-    }
-
-    /// Vision は、結果が出るまで呼び出したスレッドを止める。並行処理の共有スレッドで何枚も同時に呼ぶと、空きがなくなってアプリ全体の処理が進まなくなるため、専用の列で1枚ずつ呼ぶ。
-    nonisolated private static let realFaceQueue = DispatchQueue(label: "dev.favecus.player.real-face", qos: .utility, autoreleaseFrequency: .workItem)
-
-    /// 実写の顔（Vision）の点数。見つからない・使えないときは 0。
-    nonisolated static func realFaceBonus(in image: CGImage) async -> Double {
-        if Task.isCancelled { return 0 }
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Double, Never>) in
-            realFaceQueue.async { continuation.resume(returning: detectRealFace(in: image)) }
-        }
-    }
-
-    nonisolated private static func detectRealFace(in image: CGImage) -> Double {
-        let request = VNDetectFaceRectanglesRequest()
-        do { try VNImageRequestHandler(cgImage: image, options: [:]).perform([request]) } catch { return 0 }
-        return (request.results ?? []).map { ThumbnailRule.realFaceBonus(width: Double($0.boundingBox.width), centerX: Double($0.boundingBox.midX)) }.max() ?? 0
+    /// 高画質の配信から1場面を取り出す。reference（手元の画質の、同じ時刻・同じ範囲の画像）と同じ場面だと確かめられたときだけ使う。failed：取得できなかった（あとで取り直せる）。
+    nonisolated private static func highQualityFrame(_ stream: ThumbnailVideoStream, scene: SceneScan.Choice.Scene, reference: CGImage, referer: String?, configuration: URLSessionConfiguration) async -> (image: CGImage?, refused: Bool, failed: Bool) {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("favecus-scenes-\(UUID().uuidString.lowercased())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let clips = await DashFrameFetcher.fetchClips(stream: stream, referer: referer, times: [scene.seconds], folder: folder, configuration: configuration)
+        guard let clip = clips.items.first, let video = await SceneScan.open(clip.file) else { return (nil, clips.refused, clips.failed) }
+        guard let image = await SceneScan.frame(in: [SceneScan.Source(video: video, offset: clip.start)], at: scene.seconds, side: Int(maxSavedSide), crop: scene.crop),
+              await SceneScan.isSameScene(image, reference) else { return (nil, clips.refused, false) }
+        return (image, clips.refused, false)
     }
 
     /// 一色・極端な暗転・白飛び・ぼかし・クレジット画面・レターボックスを考慮した見栄えスコア（PC版 FrameQuality と同一規則）。
-    nonisolated static func frameQuality(_ image: UIImage) -> (flat: Bool, score: Double) {
-        guard let cg = image.cgImage else { return (true, 0) }
-        let width = 64, height = 36
-        var rgba = [UInt8](repeating: 0, count: width * height * 4)
-        let drawn = rgba.withUnsafeMutableBytes { buffer -> Bool in
-            guard let context = CGContext(
-                data: buffer.baseAddress,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: width * 4,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else { return false }
-            context.interpolationQuality = .low
-            context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
+    /// frame：320×180（SceneShots の大きさ）のRGBA。64×36に縮めて調べる。
+    nonisolated static func frameQuality(frame: [UInt8]) -> (flat: Bool, score: Double) {
+        let width = 64, height = 36, block = SceneShots.width / width, count = width * height
+        var rgba = [UInt8](repeating: 255, count: count * 4)
+        frame.withUnsafeBufferPointer { pixels in
+            for y in 0..<height {
+                for x in 0..<width {
+                    var r = 0, g = 0, b = 0
+                    for sy in (y * block)..<((y + 1) * block) {
+                        for sx in (x * block)..<((x + 1) * block) { let at = (sy * SceneShots.width + sx) * 4; r += Int(pixels[at]); g += Int(pixels[at + 1]); b += Int(pixels[at + 2]) }
+                    }
+                    let to = (y * width + x) * 4, area = block * block
+                    rgba[to] = UInt8((r + area / 2) / area); rgba[to + 1] = UInt8((g + area / 2) / area); rgba[to + 2] = UInt8((b + area / 2) / area)
+                }
+            }
         }
-        guard drawn else { return (true, 0) }
-        let count = width * height
         var luma = [Double](repeating: 0, count: count)
         var satArr = [Double](repeating: 0, count: count)
         var sum = 0.0, sum2 = 0.0, minL = 255.0, maxL = 0.0, satSum = 0.0
@@ -417,156 +280,6 @@ extension ArtworkStore {
         return (false, score)
     }
 
-    /// 一色・暗転・白飛びの画像か（何の動画か分からない場面を避ける）。
-    nonisolated static func isFlat(_ image: UIImage) -> Bool {
-        frameQuality(image).flat
-    }
-
-    // MARK: 顔・注目点スマートクロップ（PC版と共通のLBPアニメ顔検出＋中央ジャケット保護＋フォールバック）
-
-    /// 1:1切り抜きは中央の一定座標へ統一したため、常に中央を返す。
-    nonisolated static func detectFocus(for cgImage: CGImage) -> ArtworkFocus {
-        .center
-    }
-
-    /// 実写写真向け補助フォールバック（アニメ顔が0件のときのみ使用）。
-    nonisolated private static func visionFaceFocus(for cgImage: CGImage) -> ArtworkFocus? {
-        let faceRequest = VNDetectFaceRectanglesRequest()
-        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        do {
-            try handler.perform([faceRequest])
-        } catch {
-            return nil
-        }
-        guard let faces = faceRequest.results, !faces.isEmpty else { return nil }
-        let best = faces.max { a, b in
-            Double(a.boundingBox.width * a.boundingBox.height) < Double(b.boundingBox.width * b.boundingBox.height)
-        }
-        guard let box = best?.boundingBox else { return nil }
-        let fx = Double(box.midX)
-        let fy = 1.0 - Double(box.midY)
-        return ArtworkFocus(
-            x: abs(fx - 0.5) < 0.05 ? 0.5 : min(0.95, max(0.05, fx)),
-            y: abs(fy - 0.5) < 0.05 ? 0.5 : min(0.95, max(0.05, fy))
-        )
-    }
-
-    /// PC版 SmartFocus と同等の軽量ヒューリスティック（実クロップ正方形サイズでの総和比較＋四隅ロゴ減点＋中央有意差ガード）。
-    nonisolated static func heuristicFocus(for cgImage: CGImage) -> ArtworkFocus {
-        let longest = max(cgImage.width, cgImage.height)
-        guard longest > 0 else { return .center }
-        let scale = min(64.0 / Double(longest), 1.0)
-        let width = max(4, Int((Double(cgImage.width) * scale).rounded()))
-        let height = max(4, Int((Double(cgImage.height) * scale).rounded()))
-        var rgba = [UInt8](repeating: 0, count: width * height * 4)
-        let drawn = rgba.withUnsafeMutableBytes { buffer -> Bool in
-            guard let context = CGContext(
-                data: buffer.baseAddress,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: width * 4,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else { return false }
-            context.interpolationQuality = .low
-            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        guard drawn else { return .center }
-        let count = width * height
-        var luma = [Double](repeating: 0, count: count)
-        var weight = [Double](repeating: 0, count: count)
-        for i in 0..<count {
-            let o = i * 4
-            luma[i] = 0.299 * Double(rgba[o]) + 0.587 * Double(rgba[o + 1]) + 0.114 * Double(rgba[o + 2])
-        }
-        for y in 0..<height {
-            let ny = (Double(y) + 0.5) / Double(height)
-            let upperBias = 1.0 + 0.25 * exp(-pow((ny - 0.36) / 0.28, 2))
-            for x in 0..<width {
-                let i = y * width + x
-                let o = i * 4
-                let r = Double(rgba[o]), g = Double(rgba[o + 1]), b = Double(rgba[o + 2])
-                let xl = x > 0 ? luma[i - 1] : luma[i], xr = x + 1 < width ? luma[i + 1] : luma[i]
-                let yt = y > 0 ? luma[i - width] : luma[i], yb = y + 1 < height ? luma[i + width] : luma[i]
-                let edge = (abs(xr - xl) + abs(yb - yt)) / 510.0
-                let sat = (max(r, max(g, b)) - min(r, min(g, b))) / 255.0
-                let skin = (r >= 125 && r > g && g > b && (r - b) >= 14 && (r - b) <= 130 && g >= r * 0.52 && g <= r * 0.94 && b >= r * 0.30) ? 0.45 : 0.0
-                let nx = (Double(x) + 0.5) / Double(width)
-                let mask: Double
-                if ny < 0.16 && (nx < 0.28 || nx > 0.72) {
-                    mask = 0.15
-                } else if ny > 0.86 || ny < 0.05 || nx < 0.06 || nx > 0.94 {
-                    mask = 0.30
-                } else {
-                    mask = 1.0
-                }
-                weight[i] = (edge * 1.4 + sat * 0.7 + skin) * mask * upperBias
-            }
-        }
-        let side = min(width, height)
-        if width > height {
-            var colSum = [Double](repeating: 0, count: width)
-            for y in 0..<height {
-                for x in 0..<width { colSum[x] += weight[y * width + x] }
-            }
-            let centerX = (width - side) / 2
-            var winSum = 0.0
-            for x in 0..<side { winSum += colSum[x] }
-            var bestX = 0, bestSum = winSum, centerSum = centerX == 0 ? winSum : 0.0
-            if width > side {
-                for x in 1...(width - side) {
-                    winSum += colSum[x + side - 1] - colSum[x - 1]
-                    if x == centerX { centerSum = winSum }
-                    if winSum > bestSum { bestSum = winSum; bestX = x }
-                }
-            }
-            guard bestSum > 1e-6 else { return .center }
-            let chosenX = bestSum > centerSum * 1.12 ? bestX : centerX
-            var yWeighted = 0.0, yTotal = 0.0
-            for y in 0..<height {
-                var rowSum = 0.0
-                for x in chosenX..<(chosenX + side) { rowSum += weight[y * width + x] }
-                yWeighted += ((Double(y) + 0.5) / Double(height)) * rowSum
-                yTotal += rowSum
-            }
-            let fx = chosenX == centerX ? 0.5 : min(0.95, max(0.05, (Double(chosenX) + Double(side) / 2.0) / Double(width)))
-            let fy = yTotal > 1e-6 ? min(0.62, max(0.32, yWeighted / yTotal)) : 0.5
-            return ArtworkFocus(x: fx, y: fy)
-        }
-        if height > width {
-            var rowSum = [Double](repeating: 0, count: height)
-            for y in 0..<height {
-                for x in 0..<width { rowSum[y] += weight[y * width + x] }
-            }
-            let centerY = (height - side) / 2
-            var winSum = 0.0
-            for y in 0..<side { winSum += rowSum[y] }
-            var bestY = 0, bestSum = winSum, centerSum = centerY == 0 ? winSum : 0.0
-            if height > side {
-                for y in 1...(height - side) {
-                    winSum += rowSum[y + side - 1] - rowSum[y - 1]
-                    if y == centerY { centerSum = winSum }
-                    if winSum > bestSum { bestSum = winSum; bestY = y }
-                }
-            }
-            guard bestSum > 1e-6 else { return .center }
-            let chosenY = bestSum > centerSum * 1.12 ? bestY : centerY
-            var xWeighted = 0.0, xTotal = 0.0
-            for x in 0..<width {
-                var cSum = 0.0
-                for y in chosenY..<(chosenY + side) { cSum += weight[y * width + x] }
-                xWeighted += ((Double(x) + 0.5) / Double(width)) * cSum
-                xTotal += cSum
-            }
-            let fx = xTotal > 1e-6 ? min(0.68, max(0.32, xWeighted / xTotal)) : 0.5
-            let fy = chosenY == centerY ? 0.5 : min(0.95, max(0.05, (Double(chosenY) + Double(side) / 2.0) / Double(height)))
-            return ArtworkFocus(x: fx, y: fy)
-        }
-        return .center
-    }
-
     // MARK: 表紙（公開されている動画のサムネイル）の取得
 
     enum CoverDownload: Sendable {
@@ -609,13 +322,4 @@ extension ArtworkStore {
             if let url = request.url, ArtworkStore.isAllowed(url) { completionHandler(request) } else { completionHandler(nil) }
         }
     }
-}
-
-/// 公式のプレビュー画像（videoshot）の中の、1コマの場所（共通JSの既存インターフェース互換）。
-struct SheetCell: Decodable, Equatable {
-    var sheet: String
-    var x: Int
-    var y: Int
-    var width: Int
-    var height: Int
 }

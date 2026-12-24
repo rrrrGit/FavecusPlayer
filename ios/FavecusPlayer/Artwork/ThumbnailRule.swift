@@ -1,67 +1,84 @@
 import Foundation
 
 /// サムネイルにする画像の選び方（端末の機能を使わない計算だけ）。PC版 src/core/media/thumbnail-rule.cjs と同じ規則。
-/// shared/fixtures/cases.json の「thumbnail:」の例で、両方の結果が同じことを確かめる（ArtworkTests）。規則を変えるときは、両方を直す。
+/// shared/fixtures/cases.json の「Thumbnail〜」の例で、両方の結果が同じことを確かめる（ArtworkTests）。規則を変えるときは、両方を直す。
 ///
-/// 1) 今の画像（表紙）に、はっきりした顔があれば、そのまま使う。1本だけの動画の表紙は、公開されている動画のサムネイル。
-/// 2) なければ動画の中を調べ、はっきりした顔のある場面のうち、最も見栄えのよい場面を使う。
-/// 3) どちらにも顔がなければ、今の画像を使う。画像がない・不良（暗転・白飛び・単色など）のときだけ、最も見栄えのよい場面を使う。
+/// 目的：どの作品の、どの動画かが、小さな画像でも分かること。
+/// 1) 動画全体を場面に分け（SceneShots）、場面ごとに「題名ロゴ」「会社などのロゴ」「はっきり分かる人物」の点を付ける（SceneNet）。
+/// 2) 点の高い場面だけを詳しく調べ（鮮明さ・歌詞の字幕・アニメの顔）、点を直す。
+///    題名ロゴか人物のどちらかがはっきり分かれば合格。両方が写っている場面は、さらに高くする。
+/// 3) 公開されている動画のサムネイルも、同じ基準で点を付ける。合格していれば、場面のほうが明らかによいときを除いて、そのまま使う。
+/// 4) 合格がなければ、実写の人物の顔を探す。それもなければ、点の高いもの・見栄えのよいものを使う。
 enum ThumbnailRule {
     /// 規則の版。上げると、保存済みの画像を裏で1回ずつ選び直す。
-    static let version = 2
-    /// 1本の動画で調べる場面の上限。音声だけの保存では、配信から audioScenes 場面だけを部分取得する。
-    static let sceneLimit = 40
-    static let audioScenes = 8
-    private static let clearNeighbors = 6      // アニメ・イラストの顔：検出の一致数。5以下は、文字や模様への誤検出が混ざる
-    private static let clearFaceBonus = 42.0   // アニメ・イラストの顔：大きさ・位置・鮮明さの点数（faceBonus）
-    static let coverAngles: [Double] = [-20, 20, -40, 40] // 表紙を調べる傾き（度）。1枚だけなので、傾いた顔も探す
-    private static let coverFaceWidth = 0.05   // 表紙の顔の大きさの下限（幅に対する割合）
-    private static let realFaceRatio = 0.1     // 実写の顔：調べた場面のうち、この割合以上（かつ realFaceScenes 以上）で見つかったときだけ信用する
-    private static let realFaceScenes = 2
+    static let version = 3
+    static let clear = 0.5                       // この点以上なら、題名か人物がはっきり分かる（合格）
+    private static let weak = 0.25               // 合格がないときに、この点以上なら、見栄えの点数より優先する
+    private static let coverMargin = 0.25        // 公開されているサムネイルに足す点（投稿した人が選んだ画像で、画質がよく、字幕もないことが多い）
+    private static let titleCandidates = 6, personCandidates = 14 // 詳しく調べる場面の数
+    static let realFaceScenes = 24               // 実写の顔を探す場面の上限
+    private static let realFaceRatio = 0.1, realFaceMin = 2       // 調べた場面のうち、この割合以上（かつこの数以上）で見つかったときだけ信用する
     private static let printSide = 16
     private static let samePrintLevel = 0.93
 
-    enum FaceKind: String, Codable, Sendable { case anime, real }
+    /// その画像で分かるもの。real：実写の人物の顔。
+    enum Found: String, Codable, Sendable { case title, person, real }
 
-    /// 1枚の画像を調べた結果。clear：アニメ・イラストの顔がはっきりしている。realBonus：実写の顔の点数。same：表紙と同じ絵。
+    /// 1つの場面を手早く見た結果。title・brand・person：0〜1。held：出ていた秒数。lyric：字幕の量。
+    struct Glance: Equatable, Sendable {
+        var title = 0.0, brand = 0.0, person = 0.0, held = 0.0, lyric = 0.0
+    }
+
+    /// 場面の点。total は 0〜約1.4。
+    struct Score: Equatable, Sendable { var title = 0.0, person = 0.0, total = 0.0 }
+
+    /// 1枚の画像（表紙・場面）を調べた結果。詳しく調べていない場面は、点が 0。
     struct Look: Equatable, Sendable {
-        var flat = false
-        var score = 0.0
-        var faceBonus = 0.0
-        var clear = false
-        var realBonus = 0.0
-        var same = false
+        var score = Score()
+        var flat = false        // 暗転・白飛び・単色
+        var quality = 0.0       // 見栄えの点数
+        var real: Double?       // 実写の顔の点数（調べていなければ nil）
+        var same = false        // 表紙と同じ絵（場面だけ）
+        var official = false    // 公開されているサムネイル（表紙だけ）
     }
 
     enum Use: Equatable, Sendable { case cover, scene(Int), none }
     struct Pick: Equatable, Sendable {
         var use: Use
-        var face: FaceKind?
+        var found: Found?
     }
 
-    /// 調べる時刻（秒）。最初と最後の題字・暗転を避け、間を等分する。長さが不明なら、決まった間隔。
-    static func sceneTimes(duration: Double, limit: Int = sceneLimit) -> [Double] {
-        let count = max(1, limit)
-        guard duration.isFinite, duration > 0 else { return (0..<count).map { Double(5 + $0 * 5) } }
-        if duration < 2 { return [0] }
-        let from = duration * 0.04, step = duration * 0.92 / Double(count)
-        var times: [Double] = []
-        for index in 0..<count {
-            let at = floor((from + step * (Double(index) + 0.5)) * 10 + 0.5) / 10
-            if times.last.map({ at - $0 >= 0.5 }) ?? true { times.append(at) }
+    private static func clamp(_ value: Double, _ low: Double = 0, _ high: Double = 1) -> Double { min(high, max(low, value)) }
+
+    /// 詳しく調べる場面の番号。
+    static func shortlist(_ scenes: [Glance]) -> [Int] {
+        func best(_ count: Int, _ value: (Glance) -> Double) -> [Int] {
+            scenes.enumerated().map { (index: $0.offset, value: value($0.element)) }
+                .sorted { $0.value != $1.value ? $0.value > $1.value : $0.index < $1.index }
+                .prefix(count).map(\.index)
         }
-        return times
+        let title = best(titleCandidates) { $0.title * (1 - 0.8 * $0.brand) * min(1, 0.5 + $0.held / 4) }
+        let person = best(personCandidates) { $0.person - $0.lyric * 1.5 + min($0.held, 3) * 0.02 }
+        return Set(title + person).sorted()
     }
 
-    /// アニメ・イラストの顔が、はっきりしているか。
-    static func clearFace(_ faces: [AnimeFaceDetector.Face]) -> Bool {
-        faces.contains { $0.neighbors >= clearNeighbors && AnimeFaceDetector.faceBonus(for: [$0]) >= clearFaceBonus }
+    /// 1つの場面の点。sharp：鮮明さ、lyric：字幕の量（どちらも SceneShots.detail）、face：アニメの顔の点数（AnimeFaceDetector.faceBonus）。
+    static func score(title: Double, brand: Double, person: Double, held: Double, sharp: Double, lyric: Double, face: Double) -> Score {
+        let steady = clamp(held / 2, 0.5), covered = 1 - 0.18 * clamp(lyric / 0.1), clear = clamp((sharp - 60) / 90)
+        let logo = clamp(title * (1 - 0.8 * brand)) * (0.8 + 0.2 * steady) * (0.75 + 0.25 * clear) * covered
+        let people = person * (0.45 + 0.55 * clamp((face - 30) / 32)) * (0.7 + 0.3 * clear) * (0.9 + 0.1 * steady) * covered
+        return Score(title: logo, person: people, total: max(logo, people * 0.92) + 0.45 * min(logo, people))
     }
 
-    /// 表紙に顔があるか。faces：ある傾きで見つかった顔（一致数と、幅に対する割合）。ratio：傾けた画像の幅÷元の幅。
-    /// 表紙は、動画を代表する画像として選ばれているため、確かに検出できていれば、位置や大きさの点数は問わない。
-    static func coverFace(_ faces: [(neighbors: Int, width: Double)], ratio: Double = 1) -> Bool {
-        faces.contains { $0.neighbors >= clearNeighbors && $0.width * ratio >= coverFaceWidth }
+    /// 音声だけを保存した曲で、部分的に取得して調べる時刻（秒）。題名ロゴの出やすい、最初の約45秒と最後の数秒を中心にする。
+    static func probeTimes(duration: Double) -> [Double] {
+        guard duration.isFinite, duration > 0 else { return [2, 12, 17, 22, 32, 42, 72] }
+        var times: [Double] = []
+        for at in [2, 12, 17, 22, 32, 42, 72, duration * 0.45, duration - 37, duration - 7] {
+            let time = floor(clamp(at, 0, max(0, duration - 1)) * 10 + 0.5) / 10
+            if times.allSatisfy({ abs($0 - time) >= 4 }) { times.append(time) }
+        }
+        return times.sorted()
     }
 
     /// 実写の顔の点数。width・centerX は、画像の幅に対する割合。小さすぎる顔は 0。
@@ -85,34 +102,38 @@ enum ThumbnailRule {
         return aa > Double(count) && bb > Double(count) && ab / (aa * bb).squareRoot() >= samePrintLevel
     }
 
-    /// cover：表紙（画像がなければ nil）。scenes：調べた順の場面。
+    /// cover：表紙（画像がなければ nil）。scenes：見つけた順の場面。
     static func pick(cover: Look?, scenes: [Look] = []) -> Pick {
-        let usesCover = cover.map { !$0.flat } ?? false
-        if let cover, usesCover {
-            if cover.clear { return Pick(use: .cover, face: .anime) }
-            if cover.realBonus > 0 { return Pick(use: .cover, face: .real) }
-        }
-        let usable = scenes.enumerated().filter { !$0.element.flat }
         func best(_ accept: (Look) -> Bool, _ value: (Look) -> Double) -> Int? {
             var chosen: Int?, top = -Double.infinity
-            for (index, scene) in usable where accept(scene) && value(scene) > top { chosen = index; top = value(scene) }
+            for (index, scene) in scenes.enumerated() where accept(scene) && value(scene) > top { chosen = index; top = value(scene) }
             return chosen
         }
-        if usesCover, usable.contains(where: { $0.element.same && $0.element.clear }) { return Pick(use: .cover, face: .anime) }
-        if let index = best({ $0.clear }, { $0.score + $0.faceBonus }) { return Pick(use: .scene(index), face: .anime) }
-        let found = usable.filter { $0.element.realBonus > 0 }.count
-        if found >= max(realFaceScenes, Int((Double(usable.count) * realFaceRatio).rounded(.up))) {
-            if usesCover, usable.contains(where: { $0.element.same && $0.element.realBonus > 0 }) { return Pick(use: .cover, face: .real) }
-            if let index = best({ $0.realBonus > 0 }, { $0.score + $0.realBonus }) { return Pick(use: .scene(index), face: .real) }
+        func kind(_ score: Score) -> Found { score.title >= score.person ? .title : .person }
+        let top = best({ $0.score.total > 0 }, { $0.score.total }), value = top.map { scenes[$0].score.total } ?? 0
+        let coverValue = cover.map { $0.score.total + ($0.official ? coverMargin : 0) } ?? 0
+        if let cover, cover.score.total >= clear, coverValue >= value { return Pick(use: .cover, found: kind(cover.score)) }
+        if let top, value >= clear {
+            let scene = scenes[top], keepsCover = cover.map { !$0.flat } == true && scene.same
+            return Pick(use: keepsCover ? .cover : .scene(top), found: kind(scene.score))
         }
-        if usesCover { return Pick(use: .cover, face: nil) }
-        if let index = best({ _ in true }, { $0.score + $0.faceBonus }) { return Pick(use: .scene(index), face: nil) }
-        return Pick(use: cover == nil ? .none : .cover, face: nil)
+        if let cover, !cover.flat, (cover.real ?? 0) > 0 { return Pick(use: .cover, found: .real) }
+        let checked = scenes.compactMap(\.real), found = checked.filter { $0 > 0 }.count
+        if found >= max(realFaceMin, Int((Double(checked.count) * realFaceRatio).rounded(.up))),
+           let index = best({ ($0.real ?? 0) > 0 && !$0.flat }, { ($0.real ?? 0) + $0.quality }) { return Pick(use: .scene(index), found: .real) }
+        let usable = cover.map { !$0.flat || $0.score.total >= weak } ?? false
+        if let top, value >= weak, !(usable && coverValue >= value) { return Pick(use: .scene(top), found: nil) }
+        if usable { return Pick(use: .cover, found: nil) }
+        if let index = best({ !$0.flat }, { $0.quality }) { return Pick(use: .scene(index), found: nil) }
+        return Pick(use: cover == nil ? .none : .cover, found: nil)
     }
+
+    /// 題名ロゴだけの場面か（人物も写っていれば、切り抜かずに両方を見せる）。
+    static func isLogoOnly(_ score: Score) -> Bool { score.title >= clear && score.person < 0.3 }
 
     // MARK: 画素の計算（RGBA）
 
-    /// 絵を見比べるための16×16の明るさ。aspect（幅÷高さ）を渡すと、その比率になるよう中央を切り抜いてから縮める（表紙は、動画の上下を切り落としたものが多い）。
+    /// 絵を見比べるための16×16の明るさ。aspect（幅÷高さ）を渡すと、その比率になるよう中央を切り抜いてから縮める（公開されているサムネイルは、動画の上下を切り落としたものが多い）。
     static func picturePrint(rgba: [UInt8], width: Int, height: Int, aspect: Double? = nil) -> [Double] {
         guard width > 0, height > 0, rgba.count >= width * height * 4 else { return [] }
         let ratio = aspect ?? Double(width) / Double(height)
@@ -135,26 +156,5 @@ enum ThumbnailRule {
             }
         }
         return out
-    }
-
-    /// 画像を中心のまわりに傾ける。外側は灰色で埋める。
-    static func rotated(rgba: [UInt8], width: Int, height: Int, degrees: Double) -> (rgba: [UInt8], width: Int, height: Int) {
-        let angle = degrees * .pi / 180, cosine = cos(angle), sine = sin(angle)
-        let dw = Double(width), dh = Double(height)
-        let w = Int((abs(dw * cosine) + abs(dh * sine) - 1e-6).rounded(.up)), h = Int((abs(dw * sine) + abs(dh * cosine) - 1e-6).rounded(.up))
-        var out = [UInt8](repeating: 128, count: w * h * 4)
-        for y in 0..<h {
-            let dy = Double(y) + 0.5 - Double(h) / 2
-            for x in 0..<w {
-                let dx = Double(x) + 0.5 - Double(w) / 2, o = (y * w + x) * 4
-                let sx = Int((dx * cosine + dy * sine + dw / 2).rounded(.down)), sy = Int((dy * cosine - dx * sine + dh / 2).rounded(.down))
-                if sx >= 0, sy >= 0, sx < width, sy < height {
-                    let from = (sy * width + sx) * 4
-                    out[o] = rgba[from]; out[o + 1] = rgba[from + 1]; out[o + 2] = rgba[from + 2]
-                }
-                out[o + 3] = 255
-            }
-        }
-        return (out, w, h)
     }
 }

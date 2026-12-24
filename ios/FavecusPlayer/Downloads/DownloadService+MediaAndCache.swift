@@ -26,7 +26,7 @@ extension DownloadService {
 
     /// 曲のサムネイルを用意する（規則は ThumbnailRule）。
     /// ・動画を保存していない曲：画像がなければ、表紙（公開されているサムネイル）を取得する。
-    /// ・動画を保存した曲：表紙に顔がなければ、動画の中から顔のある場面を探す。
+    /// ・動画を保存した曲：表紙と動画の中の場面を調べ、作品の題名ロゴか人物がはっきり分かるものを選ぶ。
     /// 戻り値：制限（ログイン要・混雑など）が出て、続けて要求してはいけないとき true。
     @discardableResult
     func ensureFrame(key: String, url: String, coverURL: String?) async -> Bool {
@@ -52,32 +52,11 @@ extension DownloadService {
         return false
     }
 
-    /// このリストの曲のサムネイルを、順に取得する（1秒ずつ間隔をあけ、制限が出たら止める。利用者が押したときだけ）。
-    func ensureFrames(entries: [EntryItem]) async {
-        guard let artwork, framesTask == nil, artworkRefreshTask == nil else { return } // 実行中は、重ねて始めない
-        framesTask = Task {}
-        defer { framesTask = nil }
-        for entry in entries where entry.type == "bilibili" {
-            if Task.isCancelled { return }
-            guard let url = entry.url, let key = entryKeys[entry.id] else { continue }
-            let savedVideo = savedFile(key: key, kind: "video")
-            if savedVideo == nil, artwork.hasCover(for: key) { continue }
-            if savedVideo != nil, artwork.isJudged(key, hasVideo: true) { continue }
-            if await ensureFrame(key: key, url: url, coverURL: nil) {
-                message = "サムネイルの取得を止めました：Bilibiliから制限の応答がありました。時間を置いてください。"
-                return
-            }
-            if Task.isCancelled { return }
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            if Task.isCancelled { return }
-        }
-    }
-
     /// ライブラリ全曲のサムネイルを更新する。
     /// reselect == true のときは、公開されているサムネイルを取り直し、全曲を今の規則で選び直す。新しい画像を用意できた曲だけ差し替え、用意できない曲は今の画像を残す。
     /// reselect == false のときは、画像がない曲・まだ動画の中を調べていない曲だけを補う。
     func rebuildAllArtwork(entries: [EntryItem], mediaDirectory: URL, reselect: Bool, scope: Set<String>? = nil) {
-        guard let artwork, artworkRefreshTask == nil, framesTask == nil else { return }
+        guard let artwork, artworkRefreshTask == nil else { return }
         artworkRefresh = ArtworkRefreshState(
             isRunning: true,
             done: 0,

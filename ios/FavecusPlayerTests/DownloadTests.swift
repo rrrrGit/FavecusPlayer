@@ -1109,7 +1109,7 @@ final class DownloadTests: XCTestCase {
         }
         service.inUseFileNames = { ["playing.m4a"] }
         await service.start()
-        artwork.remember(ArtworkStore.Pick(face: .anime), for: gone)
+        artwork.remember(ArtworkStore.Pick(found: .person), for: gone)
         let document = try playlist([entry, EntryItem(id: "l", title: "l", type: "local", fileName: "keep.mp4", url: nil)])
 
         let first = await service.unreferencedDownloads(in: document)

@@ -55,9 +55,8 @@ struct ArtworkTile: View {
 
 /// 常に画像の中央の一定座標を基準に scaledToFill で切り抜く共通画像ビュー。
 /// clipped() は見た目だけを切り抜き当たり判定を切らないため、拡大画像本体は hit-testing を無効化し枠内へ限定する。
-struct FocusedCoverImage: View {
+struct FilledCoverImage: View {
     let image: UIImage
-    var focus: ArtworkFocus? = nil
 
     var body: some View {
         GeometryReader { proxy in
@@ -76,10 +75,9 @@ struct FocusedCoverImage: View {
 }
 
 /// ホームのプレイリストカード用の画像（既定は正方形・長方形カードでは aspectRatio に 16/10 などを指定）。
-/// focus（ダウンロード済み動画のスマートクロップ焦点）があればそこを中心に、なければ中央を切り抜く。
+/// 中央を切り抜く。
 struct SquareCover: View {
     let image: UIImage?
-    var focus: ArtworkFocus? = nil
     var aspectRatio: CGFloat = 1
     var placeholderSize: CGFloat = 36
 
@@ -87,7 +85,7 @@ struct SquareCover: View {
         ZStack {
             Theme.panel
             if let image {
-                FocusedCoverImage(image: image, focus: focus)
+                FilledCoverImage(image: image)
             } else {
                 Image(systemName: "music.note.list").font(.system(size: placeholderSize)).foregroundStyle(Color(hex: 0x50586F))
             }
@@ -98,25 +96,22 @@ struct SquareCover: View {
     }
 }
 
-/// リストの画像とスマートクロップ焦点：そのリストの先頭の曲のサムネイル。曲がなければ子のリストの先頭から探す。
+/// リストの画像：そのリストの先頭の曲のサムネイル。曲がなければ子のリストの先頭から探す。
 /// thumbnail == true（既定）のときは一覧用の縮小・非同期キャッシュを使い、画像がある最初の1曲だけを読み込む。
 @MainActor
-func firstCoverInfo(of list: PlaylistItem, document: LibraryDocument?, services: Services, depth: Int = 0, thumbnail: Bool = true) -> (image: UIImage, focus: ArtworkFocus?)? {
+func firstCover(of list: PlaylistItem, document: LibraryDocument?, services: Services, depth: Int = 0, thumbnail: Bool = true) -> UIImage? {
     _ = services.artwork.revision
     for entry in list.entries {
         guard let key = services.downloads?.entryKeys[entry.id] else { continue }
         if thumbnail {
             guard services.artwork.hasKnownImage(for: key) else { continue }
-            guard let image = services.artwork.thumbnailImage(for: key) else { return nil }
-            return (image, services.artwork.focus(for: key))
+            return services.artwork.thumbnailImage(for: key)
         }
-        if let image = services.artwork.image(for: key) {
-            return (image, services.artwork.focus(for: key))
-        }
+        if let image = services.artwork.image(for: key) { return image }
     }
     guard depth < 4, let document else { return nil }
     for child in document.children(of: list.id) {
-        if let info = firstCoverInfo(of: child, document: document, services: services, depth: depth + 1, thumbnail: thumbnail) { return info }
+        if let image = firstCover(of: child, document: document, services: services, depth: depth + 1, thumbnail: thumbnail) { return image }
         if thumbnail && hasAnyKnownCover(in: child, document: document, services: services, depth: depth + 1) { return nil }
     }
     return nil
@@ -134,12 +129,6 @@ private func hasAnyKnownCover(in list: PlaylistItem, document: LibraryDocument?,
         if hasAnyKnownCover(in: child, document: document, services: services, depth: depth + 1) { return true }
     }
     return false
-}
-
-/// リストの画像：そのリストの先頭の曲のサムネイル。曲がなければ（または画像がなければ）、子のリストの先頭から探す。
-@MainActor
-func firstCover(of list: PlaylistItem, document: LibraryDocument?, services: Services, depth: Int = 0, thumbnail: Bool = true) -> UIImage? {
-    firstCoverInfo(of: list, document: document, services: services, depth: depth, thumbnail: thumbnail)?.image
 }
 
 /// 時間の表示（m:ss）。

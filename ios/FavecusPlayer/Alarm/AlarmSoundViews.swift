@@ -43,11 +43,8 @@ struct AlarmSongCatalog {
         return downloads?.savedFile(key: key) ?? downloads?.savedFile(key: key, kind: "video")
     }
 
-    /// 曲のサムネイル画像とスマートクロップ焦点（範囲選択画面のジャケット・背景用）。
-    func artworkInfo(forKey key: String) -> (image: UIImage, focus: ArtworkFocus?)? {
-        guard let artwork, let image = artwork.image(for: key) else { return nil }
-        return (image, artwork.focus(for: key))
-    }
+    /// 曲のサムネイル画像（範囲選択画面のジャケット・背景用）。
+    func cover(forKey key: String) -> UIImage? { artwork?.image(for: key) }
 
     /// メディアキーの曲の曲名（鳴動画面のタイトル表示用。空なら nil）。
     func title(forKey key: String) -> String? {
@@ -257,12 +254,10 @@ struct AlarmRangeEditor: View {
     let song: AlarmSong
     let initial: AlarmSound?
     let artwork: UIImage?
-    let artworkFocus: ArtworkFocus?
     let catalog: AlarmSongCatalog?
     let onDone: (AlarmSound) -> Void
 
     @State private var loadedArtwork: UIImage?
-    @State private var loadedFocus: ArtworkFocus?
     @State private var range = AlarmRangeState(totalDuration: 0, startSeconds: 0, durationSeconds: AlarmSound.maxDuration)
     @State private var waveform: [Float] = []
     @State private var loadingWaveform = false
@@ -283,20 +278,17 @@ struct AlarmRangeEditor: View {
     private enum DragSide { case scroll, left, right }
 
     private var displayArtwork: UIImage? { artwork ?? loadedArtwork }
-    private var displayFocus: ArtworkFocus? { artwork != nil ? artworkFocus : loadedFocus }
 
     init(
         song: AlarmSong,
         initial: AlarmSound?,
         artwork: UIImage? = nil,
-        artworkFocus: ArtworkFocus? = nil,
         catalog: AlarmSongCatalog? = nil,
         onDone: @escaping (AlarmSound) -> Void
     ) {
         self.song = song
         self.initial = initial
         self.artwork = artwork
-        self.artworkFocus = artworkFocus
         self.catalog = catalog
         self.onDone = onDone
     }
@@ -375,7 +367,7 @@ struct AlarmRangeEditor: View {
             ZStack {
                 Theme.panel
                 if let displayArtwork {
-                    FocusedCoverImage(image: displayArtwork, focus: displayFocus)
+                    FilledCoverImage(image: displayArtwork)
                 } else {
                     Image(systemName: "music.note")
                         .font(.system(size: 46, weight: .medium))
@@ -688,10 +680,7 @@ struct AlarmRangeEditor: View {
     // MARK: - データ読込・操作ヘルパー・試聴
 
     private func load() async {
-        if artwork == nil, let info = catalog?.artworkInfo(forKey: song.key) {
-            loadedArtwork = info.image
-            loadedFocus = info.focus
-        }
+        if artwork == nil { loadedArtwork = catalog?.cover(forKey: song.key) }
         let seconds = (try? await AVURLAsset(url: song.file).load(.duration).seconds) ?? 0
         guard seconds.isFinite, seconds > 0 else { failed = true; return }
         let initialStart = initial?.startSeconds ?? 0
