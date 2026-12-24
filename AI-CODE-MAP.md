@@ -61,16 +61,20 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 - `src/core/downloads/duplicate-audio.cjs`: 動画内の音声健全性検証（FFmpeg 全パケット検査）・重複単独音声の件数/容量集計と安全整理
 - `src/core/downloads/download-fetch.cjs` / `download-transfer.cjs` / `download-estimate.cjs`: 取得・ストリーム転送（45 秒無進捗タイムアウト）・容量見積り（スロースタート 3 並列）
 - `src/core/downloads/download-errors.cjs`: `FP-DOWNLOAD-*` エラーコード分類・診断（Cookie/署名付き URL 除外）
+- `src/core/downloads/thumbnail-refresh.cjs`: 保存済みの曲のサムネイルを、今の規則で裏で 1 曲ずつ選び直す（差し替えは `offline-library.cjs` の `ReplaceCover` / `MarkCovers`）
 - `src/core/downloads/auto-downloads.cjs` / `still-image-cache.cjs`: 自動ダウンロード管理・1 枚絵判定結果キャッシュ（原子的保存＋`.bak`）
 
 ### E. Bilibili・メディア識別・画像/サムネイル（`src/core/bilibili/`, `src/core/media/`）
 - **Bilibili**:
   - `src/core/bilibili/urls.cjs`（共通）: URL 正規化、`ParseBilibili`、`PlayerURL`、`IsAllowedRemote`、`MEDIA_EXTENSIONS`
-  - `src/core/bilibili/bilibili-resolve.cjs` / `bilibili-runtime.cjs`（共通）: 動画・ストリーム解決ロジック（`thumbnailVideo` / 1 枚絵判定用 `probeVideo` 選定含む）
+  - `src/core/bilibili/bilibili-resolve.cjs` / `bilibili-runtime.cjs`（共通）: 動画・ストリーム解決ロジック（`thumbnailVideo` / 1 枚絵判定・場面探し用 `probeVideo` の選定、曲の表紙 `CoverURL` を含む）
   - `src/core/bilibili/bilibili.cjs` / `bilibili-download.cjs` / `bilibili-browser.cjs` / `short-url.cjs`: アカウント、DL 通信、内蔵ブラウザ、短縮 URL 展開
 - **メディア・サムネイル**:
   - `src/core/media/media-identity.cjs` / `device-media.cjs` / `mp4-sidx.cjs` / `title-cleanup.cjs`（共通）: `VideoIdentity` / `MediaKey` / `DownloadIdentity` / `SameVideo`、`DeviceMedia` 状態機械、MP4 sidx 解析・1 枚絵サンプリング/フレーム比較、曲名掃除
-  - `src/core/media/thumbnail.cjs` / `dash-frame.cjs` / `still-image.cjs` / `anime-face.cjs` / `lbpcascade_animeface.json`: 1 曲 1 枚キャッシュ（中央 1:1 固定）・音声/動画共通サムネイル判定・3 並列ローカルフレーム抽出・1 枚絵動画 2 段階 Range 判別・アニメ顔検出＋実写人物補助（PC/iOS 共通カスケード）
+  - `src/core/media/thumbnail-rule.cjs`（共通）: サムネイルの選び方の規則（表紙に顔→動画の中の顔のある場面→表紙）。`THUMBNAIL_RULE` を上げると、保存済みの曲を裏で選び直す
+  - `src/core/media/scene-scan.cjs` / `scene-worker.cjs` / `thumbnail-picker.cjs` / `scene-picks.cjs`: 動画の場面の走査（最大 40 場面・別スレッド）とその窓口、ローカル曲で選んだ時刻の記録
+  - `src/core/media/anime-face.cjs` / `lbpcascade_animeface.json` / `windows-face.cjs` / `windows-face.ps1`: アニメ・イラストの顔検出（PC/iOS 共通カスケード）、実写の顔検出（Windows 標準機能を PowerShell の補助プロセスで使用。.ps1 は ASCII のみ）
+  - `src/core/media/thumbnail.cjs` / `dash-frame.cjs` / `still-image.cjs`: 1 曲 1 枚キャッシュ（中央 1:1 固定）・画質の点数、保存直後のサムネイルの決定（`ImproveDownloadedThumbnail`、高画質の 1 場面の部分取得）、1 枚絵動画の 2 段階 Range 判別
   - `src/core/media/media-channel.cjs` / `media-duration.cjs` / `media-tags.cjs`: ローカルメディア配信・長さ計測・タグ読み取り
 
 ### F. 端末間同期・Supabase（`src/core/sync/`, `supabase/`）

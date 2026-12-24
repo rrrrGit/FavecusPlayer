@@ -114,7 +114,7 @@ test('CompareFrameBitmaps allows compression noise and rejects subtitles, wavefo
   assert.equal(CompareFrameBitmaps(base, scene2, w, h, 3).same, false);
 });
 
-test('SelectStreams attaches lowest-bandwidth 360p avc1 probeVideo only for video DASH', () => {
+test('SelectStreams attaches the lowest-bandwidth 360p avc1 probeVideo to video and audio', () => {
   const info = {
     dash: {
       audio: [{ codecs: 'mp4a.40.2', bandwidth: 128000, baseUrl: 'https://upos.bilivideo.com/a.m4s' }],
@@ -135,7 +135,7 @@ test('SelectStreams attaches lowest-bandwidth 360p avc1 probeVideo only for vide
   assert.equal(v720.probeVideo.urls[0], 'https://upos.bilivideo.com/360-lo.m4s');
 
   const audio = SelectStreams(info, 'audio', 720);
-  assert.equal(audio.probeVideo, undefined);
+  assert.equal(audio.probeVideo.urls[0], 'https://upos.bilivideo.com/360-lo.m4s', '音声だけの保存でも、サムネイルの場面探しに使う');
 });
 
 test('DetectStillImageVideo aborts early on Stage 1 motion, confirms still image across all stages, checks in-segment motion, and propagates HTTP 412 stopBatch', async () => {

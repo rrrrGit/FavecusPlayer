@@ -6,8 +6,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { MediaURL } = require('../bilibili/bilibili-resolve.cjs');
-const { ParseSidx, PickSegment, RepresentativeSeconds } = require('./mp4-sidx.cjs');
-const { LocalImage, CandidateStages, COVER_BONUS } = require('./thumbnail.cjs');
+const { ParseSidx, PickSegment } = require('./mp4-sidx.cjs');
+const { LocalImage } = require('./thumbnail.cjs');
+const { SceneTimes } = require('./thumbnail-rule.cjs');
 
 const MAX_HEADER_BYTES = 256 * 1024;
 const MAX_SEGMENT_BYTES = 8 * 1024 * 1024;
@@ -152,90 +153,51 @@ async function ExtractDashFrame(options, seconds) {
   return CreateDashFrameExtractor(options).ExtractAt(seconds);
 }
 
-// ダウンロード直後の高画質サムネイル判定（PC版・iPhone版と同一方針）：
-// ・音声保存・動画保存のどちらも共通：既存表紙が正常（!flat）なら追加通信・動画探索を行わずそのまま維持する
-//   （音声のみ保存時と動画追加保存時でサムネイルが変わったり別ファイルが増えたりするのを防ぐ）。
-// ・表紙が未取得・不良（暗転・白飛び・単色等）のときだけ、動画保存ではローカル2段階探索（6→12候補）→必要に応じ1080p Range 1セグメント、
-//   音声保存では代表3時点の1080p Range取得から最良1コマを1920px上限で採用する。
-async function ImproveDownloadedThumbnail({ fetch, ffmpeg, analyze, image, file, kind, height = 0, duration = 0, thumbnailVideo = null, referer = '', signal, localExtract, dashExtractor }) {
-  if (typeof analyze !== 'function') return { image: image || null, improved: false, source: 'cover' };
-  const existing = image ? analyze(image) : null;
-
-  if (kind === 'video') {
-    if (existing && !existing.flat) {
-      return { image, improved: true, source: 'cover' };
-    }
-    if (!file) return { image: image || null, improved: false, source: 'cover' };
-    const extract = localExtract || ((target, seconds, opts) => LocalImage(ffmpeg, target, seconds, opts));
-    const { stage1, stage2 } = CandidateStages(Number(duration));
-    let best = null, foundStrongFace = false;
-    const scan = async list => {
-      let cursor = 0;
-      const runWorker = async () => {
-        while (cursor < list.length) {
-          signal?.throwIfAborted?.();
-          const seconds = list[cursor++];
-          let frame = null;
-          try { frame = await extract(file, seconds, { maxSide: 720, format: 'jpeg' }); } catch { continue; }
-          if (!frame) continue;
-          const info = analyze(frame);
-          if (!info || info.flat) continue;
-          if (info.strongFace ?? info.hasFace) foundStrongFace = true;
-          if (!best || info.score > best.score) best = { image: frame, score: info.score, hasFace: !!info.hasFace, seconds };
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(3, list.length) }, () => runWorker()));
-    };
-    await scan(stage1);
-    if (!foundStrongFace && stage2.length) await scan(stage2);
-    if (!best) return { image: image || null, improved: false, source: 'cover' };
-
-    const wins = !existing || existing.flat || best.score > existing.score + COVER_BONUS;
-    if (!wins) return { image, improved: true, source: 'cover' };
-
-    // 保存動画より高画質な DASH ストリーム（例：360p保存に対して1080p）があるときは、勝った 1 箇所だけ Range 取得する。
-    if (thumbnailVideo && Number(thumbnailVideo.height) > (Number(height) || 0)) {
-      try {
-        const extractor = dashExtractor || CreateDashFrameExtractor({ fetch, ffmpeg, stream: thumbnailVideo, referer, signal, maxSide: 1920, format: 'jpeg' });
-        const hiRes = await extractor.ExtractAt(best.seconds);
-        const hiInfo = hiRes ? analyze(hiRes) : null;
-        if (hiRes && hiInfo && !hiInfo.flat && (!existing || existing.flat || hiInfo.score > existing.score + COVER_BONUS)) {
-          return { image: hiRes, improved: true, source: 'dash-1080', seconds: best.seconds };
-        }
-      } catch (error) {
-        if (signal?.aborted || error?.stopBatch) throw error;
-      }
-    }
-    // 1080p Range 取得不可または元動画がすでに十分高画質なときは、ローカル動画の勝った 1 箇所を 1920px 上限で切り出す。
+// 保存した直後の、サムネイルの決定。規則は thumbnail-rule.cjs（表紙に顔があれば表紙 → 動画の中の顔のある場面 → 表紙）。
+// ・動画の保存：保存したファイルの中を調べる。選んだ1場面だけは、保存した画質より高画質な配信（1080pまで）があれば、そこから取り出す。
+// ・音声だけの保存：表紙に顔がないときだけ、最も低い画質の配信から数場面を部分取得して調べ、選んだ1場面だけを高画質で取り出す。
+// pick：ThumbnailPicker の Pick。戻り値：{ image, improved, source, seconds?, pick: { face, scanned } }。image は、替えないとき表紙のまま。
+const AUDIO_SCENES = 8;
+async function ImproveDownloadedThumbnail({ fetch, ffmpeg, pick, image = null, file, kind, height = 0, duration = 0, thumbnailVideo = null, probeVideo = null, referer = '', signal, localExtract, dashExtractor, probeExtractor }) {
+  const keep = (face, scanned) => ({ image, improved: !!image, source: 'cover', pick: { face, scanned } });
+  const extractorFor = stream => CreateDashFrameExtractor({ fetch, ffmpeg, stream, referer, signal, maxSide: 1920, format: 'jpeg' });
+  // 配信から取り出した1場面が、選んだ場面と同じ条件（不良でない・顔がある）を満たすときだけ使う。
+  const highQuality = async (seconds, face) => {
     try {
-      const localHi = await extract(file, best.seconds, { maxSide: 1920, format: 'jpeg' });
-      if (localHi) return { image: localHi, improved: true, source: 'local-video', seconds: best.seconds };
-    } catch (error) {
-      if (signal?.aborted) throw error;
+      const frame = await (dashExtractor || extractorFor(thumbnailVideo)).ExtractAt(seconds);
+      if (!frame) return null;
+      const checked = await pick({ frames: [{ seconds, image: frame }], signal });
+      return checked.use === 'scene' && (!face || face === 'real' || checked.face === face) ? frame : null;
+    } catch (error) { if (signal?.aborted || error?.stopBatch) throw error; return null; }
+  };
+  if (kind === 'video') {
+    if (!file) return keep(null, false);
+    const chosen = await pick({ image, file, duration, signal });
+    if (chosen.use !== 'scene') return keep(chosen.face, true);
+    const result = { improved: true, seconds: chosen.seconds, pick: { face: chosen.face, scanned: true } };
+    if (thumbnailVideo && Number(thumbnailVideo.height) > (Number(height) || 0)) {
+      const frame = await highQuality(chosen.seconds, chosen.face);
+      if (frame) return { ...result, image: frame, source: 'dash-1080' };
     }
-    return { image: best.image, improved: true, source: 'local-video', seconds: best.seconds };
+    const extract = localExtract || ((target, seconds, options) => LocalImage(ffmpeg, target, seconds, options));
+    return { ...result, image: await extract(file, chosen.seconds, { maxSide: 1920, format: 'jpeg', signal }), source: 'local-video' };
   }
-
   if (kind === 'audio') {
-    if (existing && !existing.flat) return { image, improved: true, source: 'cover' };
-    if (!thumbnailVideo) return { image: image || null, improved: false, source: 'cover' };
-    const extractor = dashExtractor || CreateDashFrameExtractor({ fetch, ffmpeg, stream: thumbnailVideo, referer, signal, maxSide: 1920, format: 'jpeg' });
-    let best = null;
-    for (const seconds of RepresentativeSeconds(duration)) {
+    const cover = image ? await pick({ image, signal }) : null, stream = probeVideo || thumbnailVideo;
+    if (cover?.face || !(stream || probeExtractor)) return keep(cover?.face || null, false);
+    const extractor = probeExtractor || extractorFor(stream), frames = [];
+    for (const seconds of SceneTimes(duration, AUDIO_SCENES)) {
       signal?.throwIfAborted?.();
-      let frame = null;
-      try { frame = await extractor.ExtractAt(seconds); }
-      catch (error) { if (signal?.aborted || error?.stopBatch) throw error; continue; }
-      if (!frame) continue;
-      const info = analyze(frame);
-      if (!info || info.flat) continue;
-      if (!best || info.score > best.score) best = { image: frame, score: info.score, seconds };
+      try { const frame = await extractor.ExtractAt(seconds); if (frame) frames.push({ seconds, image: frame }); }
+      catch (error) { if (signal?.aborted || error?.stopBatch) throw error; }
     }
-    if (best) return { image: best.image, improved: true, source: 'dash-audio-fallback', seconds: best.seconds };
-    return { image: image || null, improved: false, source: 'cover' };
+    if (!frames.length) return keep(null, false);
+    const chosen = await pick({ image, frames, signal });
+    if (chosen.use !== 'scene') return keep(chosen.face, false);
+    const better = thumbnailVideo && stream !== thumbnailVideo || dashExtractor ? await highQuality(chosen.seconds, chosen.face) : null;
+    return { image: better || frames.find(frame => frame.seconds === chosen.seconds).image, improved: true, source: better ? 'dash-1080' : 'dash-probe', seconds: chosen.seconds, pick: { face: chosen.face, scanned: false } };
   }
-
-  return { image: image || null, improved: false, source: 'cover' };
+  return keep(null, false);
 }
 
 module.exports = { FetchRange, CreateDashFrameExtractor, ExtractDashFrame, ImproveDownloadedThumbnail, MAX_HEADER_BYTES, MAX_SEGMENT_BYTES };

@@ -10,6 +10,7 @@ const { DeviceMediaList } = require('../media/device-media.cjs');
 const { BilibiliDownloadSource } = require('../bilibili/bilibili-download.cjs');
 const { DownloadStream, Assemble } = require('./download-transfer.cjs');
 const { RemoteImage, ImageData, ImageURL } = require('../media/thumbnail.cjs');
+const { THUMBNAIL_RULE } = require('../media/thumbnail-rule.cjs');
 const { DownloadSelection, EstimateKey, EstimateDownloads, LiveEstimate, PlanBytes, AvailableBytes, JobTiming } = require('./download-estimate.cjs');
 const { SafeName, SharedFolder, TrackFile } = require('./offline-layout.cjs');
 const { DownloadDiagnostic, IsStopBatchError } = require('./download-errors.cjs');
@@ -31,6 +32,8 @@ function ShouldRetryDownload(error, stage = '') {
 }
 function AtomicJSON(file, value) { const encoded = JSON.stringify(value, null, 2), tmp = `${file}.${randomUUID()}.tmp`; try { fs.writeFileSync(tmp, encoded, { flag: 'wx' }); fs.renameSync(tmp, file); return encoded; } finally { try { fs.rmSync(tmp, { force: true }); } catch {} } }
 function ReadJSON(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return fallback; throw e; } }
+// 画像を同じ曲の別の記録と共有するとき、一緒に引き継ぐ印。
+const CoverMarks = record => ({ ...(record.thumbnailImproved ? { thumbnailImproved: true } : {}), ...(record.thumbnailPick ? { thumbnailPick: record.thumbnailPick } : {}) });
 class OfflineLibrary {
   constructor({ directory, previousDirectories = [], settingsFile, fetch, ffmpeg, changed = () => {}, diagnostic = () => {}, libraryData = () => null, identify = () => {}, referenceData, listedData, resolve, cover, thumbnail = RemoteImage, improveCover = null, prepareAudio = null, detectStillImage = null, stillImageCache = null, assemble = Assemble, transfer = DownloadStream, maxRetries = DEFAULT_MAX_RETRIES, retryDelayMs = DEFAULT_RETRY_DELAY_MS, concurrency = 5, interTrackDelayMs = 120 }) {
     Object.assign(this, { settingsFile, fetch, ffmpeg, changed, diagnostic, libraryData, assemble, transfer, thumbnail, improveCover, prepareAudio, detectStillImage, stillImageCache, maxRetries: Math.max(0, Number(maxRetries) || 0), retryDelayMs: Math.max(0, Number(retryDelayMs) || 0), concurrency: Math.max(1, Math.min(8, Number(concurrency) || 5)), interTrackDelayMs: Math.max(0, Number(interTrackDelayMs) || 0) }); this.active = new Map();
@@ -156,17 +159,45 @@ class OfflineLibrary {
     return { ...record, thumbnailURL: rawURL || record.thumbnailURL || null, thumbnail: { file: relative, bytes: bytes.length } };
   }
   async SaveCover(record, rawURL, signal) {
-    signal.throwIfAborted();
+    signal.throwIfAborted(); let shared = null;
     // 同じ曲の既存レコード（先に音声のみ保存済み等）に有効なサムネイルがあれば、別画像を作らず必ず共有する。
     for (const kind of ['audio', 'video']) {
       const other = this.Find({ type: 'bilibili', url: record.url }, kind, true);
-      if (other?.thumbnail?.file && this.Cover(other.token)) {
-        return { ...record, thumbnailURL: other.thumbnailURL || rawURL, thumbnail: other.thumbnail, ...(other.thumbnailImproved ? { thumbnailImproved: true } : {}) };
-      }
+      if (other?.thumbnail?.file && this.Cover(other.token)) { shared = { ...record, thumbnailURL: other.thumbnailURL || rawURL, thumbnail: other.thumbnail, ...CoverMarks(other) }; break; }
     }
+    // 前の規則で決めた画像で、公開されている表紙のURLが分かったときは、表紙を取り直してから選び直す（取れなければ、今の画像を使う）。
+    if (shared && (shared.thumbnailPick?.rule === THUMBNAIL_RULE || !rawURL || shared.thumbnailURL === rawURL)) return shared;
     if (!rawURL) return record;
-    const url = ImageURL(rawURL), data = await this.thumbnail(this.fetch, url, signal); signal.throwIfAborted();
-    return this.SaveCoverData(record, data, url);
+    try {
+      const url = ImageURL(rawURL), data = await this.thumbnail(this.fetch, url, signal); signal.throwIfAborted();
+      return await this.SaveCoverData(record, data, url);
+    } catch (error) { if (!shared || signal.aborted || error?.stopBatch) throw error; return shared; }
+  }
+  // 保存済みの曲の画像を差し替える（裏での選び直し用）。新しい画像を作る → 記録を確定する → 元の画像を片付ける、の順に行い、途中で失敗したら元の画像と記録が残る。
+  // seen：調べ始めたときの記録。その後に保存し直されていたら、何もしない（false）。
+  async ReplaceCover(seen, image, { url = null, pick }) {
+    const fresh = () => { const record = this.records.get(seen.token); return record && record.file === seen.file && record.thumbnail?.file === seen.thumbnail?.file && !this.controller && !this.importing && !this.indexError ? record : null; };
+    if (!fresh()) return false;
+    const made = await this.SaveCoverData(seen, image, url), discard = () => fs.promises.rm(this.ResolvePath(made.thumbnail.file), { force: true }).catch(() => {});
+    const previous = fresh();
+    if (!previous) { await discard(); return false; }
+    const next = { ...previous, thumbnail: made.thumbnail, thumbnailURL: made.thumbnailURL, thumbnailImproved: true, thumbnailPick: { rule: THUMBNAIL_RULE, ...pick } }; let retired;
+    try { retired = this.CommitRecord(next) || []; } catch (error) { await discard(); throw error; }
+    await this.CleanupRecord(previous, next);
+    for (const file of retired) await this.CleanupRecord({ file }, next);
+    return true;
+  }
+  // 画像を替えなかった曲に、調べ終えた印だけを付ける。items：[{ seen, pick }]
+  MarkCovers(items) {
+    if (this.controller || this.importing || this.indexError) return false;
+    const next = new Map(this.records); let changed = 0;
+    for (const { seen, pick } of items) {
+      const record = next.get(seen.token);
+      if (!record || record.file !== seen.file || record.thumbnail?.file !== seen.thumbnail?.file) continue;
+      for (const [token, other] of next) if (token === seen.token || seen.thumbnail && other.thumbnail?.file === seen.thumbnail.file) { next.set(token, { ...other, thumbnailPick: { rule: THUMBNAIL_RULE, ...pick } }); changed++; }
+    }
+    if (changed) this.CommitRecords(next);
+    return true;
   }
   Failure(entry, error, phase) {
     const details = DownloadDiagnostic(error, phase), recordId = randomUUID();
@@ -202,7 +233,7 @@ class OfflineLibrary {
           ...other,
           thumbnailURL: saved.thumbnailURL || other.thumbnailURL || null,
           thumbnail: saved.thumbnail,
-          ...(saved.thumbnailImproved ? { thumbnailImproved: true } : {})
+          thumbnailPick: undefined, ...CoverMarks(saved)
         });
       }
     }
@@ -310,7 +341,7 @@ class OfflineLibrary {
           ...record,
           thumbnailURL: canonical.thumbnailURL || record.thumbnailURL || null,
           thumbnail: canonical.thumbnail,
-          ...(canonical.thumbnailImproved ? { thumbnailImproved: true } : {})
+          thumbnailPick: undefined, ...CoverMarks(canonical)
         });
         changed++;
       }
@@ -573,11 +604,13 @@ class OfflineLibrary {
           this.CoverWarning(entry, error);
           const prev = this.records.get(token);
           if (prev?.thumbnail && path.posix.dirname(prev.file) === path.posix.dirname(record.file) && this.Cover(prev.token)) {
-            record = { ...record, thumbnailURL: prev.thumbnailURL || record.thumbnailURL, thumbnail: prev.thumbnail, ...(prev.thumbnailImproved ? { thumbnailImproved: true } : {}) };
+            record = { ...record, thumbnailURL: prev.thumbnailURL || record.thumbnailURL, thumbnail: prev.thumbnail, ...CoverMarks(prev) };
           }
         }
       }
-      if (this.improveCover && !record.thumbnailImproved) {
+      // 今の規則で顔のある画像に決まっていれば、音声・動画のどちらを後から保存しても替えない。顔がなかったときだけ、動画が保存されたら中を調べる。
+      const settled = record.thumbnailPick?.rule === THUMBNAIL_RULE && (record.thumbnailPick.face || record.thumbnailPick.scanned || plan.kind === 'audio');
+      if (this.improveCover && !settled) {
         task.phase = '高画質サムネイルを確認中'; task.stage = 'cover'; this.Notify();
         try {
           let coverData = null;
@@ -596,6 +629,7 @@ class OfflineLibrary {
           } else if (upgraded?.improved) {
             record.thumbnailImproved = true;
           }
+          if (upgraded?.pick) record.thumbnailPick = { rule: THUMBNAIL_RULE, ...upgraded.pick };
         } catch (error) {
           if (signal.aborted) throw error;
         }

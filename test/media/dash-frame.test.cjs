@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { THUMBNAIL_RULE, SceneTimes } = require('../../src/core/media/thumbnail-rule.cjs');
 const { ParseByteRange, ParseSidx, PickSegment, RepresentativeSeconds } = require('../../src/core/media/mp4-sidx.cjs');
 const { SelectStreams } = require('../../src/core/bilibili/bilibili-resolve.cjs');
 const { CreateDashFrameExtractor, ImproveDownloadedThumbnail } = require('../../src/core/media/dash-frame.cjs');
@@ -160,72 +161,79 @@ test('CreateDashFrameExtractor performs 1 combined header Range + 1 segment Rang
   assert.deepEqual(receivedClip, Buffer.concat([initBytes, seg1]));
 });
 
-test('ImproveDownloadedThumbnail upgrades winning 360p timestamp via 1080p DASH and handles audio Case 2', async () => {
-  const dashCalls = [];
-  const localCalls = [];
-  const fakeDash = {
-    async ExtractAt(sec) {
-      dashCalls.push(sec);
-      return `dash-1080-${sec}`;
-    }
+test('ImproveDownloadedThumbnail keeps the cover unless the saved video has a better scene, and takes only that scene in high quality', async () => {
+  const dash = [], local = [], asked = [];
+  const base = {
+    file: '/v.mp4', kind: 'video', height: 360, duration: 200, image: 'cover',
+    thumbnailVideo: { urls: ['https://upos.bilivideo.com/1080.m4s'], height: 1080 },
+    dashExtractor: { async ExtractAt(seconds) { dash.push(seconds); return `dash-${seconds}`; } },
+    localExtract: async (_file, seconds, { maxSide }) => { local.push([seconds, maxSide]); return `local-${seconds}`; }
   };
-  const fakeLocal = async (_file, sec, opts) => {
-    localCalls.push({ sec, maxSide: opts.maxSide });
-    return `local-${sec}-${opts.maxSide}`;
+  const run = (answers, extra = {}) => {
+    dash.length = local.length = asked.length = 0;
+    return ImproveDownloadedThumbnail({ ...base, pick: async request => { asked.push(request); const answer = answers[asked.length - 1]; if (answer instanceof Error) throw answer; return answer; }, ...extra });
   };
-  const scores = {
-    coverFace: { flat: false, score: 110, hasFace: true, pillarbox: false },
-    coverNormal: { flat: false, score: 45, hasFace: false, pillarbox: false },
-    coverFlat: { flat: true, score: 0, hasFace: false, pillarbox: false },
-    'local-56-720': { flat: false, score: 30, hasFace: false, pillarbox: false },
-    'local-82-720': { flat: false, score: 95, hasFace: true, pillarbox: false },
-    'dash-1080-82': { flat: false, score: 105, hasFace: true, pillarbox: false },
-    'dash-1080-56': { flat: true, score: 0, hasFace: false, pillarbox: false },
-    'dash-1080-108': { flat: false, score: 65, hasFace: false, pillarbox: false },
-    'dash-1080-150': { flat: false, score: 88, hasFace: true, pillarbox: false }
+  const scene = (seconds, face) => ({ use: 'scene', seconds, face, flat: false }), cover = face => ({ use: 'cover', seconds: null, face, flat: false });
+
+  // 表紙に顔がある・動画にも顔がない：表紙のまま。通信も切り出しもしない
+  for (const face of ['anime', null]) {
+    const kept = await run([cover(face)]);
+    assert.deepEqual([kept.image, kept.source, kept.pick], ['cover', 'cover', { face, scanned: true }]);
+    assert.deepEqual([dash, local, asked.length], [[], [], 1]);
+  }
+  assert.equal(asked[0].file, '/v.mp4'); assert.equal(asked[0].image, 'cover');
+
+  // 動画の中に顔：その1場面だけを高画質で取り出し、もう一度確かめてから使う
+  const high = await run([scene(82, 'anime'), scene(82, 'anime')]);
+  assert.deepEqual([high.image, high.source, high.pick], ['dash-82', 'dash-1080', { face: 'anime', scanned: true }]);
+  assert.deepEqual([dash, local], [[82], []]);
+  assert.deepEqual(asked[1].frames, [{ seconds: 82, image: 'dash-82' }]);
+
+  // 高画質の場面に顔が残っていない・不良・取得できない：保存した動画から取り出す
+  for (const answer of [scene(82, null), { use: 'none', seconds: null, face: null, flat: true }]) {
+    const fallback = await run([scene(82, 'anime'), answer]);
+    assert.deepEqual([fallback.image, fallback.source], ['local-82', 'local-video']);
+    assert.deepEqual(local, [[82, 1920]]);
+  }
+  const failed = await run([scene(82, 'anime')], { dashExtractor: { async ExtractAt() { throw new Error('404'); } } });
+  assert.equal(failed.image, 'local-82');
+  // 制限の応答は、握りつぶさずに伝える
+  await assert.rejects(run([scene(82, 'anime')], { dashExtractor: { async ExtractAt() { throw Object.assign(new Error('412'), { stopBatch: true }); } } }), /412/);
+
+  // 保存した画質が配信と同じなら、通信しない
+  const same = await run([scene(82, 'real')], { height: 1080 });
+  assert.deepEqual([same.image, dash], ['local-82', []]);
+});
+
+test('ImproveDownloadedThumbnail looks into the stream for audio only when the cover has no face', async () => {
+  const probe = [], dash = [], asked = [];
+  const base = {
+    kind: 'audio', image: 'cover', duration: 200, thumbnailVideo: { height: 1080 }, probeVideo: { height: 360 },
+    probeExtractor: { async ExtractAt(seconds) { probe.push(seconds); if (probe.length === 2) throw new Error('timeout'); return `probe-${seconds}`; } },
+    dashExtractor: { async ExtractAt(seconds) { dash.push(seconds); return `dash-${seconds}`; } }
   };
-  const analyze = img => scores[img] || { flat: true, score: 0, hasFace: false, pillarbox: false };
-  const thumb1080 = { urls: ['https://upos.bilivideo.com/1080.m4s'], height: 1080, initStart: 0, initEnd: 10, indexStart: 11, indexEnd: 50 };
+  const run = (answers, extra = {}) => { probe.length = dash.length = asked.length = 0; return ImproveDownloadedThumbnail({ ...base, pick: async request => { asked.push(request); return answers[asked.length - 1]; }, ...extra }); };
+  const cover = face => ({ use: 'cover', seconds: null, face, flat: false });
 
-  // 1) 360p video + cover with face -> keeps cover with zero scan and zero Range calls
-  const r1 = await ImproveDownloadedThumbnail({ analyze, image: 'coverFace', file: '/v.mp4', kind: 'video', height: 360, duration: 200, thumbnailVideo: thumb1080, localExtract: fakeLocal, dashExtractor: fakeDash });
-  assert.equal(r1.image, 'coverFace');
-  assert.equal(localCalls.length, 0);
-  assert.equal(dashCalls.length, 0);
+  const kept = await run([cover('real')]);
+  assert.deepEqual([kept.image, kept.pick, probe, dash], ['cover', { face: 'real', scanned: false }, [], []]);
 
-  // 1b) 360p video + normal cover without face -> keeps cover identically to audio save
-  const r1b = await ImproveDownloadedThumbnail({ analyze, image: 'coverNormal', file: '/v.mp4', kind: 'video', height: 360, duration: 200, thumbnailVideo: thumb1080, localExtract: fakeLocal, dashExtractor: fakeDash });
-  assert.equal(r1b.image, 'coverNormal');
-  assert.equal(r1b.improved, true);
-  assert.equal(localCalls.length, 0);
-  assert.equal(dashCalls.length, 0);
+  // 顔がない：低い画質で8場面を調べ（取得できない場面は飛ばす）、選んだ1場面だけを高画質で取得
+  const times = SceneTimes(200, 8), found = { use: 'scene', seconds: times[3], face: 'anime', flat: false };
+  const better = await run([cover(null), found, found]);
+  assert.deepEqual(probe, times); assert.equal(asked[1].frames.length, 7); assert.equal(asked[1].image, 'cover');
+  assert.deepEqual([better.image, better.source, better.pick], [`dash-${times[3]}`, 'dash-1080', { face: 'anime', scanned: false }]);
+  assert.deepEqual(dash, [times[3]]);
+  const low = await run([cover(null), found, cover(null)]);
+  assert.deepEqual([low.image, low.source], [`probe-${times[3]}`, 'dash-probe']);
 
-  // 2) 360p video + flat cover -> scans local 360p, picks t=82, fetches ONLY t=82 at 1080p
-  const r2 = await ImproveDownloadedThumbnail({ analyze, image: 'coverFlat', file: '/v.mp4', kind: 'video', height: 360, duration: 200, thumbnailVideo: thumb1080, localExtract: fakeLocal, dashExtractor: fakeDash });
-  assert.equal(r2.source, 'dash-1080');
-  assert.equal(r2.image, 'dash-1080-82');
-  assert.deepEqual(dashCalls, [82]);
-
-  // 3) 1080p video already saved -> skips remote Range, re-extracts winning t=82 locally at 1920px
-  dashCalls.length = 0;
-  localCalls.length = 0;
-  const r3 = await ImproveDownloadedThumbnail({ analyze, image: 'coverFlat', file: '/v1080.mp4', kind: 'video', height: 1080, duration: 200, thumbnailVideo: thumb1080, localExtract: fakeLocal, dashExtractor: fakeDash });
-  assert.equal(r3.source, 'local-video');
-  assert.equal(r3.image, 'local-82-1920');
-  assert.equal(dashCalls.length, 0);
-  assert.ok(localCalls.some(c => c.sec === 82 && c.maxSide === 1920));
-
-  // 4) Audio (Case 2) + normal cover -> keeps cover, zero Range calls
-  dashCalls.length = 0;
-  const r4 = await ImproveDownloadedThumbnail({ analyze, image: 'coverNormal', kind: 'audio', duration: 200, thumbnailVideo: thumb1080, dashExtractor: fakeDash });
-  assert.equal(r4.image, 'coverNormal');
-  assert.equal(dashCalls.length, 0);
-
-  // 5) Audio (Case 2) + flat cover -> evaluates representative 3 timestamps via 1080p Range, picks best (150)
-  const r5 = await ImproveDownloadedThumbnail({ analyze, image: 'coverFlat', kind: 'audio', duration: 200, thumbnailVideo: thumb1080, dashExtractor: fakeDash });
-  assert.equal(r5.source, 'dash-audio-fallback');
-  assert.equal(r5.image, 'dash-1080-150');
-  assert.deepEqual(dashCalls, [56, 108, 150]);
+  const none = await run([cover(null), cover(null)]);
+  assert.deepEqual([none.image, none.pick, dash], ['cover', { face: null, scanned: false }, []]);
+  const offline = await run([cover(null)], { probeExtractor: { async ExtractAt() { return null; } } });
+  assert.equal(offline.image, 'cover'); assert.equal(asked.length, 1);
+  await assert.rejects(run([cover(null)], { probeExtractor: { async ExtractAt() { throw Object.assign(new Error('412'), { stopBatch: true }); } } }), /412/);
+  const stream = await run([cover(null)], { probeExtractor: null, probeVideo: null, thumbnailVideo: null });
+  assert.deepEqual([stream.image, asked.length], ['cover', 1], '配信先がなければ表紙のまま');
 });
 
 test('OfflineLibrary SaveEntry stores upgraded 1080p thumbnail and marks thumbnailImproved', async t => {
@@ -309,7 +317,7 @@ test('Adding video after audio preserves the exact same cover image and keeps a 
     thumbnail: async () => { coverFetchCount++; return PNG_DATA_URL; },
     improveCover: async ({ coverData }) => {
       improveCalls++;
-      return { image: coverData, improved: true, source: 'cover' };
+      return { image: coverData, improved: true, source: 'cover', pick: { face: 'anime', scanned: false } };
     }
   });
 
@@ -320,6 +328,7 @@ test('Adding video after audio preserves the exact same cover image and keeps a 
   const audioSaved = lib.Find(entry, 'audio', true);
   assert.ok(audioSaved?.thumbnail?.file);
   assert.equal(audioSaved.thumbnailImproved, true);
+  assert.deepEqual(audioSaved.thumbnailPick, { rule: THUMBNAIL_RULE, face: 'anime', scanned: false });
   assert.equal(coverFetchCount, 1);
   assert.equal(improveCalls, 1);
 

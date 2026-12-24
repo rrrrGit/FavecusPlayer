@@ -1,0 +1,136 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+const { Store } = require('../../src/core/library/store.cjs');
+const { OfflineLibrary, Key } = require('../../src/core/downloads/offline-library.cjs');
+const { ThumbnailRefresh } = require('../../src/core/downloads/thumbnail-refresh.cjs');
+const { THUMBNAIL_RULE } = require('../../src/core/media/thumbnail-rule.cjs');
+const { ParseBilibili } = require('../../src/core/bilibili/urls.cjs');
+
+const png = fs.readFileSync(path.join(__dirname, '../../build/music.png'));
+const Jpeg = mark => `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, mark, 0xff, 0xd9]).toString('base64')}`;
+const FIRST = 'https://i0.hdslb.com/bfs/storyff/a.jpg', PUBLIC = 'https://i0.hdslb.com/bfs/archive/public.jpg';
+const keep = (face = null, flat = false) => ({ use: 'cover', seconds: null, face, flat }), scene = (seconds, face = 'anime') => ({ use: 'scene', seconds, face, flat: false });
+
+function Fixture(t, options = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-refresh-')); let library;
+  const store = new Store(path.join(root, 'data'), { committed: () => library?.ScheduleCleanup() });
+  const settings = { directory: path.join(root, 'downloads'), settingsFile: path.join(root, 'settings.json'), ffmpeg: process.execPath, libraryData: () => store.data, referenceData: () => store.SavedData() };
+  library = new OfflineLibrary(settings);
+  const h = { root, library, asked: [], details: [], loaded: [], changed: [], extracted: [] }, open = [];
+  t.after(() => { for (const refresh of open) refresh.Close(); library.cleanup.Dispose(); fs.rmSync(root, { recursive: true, force: true }); });
+  h.seed = (id, { kind = 'video', part = 1, thumbnailURL = PUBLIC, cover = null, ...extra } = {}) => {
+    const url = ParseBilibili(`https://www.bilibili.com/video/${id}?p=${part}`).url; store.Apply({ type: 'add', playlistId: store.data.activePlaylistId, urls: url });
+    const file = `media/${id}-p${part}/${kind}.${kind === 'video' ? 'mp4' : 'm4a'}`, image = cover || `media/${id}-p${part}/cover-${kind}.png`;
+    fs.mkdirSync(path.dirname(library.ResolvePath(file)), { recursive: true }); fs.writeFileSync(library.ResolvePath(file), 'media'); if (!cover) fs.writeFileSync(library.ResolvePath(image), png);
+    const record = { token: `${Key(url, kind)}.${path.extname(file).slice(1)}`, url, kind, layout: 4, file, bytes: 5, duration: 120, thumbnailURL, thumbnail: { file: image, bytes: png.length }, ...extra };
+    library.records.set(record.token, record); library.CommitRecords(new Map(library.records)); return record;
+  };
+  h.get = record => library.records.get(record.token);
+  h.images = record => fs.readdirSync(path.dirname(library.ResolvePath(record.file))).filter(name => /\.(png|jpeg)$/.test(name));
+  h.open = (extra = {}) => {
+    const refresh = new ThumbnailRefresh({
+      library, coverInterval: 0, songInterval: 0, retry: 5,
+      pick: async request => { h.asked.push(request); const answer = (options.pick || (() => keep()))(request, h.asked.length); if (answer instanceof Error) throw answer; return answer; },
+      extract: async (file, seconds) => { h.extracted.push(seconds); return Jpeg(1); },
+      details: async id => { h.details.push(id); return (options.details || (() => ({ pic: PUBLIC, pages: [{ page: 1, first_frame: FIRST }] })))(id); },
+      loadImage: async url => { h.loaded.push(url); return (options.loadImage || (() => Jpeg(2)))(url); }, changed: record => h.changed.push(record.token), ...extra
+    });
+    open.push(refresh); return refresh;
+  };
+  return h;
+}
+const cover = (h, record) => h.library.Cover(record.token);
+
+test('a scene with a face replaces the old picture for the video and its audio, and only the old picture is deleted', async t => {
+  const h = Fixture(t, { pick: () => scene(42) }), video = h.seed('av123'), audio = h.seed('av123', { kind: 'audio', cover: video.thumbnail.file });
+  await h.open().Run();
+  assert.deepEqual(h.asked.map(request => path.basename(request.file)), ['video.mp4'], '画像を共有する音声は、もう一度調べない'); assert.deepEqual(h.extracted, [42]); assert.deepEqual(h.details, []);
+  assert.equal(cover(h, video), Jpeg(1)); assert.equal(cover(h, audio), Jpeg(1)); assert.equal(h.get(video).thumbnail.file, h.get(audio).thumbnail.file);
+  for (const record of [video, audio]) assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, face: 'anime', scanned: true });
+  assert.deepEqual(h.changed, [video.token]); h.library.FlushCleanup();
+  assert.equal(h.images(video).length, 1); assert.ok(h.library.File(video.token)); assert.ok(h.library.File(audio.token));
+  // 起動し直しても、もう一度は調べない
+  const count = h.asked.length; await h.open().Run(); assert.equal(h.asked.length, count);
+  const saved = JSON.parse(fs.readFileSync(path.join(h.library.directory, 'index.json'), 'utf8')).files; assert.ok(saved.every(record => record.thumbnailPick.rule === THUMBNAIL_RULE));
+});
+
+test('songs whose picture stays are marked together, and failures leave the picture for the next start', async t => {
+  let writes = 0; const h = Fixture(t, { pick: request => /av3/.test(request.file) ? new Error('ffmpeg') : keep(/av1/.test(request.file) ? 'real' : null) });
+  const songs = [h.seed('av1'), h.seed('av2'), h.seed('av3')], commit = h.library.CommitRecords.bind(h.library); h.library.CommitRecords = (...args) => { writes++; return commit(...args); };
+  await h.open().Run();
+  assert.equal(writes, 1); assert.deepEqual(songs.map(record => h.get(record).thumbnailPick?.face), ['real', null, undefined]); assert.deepEqual(h.changed, []);
+  assert.equal(h.asked.filter(request => /av3/.test(request.file)).length, 2, '同じ起動の中では2回まで');
+  for (const record of songs) assert.equal(h.get(record).thumbnail.file, record.thumbnail.file); assert.deepEqual(h.images(songs[2]), ['cover-video.png']);
+});
+
+test('the published thumbnail is fetched once for a single video saved with its first frame, and used when it is good', async t => {
+  const h = Fixture(t, { pick: request => request.image === Jpeg(2) ? keep('anime') : keep() }), one = h.seed('av10', { thumbnailURL: FIRST }), known = h.seed('av11'), parts = [h.seed('av12', { thumbnailURL: FIRST }), h.seed('av12', { part: 2, thumbnailURL: FIRST })];
+  await h.open().Run();
+  assert.deepEqual(h.details, ['av10'], '複数パートの動画と、すでに公開サムネイルの曲は問い合わせない'); assert.deepEqual(h.loaded, [PUBLIC]);
+  assert.equal(cover(h, one), Jpeg(2)); assert.equal(h.get(one).thumbnailURL, PUBLIC); assert.equal(h.get(known).thumbnailURL, PUBLIC);
+  for (const record of parts) assert.equal(h.get(record).thumbnail.file, record.thumbnail.file);
+});
+
+test('without faces the published thumbnail still replaces a first frame, but a bad one does not', async t => {
+  for (const [flat, expected] of [[false, true], [true, false]]) {
+    const h = Fixture(t, { pick: () => keep(null, flat) }), record = h.seed('av10', { thumbnailURL: FIRST }); await h.open().Run();
+    assert.equal(cover(h, record) === Jpeg(2), expected); assert.equal(h.get(record).thumbnailPick.face, null);
+  }
+});
+
+test('a refused request stops every further request, songs are still judged, and the next start asks again', async t => {
+  let refuse = true;
+  const h = Fixture(t, { pick: request => request.image === Jpeg(2) ? keep('anime') : scene(9, 'real'), details: () => { if (refuse) throw Object.assign(new Error('412'), { stopBatch: true }); return { pic: PUBLIC, pages: [{ page: 1 }] }; } });
+  const songs = [h.seed('av21', { thumbnailURL: FIRST }), h.seed('av22', { thumbnailURL: FIRST }), h.seed('av23', { thumbnailURL: FIRST })];
+  await h.open().Run();
+  assert.equal(h.details.length, 1); for (const record of songs) { assert.equal(cover(h, record), Jpeg(1)); assert.equal(h.get(record).thumbnailPick.wait, true); }
+  refuse = false; h.asked.length = 0; await h.open().Run();
+  assert.equal(h.details.length, 4); for (const record of songs) { assert.equal(cover(h, record), Jpeg(2)); assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, face: 'anime', scanned: true }); }
+  await h.open().Run(); assert.equal(h.details.length, 4);
+});
+
+test('a deleted video keeps its judged picture without asking again, and an unreachable picture waits for the next start', async t => {
+  let answer = 'gone';
+  const h = Fixture(t, { details: () => { if (answer === 'gone') throw Object.assign(new Error('Bilibili: 啥都木有'), { apiCode: -404 }); return { pic: PUBLIC, pages: [{ page: 1 }] }; }, loadImage: () => { throw answer === 'missing' ? new Error('サムネイル: 404') : new Error('fetch failed'); } });
+  const gone = h.seed('av31', { thumbnailURL: FIRST }); await h.open().Run(); assert.deepEqual(h.get(gone).thumbnailPick, { rule: THUMBNAIL_RULE, face: null, scanned: true });
+  answer = 'offline'; const waiting = h.seed('av32', { thumbnailURL: FIRST }); await h.open().Run(); assert.equal(h.get(waiting).thumbnailPick.wait, true); assert.equal(h.details.length, 2);
+  answer = 'missing'; h.asked.length = 0; await h.open().Run(); assert.equal(h.get(waiting).thumbnailPick.wait, undefined); assert.equal(h.asked.length, 0, '表紙が得られなければ、動画は調べ直さない'); assert.deepEqual(h.images(waiting), ['cover-video.png']);
+});
+
+test('an audio download keeps a usable picture when the published thumbnail has no face', async t => {
+  const h = Fixture(t), record = h.seed('av41', { kind: 'audio', thumbnailURL: FIRST }); await h.open().Run();
+  assert.equal(h.asked[0].file, null); assert.equal(h.get(record).thumbnail.file, record.thumbnail.file); assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, face: null, scanned: false });
+  // 音声の側だけで決めた印が動画にも写っていたら、動画の中を調べる
+  const video = h.seed('av42', { thumbnailPick: { rule: THUMBNAIL_RULE, face: null, scanned: false } }); await h.open().Run();
+  assert.equal(path.basename(h.asked.at(-1).file), 'video.mp4'); assert.equal(h.get(video).thumbnailPick.scanned, true);
+});
+
+test('it waits while songs are being saved, and never overwrites a song that was saved again meanwhile', async t => {
+  const h = Fixture(t, { pick: () => scene(5) }), record = h.seed('av51'), refresh = h.open(); h.library.controller = new AbortController();
+  await refresh.Run(); assert.equal(h.asked.length, 0); h.library.controller = null;
+  for (let i = 0; i < 100 && !h.changed.length; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(cover(h, record), Jpeg(1), '保存が終わると自動で再開する'); await refresh.running;
+
+  const again = h.seed('av52'), other = h.open({ extract: async () => { const now = h.get(again); h.library.records.set(again.token, { ...now, file: 'media/av52-p1/new.mp4' }); return Jpeg(1); } });
+  fs.writeFileSync(h.library.ResolvePath('media/av52-p1/new.mp4'), 'media'); await assert.rejects(other.Refresh(again), /更新/);
+  assert.equal(h.get(again).thumbnail.file, again.thumbnail.file); assert.deepEqual(h.images(again), ['cover-video.png'], '作りかけの画像を残さない');
+});
+
+test('a picture in use is kept until it is released, and a failed save of the list restores the old picture', async t => {
+  const h = Fixture(t, { pick: () => scene(5) }), record = h.seed('av61'), release = h.library.Pin(h.library.File(record.token));
+  await h.open().Run(); h.library.FlushCleanup(); assert.equal(cover(h, record), Jpeg(1)); assert.ok(fs.existsSync(h.library.ResolvePath(record.file)));
+  release?.(); h.library.FlushCleanup(); assert.equal(h.images(record).length, 1); assert.ok(h.library.File(record.token));
+
+  const failed = h.seed('av62'), commit = h.library.CommitRecord; h.library.CommitRecord = () => { throw new Error('disk full'); };
+  await assert.rejects(h.library.ReplaceCover(h.get(failed), Jpeg(1), { pick: {} }), /disk full/); h.library.CommitRecord = commit;
+  assert.deepEqual(h.images(failed), ['cover-video.png']); assert.equal(h.get(failed).thumbnail.file, failed.thumbnail.file);
+});
+
+test('songs on screen go first, and closing stops the work and keeps finished marks', async t => {
+  let refresh; const h = Fixture(t, { pick: (_request, count) => { if (count === 2) refresh.Close(); return keep(); } }), songs = ['av71', 'av72', 'av73'].map(id => h.seed(id));
+  refresh = h.open(); refresh.Prefer(h.get(songs[2])); await refresh.Run();
+  assert.match(h.asked[0].file, /av73/); assert.equal(h.asked.length, 2); assert.deepEqual(songs.map(record => !!h.get(record).thumbnailPick), [false, false, true]);
+  refresh.Start(); await new Promise(resolve => setTimeout(resolve, 10)); assert.equal(h.asked.length, 2);
+});

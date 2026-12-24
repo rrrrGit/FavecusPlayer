@@ -19510,5 +19510,1444 @@
     ]
    }
   }
+ },
+ {
+  "name": "thumbnail: a cover with a clear anime face is kept even when scenes score higher",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "flat": false,
+    "score": 20,
+    "faceBonus": 45,
+    "clear": true,
+    "realBonus": 0,
+    "same": false
+   },
+   [
+    {
+     "flat": false,
+     "score": 200,
+     "faceBonus": 45,
+     "clear": true,
+     "realBonus": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "cover",
+   "index": -1,
+   "face": "anime"
+  }
+ },
+ {
+  "name": "thumbnail: a cover with a real face is kept",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "flat": false,
+    "score": 20,
+    "faceBonus": 0,
+    "clear": false,
+    "realBonus": 40,
+    "same": false
+   },
+   [
+    {
+     "flat": false,
+     "score": 200,
+     "faceBonus": 45,
+     "clear": true,
+     "realBonus": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "cover",
+   "index": -1,
+   "face": "real"
+  }
+ },
+ {
+  "name": "thumbnail: a scene with a face wins over a better looking cover and scenes without faces",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "flat": false,
+    "score": 150,
+    "faceBonus": 0,
+    "clear": false,
+    "realBonus": 0,
+    "same": false
+   },
+   [
+    {
+     "flat": false,
+     "score": 190,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 25,
+     "faceBonus": 45,
+     "clear": true,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 170,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 1,
+   "face": "anime"
+  }
+ },
+ {
+  "name": "thumbnail: the best looking scene is chosen among scenes with faces",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "flat": true,
+    "score": 0,
+    "faceBonus": 0,
+    "clear": false,
+    "realBonus": 0,
+    "same": false
+   },
+   [
+    {
+     "flat": false,
+     "score": 40,
+     "faceBonus": 45,
+     "clear": true,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 60,
+     "faceBonus": 45,
+     "clear": true,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 55,
+     "faceBonus": 48,
+     "clear": true,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 180,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 1,
+   "face": "anime"
+  }
+ },
+ {
+  "name": "thumbnail: an anime face is preferred to a real face",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "flat": false,
+    "score": 50,
+    "faceBonus": 0,
+    "clear": false,
+    "realBonus": 0,
+    "same": false
+   },
+   [
+    {
+     "flat": false,
+     "score": 120,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 40,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 120,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 40,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 30,
+     "faceBonus": 45,
+     "clear": true,
+     "realBonus": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 2,
+   "face": "anime"
+  }
+ },
+ {
+  "name": "thumbnail: real faces are trusted when found in two scenes and one tenth of them",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "flat": false,
+    "score": 50,
+    "faceBonus": 0,
+    "clear": false,
+    "realBonus": 0,
+    "same": false
+   },
+   [
+    {
+     "flat": false,
+     "score": 60,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 40,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 170,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 70,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 40,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 2,
+   "face": "real"
+  }
+ },
+ {
+  "name": "thumbnail: a single real face reaction is ignored and the cover is kept",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "flat": false,
+    "score": 50,
+    "faceBonus": 0,
+    "clear": false,
+    "realBonus": 0,
+    "same": false
+   },
+   [
+    {
+     "flat": false,
+     "score": 60,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 40,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 170,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "cover",
+   "index": -1,
+   "face": null
+  }
+ },
+ {
+  "name": "thumbnail: two real faces in thirty scenes are too few",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "flat": false,
+    "score": 50,
+    "faceBonus": 0,
+    "clear": false,
+    "realBonus": 0,
+    "same": false
+   },
+   [
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 40,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 40,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "cover",
+   "index": -1,
+   "face": null
+  }
+ },
+ {
+  "name": "thumbnail: three real faces in thirty scenes are enough",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "flat": false,
+    "score": 50,
+    "faceBonus": 0,
+    "clear": false,
+    "realBonus": 0,
+    "same": false
+   },
+   [
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 40,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 80,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 40,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 40,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 1,
+   "face": "real"
+  }
+ },
+ {
+  "name": "thumbnail: a face in the same picture as the cover keeps the cover",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "flat": false,
+    "score": 30,
+    "faceBonus": 0,
+    "clear": false,
+    "realBonus": 0,
+    "same": false
+   },
+   [
+    {
+     "flat": false,
+     "score": 90,
+     "faceBonus": 45,
+     "clear": true,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 45,
+     "clear": true,
+     "realBonus": 0,
+     "same": true
+    }
+   ]
+  ],
+  "expect": {
+   "use": "cover",
+   "index": -1,
+   "face": "anime"
+  }
+ },
+ {
+  "name": "thumbnail: a real face in the same picture as the cover keeps the cover",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "flat": false,
+    "score": 30,
+    "faceBonus": 0,
+    "clear": false,
+    "realBonus": 0,
+    "same": false
+   },
+   [
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 40,
+     "same": true
+    },
+    {
+     "flat": false,
+     "score": 90,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 40,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "cover",
+   "index": -1,
+   "face": "real"
+  }
+ },
+ {
+  "name": "thumbnail: the same picture does not rescue a bad cover",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "flat": true,
+    "score": 0,
+    "faceBonus": 0,
+    "clear": false,
+    "realBonus": 0,
+    "same": false
+   },
+   [
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 45,
+     "clear": true,
+     "realBonus": 0,
+     "same": true
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 0,
+   "face": "anime"
+  }
+ },
+ {
+  "name": "thumbnail: without faces the cover is kept",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "flat": false,
+    "score": 13,
+    "faceBonus": 0,
+    "clear": false,
+    "realBonus": 0,
+    "same": false
+   },
+   [
+    {
+     "flat": false,
+     "score": 200,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "cover",
+   "index": -1,
+   "face": null
+  }
+ },
+ {
+  "name": "thumbnail: without faces a bad cover is replaced by the best looking scene",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "flat": true,
+    "score": 0,
+    "faceBonus": 0,
+    "clear": false,
+    "realBonus": 0,
+    "same": false
+   },
+   [
+    {
+     "flat": false,
+     "score": 60,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 55,
+     "faceBonus": 12,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": true,
+     "score": 0,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 1,
+   "face": null
+  }
+ },
+ {
+  "name": "thumbnail: without a cover the best looking scene is used",
+  "call": "ThumbnailPick",
+  "args": [
+   null,
+   [
+    {
+     "flat": true,
+     "score": 0,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": false,
+     "score": 50,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 1,
+   "face": null
+  }
+ },
+ {
+  "name": "thumbnail: a bad cover stays when every scene is bad",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "flat": true,
+    "score": 0,
+    "faceBonus": 0,
+    "clear": false,
+    "realBonus": 0,
+    "same": false
+   },
+   [
+    {
+     "flat": true,
+     "score": 0,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    },
+    {
+     "flat": true,
+     "score": 0,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "cover",
+   "index": -1,
+   "face": null
+  }
+ },
+ {
+  "name": "thumbnail: nothing is chosen without a cover and usable scenes",
+  "call": "ThumbnailPick",
+  "args": [
+   null,
+   [
+    {
+     "flat": true,
+     "score": 0,
+     "faceBonus": 0,
+     "clear": false,
+     "realBonus": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "none",
+   "index": -1,
+   "face": null
+  }
+ },
+ {
+  "name": "thumbnail: scenes that are bad never win even with a face",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "flat": false,
+    "score": 50,
+    "faceBonus": 0,
+    "clear": false,
+    "realBonus": 0,
+    "same": false
+   },
+   [
+    {
+     "flat": true,
+     "score": 50,
+     "faceBonus": 45,
+     "clear": true,
+     "realBonus": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "cover",
+   "index": -1,
+   "face": null
+  }
+ },
+ {
+  "name": "thumbnail: scene times of a normal song",
+  "call": "ThumbnailTimes",
+  "args": [
+   200,
+   40
+  ],
+  "expect": [
+   10.3,
+   14.9,
+   19.5,
+   24.1,
+   28.7,
+   33.3,
+   37.9,
+   42.5,
+   47.1,
+   51.7,
+   56.3,
+   60.9,
+   65.5,
+   70.1,
+   74.7,
+   79.3,
+   83.9,
+   88.5,
+   93.1,
+   97.7,
+   102.3,
+   106.9,
+   111.5,
+   116.1,
+   120.7,
+   125.3,
+   129.9,
+   134.5,
+   139.1,
+   143.7,
+   148.3,
+   152.9,
+   157.5,
+   162.1,
+   166.7,
+   171.3,
+   175.9,
+   180.5,
+   185.1,
+   189.7
+  ]
+ },
+ {
+  "name": "thumbnail: eight scene times for audio",
+  "call": "ThumbnailTimes",
+  "args": [
+   243.7,
+   8
+  ],
+  "expect": [
+   23.8,
+   51.8,
+   79.8,
+   107.8,
+   135.9,
+   163.9,
+   191.9,
+   219.9
+  ]
+ },
+ {
+  "name": "thumbnail: scene times of a short video do not repeat",
+  "call": "ThumbnailTimes",
+  "args": [
+   6,
+   40
+  ],
+  "expect": [
+   0.3,
+   0.9,
+   1.6,
+   2.1,
+   2.7,
+   3.2,
+   3.8,
+   4.3,
+   4.9,
+   5.4
+  ]
+ },
+ {
+  "name": "thumbnail: scene times of a very short video",
+  "call": "ThumbnailTimes",
+  "args": [
+   1.4,
+   8
+  ],
+  "expect": [
+   0
+  ]
+ },
+ {
+  "name": "thumbnail: scene times without a duration",
+  "call": "ThumbnailTimes",
+  "args": [
+   0,
+   8
+  ],
+  "expect": [
+   5,
+   10,
+   15,
+   20,
+   25,
+   30,
+   35,
+   40
+  ]
+ },
+ {
+  "name": "thumbnail: real face score of width 0.04 at 0.5",
+  "call": "ThumbnailRealFace",
+  "args": [
+   0.04,
+   0.5
+  ],
+  "expect": 0
+ },
+ {
+  "name": "thumbnail: real face score of width 0.05 at 0.5",
+  "call": "ThumbnailRealFace",
+  "args": [
+   0.05,
+   0.5
+  ],
+  "expect": 37.994
+ },
+ {
+  "name": "thumbnail: real face score of width 0.2 at 0.5",
+  "call": "ThumbnailRealFace",
+  "args": [
+   0.2,
+   0.5
+  ],
+  "expect": 46.904
+ },
+ {
+  "name": "thumbnail: real face score of width 0.2 at 0.8",
+  "call": "ThumbnailRealFace",
+  "args": [
+   0.2,
+   0.8
+  ],
+  "expect": 42.64
+ },
+ {
+  "name": "thumbnail: real face score of width 0.34 at 0.2",
+  "call": "ThumbnailRealFace",
+  "args": [
+   0.34,
+   0.2
+  ],
+  "expect": 50
+ },
+ {
+  "name": "thumbnail: real face score of width 0.6 at 0.5",
+  "call": "ThumbnailRealFace",
+  "args": [
+   0.6,
+   0.5
+  ],
+  "expect": 46.2
+ },
+ {
+  "name": "thumbnail: real face score of width 0.9 at 0.5",
+  "call": "ThumbnailRealFace",
+  "args": [
+   0.9,
+   0.5
+  ],
+  "expect": 46.2
+ },
+ {
+  "name": "thumbnail: the same picture",
+  "call": "ThumbnailSamePrint",
+  "args": [
+   "283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c7344940554c61766d82798ea39aafa6bb283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c770857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb766d82978ea39aafc4bbd0c7dcf1e8fd6a7f768ba097aca3b8cdc4d9d0e5faf17c73887f94a9a0b5acc1d6cde2d9eeff70857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb",
+   "283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c7344940554c61766d82798ea39aafa6bb283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c770857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb766d82978ea39aafc4bbd0c7dcf1e8fd6a7f768ba097aca3b8cdc4d9d0e5faf17c73887f94a9a0b5acc1d6cde2d9eeff70857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb"
+  ],
+  "expect": true
+ },
+ {
+  "name": "thumbnail: the same picture, darker, with a line of lyrics",
+  "call": "ThumbnailSamePrint",
+  "args": [
+   "283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c7344940554c61766d82798ea39aafa6bb283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c770857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb766d82978ea39aafc4bbd0c7dcf1e8fd6a7f768ba097aca3b8cdc4d9d0e5faf17c73887f94a9a0b5acc1d6cde2d9eeff70857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb",
+   "2031423a4b4455665e6f68798a82938c2e27384942524b5c6d66766f80918a9a25362e3f50495a5263746d7e76879891332c3d36465750615a6a7b74857e8e9f2a3a33443d4e5e57686172827b8c85962031423a4b4455665e6f68798a82938c2e27384942524b5c6d66766f80918a9a25362e3f50495a5263746d7e76879891332c3d36465750615a6a7b74857e8e9f5a6a63746d7e8e879891a2b2abbcb5c65061726a7b7485968e9f98a9bab2c3bc5e57687972827b8c9d96a69fb0c1baca55665e6f80798a8293a49daea6b7c8c1635c6d66768780918a9aaba4b5aebecf5a6a63746df0f0f0f0f0f0b2abbcb5c65061726a7b7485968e9f98a9bab2c3bc"
+  ],
+  "expect": true
+ },
+ {
+  "name": "thumbnail: a different picture",
+  "call": "ThumbnailSamePrint",
+  "args": [
+   "283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c7344940554c61766d82798ea39aafa6bb283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c770857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb766d82978ea39aafc4bbd0c7dcf1e8fd6a7f768ba097aca3b8cdc4d9d0e5faf17c73887f94a9a0b5acc1d6cde2d9eeff70857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb",
+   "c8bfb6ada49b928980776e655c534a41cac1b8afa69d948b827970675e554c43ccc3bab1a89f968d847b726960574e45cec5bcb3aaa1988f867d746b62595047d0c7beb5aca39a91887f766d645b5249d2c9c0b7aea59c938a81786f665d544bd4cbc2b9b0a79e958c837a71685f564dd6cdc4bbb2a9a0978e857c736a61584fd8cfc6bdb4aba29990877e756c635a51dad1c8bfb6ada49b928980776e655c53dcd3cac1b8afa69d948b827970675e55ded5ccc3bab1a89f968d847b72696057e0d7cec5bcb3aaa1988f867d746b6259e2d9d0c7beb5aca39a91887f766d645be4dbd2c9c0b7aea59c938a81786f665de6ddd4cbc2b9b0a79e958c837a71685f"
+  ],
+  "expect": false
+ },
+ {
+  "name": "thumbnail: one flat colour is never the same picture",
+  "call": "ThumbnailSamePrint",
+  "args": [
+   "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+   "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+  ],
+  "expect": false
+ },
+ {
+  "name": "thumbnail: a broken print is never the same picture",
+  "call": "ThumbnailSamePrint",
+  "args": [
+   "283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c7344940554c61766d82798ea39aafa6bb283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c770857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb766d82978ea39aafc4bbd0c7dcf1e8fd6a7f768ba097aca3b8cdc4d9d0e5faf17c73887f94a9a0b5acc1d6cde2d9eeff70857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb",
+   "00ff"
+  ],
+  "expect": false
+ },
+ {
+  "name": "bilibili cover: a single video uses its published thumbnail",
+  "call": "BiliCoverURL",
+  "args": [
+   {
+    "pic": "http://i0.hdslb.com/bfs/archive/pic.jpg",
+    "pages": [
+     {
+      "page": 1,
+      "cid": 1,
+      "first_frame": "http://i1.hdslb.com/bfs/storyff/1.jpg"
+     }
+    ]
+   },
+   1
+  ],
+  "expect": "https://i0.hdslb.com/bfs/archive/pic.jpg"
+ },
+ {
+  "name": "bilibili cover: a single video without a published thumbnail uses the first frame",
+  "call": "BiliCoverURL",
+  "args": [
+   {
+    "pages": [
+     {
+      "page": 1,
+      "cid": 1,
+      "first_frame": "http://i1.hdslb.com/bfs/storyff/1.jpg"
+     }
+    ]
+   },
+   1
+  ],
+  "expect": "https://i1.hdslb.com/bfs/storyff/1.jpg"
+ },
+ {
+  "name": "bilibili cover: each part of a multi-part video uses its own first frame",
+  "call": "BiliCoverURL",
+  "args": [
+   {
+    "pic": "http://i0.hdslb.com/bfs/archive/pic.jpg",
+    "pages": [
+     {
+      "page": 1,
+      "cid": 1,
+      "first_frame": "http://i1.hdslb.com/bfs/storyff/1.jpg"
+     },
+     {
+      "page": 2,
+      "cid": 2,
+      "first_frame": "http://i1.hdslb.com/bfs/storyff/2.jpg"
+     }
+    ]
+   },
+   2
+  ],
+  "expect": "https://i1.hdslb.com/bfs/storyff/2.jpg"
+ },
+ {
+  "name": "bilibili cover: a part without a first frame uses the published thumbnail",
+  "call": "BiliCoverURL",
+  "args": [
+   {
+    "pic": "http://i0.hdslb.com/bfs/archive/pic.jpg",
+    "pages": [
+     {
+      "page": 1,
+      "cid": 1,
+      "first_frame": "http://i1.hdslb.com/bfs/storyff/1.jpg"
+     },
+     {
+      "page": 2,
+      "cid": 2
+     }
+    ]
+   },
+   2
+  ],
+  "expect": "https://i0.hdslb.com/bfs/archive/pic.jpg"
+ },
+ {
+  "name": "bilibili cover: a host that is not allowed is skipped",
+  "call": "BiliCoverURL",
+  "args": [
+   {
+    "pic": "https://example.com/pic.jpg",
+    "pages": [
+     {
+      "page": 1,
+      "cid": 1,
+      "first_frame": "http://i1.hdslb.com/bfs/storyff/1.jpg"
+     }
+    ]
+   },
+   1
+  ],
+  "expect": "https://i1.hdslb.com/bfs/storyff/1.jpg"
+ },
+ {
+  "name": "bilibili cover: no picture at all",
+  "call": "BiliCoverURL",
+  "args": [
+   {
+    "pages": [
+     {
+      "page": 1,
+      "cid": 1
+     }
+    ]
+   },
+   1
+  ],
+  "expect": null
  }
 ]

@@ -2,15 +2,14 @@
 const { ParseBilibili } = require('./urls.cjs');
 const { VideoIdentity } = require('../media/media-identity.cjs');
 // 配信先の選択・署名・解決の規則は、iPhone版と共通の bilibili-resolve.cjs。ここはWindowsのfetch・Cookie・中断の処理。
-const { ImageURL, SignQuery, MediaURL, SelectStreams, ApiData, ViewQuery, ResolveWith } = require('./bilibili-resolve.cjs');
+const { CoverURL, SignQuery, MediaURL, SelectStreams, ApiData, ViewQuery, ResolveWith } = require('./bilibili-resolve.cjs');
 class BilibiliDownloadSource {
   constructor(fetch, identify = () => {}) { this.fetch = fetch; this.identify = identify; }
   async Cover(entry, signal) {
     const video = ParseBilibili(entry.url), query = ViewQuery(video);
     const data = this.Data(await this.Request('/x/web-interface/view', query, signal));
     if (VideoIdentity(entry, data).verified) this.identify(entry, data);
-    const raw = data.pages?.find(p => p.page === video.part)?.first_frame || data.pic;
-    return raw ? ImageURL(raw) : null;
+    return CoverURL(data, data.pages?.find(p => p.page === video.part));
   }
   async Request(endpoint, query, signal) {
     const params = typeof query === 'string' ? query : new URLSearchParams(query).toString();

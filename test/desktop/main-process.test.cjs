@@ -229,7 +229,7 @@ async function MainHarness(t, options = {}) {
     const directory = path.join(root, 'downloads'); options.setupDownloads?.({ store: activeStore, directory });
     super({ ...settings, directory, ...options.downloadOptions }); activeOffline = this;
   } }
-  const src=path.resolve(__dirname,'../../src'),context={require:name=>name==='electron'?electron:name==='./core/library/store.cjs'?{...storeModule,Store:TestStore}:name==='./core/downloads/offline-library.cjs'?{...offlineModule,OfflineLibrary:TestOffline}:name==='./core/desktop/background-mode.cjs'?{BackgroundMode}:name==='./core/playback/player-recovery.cjs'?{PlayerRecovery}:name==='./core/desktop/mini-player.cjs'?{MiniPlayer:Mini}:name==='./core/media/thumbnail.cjs'?{...require('../../src/core/media/thumbnail.cjs'),Thumbnails}:name==='./core/desktop/discord.cjs'?{...require('../../src/core/desktop/discord.cjs'),DiscordPresence:Presence}:require(name.startsWith('.')?path.join(src,name):name),__dirname:src,process:{...process,platform:'linux',env:{},on(){}},URL,Response,Date,structuredClone,setImmediate,clearImmediate,setTimeout,clearTimeout,setInterval:()=>({unref(){}})};
+  const src=path.resolve(__dirname,'../../src'),context={require:name=>name==='electron'?electron:name==='./core/library/store.cjs'?{...storeModule,Store:TestStore}:name==='./core/downloads/offline-library.cjs'?{...offlineModule,OfflineLibrary:TestOffline}:name==='./core/desktop/background-mode.cjs'?{BackgroundMode}:name==='./core/playback/player-recovery.cjs'?{PlayerRecovery}:name==='./core/desktop/mini-player.cjs'?{MiniPlayer:Mini}:name==='./core/downloads/thumbnail-refresh.cjs'&&options.ThumbnailRefresh?{ThumbnailRefresh:options.ThumbnailRefresh}:name==='./core/media/thumbnail.cjs'?{...require('../../src/core/media/thumbnail.cjs'),Thumbnails}:name==='./core/desktop/discord.cjs'?{...require('../../src/core/desktop/discord.cjs'),DiscordPresence:Presence}:require(name.startsWith('.')?path.join(src,name):name),__dirname:src,process:{...process,platform:'linux',env:{},on(){}},URL,Response,Date,structuredClone,setImmediate,clearImmediate,setTimeout,clearTimeout,setInterval:()=>({unref(){}})};
   vm.runInNewContext(fs.readFileSync(path.join(src,'main.cjs'),'utf8'),context);await ready;
   const main=windows[0],event={sender:main.webContents,senderFrame:main.webContents.mainFrame};
   t.after(()=>app.emit('before-quit'));
@@ -923,6 +923,30 @@ test('オフライン保存済みBilibili曲でもDiscordサムネイル有効�
   h.ipcMain.emit('media:state', { sender: wc, senderFrame: wc.mainFrame }, { url: wc.getURL(), title: e.title, position: 5, duration: 120, paused: false });
   await FlushPlayer();
   assert.equal(h.activities.at(-1)?.assets?.large_image, 'https://i0.hdslb.com/bfs/archive/fresh-cover.jpg');
+});
+
+test('一覧は保存済みの画像をそのまま返し、裏で選び直した画像は同じ曲のすべての行と再生中の表示へ反映する', async t => {
+  let settings; const preferred = [], calls = [];
+  class ThumbnailRefresh { constructor(value) { settings = value; } Start(delay) { calls.push(['start', delay]); } Prefer(record) { preferred.push(record.token); } Close() { calls.push(['close']); } }
+  const h = await MainHarness(t, { ThumbnailRefresh });
+  let s = (await h.invoke('app:state')).state; const id = s.activePlaylistId;
+  s = await h.invoke('library:action', { type: 'add', playlistId: id, urls: 'av123\nav456' }); s = await h.invoke('library:action', { type: 'create', name: '別のリスト' });
+  const other = s.playlists.find(p => p.id !== id); s = await h.invoke('library:action', { type: 'add', playlistId: other.id, urls: 'av123' });
+  const [entry] = s.playlists.find(p => p.id === id).entries, [copy] = s.playlists.find(p => p.id === other.id).entries;
+  const directory = path.join(h.root, 'downloads-art'), png = fs.readFileSync(path.join(__dirname, '../../build/music.png')); fs.mkdirSync(directory);
+  fs.writeFileSync(path.join(directory, 'saved.mp4'), 'media'); fs.writeFileSync(path.join(directory, 'cover.png'), png);
+  const token = require('../../src/core/downloads/offline-library.cjs').Key(entry.url, 'video') + '.mp4';
+  fs.writeFileSync(path.join(directory, 'index.json'), JSON.stringify({ version: 1, files: [{ token, kind: 'video', url: entry.url, file: 'saved.mp4', bytes: 5, height: 720, thumbnail: { file: 'cover.png', bytes: png.length } }] }));
+  h.chooseFiles([directory]); await h.invoke('downloads:directory');
+  assert.ok(settings.library === h.offline); assert.ok(calls.some(([name]) => name === 'start'), '起動後に自動で始まる');
+  await h.invoke('library:thumbnail', id, entry.id); assert.deepEqual(preferred, [token], '表示中の曲を先に選び直す');
+
+  await h.invoke('player:play', id, entry.id); await h.invoke('library:action', { type: 'settings', settings: { thumbnailMode: true } }); await FlushPlayer();
+  const sent = h.main.webContents.sent.length; settings.changed(h.offline.records.get(token)); await FlushPlayer();
+  const events = h.main.webContents.sent.slice(sent).map(message => message.value);
+  assert.deepEqual([...events.find(event => event.type === 'thumbnails').value].sort(), [entry.id, copy.id].sort());
+  assert.match(events.find(event => event.type === 'thumbnail').value.image, /^data:image\/png/);
+  h.app.emit('before-quit'); assert.deepEqual(calls.at(-1), ['close']);
 });
 
 test('保存曲の音量を測定している間も保存先を変更でき、再生中は引き続き断る', async t => {

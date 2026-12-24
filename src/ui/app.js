@@ -252,6 +252,7 @@ if (api) {
     else if (event.type === 'current-update') { current = event.value; Render(); }
     else if (event.type === 'downloads') UpdateDownloads(event.value);
     else if (event.type === 'thumbnail') { thumbnail = event.value; RenderPlayer(); }
+    else if (event.type === 'thumbnails') for (const artwork of [listArtwork, homeArtwork, searchArtwork, timelineArtwork]) artwork?.Refresh(event.value || []);
     else if (event.type === 'playback') { playback = event.value; UpdateTransport(); }
     else if (event.type === 'shortcut-follow') queueFollower?.Resume();
     else if (event.type === 'duration') { UpdateDuration(event.value.entryId, event.value.duration); }

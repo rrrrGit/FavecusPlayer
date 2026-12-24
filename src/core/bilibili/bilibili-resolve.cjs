@@ -158,7 +158,7 @@ function SelectStreams(info, kind, height = 720, options = {}) {
   if (hevcMode && videos.length && !isHevc(videos[0]) && quality(videos[0]) > 480) videos.sort(order(480));
   if (audios.length && (kind === 'audio' || videos.length)) {
     const thumbnailVideo = SelectThumbnailVideo(info, hevcMode);
-    const probeVideo = kind === 'video' ? SelectProbeVideo(info) : null;
+    const probeVideo = SelectProbeVideo(info); // 静止画の判定（動画）と、サムネイルの場面探し（音声だけの保存）に使う
     const chosenCodec = kind === 'video' && preferHevc && isHevc(videos[0]) ? 'hevc' : null;
     return {
       layout: 'dash',
@@ -186,6 +186,13 @@ function ApiData(result) {
 }
 const IdOf = video => video.videoId.startsWith('BV') ? { bvid: video.videoId } : { avid: video.videoId.slice(2) };
 const ViewQuery = video => video.videoId.startsWith('BV') ? { bvid: video.videoId } : { aid: video.videoId.slice(2) };
+// 曲の表紙：1本だけの動画は、公開されている動画のサムネイル（pic）。複数パートの動画は、pic が全パート共通で曲を見分けられないため、パートごとの先頭コマ。
+// 先頭コマは真っ暗・真っ白のことが多いため、サムネイルに使えるかは、保存時に thumbnail-rule.cjs の規則で確かめる。
+function CoverURL(details, page) {
+  const candidates = (details?.pages?.length || 0) > 1 ? [page?.first_frame, details?.pic] : [details?.pic, page?.first_frame];
+  for (const raw of candidates) { if (!raw) continue; try { return ImageURL(raw); } catch { /* サムネイルは任意。許可外の配信先は使わない */ } }
+  return null;
+}
 const QUALITY = { 360: 16, 480: 32, 720: 64, 1080: 80 };
 function PlayQuery(video, page, height) {
   if (!page || !/^[1-9]\d{0,19}$/.test(String(page.cid))) throw new Error('指定したパートの動画を取得できません。');
@@ -205,9 +212,8 @@ function* ResolveSteps(video, kind, height = 720, now = Date.now(), options = {}
     response = yield { endpoint: '/x/player/wbi/playurl', query: SignQuery(query, nav?.data?.wbi_img || {}, now) };
   }
   const info = ApiData(response);
-  let thumbnailURL = null; try { thumbnailURL = ImageURL(page.first_frame || details.pic); } catch { /* サムネイルは任意 */ }
   const identity = VideoIdentity(video, details);
-  const resolved = { ...SelectStreams(info, kind, height, options), kind, url: video.url, aliases: identity.aliases, thumbnailURL, duration: Number(page.duration || details.duration || info.timelength / 1000) || 0 };
+  const resolved = { ...SelectStreams(info, kind, height, options), kind, url: video.url, aliases: identity.aliases, thumbnailURL: CoverURL(details, page), duration: Number(page.duration || details.duration || info.timelength / 1000) || 0 };
   return { resolved, details, verified: identity.verified };
 }
 async function ResolveWith(request, video, kind, height = 720, now = Date.now(), options = {}) {
@@ -234,4 +240,4 @@ function ShotCell(shot, target, duration) {
   let url; try { url = ImageURL(sheet); } catch { return null; }
   return { sheet: url, x: (position % columns) * width, y: Math.floor(position / columns) * height, width, height, time: times[best] };
 }
-module.exports = { FrameTarget, ShotCell, Md5, ImageURL, SignQuery, MediaURL, Stream, SelectStreams, SelectThumbnailVideo, SelectProbeVideo, ApiData, ViewQuery, PlayQuery, ResolveSteps, ResolveWith, ResolveEntry };
+module.exports = { CoverURL, FrameTarget, ShotCell, Md5, ImageURL, SignQuery, MediaURL, Stream, SelectStreams, SelectThumbnailVideo, SelectProbeVideo, ApiData, ViewQuery, PlayQuery, ResolveSteps, ResolveWith, ResolveEntry };

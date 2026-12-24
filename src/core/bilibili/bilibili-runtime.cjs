@@ -3,7 +3,7 @@
 // （Cookieの付与・接続先の制限・通信そのものはSwift側。api.bilibili.com 宛てだけにCookieを付ける）。
 // 規則は、Windows版と共通の bilibili-resolve.cjs。ここは、ステータスの扱いと、結果の整形だけ。
 // 方針：ログイン要・リスク制御（412・-352など）では、方法を変えて再試行せず、停止して知らせる。保護された動画・試聴用は扱わない。
-const { ResolveWith, ApiData, ViewQuery, ImageURL, FrameTarget, ShotCell } = require('./bilibili-resolve.cjs');
+const { ResolveWith, ApiData, ViewQuery, CoverURL, FrameTarget, ShotCell } = require('./bilibili-resolve.cjs');
 const { ParseBilibili } = require('./urls.cjs');
 
 const Host = () => { const host = globalThis.__favecusHost; if (!host) throw new Error('通信の接続先（host）が用意されていません。'); return host; };
@@ -65,8 +65,7 @@ async function Info(options) {
     const page = (details.pages || []).find(p => p.page === video.part) || {};
     const base = String(details.title || '').trim();
     const title = (video.part > 1 && page.part ? `${base} P${video.part} ${page.part}` : base).slice(0, 200);
-    let thumbnailURL = null; try { thumbnailURL = ImageURL(page.first_frame || details.pic); } catch { /* サムネイルは任意 */ }
-    return { title, duration: Number(page.duration || details.duration) || 0, thumbnailURL };
+    return { title, duration: Number(page.duration || details.duration) || 0, thumbnailURL: CoverURL(details, page) };
   } catch (error) { return Fail(error); }
 }
 // 動画の特定の場面（60秒付近）の1コマの場所（公式のプレビュー画像 videoshot の中）。view と videoshot だけを呼ぶ。options：{ url }。

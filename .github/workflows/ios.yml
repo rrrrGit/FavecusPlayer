@@ -42,6 +42,7 @@ on:
       - "src/core/library/library-data.cjs"
       - "src/core/library/library-identity.cjs"
       - "src/core/media/device-media.cjs"
+      - "src/core/media/thumbnail-rule.cjs"
       - "src/core/library/library-actions.cjs"
       - "src/core/bilibili/urls.cjs"
       - "src/core/library/library-app.cjs"

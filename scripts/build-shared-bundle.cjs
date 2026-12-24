@@ -40,6 +40,7 @@ const MODULES = {
   'core/library/auto-list-settings.cjs': 'src/core/library/auto-list-settings.cjs',
   'core/library/trash.cjs': 'src/core/library/trash.cjs',
   'core/media/title-cleanup.cjs': 'src/core/media/title-cleanup.cjs',
+  'core/media/thumbnail-rule.cjs': 'src/core/media/thumbnail-rule.cjs',
   'core/playback/queue.cjs': 'src/core/playback/queue.cjs',
   'ui/library-tree.js': 'src/ui/library-tree.js',
   'ui/library-search.js': 'src/ui/library-search.js',

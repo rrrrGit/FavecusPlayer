@@ -4,9 +4,6 @@ const { spawn } = require('node:child_process');
 const LIMIT = 3 * 1024 * 1024;
 
 const { ImageURL } = require('../bilibili/bilibili-resolve.cjs'); // サムネイルの配信先の検査は共通
-const { DetectAnimeFaces, DetectCenterPillarbox, FaceBonus, DetectPortraitHint } = require('./anime-face.cjs');
-const COVER_BONUS = 15; // 正常な既存表紙の高画質アドバンテージ（顔なし風景動画で360pコマへの不要な差し替えを防ぐ）
-const STRONG_FACE_THRESHOLD = 42;
 const LIST_PREVIEW_MAX_SIDE = 320;
 function ImageData(bytes) {
   if (!bytes.length || bytes.length > LIMIT) throw new Error('サムネイルのサイズが正しくありません。');
@@ -45,7 +42,7 @@ function LocalImage(executable, file, seconds = 0, options = {}) {
   if (signal?.aborted) return Promise.reject(signal.reason || new Error('サムネイルの作成を中止しました。'));
   const seekSec = Number.isFinite(seconds) && seconds > 0 ? (Number.isInteger(seconds) ? String(seconds) : seconds.toFixed(3)) : '';
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, ['-nostdin', '-v', 'error', ...(seekSec ? ['-ss', seekSec] : []), '-protocol_whitelist', 'file,pipe', '-i', path.resolve(file), '-map', '0:v:0', '-frames:v', '1', '-vf', `scale=${maxSide}:${maxSide}:force_original_aspect_ratio=decrease`, ...outputArgs], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = spawn(executable, ['-nostdin', '-v', 'error', ...(seekSec ? ['-ss', seekSec] : []), '-protocol_whitelist', 'file,pipe', '-i', path.resolve(file), '-map', '0:v:0', '-frames:v', '1', '-vf', `scale='min(${maxSide},iw)':'min(${maxSide},ih)':force_original_aspect_ratio=decrease`, ...outputArgs], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     let size = 0, settled = false; const chunks = [];
     const onAbort = () => { try { child.kill(); } catch {} finish(signal.reason || new Error('サムネイルの作成を中止しました。')); };
     const finish = (error, data) => {
@@ -294,64 +291,13 @@ function FrameQuality(bitmap, width = 64, height = 36) {
   if (score < 12) return { ...metrics, flat: true, score: 0 };
   return { ...metrics, flat: false, score };
 }
-// 2段階探索の候補秒数：基本6候補（15〜80%）→ アニメ顔0件時のみ追加6候補（21〜86%・最大12候補）。
-function CandidateStages(duration) {
-  if (!Number.isFinite(duration) || duration <= 0) {
-    return { stage1: [10, 25, 45, 70, 100, 140], stage2: [18, 35, 58, 85, 120, 165] };
-  }
-  if (duration < 2) return { stage1: [0], stage2: [] };
-  const maxSecond = Math.max(1, Math.floor(duration) - 1);
-  const seen = new Set();
-  const pick = ratios => {
-    const out = [];
-    for (const ratio of ratios) {
-      const s = Math.max(1, Math.min(maxSecond, Math.floor(duration * ratio)));
-      if (!seen.has(s)) { seen.add(s); out.push(s); }
-    }
-    return out;
-  };
-  return {
-    stage1: pick([0.15, 0.28, 0.41, 0.54, 0.67, 0.80]),
-    stage2: pick([0.21, 0.34, 0.47, 0.60, 0.73, 0.86])
-  };
-}
-function CandidateSeconds(duration) {
-  return CandidateStages(duration).stage1;
-}
-function AnalyzeImage(data, nativeImage) {
-  const image = nativeImage.createFromDataURL(data);
-  if (image.isEmpty()) return { flat: true, score: 0, baseScore: 0, faceBonus: 0, hasFace: false, strongFace: false, pillarbox: false, faces: [] };
-  const quality = FrameQuality(image.resize({ width: 64, height: 36, quality: 'good' }).toBitmap(), 64, 36);
-  if (quality.flat) return { flat: true, score: 0, baseScore: 0, faceBonus: 0, hasFace: false, strongFace: false, pillarbox: false, faces: [] };
-  const { width, height } = image.getSize();
-  const fScale = Math.min(320 / Math.max(width, height, 1), 1);
-  const fw = Math.max(32, Math.round(width * fScale)), fh = Math.max(32, Math.round(height * fScale));
-  const medBmp = image.resize({ width: fw, height: fh, quality: 'good' }).toBitmap();
-  const pillarbox = DetectCenterPillarbox(medBmp, fw, fh);
-  const faces = DetectAnimeFaces(medBmp, fw, fh);
-  let faceBonus = FaceBonus(faces);
-  const hasFace = faces.length > 0;
-  if (!hasFace && !pillarbox && !quality.creditLike) {
-    faceBonus = DetectPortraitHint(medBmp, fw, fh);
-  }
-  const strongFace = hasFace && faceBonus >= STRONG_FACE_THRESHOLD;
-  return { flat: false, score: quality.score + faceBonus, baseScore: quality.score, faceBonus, hasFace, strongFace, pillarbox, faces };
-}
-function FlatImage(data, nativeImage) {
-  const image = nativeImage.createFromDataURL(data);
-  if (image.isEmpty()) return false;
-  return FrameQuality(image.resize({ width: 64, height: 36, quality: 'good' }).toBitmap(), 64, 36).flat;
-}
-function ScoreImage(data, nativeImage) {
-  return AnalyzeImage(data, nativeImage).score;
-}
 const ImageKey = entry => entry.type === 'local' ? `file:${entry.fileName}` : `bili:${entry.videoId}`;
 class Thumbnails {
   constructor(account, fetch, executable, media, options = {}) {
     this.account = account; this.fetch = fetch; this.executable = executable; this.media = media;
-    this.cache = new Map(); this.pending = new Map(); this.previews = new Map(); this.resize = options.resize; this.resizeCover = options.resizeCover; this.flat = options.flat; this.score = options.score; this.analyze = options.analyze; this.extract = options.extract; this.improved = new Map(); this.now = options.now || Date.now;
+    this.cache = new Map(); this.pending = new Map(); this.previews = new Map(); this.resize = options.resize; this.now = options.now || Date.now;
+    this.picker = options.picker || null; this.picks = options.picks || null; this.extract = options.extract || ((file, seconds) => LocalImage(this.executable, file, seconds, { maxSide: 1920, format: 'jpeg' }));
     this.concurrency = Math.max(1, Number(options.concurrency) || 5);
-    this.frameConcurrency = Math.max(1, Number(options.frameConcurrency) || 3);
   }
   // 画像キャッシュは1曲1系統のみ保持する（1:1切り抜きは表示側CSSで中央固定にする）。
   PreviewFromData(cacheKey, data) {
@@ -379,87 +325,16 @@ class Thumbnails {
     while (this.previews.size > 96) this.previews.delete(this.previews.keys().next().value);
     return image;
   }
-  // ダウンロード済み動画またはローカル動画から2段階探索（基本6候補→顔0件時のみ追加6候補）で最良の1コマを選ぶ。
-  async _pickBestFrame(entry, source) {
-    const custom = !!this.extract;
-    const extract = this.extract || ((targetFile, seconds) => LocalImage(this.executable, targetFile, seconds, { maxSide: 720, format: 'jpeg' }));
-    const { stage1, stage2 } = CandidateStages(Number(entry.duration));
-    let best = null, foundStrongFace = false;
-    const evaluate = async list => {
-      if (!this.analyze && !this.score) {
-        for (const seconds of list) {
-          let image = null;
-          try { image = await extract(source, seconds); } catch { continue; }
-          if (!image || this.flat?.(image)) continue;
-          return { image, score: 0, hasFace: false, seconds };
-        }
-        return null;
-      }
-      // ローカル動画の候補フレーム抽出は最大3並列で高速化する。
-      let cursor = 0;
-      const runWorker = async () => {
-        while (cursor < list.length) {
-          const seconds = list[cursor++];
-          let image = null;
-          try { image = await extract(source, seconds); } catch { continue; }
-          if (!image) continue;
-          if (this.analyze) {
-            const info = this.analyze(image);
-            if (!info || info.flat) continue;
-            if (info.strongFace ?? info.hasFace) foundStrongFace = true;
-            if (!best || info.score > best.score) best = { image, score: info.score, hasFace: !!info.hasFace, seconds };
-          } else {
-            if (this.flat?.(image)) continue;
-            const value = Number(this.score(image)) || 0;
-            if (!best || value > best.score) best = { image, score: value, hasFace: false, seconds };
-          }
-        }
-      };
-      const workers = Math.min(this.frameConcurrency, list.length);
-      await Promise.all(Array.from({ length: workers }, () => runWorker()));
-      return null;
-    };
-    const early = await evaluate(stage1);
-    const chosen = early || (this.analyze && !foundStrongFace && stage2.length ? (await evaluate(stage2), best) : best);
-    if (!chosen) return null;
-    if (!custom && this.executable && Number.isFinite(chosen.seconds)) {
-      try {
-        const hiRes = await LocalImage(this.executable, source, chosen.seconds, { maxSide: 1920, format: 'jpeg' });
-        if (hiRes) return { ...chosen, image: hiRes };
-      } catch {}
+  // ローカルの動画から、顔のある場面（なければ見栄えのよい場面）を1枚選ぶ。選んだ時刻は覚えておき、次からは調べ直さない。
+  async Frame(entry) {
+    if (entry.type !== 'local' || !entry.fileName || !this.picker) return null;
+    const file = path.join(this.media, entry.fileName);
+    let seconds = this.picks?.Get(file);
+    if (seconds === undefined) {
+      const picked = await this.picker.Pick({ file, duration: Number(entry.duration) || 0 });
+      seconds = picked.use === 'scene' ? picked.seconds : null; this.picks?.Set(file, seconds);
     }
-    return chosen;
-  }
-  async Frame(entry, file = '') {
-    const source = file || (entry.type === 'local' && entry.fileName ? path.join(this.media, entry.fileName) : '');
-    if (!source) return null;
-    return (await this._pickBestFrame(entry, source))?.image || null;
-  }
-  // ダウンロード済み動画（またはローカル動画）に対するサムネイル補完：
-  // 1) 既存表紙が正常（!flat）なら高画質な公式表紙をそのまま維持する（音声のみ保存時と動画保存時でサムネイルを変えない）
-  // 2) 表紙なし・不良表紙（暗転・白飛び・単色等）のときだけ動画内から2段階探索（6→12候補）して最良の1枚を採用する。
-  async Improve(entry, image, file = '') {
-    const source = file || (entry.type === 'local' && entry.fileName ? path.join(this.media, entry.fileName) : '');
-    if (!source) return image || null;
-    if (!this.analyze && image && !this.flat) return image;
-    const key = `${ImageKey(entry)}|file:${source}`, known = this.improved.get(key);
-    if (known && known.until > this.now() && known.source === (image || '')) return known.value;
-    let value = image || null, keep = Infinity;
-    try {
-      if (this.analyze) {
-        const existing = image ? this.analyze(image) : null;
-        if (!existing || existing.flat) {
-          const picked = await this._pickBestFrame(entry, source);
-          if (picked) value = picked.image; else keep = this.now() + 60000;
-        }
-      } else if (!image || this.flat(image)) {
-        const alternative = await this.Frame(entry, source);
-        if (alternative && !this.flat?.(alternative)) value = alternative; else keep = this.now() + 60000;
-      }
-    } catch { keep = this.now() + 60000; }
-    this.improved.delete(key); this.improved.set(key, { value, source: image || '', until: keep });
-    while (this.improved.size > 256) this.improved.delete(this.improved.keys().next().value);
-    return value;
+    return seconds === null ? null : this.extract(file, seconds);
   }
   HasCached(entry) {
     const key = ImageKey(entry);
@@ -478,7 +353,7 @@ class Thumbnails {
       try {
         let image;
         if (entry.type === 'local') {
-          image = await this.Frame(entry);
+          image = await this.Frame(entry).catch(() => null);
           if (!image) image = await LocalImage(this.executable, path.join(this.media, entry.fileName));
         } else {
           // オンライン曲は高画質な表紙（pic）をそのまま採用し、videoshot 通信は行わない。
@@ -492,4 +367,4 @@ class Thumbnails {
     this.pending.set(key, task); return task;
   }
 }
-module.exports = { Thumbnails, ImageURL, ImageData, RemoteImage, LocalImage, SmallImage, CoverImage, CropRectForFocus, SmartFocus, FlatScore, IsFlatScore, IsPoorScore, FrameQuality, CandidateStages, CandidateSeconds, AnalyzeImage, FlatImage, ScoreImage, COVER_BONUS, STRONG_FACE_THRESHOLD, LIST_PREVIEW_MAX_SIDE };
+module.exports = { Thumbnails, ImageURL, ImageData, RemoteImage, LocalImage, SmallImage, CoverImage, CropRectForFocus, SmartFocus, FlatScore, IsFlatScore, IsPoorScore, FrameQuality };
