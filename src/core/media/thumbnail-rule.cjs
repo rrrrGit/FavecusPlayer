@@ -33,7 +33,8 @@ function SceneScore({ title, brand, person, held, sharp, lyric, face }) {
   const steady = Clamp(held / 2, 0.5), covered = 1 - 0.18 * Clamp(lyric / 0.1), clear = Clamp((sharp - 60) / 90);
   const logo = Clamp(title * (1 - 0.8 * brand)) * (0.8 + 0.2 * steady) * (0.75 + 0.25 * clear) * covered;
   const people = person * (0.45 + 0.55 * Clamp((face - 30) / 32)) * (0.7 + 0.3 * clear) * (0.9 + 0.1 * steady) * covered;
-  return { title: logo, person: people, total: Math.max(logo, people * 0.92) + 0.45 * Math.min(logo, people) };
+  const sure = logo * Clamp((logo - 0.3) / 0.4); // 題名の弱い点（0.7未満）は、模様や風景の取り違えが多いので割り引く。人物の弱い点は、それより当てになる
+  return { title: logo, person: people, total: Math.max(sure, people * 0.92) + 0.45 * Math.min(logo, people) };
 }
 
 // 音声だけを保存した曲で、部分的に取得して調べる時刻（秒）。題名ロゴの出やすい、最初の約45秒と最後の数秒を中心にする。

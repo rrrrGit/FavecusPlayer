@@ -101,6 +101,11 @@ test('a scene whose title can be read replaces an unclear cover, and a clear pub
   assert.equal((await Choose(Picture(4), [[Picture(2, { title: 1, brand: 1 }), 4], [Picture(3), 10]])).found, null, '会社のロゴは題名とみなさない');
 });
 
+test('a scene that only might be a title does not win over a person, but a readable title does', async () => {
+  const scenes = title => [[Picture(1), 6], [Picture(2, { title }), 6], [Picture(3, { person: .9 }), 6]], Seconds = async title => (await Choose(null, scenes(title))).seconds;
+  const person = await Seconds(0); assert.ok(person > 12, String(person)); assert.equal(await Seconds(.5), person, '題名の弱い点は割り引く（模様や風景の取り違えが多い）'); assert.ok(await Seconds(.95) < 12);
+});
+
 test('a title on a calm background is cropped only when the video itself is 16:9', async () => {
   const title = Buffer.from(DrawFrame({ base: [240, 240, 240], shapes: [...Array.from({ length: 6 }, (_, i) => [[100 + i * 18, 70, 4, 30, 30, 60, 160, 0], [100 + i * 18, 70, 12, 4, 30, 60, 160, 0]]).flat(), [0, 0, 12, 12, 250, 0, 0, 0]] })), scenes = [[title, 6]];
   const wide = await Choose(null, scenes); assert.equal(wide.crop?.length, 4);
