@@ -165,15 +165,15 @@ async function SharpScene({ fetch, ffmpeg, pick, stream, seconds, face, referer 
 // ・動画の保存：保存したファイルの中を調べる。選んだ1場面だけは、保存した画質より高画質な配信（1080pまで）があれば、そこから取り出す。
 // ・音声だけの保存：表紙に顔がないときだけ、最も低い画質の配信から数場面を部分取得して調べ、選んだ1場面だけを高画質で取り出す。
 // 高画質の取得に失敗したとき（refused：制限の応答で、この一括保存では場面を取得しない）は、手元の画質で決めて pick.rough に場面の時刻を残し、あとで裏で取り直す。
-// pick：ThumbnailPicker の Pick。戻り値：{ image, improved, source, seconds?, pick: { face, scanned, rough? } }。image は、替えないとき表紙のまま。
+// pick：ThumbnailPicker の Pick。report：配信から取得できなかった理由（診断の記録用。黙って手元の画質に替えると、不具合に気づけない）。戻り値：{ image, improved, source, seconds?, pick: { face, scanned, rough? } }。image は、替えないとき表紙のまま。
 const AUDIO_SCENES = 8, SHARP_HEIGHT = 1080;
-async function ImproveDownloadedThumbnail({ fetch, ffmpeg, pick, image = null, file, kind, height = 0, duration = 0, thumbnailVideo = null, probeVideo = null, referer = '', signal, refused = false, localExtract, dashExtractor, probeExtractor }) {
+async function ImproveDownloadedThumbnail({ fetch, ffmpeg, pick, image = null, file, kind, height = 0, duration = 0, thumbnailVideo = null, probeVideo = null, referer = '', signal, refused = false, report = () => {}, localExtract, dashExtractor, probeExtractor }) {
   const keep = (face, scanned) => ({ image, improved: !!image, source: 'cover', pick: { face, scanned } });
   const extractorFor = stream => CreateDashFrameExtractor({ fetch, ffmpeg, stream, referer, signal, maxSide: 1920, format: 'jpeg' });
   let failed = refused;
   const highQuality = async (seconds, face) => {
     try { return await SharpScene({ fetch, ffmpeg, pick, stream: thumbnailVideo, seconds, face, referer, signal, extractor: dashExtractor }); }
-    catch (error) { if (signal?.aborted || error?.stopBatch) throw error; failed = true; return null; }
+    catch (error) { if (signal?.aborted) throw error; report(error); if (error?.stopBatch) throw error; failed = true; return null; }
   };
   if (kind === 'video') {
     if (!file) return keep(null, false);
@@ -195,7 +195,7 @@ async function ImproveDownloadedThumbnail({ fetch, ffmpeg, pick, image = null, f
     for (const seconds of SceneTimes(duration, AUDIO_SCENES)) {
       signal?.throwIfAborted?.();
       try { const frame = await extractor.ExtractAt(seconds); if (frame) frames.push({ seconds, image: frame }); }
-      catch (error) { if (signal?.aborted || error?.stopBatch) throw error; }
+      catch (error) { if (signal?.aborted) throw error; report(error); if (error?.stopBatch) throw error; }
     }
     if (!frames.length) return keep(null, false);
     const chosen = await pick({ image, frames, signal });

@@ -16,10 +16,19 @@ const COVER_INTERVAL_MS = 4000, SONG_INTERVAL_MS = 500, RETRY_MS = 30000, MARK_B
 const GONE = new Set([-400, -403, -404, 62002, 62004, 62012]); // 削除・非公開など、待っても表紙を取得できないもの
 const NO_IMAGE = new Set([400, 403, 404, 410]);
 
+// 0.8.1までの版は、1080pの場面を取得できず、保存した動画の1コマを長辺1920pxへ引き伸ばして保存していた。その画像か（公開されているサムネイルではないので、表紙として残さず、場面から選び直す）。
+function IsEnlargedFrame(record, image) {
+  if (record.kind !== 'video' || !record.thumbnailImproved || record.thumbnailPick || Number(record.height) >= SHARP_HEIGHT) return false;
+  const bytes = Buffer.from(/^data:image\/jpeg;base64,(.*)$/s.exec(image || '')?.[1] || '', 'base64');
+  if (!bytes.subarray(0, 400).includes('Lavc')) return false; // FFmpegで作った画像
+  for (let i = 2; i + 9 < bytes.length && bytes[i] === 0xff; i += 2 + bytes.readUInt16BE(i + 2)) if (bytes[i + 1] >= 0xc0 && bytes[i + 1] <= 0xc3) return Math.max(bytes.readUInt16BE(i + 5), bytes.readUInt16BE(i + 7)) === 1920;
+  return false;
+}
+
 class ThumbnailRefresh {
-  // pick：ThumbnailPicker の Pick。extract(file, seconds)：動画から1場面。details(videoId)：動画の情報。loadImage(url)：画像（data URL）。sharp({ record, details, seconds, face, signal })：高画質の配信からの1場面（なければ null）。changed(record)：画像が替わった通知。
-  constructor({ library, pick, extract, details, loadImage, sharp = null, changed = () => {}, coverInterval = COVER_INTERVAL_MS, songInterval = SONG_INTERVAL_MS, retry = RETRY_MS }) {
-    Object.assign(this, { library, pick, extract, details, loadImage, sharp, changed, coverInterval, songInterval, retry });
+  // pick：ThumbnailPicker の Pick。extract(file, seconds)：動画から1場面。details(videoId)：動画の情報。loadImage(url)：画像（data URL）。sharp({ record, details, seconds, face, signal })：高画質の配信からの1場面（なければ null）。report(error)：高画質の配信から取得できなかった理由。changed(record)：画像が替わった通知。
+  constructor({ library, pick, extract, details, loadImage, sharp = null, report = () => {}, changed = () => {}, coverInterval = COVER_INTERVAL_MS, songInterval = SONG_INTERVAL_MS, retry = RETRY_MS }) {
+    Object.assign(this, { library, pick, extract, details, loadImage, sharp, report, changed, coverInterval, songInterval, retry });
     this.first = new Set(); this.failures = new Map(); this.marks = []; this.asked = new Set(); this.askedScene = new Set(); this.networkOff = false; this.networkFailures = { cover: 0, scene: 0 }; this.halted = false; this.nextRequest = 0; this.known = null; this.controller = new AbortController(); this.running = null; this.timer = null;
   }
   get closed() { return this.controller.signal.aborted; }
@@ -117,7 +126,7 @@ class ThumbnailRefresh {
       const image = await this.sharp({ record, details, seconds, face, signal }); this.networkFailures.scene = 0;
       return image ? { image } : null;
     } catch (error) {
-      signal.throwIfAborted();
+      signal.throwIfAborted(); this.report(error);
       // 動画の情報は取得できて、配信だけがエラーコード付きで断られたときは、その動画だけの事情（会員限定など）もあるため、続けて失敗したときに止める。
       return GONE.has(error?.apiCode) ? null : this.NetworkFailed(error, 'scene', !details && error?.apiCode !== undefined);
     }
@@ -142,7 +151,7 @@ class ThumbnailRefresh {
       else if (pick.wait !== wait || pick.rough !== rough) this.marks.push({ seen: record, pick });
       return;
     }
-    const cover = official?.image || current, file = record.kind === 'video' ? saved.path : null;
+    const cover = official?.image || (IsEnlargedFrame(record, current) ? null : current), file = record.kind === 'video' ? saved.path : null;
     const chosen = await this.pick({ image: cover, file, duration: record.duration || 0, signal });
     const pick = { face: chosen.face, scanned: !!file, ...(official?.wait ? { wait: true } : {}) };
     let image = official?.image || null;

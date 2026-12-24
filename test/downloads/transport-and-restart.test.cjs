@@ -58,3 +58,13 @@ test('all-playlists manual order follows the hierarchy and includes excluded, em
   assert.equal(new Set(tree.AllLists(data)).size, data.playlists.length);
   data.settings.playlistSort = 'name'; assert.deepEqual(tree.AllLists(data), tree.Ordered(data, data.playlists.map(p => p.id)));
 });
+
+// v0.8.1までは、部分取得だけ net.fetch を使っていた。Electronが送る前に断り（ERR_BLOCKED_BY_CLIENT）、1枚絵の判別と高画質のサムネイルが、一度も働いていなかった。
+test('partial media requests go through the same fetch as saved media, with the page as Referer and without cookies', async () => {
+  const { FetchRange } = require('../../src/core/media/dash-frame.cjs'), mainSource = fs.readFileSync(path.join(__dirname, '../../src/main.cjs'), 'utf8'), calls = [];
+  const fetch = DownloadFetch({ getUserAgent: () => 'agent', cookies: { get: async () => assert.fail('Cookieを読まない') } }, async (url, options) => { calls.push({ url, options }); return new Response(Buffer.from('0123456789'), { status: 206, headers: { 'content-range': 'bytes 10-19/100' } }); });
+  const bytes = await FetchRange(fetch, ['https://a.bilivideo.com/v.m4s'], 10, 19, 'https://www.bilibili.com/video/av1/'); assert.equal(String(bytes), '0123456789');
+  const { url, options } = calls[0], headers = new Headers(options.headers); assert.equal(calls.length, 1); assert.equal(url, 'https://a.bilivideo.com/v.m4s'); assert.equal(options.redirect, 'manual');
+  assert.deepEqual(['range', 'referer', 'origin', 'user-agent', 'cookie'].map(name => headers.get(name)), ['bytes=10-19', 'https://www.bilibili.com/video/av1/', 'https://www.bilibili.com', 'agent', null]);
+  for (const name of ['DetectStillImageVideo', 'ImproveDownloadedThumbnail', 'SharpScene']) assert.match(mainSource, new RegExp(`${name}\\(\\{ fetch: mediaFetch,`), name);
+});

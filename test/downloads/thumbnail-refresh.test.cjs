@@ -99,7 +99,7 @@ test('a video without a better stream keeps the saved scene for good, and one re
 test('scene failures are counted apart from covers, and a refusal while saving also stops the requests of the same start', async t => {
   const h = Fixture(t, { pick: () => scene(5), sharp: () => { throw new Error('通信に失敗しました。'); } });
   for (let i = 0; i < 5; i++) h.seed(`av24${i}`, { thumbnailURL: FIRST, height: 360 });
-  await h.open().Run(); assert.equal(h.sharp.length, 3, '表紙を取得できていても、場面の失敗が続けば止める'); assert.equal(h.details.length, 3);
+  const reasons = []; await h.open({ report: error => reasons.push(error.message) }).Run(); assert.deepEqual(reasons, Array(3).fill('通信に失敗しました。')); assert.equal(h.sharp.length, 3, '表紙を取得できていても、場面の失敗が続けば止める'); assert.equal(h.details.length, 3);
   const off = Fixture(t, { pick: () => scene(5), sharp: () => Jpeg(9) }), song = off.seed('av250', { thumbnailURL: FIRST, height: 360 }); off.library.scenesOff = true; await off.open().Run();
   assert.equal(off.details.length + off.sharp.length, 0); assert.equal(cover(off, song), Jpeg(1)); assert.deepEqual(off.get(song).thumbnailPick, { rule: THUMBNAIL_RULE, face: 'anime', scanned: true, wait: true, rough: 5 });
 });
@@ -110,6 +110,15 @@ test('a rough scene is made again from a video saved later, and the mark stays w
   assert.deepEqual(h.extracted, [8]); assert.equal(h.sharp.length, 0); assert.equal(cover(h, song), Jpeg(1)); assert.deepEqual(h.get(song).thumbnailPick, { rule: THUMBNAIL_RULE, face: 'anime', scanned: false });
   const old = Fixture(t, { pick: () => keep('anime') }), kept = old.seed('av261', { height: 360, thumbnailPick: { ...rough, rule: THUMBNAIL_RULE - 1 } }); await old.open().Run();
   assert.equal(old.get(kept).thumbnailPick.rough, 8);
+});
+
+test('a saved frame that an older version enlarged to 1920px is not kept as a cover, but chosen again from the video', async t => {
+  const Frame = (width, height, maker = 'Lavc61.0') => { const comment = Buffer.from(maker), sof = Buffer.from([0xff, 0xc0, 0, 17, 8, height >> 8, height & 255, width >> 8, width & 255, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]); return Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xfe, 0, comment.length + 2]), comment, sof, Buffer.from([0xff, 0xd9])]); };
+  const h = Fixture(t, { pick: () => scene(42), sharp: () => Jpeg(9) }), seed = (id, bytes, extra) => { const record = h.seed(id, { height: 360, thumbnailImproved: true, cover: `media/${id}-p1/old.jpeg`, ...extra }); fs.writeFileSync(h.library.ResolvePath(record.thumbnail.file), bytes); record.thumbnail.bytes = bytes.length; return record; };
+  const cases = [['av270', Frame(1920, 1080), {}, true], ['av271', Frame(1440, 1920), {}, true], ['av272', Frame(1280, 720), {}, false], ['av273', Frame(1920, 1080, 'other'), {}, false], ['av274', Frame(1920, 1080), { height: 1080 }, false], ['av275', Frame(1920, 1080), { thumbnailImproved: undefined }, false]];
+  for (const [id, bytes, extra] of cases) seed(id, bytes, extra);
+  await h.open().Run(); const given = new Map(h.asked.map(request => [/av\d+/.exec(request.file)[0], request.image]));
+  for (const [id, , , enlarged] of cases) assert.equal(given.get(id) === null, enlarged, id);
 });
 
 test('songs whose picture stays are marked together, and failures leave the picture for the next start', async t => {

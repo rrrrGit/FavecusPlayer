@@ -1058,10 +1058,14 @@ async function Start() {
     try { biliSession.preconnect({ url, numSockets: 1 }); } catch {}
   }
   biliAccount = new BilibiliAccount((...args) => biliSession.fetch(...args));
+  // 動画・音声の配信からの取得は、部分取得（1枚絵の判別・サムネイルの場面）も含めて、すべてこれを使う。
+  // net.fetch は、別のサイトのページを Referer に付けた要求を、送る前に断る（ERR_BLOCKED_BY_CLIENT）ため使えない。
+  const mediaFetch = DownloadFetch(biliSession);
+  const SceneFailed = error => DownloadDiagnosticLog({ at: new Date().toISOString(), stage: 'scene', message: String(error?.message || error).slice(0, 200), httpStatus: error?.httpStatus || null, apiCode: error?.apiCode ?? null });
   stillImageCache = new StillImageCache(path.join(app.getPath('userData'), 'still-image-cache.json'));
   thumbnailPicker = new ThumbnailPicker({ ffmpeg });
   let lastDownloadStatus = null;
-  offline = new OfflineLibrary({ directory: path.join(process.env.FAVECUS_INSTALL_ROOT || (app.isPackaged ? path.dirname(app.getPath('exe')) : app.getAppPath()), 'downloads'), previousDirectories: process.env.FAVECUS_INSTALL_ROOT ? PreviousInstallRoots(process.env.FAVECUS_INSTALL_ROOT).map(p => path.join(p, 'downloads')) : [], settingsFile: path.join(app.getPath('userData'), 'download-settings.json'), fetch: DownloadFetch(biliSession), ffmpeg, libraryData: () => store.data, referenceData: () => WithTrashedEntries(store.SavedData()), listedData: () => store.SavedData(), identify: RememberVideo, diagnostic: DownloadDiagnosticLog, stillImageCache, detectStillImage: ({ plan, signal }) => DetectStillImageVideo({ fetch: (...args) => net.fetch(...args), ffmpeg, stream: plan.probeVideo, duration: plan.duration || 0, referer: plan.url, signal }), prepareAudio: file => { savedAudioPaths.add(path.resolve(file)); return loudness.GainFor(file); }, improveCover: ({ plan, record, file, coverData, signal }) => ImproveDownloadedThumbnail({ fetch: (...args) => net.fetch(...args), ffmpeg, pick: request => thumbnailPicker.Pick(request), image: coverData, file, kind: plan.kind, height: plan.height || record.height || 0, duration: record.duration || plan.duration || 0, thumbnailVideo: plan.thumbnailVideo || null, probeVideo: plan.probeVideo || null, refused: plan.scenesOff === true, referer: plan.url, signal }), changed: value => {
+  offline = new OfflineLibrary({ directory: path.join(process.env.FAVECUS_INSTALL_ROOT || (app.isPackaged ? path.dirname(app.getPath('exe')) : app.getAppPath()), 'downloads'), previousDirectories: process.env.FAVECUS_INSTALL_ROOT ? PreviousInstallRoots(process.env.FAVECUS_INSTALL_ROOT).map(p => path.join(p, 'downloads')) : [], settingsFile: path.join(app.getPath('userData'), 'download-settings.json'), fetch: mediaFetch, ffmpeg, libraryData: () => store.data, referenceData: () => WithTrashedEntries(store.SavedData()), listedData: () => store.SavedData(), identify: RememberVideo, diagnostic: DownloadDiagnosticLog, stillImageCache, detectStillImage: ({ plan, signal }) => DetectStillImageVideo({ fetch: mediaFetch, ffmpeg, stream: plan.probeVideo, duration: plan.duration || 0, referer: plan.url, signal }), prepareAudio: file => { savedAudioPaths.add(path.resolve(file)); return loudness.GainFor(file); }, improveCover: ({ plan, record, file, coverData, signal }) => ImproveDownloadedThumbnail({ fetch: mediaFetch, report: SceneFailed, ffmpeg, pick: request => thumbnailPicker.Pick(request), image: coverData, file, kind: plan.kind, height: plan.height || record.height || 0, duration: record.duration || plan.duration || 0, thumbnailVideo: plan.thumbnailVideo || null, probeVideo: plan.probeVideo || null, refused: plan.scenesOff === true, referer: plan.url, signal }), changed: value => {
     if (value.available && !offline.controller) { void PrepareSavedAudio().catch(() => {}); if (!isSmoke) thumbnailRefresh?.Start(5000); }
     Emit('downloads', value);
     const status = value?.job?.status || null;
@@ -1087,15 +1091,15 @@ async function Start() {
     return data?.pages?.length > 1 ? page?.part || data?.title : data?.title;
   } });
   thumbnails = new Thumbnails(biliAccount, (...args) => net.fetch(...args), ffmpeg, store.media, { resize: data => SmallImage(data, nativeImage), picker: thumbnailPicker, picks: new ScenePicks(path.join(app.getPath('userData'), 'scene-picks.json')) });
-  const sceneSource = new BilibiliDownloadSource(DownloadFetch(biliSession));
+  const sceneSource = new BilibiliDownloadSource(mediaFetch);
   thumbnailRefresh = new ThumbnailRefresh({
     library: offline, pick: request => thumbnailPicker.Pick(request), extract: (file, seconds) => LocalImage(ffmpeg, file, seconds, { maxSide: 1920, format: 'jpeg' }),
     details: id => biliAccount.Details(id), loadImage: url => RemoteImage((...args) => net.fetch(...args), url),
     sharp: async ({ record, details, seconds, face, signal }) => {
       const stream = await sceneSource.SceneStream(record.url, signal, details);
       if (!stream || stream.height <= (Number(record.height) || 0)) return null;
-      return SharpScene({ fetch: (...args) => net.fetch(...args), ffmpeg, pick: request => thumbnailPicker.Pick(request), stream, seconds, face, referer: record.url, signal });
-    }, changed: ThumbnailReplaced
+      return SharpScene({ fetch: mediaFetch, ffmpeg, pick: request => thumbnailPicker.Pick(request), stream, seconds, face, referer: record.url, signal });
+    }, report: SceneFailed, changed: ThumbnailReplaced
   });
   session.defaultSession.setPermissionRequestHandler((_c, permission, callback) => callback(permission === 'fullscreen'));
   session.defaultSession.setPermissionCheckHandler((_c, permission, origin) => permission === 'fullscreen' || (permission === 'media' && origin === 'favecus://app')); // 出力デバイスの名前の確認だけ（自分のページのみ。マイク・カメラの要求は、許可しない）
