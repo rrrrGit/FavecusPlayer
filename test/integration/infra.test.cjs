@@ -326,9 +326,10 @@ test('ReadJsonProtected and auxiliary stores preserve damaged files and recover 
 test('CI workflows, build script, and documentation invariants stay consistent', () => {
   const iosYml = read('.github/workflows/ios.yml');
   const winYml = read('.github/workflows/windows-build.yml');
+  const nodeYml = read('.github/workflows/node-tests.yml');
   assert.match(iosYml, /release\/v(?:\*|0\.7\.6)/);
   assert.match(iosYml, /permissions:\s*\r?\n\s*contents:\s*read/);
-  for (const workflow of [iosYml, winYml]) assert.match(workflow, /node-version:\s*"24\.24\.0"/);
+  for (const workflow of [iosYml, winYml, nodeYml]) assert.match(workflow, /node-version:\s*"24\.24\.0"/);
   assert.ok(winYml.includes('https://nodejs.org/dist/v24.24.0/node-v24.24.0-x64.msi'));
   assert.match(winYml, /release\/v(?:\*|0\.7\.6)/);
 

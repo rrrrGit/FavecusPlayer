@@ -146,6 +146,10 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
   - C ネイティブテスト: `test/native/`（`launcher-native.c`, `native-startup.c`, `taskbar-native.c`）
 - **端末共通フィクスチャ**: `shared/fixtures/cases.json`（Node の `test/integration/shared-runtime.test.cjs` と iOS の `SharedCoreTests.swift` の両方で一致検証）
 - **iOS テスト**: `ios/FavecusPlayerTests/*Tests.swift`（GitHub Actions `.github/workflows/ios.yml` で実行）
+- **自動実行（GitHub Actions、`release/v*` への push）**:
+  - `.github/workflows/node-tests.yml`: 共通バンドルの生成・構文検査・Node 全テスト（Linux）。`src/`・`test/`・`shared/`・`scripts/`・`package*.json` の変更で動く。成果物なし
+  - `.github/workflows/ios.yml`: iPhone 版のビルドと XCTest（macOS）。`ios/`・`shared/` と、iPhone 版が使う `src/` のファイルの変更で動く
+  - `.github/workflows/windows-build.yml`: Setup / Patch の生成と検証。手動実行（とそのファイル自身の変更）のみ
 - **主要スクリプト（`scripts/`）**:
   - `node scripts/check.cjs`: 静的チェック
   - `node scripts/build-shared-bundle.cjs`: `shared/dist/favecus-core.js` 生成

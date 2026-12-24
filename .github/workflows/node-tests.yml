@@ -1,0 +1,66 @@
+name: Node tests
+
+# PC版と共通JSの自動テスト。ソースの変更をpushするたびに、Linuxランナーで短時間で確認する。
+# 成果物の生成・公開はしない（exeの生成は windows-build.yml、iPhone版は ios.yml）。
+on:
+  push:
+    branches: ["release/v*"]
+    paths:
+      - "src/**"
+      - "test/**"
+      - "shared/**"
+      - "scripts/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/node-tests.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: node-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # 旧版のタグ（更新の確認 test/updates/update-path.test.cjs が使う）を取得する
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.24.0"
+
+      # テストは標準のNodeモジュールだけで動くため、npm ci は不要。CIではスキップせずに実行するテストが、FFmpegとPythonを使う。
+      - name: Install tools (FFmpeg, Python)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg python3
+
+      # shared/dist はGitに含めないため、ここで生成して照合する。構文検査より先に生成し、バンドルも検査の対象にする。
+      - name: Build the shared JS bundle and compare it with the generator output
+        run: |
+          node scripts/build-shared-bundle.cjs
+          node -e '
+            const { Build } = require("./scripts/build-shared-bundle.cjs");
+            const file = "shared/dist/favecus-core.js";
+            if (require("node:fs").readFileSync(file, "utf8") !== Build()) { console.error(`${file} が生成結果と一致しません`); process.exit(1); }
+            console.log(`${file}: OK`);
+          '
+
+      - name: Syntax check
+        run: node scripts/check.cjs
+
+      - name: Node tests
+        env:
+          FAVECUS_REQUIRE_TAGS: "1" # 旧版のタグが1つでもなければ、更新の確認を失敗にする
+        run: node --test --test-isolation=none --test-reporter=spec "test/**/*.test.cjs"
+
+      # 生成やテストで、Git管理下のファイルが変わっていないこと
+      - name: Check that the working tree is unchanged
+        run: |
+          git status --porcelain --untracked-files=all
+          test -z "$(git status --porcelain --untracked-files=all)"
