@@ -88,10 +88,15 @@ class OfflineLibrary {
     if (!r || !['video', 'audio'].includes(r.kind) || !Token.test(r.token) || r.token !== `${Key(r.url, r.kind)}.${r.kind === 'video' ? 'mp4' : 'm4a'}` || typeof r.file !== 'string' || !Number.isSafeInteger(r.bytes) || r.bytes <= 0) throw new Error('invalid record');
     this.ResolvePath(r.file); r.aliases = (Array.isArray(r.aliases) ? r.aliases : []).slice(0, 2).filter(url => { try { return ParseBilibili(url).part === ParseBilibili(r.url).part; } catch { return false; } });
   }
-  ResolvePath(relative) {
+  // 文字列だけの範囲確認。リンクの先までは見ないので、読み書き・削除・再生には必ず ResolvePath を使う。
+  LexicalPath(relative) {
     if (typeof relative !== 'string' || path.isAbsolute(relative) || relative.includes('\\') || relative.split('/').some(p => !p || p === '.' || p === '..')) throw new Error('保存先の相対パスが正しくありません。');
     const full = path.resolve(this.directory, relative), rel = path.relative(this.directory, full);
     if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('保存先の範囲外です。');
+    return full;
+  }
+  ResolvePath(relative) {
+    const full = this.LexicalPath(relative);
     if (fs.existsSync(this.directory)) {
       let existing = full; while (!fs.existsSync(existing) && existing !== this.directory) existing = path.dirname(existing);
       const baseReal = this.realDir || (this.realDir = fs.realpathSync(this.directory));
@@ -101,6 +106,29 @@ class OfflineLibrary {
     return full;
   }
   File(token) { const r = this.records.get(token); if (!r || !Token.test(token)) return null; try { const file = this.ResolvePath(r.file), stat = fs.statSync(file); return stat.isFile() && stat.size === r.bytes ? { ...r, path: file } : null; } catch { return null; } }
+  // 一覧の表示用に、File() で使えるレコードだけをまとめて返す。結果は File() を1件ずつ呼んだ場合と同じで、パスは返さない。
+  // 保存先の下にリンクがなければ範囲外は参照できないため、フォルダーとファイルの lstat だけで判定する。
+  // リンクを通るレコードと、保存先そのものを確認できないときは、File() の確認に任せる。フォルダーの確認結果は、この1回の計算の中だけで使い回す。
+  AvailableRecords() {
+    const records = [...this.records.values()], checked = record => !!this.File(record.token);
+    try {
+      const real = fs.realpathSync(this.directory); this.realDir ||= real;
+      if (this.realDir !== real) return records.filter(checked);
+    } catch { return records.filter(checked); }
+    const folders = new Map([['.', false]]);
+    const linked = folder => {
+      if (!folders.has(folder)) folders.set(folder, linked(path.posix.dirname(folder)) || fs.lstatSync(path.resolve(this.directory, folder)).isSymbolicLink());
+      return folders.get(folder);
+    };
+    return records.filter(record => {
+      if (!Token.test(record.token)) return false;
+      try {
+        const file = this.LexicalPath(record.file); if (linked(path.posix.dirname(record.file))) return checked(record);
+        const stat = fs.lstatSync(file); if (stat.isSymbolicLink()) return checked(record);
+        return stat.isFile() && stat.size === record.bytes;
+      } catch { return false; }
+    });
+  }
   Find(entry, preferred = 'video', exact = false) {
     if (entry?.type !== 'bilibili') return null;
     const url = ParseBilibili(entry.url).url, keyOf = this.KeyOf(), key = keyOf(entry), index = this.RecordIndex(keyOf);
@@ -205,7 +233,7 @@ class OfflineLibrary {
   Snapshot() {
     const aliases = new Map();
     for (const pair of this.libraryData()?.videoAliases || []) { aliases.set(`av${pair.aid}`, pair); aliases.set(pair.bvid, pair); }
-    const available = [...this.records.values()].filter(r => this.File(r.token)).flatMap(r => {
+    const available = this.AvailableRecords().flatMap(r => {
       const video = VideoIdentity(r), alias = aliases.get(video.videoId), urls = alias ? VideoIdentity(r, alias).aliases : video.aliases;
       return [...new Set([r.url, ...(r.aliases || []), ...urls])].map(url => ({ url, kind: r.kind, height: r.height }));
     });
