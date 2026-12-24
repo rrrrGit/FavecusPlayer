@@ -11,6 +11,7 @@ const { BilibiliDownloadSource } = require('../bilibili/bilibili-download.cjs');
 const { DownloadStream, Assemble } = require('./download-transfer.cjs');
 const { RemoteImage, ImageData, ImageURL } = require('../media/thumbnail.cjs');
 const { THUMBNAIL_RULE } = require('../media/thumbnail-rule.cjs');
+const { IsEnlargedFrame } = require('../media/dash-frame.cjs');
 const { DownloadSelection, EstimateKey, EstimateDownloads, LiveEstimate, PlanBytes, AvailableBytes, JobTiming } = require('./download-estimate.cjs');
 const { SafeName, SharedFolder, TrackFile } = require('./offline-layout.cjs');
 const { DownloadDiagnostic, IsStopBatchError } = require('./download-errors.cjs');
@@ -158,6 +159,10 @@ class OfflineLibrary {
     await handle.close();
     return { ...record, thumbnailURL: rawURL || record.thumbnailURL || null, thumbnail: { file: relative, bytes: bytes.length } };
   }
+  // 配信元から制限の応答があった。scenesOff：この一括保存の残りでは、場面を取得しない。limited：この起動中は、裏での選び直しも問い合わせない。
+  Limited() { this.scenesOff = true; this.limited = true; }
+  // 0.8.1までの版が引き伸ばした画像か（画像を共有する動画の記録で見分ける）。表紙としては使わない。
+  EnlargedCover(file) { for (const record of this.records.values()) if (file && record.thumbnail?.file === file && IsEnlargedFrame(record, this.Cover(record.token))) return true; return false; }
   async SaveCover(record, rawURL, signal) {
     signal.throwIfAborted(); let shared = null;
     // 同じ曲の既存レコード（先に音声のみ保存済み等）に有効なサムネイルがあれば、別画像を作らず必ず共有する。
@@ -166,12 +171,12 @@ class OfflineLibrary {
       if (other?.thumbnail?.file && this.Cover(other.token)) { shared = { ...record, thumbnailURL: other.thumbnailURL || rawURL, thumbnail: other.thumbnail, ...CoverMarks(other) }; break; }
     }
     // 前の規則で決めた画像で、公開されている表紙のURLが分かったときは、表紙を取り直してから選び直す（取れなければ、今の画像を使う）。
-    if (shared && (shared.thumbnailPick?.rule === THUMBNAIL_RULE || !rawURL || shared.thumbnailURL === rawURL || this.scenesOff)) return shared;
+    if (shared && (shared.thumbnailPick?.rule === THUMBNAIL_RULE || !rawURL || shared.thumbnailURL === rawURL && !this.EnlargedCover(shared.thumbnail.file) || this.scenesOff)) return shared;
     if (!rawURL) return record;
     try {
       const url = ImageURL(rawURL), data = await this.thumbnail(this.fetch, url, signal); signal.throwIfAborted();
       return await this.SaveCoverData(record, data, url);
-    } catch (error) { if (error?.stopBatch) this.scenesOff = true; if (!shared || signal.aborted) throw error; return shared; }
+    } catch (error) { if (error?.stopBatch) this.Limited(); if (!shared || signal.aborted) throw error; return shared; }
   }
   // 保存済みの曲の画像を差し替える（裏での選び直し用）。新しい画像を作る → 記録を確定する → 元の画像を片付ける、の順に行い、途中で失敗したら元の画像と記録が残る。
   // seen：調べ始めたときの記録。その後に保存し直されていたら、何もしない（false）。
@@ -491,6 +496,7 @@ class OfflineLibrary {
             this.liveEstimate?.Failed(entry);
             this.job.failed++; this.job.finished++;
             const failure = this.Failure(entry, error, task.stage); if (this.job.failures.length < 200) this.job.failures.push(failure);
+            if (error?.stopBatch || ['FP-DOWNLOAD-LIMIT', 'FP-DOWNLOAD-AUTH'].includes(failure.code)) this.Limited();
             if (IsStopBatchError(error, task.stage)) stop(error, failure);
           }
         } finally { this.active.delete(entry.url); this.Notify(true); }
@@ -614,13 +620,13 @@ class OfflineLibrary {
         task.phase = '高画質サムネイルを確認中'; task.stage = 'cover'; this.Notify();
         try {
           let coverData = null;
-          if (record.thumbnail?.file) {
+          if (record.thumbnail?.file && !this.EnlargedCover(record.thumbnail.file)) {
             try { coverData = ImageData(await fs.promises.readFile(this.ResolvePath(record.thumbnail.file))); } catch {}
           }
           // 場面の部分取得が制限の応答を受けたら、この一括保存の残りでは取得せず、手元の表紙と動画だけで選ぶ。
           const improve = () => this.improveCover({ entry, plan: this.scenesOff ? { ...plan, thumbnailVideo: null, probeVideo: null, scenesOff: true } : plan, record, file: finalFile, coverData, signal });
           let upgraded;
-          try { upgraded = await improve(); } catch (error) { if (signal.aborted || this.scenesOff || !error?.stopBatch) throw error; this.scenesOff = true; upgraded = await improve(); }
+          try { upgraded = await improve(); } catch (error) { if (signal.aborted || this.scenesOff || !error?.stopBatch) throw error; this.Limited(); upgraded = await improve(); }
           signal.throwIfAborted();
           if (upgraded?.image && upgraded.image !== coverData) {
             const oldCreated = createdCoverFile;

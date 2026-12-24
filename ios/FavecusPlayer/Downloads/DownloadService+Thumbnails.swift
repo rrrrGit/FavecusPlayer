@@ -224,7 +224,14 @@ extension DownloadService {
         return !Task.isCancelled && !state.networkOff
     }
 
-    private func noteNetworkFailure(refused: Bool, scene: Bool) {
+    /// 新しい保存を始めるとき：配信からの場面の取得を、もう一度試す。前の保存で受けた制限の応答は、裏の選び直しに引き継ぐ。
+    func allowScenes() {
+        if artwork?.scenesOff == true { noteNetworkFailure(refused: true, scene: true) }
+        artwork?.scenesOff = false
+    }
+
+    /// refused：制限の応答（曲の保存で受けたものも含む）。この起動中は、裏の選び直しからは問い合わせない。
+    func noteNetworkFailure(refused: Bool, scene: Bool) {
         let state = thumbnailRefresh
         if scene { state.sceneFailures += 1 } else { state.coverFailures += 1 }
         if refused { state.refused = true }

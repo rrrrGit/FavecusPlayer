@@ -441,7 +441,7 @@ final class DownloadService: ObservableObject, MediaProvider {
         let label = kind == "video" ? "動画" : "音声"
         let stillFallback = kind == "video" && audioForStillVideo
         batchStopped = false
-        if downloadQueue.isEmpty, activeDownloadCount == 0 { artwork?.scenesOff = false }
+        if downloadQueue.isEmpty, activeDownloadCount == 0 { allowScenes() }
         let previous = chain
         let task = Task { [weak self] in
             await previous?.value
@@ -485,7 +485,7 @@ final class DownloadService: ObservableObject, MediaProvider {
         let height = kind == "video" ? height : 720
         let stillFallback = kind == "video" && audioForStillVideo
         batchStopped = false
-        if downloadQueue.isEmpty, activeDownloadCount == 0 { artwork?.scenesOff = false }
+        if downloadQueue.isEmpty, activeDownloadCount == 0 { allowScenes() }
         batchKind = kind
         let existingIds = Set(batchTargets.map(\.id))
         for entry in targets where !existingIds.contains(entry.id) {
@@ -1045,6 +1045,7 @@ final class DownloadService: ObservableObject, MediaProvider {
             // ログインが必要・リスク制御・混雑・配信先の拒否・容量不足/権限エラーは、続けて次の曲を要求せず、まとめての保存を止める
             if (error as? BilibiliError)?.stopBatch == true || (error as? DownloadError)?.isRefusal == true || Self.isFatalStorageError(error) {
                 batchStopped = true
+                if (error as? BilibiliError)?.stopBatch == true || (error as? DownloadError)?.isRefusal == true { noteNetworkFailure(refused: true, scene: true) }
                 message = "まとめての保存を止めました：\(Self.describe(error))"
                 clearPendingQueueOnStop()
             }
@@ -1073,6 +1074,7 @@ final class DownloadService: ObservableObject, MediaProvider {
             // 配信先の拒否（401・412・429）は、まとめての保存を止める（続けて次の曲を要求しない）
             if failed.1 {
                 batchStopped = true
+                noteNetworkFailure(refused: true, scene: true)
                 message = "まとめての保存を止めました：" + failed.0
                 clearPendingQueueOnStop()
             }

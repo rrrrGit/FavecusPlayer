@@ -190,11 +190,15 @@ test('DetectStillImageVideo aborts early on Stage 1 motion, confirms still image
   assert.equal(r3.length, 2);
 
   // 4) HTTP 412 は stopBatch を維持したまま例外送出
-  const r4 = [];
+  const r4 = [], reasons = [], report = error => reasons.push(error.httpStatus || error.message);
   await assert.rejects(
-    () => DetectStillImageVideo({ fetch: makeFetch(r4, 412), stream, duration: 200 }),
+    () => DetectStillImageVideo({ fetch: makeFetch(r4, 412), stream, duration: 200, report }),
     err => err?.stopBatch === true
   );
+  // 5) 判定できないとき（動画のまま保存する）も、理由を知らせる
+  assert.equal(await DetectStillImageVideo({ fetch: async () => { throw new Error('通信に失敗'); }, stream, duration: 200, report }), null);
+  assert.equal(await DetectStillImageVideo({ fetch: makeFetch([]), stream, duration: 200, report, decodeSegment: async () => { throw new Error('取り出せない'); } }), null);
+  assert.equal(reasons.length, 3); assert.equal(reasons[0], 412); assert.equal(reasons[2], '取り出せない');
 });
 
 test('StillImageCache persists atomically, recovers from .bak, and quarantines corrupt JSON', t => {

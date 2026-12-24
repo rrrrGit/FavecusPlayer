@@ -191,11 +191,11 @@ async function ImproveDownloadedThumbnail({ fetch, ffmpeg, pick, image = null, f
   if (kind === 'audio') {
     const cover = image ? await pick({ image, signal }) : null, stream = probeVideo || thumbnailVideo;
     if (cover?.face || !(stream || probeExtractor)) return keep(cover?.face || null, false);
-    const extractor = probeExtractor || extractorFor(stream), frames = [];
+    const extractor = probeExtractor || extractorFor(stream), frames = []; let reported = false;
     for (const seconds of SceneTimes(duration, AUDIO_SCENES)) {
       signal?.throwIfAborted?.();
       try { const frame = await extractor.ExtractAt(seconds); if (frame) frames.push({ seconds, image: frame }); }
-      catch (error) { if (signal?.aborted) throw error; report(error); if (error?.stopBatch) throw error; }
+      catch (error) { if (signal?.aborted) throw error; if (!reported) report(error); reported = true; if (error?.stopBatch) throw error; }
     }
     if (!frames.length) return keep(null, false);
     const chosen = await pick({ image, frames, signal });
@@ -206,4 +206,13 @@ async function ImproveDownloadedThumbnail({ fetch, ffmpeg, pick, image = null, f
   return keep(null, false);
 }
 
-module.exports = { FetchRange, CreateDashFrameExtractor, ExtractDashFrame, SharpScene, ImproveDownloadedThumbnail, SHARP_HEIGHT, MAX_HEADER_BYTES, MAX_SEGMENT_BYTES };
+// 0.8.1までの版は、1080pの場面を取得できず、保存した動画の1コマを長辺1920pxへ引き伸ばして保存していた。その画像か（公開されているサムネイルではないので、表紙として残さず、場面から選び直す）。
+function IsEnlargedFrame(record, image) {
+  if (record.kind !== 'video' || !record.thumbnailImproved || record.thumbnailPick || Number(record.height) >= SHARP_HEIGHT) return false;
+  const bytes = Buffer.from(/^data:image\/jpeg;base64,(.*)$/s.exec(image || '')?.[1] || '', 'base64');
+  if (!bytes.subarray(0, 400).includes('Lavc')) return false; // FFmpegで作った画像
+  for (let i = 2; i + 9 < bytes.length && bytes[i] === 0xff; i += 2 + bytes.readUInt16BE(i + 2)) if (bytes[i + 1] >= 0xc0 && bytes[i + 1] <= 0xc3) return Math.max(bytes.readUInt16BE(i + 5), bytes.readUInt16BE(i + 7)) === 1920;
+  return false;
+}
+
+module.exports = { IsEnlargedFrame, FetchRange, CreateDashFrameExtractor, ExtractDashFrame, SharpScene, ImproveDownloadedThumbnail, SHARP_HEIGHT, MAX_HEADER_BYTES, MAX_SEGMENT_BYTES };

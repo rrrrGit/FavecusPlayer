@@ -10,20 +10,11 @@
 const { ParseBilibili } = require('../bilibili/urls.cjs');
 const { CoverURL } = require('../bilibili/bilibili-resolve.cjs');
 const { THUMBNAIL_RULE } = require('../media/thumbnail-rule.cjs');
-const { SHARP_HEIGHT } = require('../media/dash-frame.cjs');
+const { SHARP_HEIGHT, IsEnlargedFrame } = require('../media/dash-frame.cjs');
 
 const COVER_INTERVAL_MS = 4000, SONG_INTERVAL_MS = 500, RETRY_MS = 30000, MARK_BATCH = 20, MAX_FAILURES = 2, MAX_NETWORK_FAILURES = 3;
 const GONE = new Set([-400, -403, -404, 62002, 62004, 62012]); // 削除・非公開など、待っても表紙を取得できないもの
 const NO_IMAGE = new Set([400, 403, 404, 410]);
-
-// 0.8.1までの版は、1080pの場面を取得できず、保存した動画の1コマを長辺1920pxへ引き伸ばして保存していた。その画像か（公開されているサムネイルではないので、表紙として残さず、場面から選び直す）。
-function IsEnlargedFrame(record, image) {
-  if (record.kind !== 'video' || !record.thumbnailImproved || record.thumbnailPick || Number(record.height) >= SHARP_HEIGHT) return false;
-  const bytes = Buffer.from(/^data:image\/jpeg;base64,(.*)$/s.exec(image || '')?.[1] || '', 'base64');
-  if (!bytes.subarray(0, 400).includes('Lavc')) return false; // FFmpegで作った画像
-  for (let i = 2; i + 9 < bytes.length && bytes[i] === 0xff; i += 2 + bytes.readUInt16BE(i + 2)) if (bytes[i + 1] >= 0xc0 && bytes[i + 1] <= 0xc3) return Math.max(bytes.readUInt16BE(i + 5), bytes.readUInt16BE(i + 7)) === 1920;
-  return false;
-}
 
 class ThumbnailRefresh {
   // pick：ThumbnailPicker の Pick。extract(file, seconds)：動画から1場面。details(videoId)：動画の情報。loadImage(url)：画像（data URL）。sharp({ record, details, seconds, face, signal })：高画質の配信からの1場面（なければ null）。report(error)：高画質の配信から取得できなかった理由。changed(record)：画像が替わった通知。
@@ -61,7 +52,7 @@ class ThumbnailRefresh {
       try {
         while (!this.closed && !this.halted) {
           if (this.Busy()) { again = true; break; }
-          if (this.library.scenesOff) this.networkOff = true; // 曲の保存中に、制限の応答があった
+          if (this.library.limited) this.networkOff = true; // 曲の保存中に、制限の応答があった
           const record = this.Next(); if (!record) break;
           try { await this.Refresh(record); }
           catch { if (this.closed) break; if (this.Busy()) continue; /* 保存・取り込みが始まっただけなので、終わってからやり直す */ this.failures.set(record.token, (this.failures.get(record.token) || 0) + 1); }
@@ -85,8 +76,9 @@ class ThumbnailRefresh {
     try { this.library.MarkCovers(items); } catch { this.halted = true; /* 保存一覧に書き込めない。続けても同じ曲を調べ直すだけなので、次の起動まで止める */ }
   }
   // 公開されている動画のサムネイルを、表紙として取り直す必要があるか。複数パートの動画は、全パート共通の画像になるため取り直さない。
-  NeedsCover(record) {
-    if (/\/bfs\/archive\//.test(record.thumbnailURL || '')) return false;
+  // again：記録のURLが公開されているサムネイルでも、今の画像はそれではない（引き伸ばした画像・まだ確かめられていない曲）。
+  NeedsCover(record, again = false) {
+    if (!again && /\/bfs\/archive\//.test(record.thumbnailURL || '')) return false;
     const video = ParseBilibili(record.url); if (video.part > 1) return false;
     for (const other of this.library.records.values()) if (other.url !== record.url) { try { const saved = ParseBilibili(other.url); if (saved.videoId === video.videoId && saved.part !== video.part) return false; } catch {} }
     return true;
@@ -97,15 +89,16 @@ class ThumbnailRefresh {
     this.nextRequest = Date.now() + this.coverInterval;
   }
   // 戻り値：{ url, image }（取り直した表紙）・{ wait: true }（今は確かめられない）・null（今の画像が表紙）。
-  async Cover(record) {
-    if (!this.NeedsCover(record)) return null;
+  async Cover(record, enlarged = false) {
+    const again = enlarged || record.thumbnailPick?.wait === true;
+    if (!this.NeedsCover(record, again)) return null;
     if (this.networkOff || this.asked.has(record.url)) return { wait: true };
     this.asked.add(record.url); this.known = { url: record.url, details: null, gone: false };
     await this.Turn();
     const video = ParseBilibili(record.url); let url;
     try { const details = await this.details(video.videoId); this.known.details = details; url = CoverURL(details, details.pages.find(page => page.page === video.part)); }
     catch (error) { this.known.gone = GONE.has(error?.apiCode); return this.known.gone ? null : this.NetworkFailed(error, 'cover', error?.apiCode !== undefined); }
-    if (!url || url === record.thumbnailURL) { this.networkFailures.cover = 0; return null; }
+    if (!url || url === record.thumbnailURL && !again) { this.networkFailures.cover = 0; return null; }
     try { const image = await this.loadImage(url); this.networkFailures.cover = 0; return { url, image }; }
     catch (error) {
       const unusable = error?.httpStatus ? NO_IMAGE.has(error.httpStatus) : /^サムネイル/.test(error?.message || ''); // 画像がない・形式や大きさが合わない
@@ -139,8 +132,8 @@ class ThumbnailRefresh {
   async Refresh(record) {
     const { library, controller: { signal } } = this, saved = library.File(record.token);
     if (!saved) throw new Error('保存済みのファイルがありません。');
-    const current = library.Cover(record.token), judged = this.Judged(record);
-    const official = judged && !record.thumbnailPick.wait ? null : await this.Cover(record);
+    const current = library.Cover(record.token), judged = this.Judged(record), enlarged = IsEnlargedFrame(record, current);
+    const official = judged && !record.thumbnailPick.wait ? null : await this.Cover(record, enlarged);
     if (judged && !official?.image) { // 表紙の確認か、高画質の場面の取得だけが残っていた曲：今も取得できなければ、前回の結果のまま
       const { rule, wait, rough, ...pick } = record.thumbnailPick, better = rough === undefined ? null : await this.Sharpen(record, rough, pick.face);
       if (official?.wait) pick.wait = true;
@@ -151,7 +144,7 @@ class ThumbnailRefresh {
       else if (pick.wait !== wait || pick.rough !== rough) this.marks.push({ seen: record, pick });
       return;
     }
-    const cover = official?.image || (IsEnlargedFrame(record, current) ? null : current), file = record.kind === 'video' ? saved.path : null;
+    const cover = official?.image || (enlarged ? null : current), file = record.kind === 'video' ? saved.path : null;
     const chosen = await this.pick({ image: cover, file, duration: record.duration || 0, signal });
     const pick = { face: chosen.face, scanned: !!file, ...(official?.wait ? { wait: true } : {}) };
     let image = official?.image || null;

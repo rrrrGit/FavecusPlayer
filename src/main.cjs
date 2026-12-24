@@ -43,6 +43,7 @@ const { Thumbnails, SmallImage, CoverImage, LocalImage, RemoteImage } = require(
 const { ThumbnailPicker } = require('./core/media/thumbnail-picker.cjs');
 const { ScenePicks } = require('./core/media/scene-picks.cjs');
 const { ThumbnailRefresh } = require('./core/downloads/thumbnail-refresh.cjs');
+const { DownloadDiagnostic } = require('./core/downloads/download-errors.cjs');
 const { ImproveDownloadedThumbnail, SharpScene } = require('./core/media/dash-frame.cjs');
 const { SleepTimer } = require('./core/playback/sleep-timer.cjs');
 const { ResumeStore } = require('./core/playback/resume-point.cjs');
@@ -1061,11 +1062,11 @@ async function Start() {
   // 動画・音声の配信からの取得は、部分取得（1枚絵の判別・サムネイルの場面）も含めて、すべてこれを使う。
   // net.fetch は、別のサイトのページを Referer に付けた要求を、送る前に断る（ERR_BLOCKED_BY_CLIENT）ため使えない。
   const mediaFetch = DownloadFetch(biliSession);
-  const SceneFailed = error => DownloadDiagnosticLog({ at: new Date().toISOString(), stage: 'scene', message: String(error?.message || error).slice(0, 200), httpStatus: error?.httpStatus || null, apiCode: error?.apiCode ?? null });
+  const PartFailed = phase => error => DownloadDiagnosticLog({ at: new Date().toISOString(), ...DownloadDiagnostic(error, phase) });
   stillImageCache = new StillImageCache(path.join(app.getPath('userData'), 'still-image-cache.json'));
   thumbnailPicker = new ThumbnailPicker({ ffmpeg });
   let lastDownloadStatus = null;
-  offline = new OfflineLibrary({ directory: path.join(process.env.FAVECUS_INSTALL_ROOT || (app.isPackaged ? path.dirname(app.getPath('exe')) : app.getAppPath()), 'downloads'), previousDirectories: process.env.FAVECUS_INSTALL_ROOT ? PreviousInstallRoots(process.env.FAVECUS_INSTALL_ROOT).map(p => path.join(p, 'downloads')) : [], settingsFile: path.join(app.getPath('userData'), 'download-settings.json'), fetch: mediaFetch, ffmpeg, libraryData: () => store.data, referenceData: () => WithTrashedEntries(store.SavedData()), listedData: () => store.SavedData(), identify: RememberVideo, diagnostic: DownloadDiagnosticLog, stillImageCache, detectStillImage: ({ plan, signal }) => DetectStillImageVideo({ fetch: mediaFetch, ffmpeg, stream: plan.probeVideo, duration: plan.duration || 0, referer: plan.url, signal }), prepareAudio: file => { savedAudioPaths.add(path.resolve(file)); return loudness.GainFor(file); }, improveCover: ({ plan, record, file, coverData, signal }) => ImproveDownloadedThumbnail({ fetch: mediaFetch, report: SceneFailed, ffmpeg, pick: request => thumbnailPicker.Pick(request), image: coverData, file, kind: plan.kind, height: plan.height || record.height || 0, duration: record.duration || plan.duration || 0, thumbnailVideo: plan.thumbnailVideo || null, probeVideo: plan.probeVideo || null, refused: plan.scenesOff === true, referer: plan.url, signal }), changed: value => {
+  offline = new OfflineLibrary({ directory: path.join(process.env.FAVECUS_INSTALL_ROOT || (app.isPackaged ? path.dirname(app.getPath('exe')) : app.getAppPath()), 'downloads'), previousDirectories: process.env.FAVECUS_INSTALL_ROOT ? PreviousInstallRoots(process.env.FAVECUS_INSTALL_ROOT).map(p => path.join(p, 'downloads')) : [], settingsFile: path.join(app.getPath('userData'), 'download-settings.json'), fetch: mediaFetch, ffmpeg, libraryData: () => store.data, referenceData: () => WithTrashedEntries(store.SavedData()), listedData: () => store.SavedData(), identify: RememberVideo, diagnostic: DownloadDiagnosticLog, stillImageCache, detectStillImage: ({ plan, signal }) => DetectStillImageVideo({ fetch: mediaFetch, report: PartFailed('probe'), ffmpeg, stream: plan.probeVideo, duration: plan.duration || 0, referer: plan.url, signal }), prepareAudio: file => { savedAudioPaths.add(path.resolve(file)); return loudness.GainFor(file); }, improveCover: ({ plan, record, file, coverData, signal }) => ImproveDownloadedThumbnail({ fetch: mediaFetch, report: PartFailed('scene'), ffmpeg, pick: request => thumbnailPicker.Pick(request), image: coverData, file, kind: plan.kind, height: plan.height || record.height || 0, duration: record.duration || plan.duration || 0, thumbnailVideo: plan.thumbnailVideo || null, probeVideo: plan.probeVideo || null, refused: plan.scenesOff === true, referer: plan.url, signal }), changed: value => {
     if (value.available && !offline.controller) { void PrepareSavedAudio().catch(() => {}); if (!isSmoke) thumbnailRefresh?.Start(5000); }
     Emit('downloads', value);
     const status = value?.job?.status || null;
@@ -1099,7 +1100,7 @@ async function Start() {
       const stream = await sceneSource.SceneStream(record.url, signal, details);
       if (!stream || stream.height <= (Number(record.height) || 0)) return null;
       return SharpScene({ fetch: mediaFetch, ffmpeg, pick: request => thumbnailPicker.Pick(request), stream, seconds, face, referer: record.url, signal });
-    }, report: SceneFailed, changed: ThumbnailReplaced
+    }, report: PartFailed('scene'), changed: ThumbnailReplaced
   });
   session.defaultSession.setPermissionRequestHandler((_c, permission, callback) => callback(permission === 'fullscreen'));
   session.defaultSession.setPermissionCheckHandler((_c, permission, origin) => permission === 'fullscreen' || (permission === 'media' && origin === 'favecus://app')); // 出力デバイスの名前の確認だけ（自分のページのみ。マイク・カメラの要求は、許可しない）

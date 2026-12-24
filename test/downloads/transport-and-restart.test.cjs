@@ -67,4 +67,6 @@ test('partial media requests go through the same fetch as saved media, with the 
   const { url, options } = calls[0], headers = new Headers(options.headers); assert.equal(calls.length, 1); assert.equal(url, 'https://a.bilivideo.com/v.m4s'); assert.equal(options.redirect, 'manual');
   assert.deepEqual(['range', 'referer', 'origin', 'user-agent', 'cookie'].map(name => headers.get(name)), ['bytes=10-19', 'https://www.bilibili.com/video/av1/', 'https://www.bilibili.com', 'agent', null]);
   for (const name of ['DetectStillImageVideo', 'ImproveDownloadedThumbnail', 'SharpScene']) assert.match(mainSource, new RegExp(`${name}\\(\\{ fetch: mediaFetch,`), name);
+  // 失敗の理由は、ファイルの場所や利用者名を含み得る例外文を除いて記録する
+  assert.match(mainSource, /const PartFailed = phase => error => DownloadDiagnosticLog\(\{ at: [^,]+, \.\.\.DownloadDiagnostic\(error, phase\) \}\);/); assert.equal(mainSource.match(/report: PartFailed\('(probe|scene)'\)/g).length, 3);
 });

@@ -100,7 +100,7 @@ test('scene failures are counted apart from covers, and a refusal while saving a
   const h = Fixture(t, { pick: () => scene(5), sharp: () => { throw new Error('通信に失敗しました。'); } });
   for (let i = 0; i < 5; i++) h.seed(`av24${i}`, { thumbnailURL: FIRST, height: 360 });
   const reasons = []; await h.open({ report: error => reasons.push(error.message) }).Run(); assert.deepEqual(reasons, Array(3).fill('通信に失敗しました。')); assert.equal(h.sharp.length, 3, '表紙を取得できていても、場面の失敗が続けば止める'); assert.equal(h.details.length, 3);
-  const off = Fixture(t, { pick: () => scene(5), sharp: () => Jpeg(9) }), song = off.seed('av250', { thumbnailURL: FIRST, height: 360 }); off.library.scenesOff = true; await off.open().Run();
+  const off = Fixture(t, { pick: () => scene(5), sharp: () => Jpeg(9) }), song = off.seed('av250', { thumbnailURL: FIRST, height: 360 }); off.library.Limited(); off.library.scenesOff = false; /* 次の保存が始まっても、裏の選び直しでは問い合わせない */ await off.open().Run();
   assert.equal(off.details.length + off.sharp.length, 0); assert.equal(cover(off, song), Jpeg(1)); assert.deepEqual(off.get(song).thumbnailPick, { rule: THUMBNAIL_RULE, face: 'anime', scanned: true, wait: true, rough: 5 });
 });
 
@@ -112,13 +112,53 @@ test('a rough scene is made again from a video saved later, and the mark stays w
   assert.equal(old.get(kept).thumbnailPick.rough, 8);
 });
 
-test('a saved frame that an older version enlarged to 1920px is not kept as a cover, but chosen again from the video', async t => {
-  const Frame = (width, height, maker = 'Lavc61.0') => { const comment = Buffer.from(maker), sof = Buffer.from([0xff, 0xc0, 0, 17, 8, height >> 8, height & 255, width >> 8, width & 255, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]); return Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xfe, 0, comment.length + 2]), comment, sof, Buffer.from([0xff, 0xd9])]); };
+// 0.8.1までの版が、保存した動画の1コマを引き伸ばして作った画像（FFmpegのJPEG）
+const Frame = (width, height, maker = 'Lavc61.0') => { const comment = Buffer.from(maker), sof = Buffer.from([0xff, 0xc0, 0, 17, 8, height >> 8, height & 255, width >> 8, width & 255, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]); return Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xfe, 0, comment.length + 2]), comment, sof, Buffer.from([0xff, 0xd9])]); };
+
+test('a saved frame that an older version enlarged to 1920px is not kept as a cover: the published thumbnail is asked for again', async t => {
   const h = Fixture(t, { pick: () => scene(42), sharp: () => Jpeg(9) }), seed = (id, bytes, extra) => { const record = h.seed(id, { height: 360, thumbnailImproved: true, cover: `media/${id}-p1/old.jpeg`, ...extra }); fs.writeFileSync(h.library.ResolvePath(record.thumbnail.file), bytes); record.thumbnail.bytes = bytes.length; return record; };
   const cases = [['av270', Frame(1920, 1080), {}, true], ['av271', Frame(1440, 1920), {}, true], ['av272', Frame(1280, 720), {}, false], ['av273', Frame(1920, 1080, 'other'), {}, false], ['av274', Frame(1920, 1080), { height: 1080 }, false], ['av275', Frame(1920, 1080), { thumbnailImproved: undefined }, false]];
   for (const [id, bytes, extra] of cases) seed(id, bytes, extra);
   await h.open().Run(); const given = new Map(h.asked.map(request => [/av\d+/.exec(request.file)[0], request.image]));
-  for (const [id, , , enlarged] of cases) assert.equal(given.get(id) === null, enlarged, id);
+  for (const [id, , , enlarged] of cases) assert.equal(given.get(id) === Jpeg(2), enlarged, id);
+  assert.deepEqual(h.loaded, [PUBLIC, PUBLIC], '記録のURLが公開サムネイルのままでも、引き伸ばした画像の曲だけ取り直す');
+  // 今は確かめられないとき：場面を選んでおき、次の起動で公開サムネイルを確かめる
+  let down = true; const later = Fixture(t, { pick: request => request.image === Jpeg(2) ? keep('anime') : scene(42), details: () => { if (down) throw new Error('通信に失敗しました。'); return { pic: PUBLIC, pages: [{ page: 1, first_frame: FIRST }] }; } });
+  const song = later.seed('av276', { height: 360, thumbnailImproved: true, cover: 'media/av276-p1/old.jpeg' }); fs.writeFileSync(later.library.ResolvePath(song.thumbnail.file), Frame(1920, 1080)); song.thumbnail.bytes = Frame(1920, 1080).length;
+  await later.open().Run(); assert.equal(later.asked[0].image, null); assert.equal(cover(later, song), Jpeg(1)); assert.equal(later.get(song).thumbnailPick.wait, true);
+  down = false; await later.open().Run(); assert.equal(cover(later, song), Jpeg(2)); assert.deepEqual(later.get(song).thumbnailPick, { rule: THUMBNAIL_RULE, face: 'anime', scanned: true });
+  const count = later.details.length; await later.open().Run(); assert.equal(later.details.length, count, '確かめ終えた曲は、もう一度問い合わせない');
+});
+
+// 曲の保存から始める試験用の保存一覧
+function Saving(t, options) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-saving-')), store = new Store(path.join(root, 'data'), { committed: () => {} }), given = [];
+  const library = new OfflineLibrary({ directory: path.join(root, 'downloads'), settingsFile: path.join(root, 'settings.json'), ffmpeg: process.execPath, libraryData: () => store.data, referenceData: () => store.SavedData(), retryDelayMs: 0, interTrackDelayMs: 0,
+    resolve: async entry => ({ url: entry.url, kind: 'video', height: 480, layout: 'dash', streams: [{ urls: ['v'] }, { urls: ['a'] }], probeVideo: {}, thumbnailURL: PUBLIC, duration: 100, aliases: [] }),
+    transfer: async (_fetch, _stream, file) => { fs.writeFileSync(file, 'a'); return 1; }, assemble: async (_ffmpeg, _plan, _files, output) => { fs.writeFileSync(output, 'a'); return 100; },
+    thumbnail: async () => Jpeg(2), improveCover: async ({ coverData }) => { given.push(coverData); return { image: null, pick: { face: 'anime', scanned: true } }; }, ...options });
+  t.after(() => { library.cleanup.Dispose(); fs.rmSync(root, { recursive: true, force: true }); });
+  const save = async (id, extra = {}) => {
+    const url = ParseBilibili(`https://www.bilibili.com/video/${id}`).url; if (!store.data.playlists[0].entries.some(entry => entry.url === url)) store.Apply({ type: 'add', playlistId: store.data.activePlaylistId, urls: url });
+    library.Start([store.data.playlists[0].entries.find(entry => entry.url === url)], { kind: 'video', height: 480, playlistId: store.data.activePlaylistId, playlistName: 'p', ...extra }); await library.done; return library.records.get(`${Key(url, 'video')}.mp4`);
+  };
+  return { library, given, save };
+}
+
+test('saving a song again does not take an enlarged frame for its cover, and keeps the picture when the published one is out of reach', async t => {
+  const Old = async (h, id) => { const record = await h.save(id); fs.writeFileSync(h.library.ResolvePath(record.thumbnail.file), Frame(1920, 1080)); const { thumbnailPick, ...rest } = record; h.library.CommitRecords(new Map([[record.token, { ...rest, height: 360, requestedHeight: 360, thumbnailImproved: true, thumbnail: { file: record.thumbnail.file, bytes: Frame(1920, 1080).length } }]])); h.given.length = 0; return record; };
+  const h = Saving(t), song = await Old(h, 'av280'); const saved = await h.save('av280');
+  assert.deepEqual(h.given, [Jpeg(2)], '公開サムネイルを取り直して渡す'); assert.equal(h.library.Cover(song.token), Jpeg(2)); assert.equal(saved.thumbnailPick.face, 'anime');
+  let down = false; const off = Saving(t, { thumbnail: async () => { if (down) throw new Error('通信に失敗しました。'); return Jpeg(2); }, improveCover: async ({ coverData }) => { off.given.push(coverData); return { image: null, pick: { face: null, scanned: true } }; } }), kept = await Old(off, 'av281');
+  down = true; await off.save('av281'); assert.deepEqual(off.given, [null], '引き伸ばした画像は表紙として渡さない'); assert.match(off.library.Cover(kept.token), /^data:image\/jpeg/, '取り直せなくても、今の画像は残る');
+});
+
+test('a refusal during any part of a save stops the background requests of the same start, even after the next save begins', async t => {
+  const refusal = () => Object.assign(new Error('412'), { httpStatus: 412, stopBatch: true }); let calls = 0;
+  const scenes = Saving(t, { improveCover: async () => { if (!calls++) throw refusal(); return { pick: { face: null, scanned: true } }; } }); await scenes.save('av290');
+  assert.equal(scenes.library.job.status, 'completed'); assert.equal(scenes.library.limited, true); await scenes.save('av291'); assert.equal(scenes.library.scenesOff, false, '次の保存では、場面の取得をもう一度試す'); assert.equal(scenes.library.limited, true);
+  const probe = Saving(t, { stillImageCache: { Get: () => null, Set() {} }, detectStillImage: async () => { throw refusal(); } }); await probe.save('av292', { audioForStillVideo: true }); assert.equal(probe.library.job.status, 'failed'); assert.equal(probe.library.limited, true);
+  const broken = Saving(t, { transfer: async () => { throw Object.assign(new Error('途中で切れました。'), { code: 'ENOSPC' }); } }); await broken.save('av293'); assert.ok(!broken.library.limited, '空き容量の不足は、制限の応答ではない');
 });
 
 test('songs whose picture stays are marked together, and failures leave the picture for the next start', async t => {
