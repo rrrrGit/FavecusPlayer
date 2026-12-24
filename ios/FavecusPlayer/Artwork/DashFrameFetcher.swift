@@ -137,10 +137,11 @@ enum DashFrameFetcher {
         return last
     }
 
-    /// 取り出したコマ。refused：制限の応答があった（続けて要求しない）。
+    /// 取り出したコマ。refused：制限の応答があった（続けて要求しない）。failed：取得できなかった（あとで取り直せる）。
     struct Frames: Sendable {
         var items: [(seconds: Double, image: UIImage)] = []
         var refused = false
+        var failed = false
     }
 
     private struct Refused: Error {}
@@ -155,19 +156,19 @@ enum DashFrameFetcher {
     ) async -> Frames {
         var frames = Frames()
         do {
-            try await readFrames(stream: stream, referer: referer, secondsList: secondsList, maxSide: maxSide, configuration: configuration, into: &frames.items)
-        } catch { frames.refused = true }
+            try await readFrames(stream: stream, referer: referer, secondsList: secondsList, maxSide: maxSide, configuration: configuration, into: &frames)
+        } catch { frames.refused = true; frames.failed = true }
         return frames
     }
 
-    /// 投げるのは、制限の応答（Refused）だけ。それまでに取り出したコマは、results に残る。
+    /// 投げるのは、制限の応答（Refused）だけ。それまでに取り出したコマは、frames に残る。
     nonisolated private static func readFrames(
         stream: ThumbnailVideoStream,
         referer: String?,
         secondsList: [Double],
         maxSide: CGFloat,
         configuration: URLSessionConfiguration,
-        into results: inout [(seconds: Double, image: UIImage)]
+        into frames: inout Frames
     ) async throws {
         guard !secondsList.isEmpty, !stream.urls.isEmpty else { return }
         guard stream.initStart >= 0, stream.initEnd >= stream.initStart,
@@ -186,7 +187,7 @@ enum DashFrameFetcher {
         let initData: Data
         let indexData: Data
         if maxEnd - minStart + 1 <= maxHeaderBytes {
-            guard let merged = try await fetchRange(session: session, urls: stream.urls, start: minStart, end: maxEnd, referer: referer, maxBytes: maxHeaderBytes) else { return }
+            guard let merged = try await fetchRange(session: session, urls: stream.urls, start: minStart, end: maxEnd, referer: referer, maxBytes: maxHeaderBytes) else { frames.failed = true; return }
             let iStart = stream.initStart - minStart, iEnd = stream.initEnd - minStart + 1
             let xStart = stream.indexStart - minStart, xEnd = stream.indexEnd - minStart + 1
             guard iStart >= 0, iEnd <= merged.count, xStart >= 0, xEnd <= merged.count else { return }
@@ -194,7 +195,7 @@ enum DashFrameFetcher {
             indexData = merged.subdata(in: xStart..<xEnd)
         } else {
             guard let iData = try await fetchRange(session: session, urls: stream.urls, start: stream.initStart, end: stream.initEnd, referer: referer, maxBytes: maxHeaderBytes),
-                  let xData = try await fetchRange(session: session, urls: stream.urls, start: stream.indexStart, end: stream.indexEnd, referer: referer, maxBytes: maxHeaderBytes) else { return }
+                  let xData = try await fetchRange(session: session, urls: stream.urls, start: stream.indexStart, end: stream.indexEnd, referer: referer, maxBytes: maxHeaderBytes) else { frames.failed = true; return }
             initData = iData
             indexData = xData
         }
@@ -207,9 +208,9 @@ enum DashFrameFetcher {
                   seg.endByte - seg.startByte + 1 <= maxSegmentBytes else { continue }
             if !fetchedSegments.insert(seg.startByte).inserted { continue }
             // 取得できなければ、残りの時点も要求しない
-            guard let segData = try await fetchRange(session: session, urls: stream.urls, start: seg.startByte, end: seg.endByte, referer: referer, maxBytes: maxSegmentBytes) else { break }
+            guard let segData = try await fetchRange(session: session, urls: stream.urls, start: seg.startByte, end: seg.endByte, referer: referer, maxBytes: maxSegmentBytes) else { frames.failed = true; break }
             if let image = await decodeFrame(initData: initData, segmentData: segData, targetSeconds: seconds, segmentStart: seg.startTime, maxSide: maxSide) {
-                results.append((seconds, image))
+                frames.items.append((seconds, image))
             }
         }
     }

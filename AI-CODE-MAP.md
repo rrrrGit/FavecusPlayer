@@ -61,7 +61,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 - `src/core/downloads/duplicate-audio.cjs`: 動画内の音声健全性検証（FFmpeg 全パケット検査）・重複単独音声の件数/容量集計と安全整理
 - `src/core/downloads/download-fetch.cjs` / `download-transfer.cjs` / `download-estimate.cjs`: 取得・ストリーム転送（45 秒無進捗タイムアウト）・容量見積り（スロースタート 3 並列）
 - `src/core/downloads/download-errors.cjs`: `FP-DOWNLOAD-*` エラーコード分類・診断（Cookie/署名付き URL 除外）
-- `src/core/downloads/thumbnail-refresh.cjs`: 保存済みの曲のサムネイルを、今の規則で裏で 1 曲ずつ選び直す（差し替えは `offline-library.cjs` の `ReplaceCover` / `MarkCovers`）
+- `src/core/downloads/thumbnail-refresh.cjs`: 保存済みの曲のサムネイルを、今の規則で裏で 1 曲ずつ選び直す（選んだ場面は 1080p までの配信から取得。差し替えは `offline-library.cjs` の `ReplaceCover` / `MarkCovers`）
 - `src/core/downloads/auto-downloads.cjs` / `still-image-cache.cjs`: 自動ダウンロード管理・1 枚絵判定結果キャッシュ（原子的保存＋`.bak`）
 
 ### E. Bilibili・メディア識別・画像/サムネイル（`src/core/bilibili/`, `src/core/media/`）

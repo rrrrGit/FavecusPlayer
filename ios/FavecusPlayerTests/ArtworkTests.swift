@@ -602,6 +602,98 @@ final class ArtworkTests: XCTestCase {
         XCTAssertTrue(store.hasCover(for: "bili:BV1three:p1"))
     }
 
+    /// 高画質の配信（合成の分割動画：640×360、先頭0〜779が初期化、780〜843が目次）。
+    private let sceneDash = ThumbnailVideoStream(urls: ["https://a.bilivideo.com/scene.m4s"], height: 1080, initStart: 0, initEnd: 779, indexStart: 780, indexEnd: 843)
+
+    nonisolated private static func part(of data: Data, for request: URLRequest) -> (status: Int, body: Data) {
+        let bounds = (request.value(forHTTPHeaderField: "Range") ?? "").dropFirst("bytes=".count).split(separator: "-").compactMap { Int($0) }
+        guard bounds.count == 2, bounds[0] <= bounds[1], bounds[1] < data.count else { return (416, Data()) }
+        return (206, data.subdata(in: bounds[0]..<(bounds[1] + 1)))
+    }
+
+    /// 保存した動画から選んだ場面は、高画質の配信から取り出す。取得できなければ手元の画質で作って印（rough）を残し、あとで画像だけを取り直す。
+    func testChosenSceneComesFromTheHighQualityStreamOrIsMarkedForLater() async throws {
+        let covers = directory.appendingPathComponent("covers", isDirectory: true)
+        try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
+        let video = try await makeVideo(seconds: 3, darkUntil: 1.5)
+        let dash = try Data(contentsOf: XCTUnwrap(Bundle(for: ArtworkTests.self).url(forResource: "scene-dash", withExtension: "mp4")))
+        let black = try XCTUnwrap(makeImage(width: 320, height: 180) { _, _ in (0, 0, 0) }.jpegData(compressionQuality: 0.9))
+        let store = ArtworkStore(directory: covers, configuration: StubProtocol.session().configuration), stream = sceneDash
+        func width(_ key: String) -> Int { Int(store.image(for: key)?.size.width ?? 0) }
+
+        StubProtocol.install { Self.part(of: dash, for: $0) }
+        let sharp = "bili:BV1sharp:p1", enough = "bili:BV1enough:p1", none = "bili:BV1none:p1", later = "bili:BV1later:p1"
+        for key in [sharp, enough, none, later] { try black.write(to: store.coverFile(key)) }
+        await store.choose(ArtworkStore.ThumbnailRequest(file: video, height: 360, sceneStream: { .stream(stream) }), for: sharp)
+        XCTAssertEqual(width(sharp), 640)
+        XCTAssertEqual(store.pick(for: sharp), ArtworkStore.Pick(face: nil, scanned: true))
+        XCTAssertEqual(StubProtocol.requests.count, 2, "初期化と目次、1場面だけを取得する")
+
+        // 1080pで保存した動画は問い合わせない。高画質の配信がない動画は、手元の画質のままで決め終える
+        await store.choose(ArtworkStore.ThumbnailRequest(file: video, height: 1080, sceneStream: { XCTFail("問い合わせない"); return .later }), for: enough)
+        await store.choose(ArtworkStore.ThumbnailRequest(file: video, height: 360, sceneStream: { .unavailable }), for: none)
+        for key in [enough, none] {
+            XCTAssertEqual(width(key), 320)
+            XCTAssertEqual(store.pick(for: key), ArtworkStore.Pick(face: nil, scanned: true))
+        }
+
+        // 取得できない：手元の画質で作り、あとで画像だけを取り直す
+        StubProtocol.install { _ in (503, Data()) }
+        await store.choose(ArtworkStore.ThumbnailRequest(file: video, height: 360, sceneStream: { .stream(stream) }), for: later)
+        let rough = try XCTUnwrap(store.pick(for: later))
+        XCTAssertEqual(width(later), 320)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(rough.rough), 1.5)
+        await store.choose(ArtworkStore.ThumbnailRequest(thumbnailVideo: stream, sharpens: rough), for: later)
+        XCTAssertEqual(store.pick(for: later), rough, "まだ取得できなければ、印を残す")
+        StubProtocol.install { Self.part(of: dash, for: $0) }
+        await store.choose(ArtworkStore.ThumbnailRequest(thumbnailVideo: stream, sharpens: rough), for: later)
+        XCTAssertEqual(width(later), 640)
+        XCTAssertEqual(store.pick(for: later), ArtworkStore.Pick(face: nil, scanned: true))
+    }
+
+    /// 高画質の場面の取得だけが残っている曲：次の起動で配信を問い合わせて、画像だけを替える。失敗した曲は印を残し、同じ起動の間は二度問い合わせない。
+    func testBackgroundReselectionSharpensRoughScenesOnce() async throws {
+        let covers = directory.appendingPathComponent("thumbnails", isDirectory: true), mediaDir = directory.appendingPathComponent("downloads", isDirectory: true)
+        for folder in [covers, mediaDir] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let dash = try Data(contentsOf: XCTUnwrap(Bundle(for: ArtworkTests.self).url(forResource: "scene-dash", withExtension: "mp4")))
+        let old = try XCTUnwrap(pattern(320, 180).jpegData(compressionQuality: 0.85))
+        let audio: [String: Any] = ["id": 30280, "bandwidth": 192000, "codecs": "mp4a.40.2", "baseUrl": "https://a.bilivideo.com/audio.m4s"]
+        let picture: [String: Any] = ["id": 80, "height": 1080, "bandwidth": 1000, "codecs": "avc1.640028", "baseUrl": "https://a.bilivideo.com/scene.m4s", "segment_base": ["initialization": "0-779", "index_range": "780-843"]]
+        StubProtocol.install { request in
+            let query = request.url?.query ?? ""
+            switch (request.url?.host, request.url?.path ?? "") {
+            case ("api.bilibili.com", "/x/web-interface/view"):
+                let id = ["BV1aaaaaaaaa", "BV1bbbbbbbbb", "BV1ccccccccc"].first { query.contains($0) } ?? ""
+                return (200, try! JSONSerialization.data(withJSONObject: ["code": 0, "data": ["bvid": id, "aid": 1, "title": "t", "duration": 4, "pages": [["page": 1, "cid": 7, "duration": 4]]]]))
+            case ("api.bilibili.com", "/x/player/playurl"):
+                if query.contains("BV1bbbbbbbbb") { return (503, Data()) }
+                let videos = query.contains("BV1ccccccccc") ? [] : [picture]
+                return (200, try! JSONSerialization.data(withJSONObject: ["code": 0, "data": ["timelength": 4000, "dash": ["audio": [audio], "video": videos]]]))
+            case ("a.bilivideo.com", "/scene.m4s"): return Self.part(of: dash, for: request)
+            default: return (404, Data())
+            }
+        }
+        let artwork = ArtworkStore(directory: covers, configuration: StubProtocol.session().configuration)
+        let service = try await makeService(artwork: artwork, mediaDirectory: mediaDir)
+        // a：取り直せる　b：一時的な失敗　c：高画質の配信がない
+        let entries = ["BV1aaaaaaaaa", "BV1bbbbbbbbb", "BV1ccccccccc"].map { EntryItem(id: $0, title: $0, type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/\($0)/") }
+        let keys = await service.refreshKeys(entries: entries)
+        for key in keys.values {
+            try old.write(to: artwork.coverFile(key))
+            artwork.remember(ArtworkStore.Pick(face: nil, scanned: true, rough: 2), for: key)
+        }
+        service.refreshThumbnails(entries: entries, mediaDirectory: directory.appendingPathComponent("media"))
+        try await wait { service.thumbnailRefresh.task == nil }
+        let a = try XCTUnwrap(keys["BV1aaaaaaaaa"]), b = try XCTUnwrap(keys["BV1bbbbbbbbb"]), c = try XCTUnwrap(keys["BV1ccccccccc"])
+        XCTAssertEqual(Int(artwork.image(for: a)?.size.width ?? 0), 640)
+        for key in [b, c] { XCTAssertEqual(try Data(contentsOf: artwork.coverFile(key)), old) }
+        XCTAssertEqual([a, b, c].map { artwork.pick(for: $0)?.rough }, [nil, 2, nil])
+        let count = StubProtocol.requests.count
+        service.refreshThumbnails(entries: entries, mediaDirectory: directory.appendingPathComponent("media"))
+        try await wait { service.thumbnailRefresh.task == nil }
+        XCTAssertEqual(StubProtocol.requests.count, count)
+    }
+
     /// 起動後の選び直し：画像がある曲だけを1度ずつ確かめ、失敗しても画像を残す。複数パートの曲は、表紙を取り直さない。
     func testBackgroundReselectionChecksEachPublishedCoverOnce() async throws {
         let covers = directory.appendingPathComponent("thumbnails", isDirectory: true), mediaDir = directory.appendingPathComponent("downloads", isDirectory: true)

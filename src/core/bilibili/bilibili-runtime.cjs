@@ -13,6 +13,7 @@ const Fail = error => ({
   ...(error && error.httpStatus ? { httpStatus: error.httpStatus } : {}),
   ...(error && Number.isInteger(error.apiCode) ? { apiCode: error.apiCode } : {}),
   ...(error && error.retryable ? { retryable: true } : {}),
+  ...(error && error.unsupported ? { unsupported: true } : {}),
 });
 const Encode = query => typeof query === 'string' ? query : Object.keys(query).map(key => `${encodeURIComponent(key)}=${encodeURIComponent(String(query[key]))}`).join('&');
 
@@ -39,10 +40,19 @@ function Requester() {
   };
 }
 
-// 配信先を決める。options：{ url, kind: 'audio'|'video', height, preferHevc?, hevcFailed? }。戻り値：{ resolved, verified } または { error, stopBatch?, httpStatus? }
+// 直前に取得した動画の情報。表紙の確認に続けて、同じ動画の場面の配信を調べるとき（scene）だけ使い、もう一度は問い合わせない。
+const VIEW_LIFE_MS = 60000, MAX_VIEWS = 8, views = new Map();
+function RememberView(id, details) { views.delete(id); views.set(id, { at: Date.now(), details }); while (views.size > MAX_VIEWS) views.delete(views.keys().next().value); }
+function SceneRequester(video) {
+  const request = Requester(), known = views.get(video.videoId); views.delete(video.videoId);
+  if (!known || Date.now() - known.at >= VIEW_LIFE_MS) return request;
+  return async (endpoint, query) => endpoint === '/x/web-interface/view' ? { code: 0, data: known.details } : request(endpoint, query);
+}
+// 配信先を決める。options：{ url, kind: 'audio'|'video', height, preferHevc?, hevcFailed?, scene? }。scene：サムネイルの1場面だけが目的。戻り値：{ resolved, verified } または { error, stopBatch?, httpStatus?, apiCode?, unsupported? }
 async function Resolve(options) {
   try {
-    const result = await ResolveWith(Requester(), ParseBilibili(options.url), options.kind, options.height || 720, Date.now(), { preferHevc: options.preferHevc === true, hevcFailed: options.hevcFailed === true });
+    const video = ParseBilibili(options.url), scene = options.scene === true;
+    const result = await ResolveWith(scene ? SceneRequester(video) : Requester(), video, options.kind, options.height || 720, Date.now(), { preferHevc: options.preferHevc === true, hevcFailed: options.hevcFailed === true, scene });
     return { resolved: result.resolved, verified: result.verified };
   } catch (error) { return Fail(error); }
 }
@@ -61,7 +71,7 @@ async function Profile() {
 async function Info(options) {
   try {
     const video = ParseBilibili(options.url);
-    const details = ApiData(await Requester()('/x/web-interface/view', ViewQuery(video)));
+    const details = ApiData(await Requester()('/x/web-interface/view', ViewQuery(video))); RememberView(video.videoId, details);
     const page = (details.pages || []).find(p => p.page === video.part) || {};
     const base = String(details.title || '').trim();
     const title = (video.part > 1 && page.part ? `${base} P${video.part} ${page.part}` : base).slice(0, 200);

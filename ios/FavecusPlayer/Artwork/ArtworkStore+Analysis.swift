@@ -10,11 +10,20 @@ extension ArtworkStore {
     // MARK: サムネイルの決定（規則は ThumbnailRule）
 
     /// 今の規則で決めた結果（artwork-state.json に、曲ごとに残す）。scanned：動画の中まで調べた。wait：公開されているサムネイルを、まだ確かめられていない。
+    /// rough：高画質の配信を取得できず、手元の画質で作った場面の時刻（秒）。あとで裏で取り直す。
     struct Pick: Codable, Equatable, Sendable {
         var rule = ThumbnailRule.version
         var face: ThumbnailRule.FaceKind?
         var scanned = false
         var wait: Bool?
+        var rough: Double?
+    }
+
+    /// 選んだ1場面だけを取り出す高画質の配信の、問い合わせの結果。later：今は取得できない。
+    enum SceneStream: Sendable {
+        case stream(ThumbnailVideoStream)
+        case unavailable
+        case later
     }
 
     /// サムネイルを決める材料。
@@ -28,7 +37,13 @@ extension ArtworkStore {
         var thumbnailVideo: ThumbnailVideoStream? // 選んだ1場面だけを取り出す高画質の配信
         var referer: String?
         var wait = false
+        var sceneStream: (@Sendable () async -> SceneStream)? // thumbnailVideo がまだ分からないとき、場面を選んだあとで問い合わせる
+        var scenesOff = false                    // 制限の応答があったため、高画質の配信から取得しない
+        var sharpens: Pick?                      // 決め終えた場面（rough）の、高画質の画像だけを取り直す
     }
+
+    /// これ以上の画質で保存した動画は、保存したファイルから取り出す。
+    nonisolated static let sharpHeight = 1080
 
     /// 決めた結果。image が nil なら、今の画像のまま。refused：配信先から制限の応答があった（この一括保存の残りでは、場面を取得しない）。
     struct Decision: Sendable {
@@ -80,6 +95,7 @@ extension ArtworkStore {
 
     /// 材料から、サムネイルにする画像を決める。取得や読み取りに失敗したとき・中止されたときは nil（今の画像を変えない）。
     nonisolated static func decide(_ request: ThumbnailRequest, current files: [URL], configuration: URLSessionConfiguration) async -> Decision? {
+        if let pick = request.sharpens { return await sharpen(pick, request: request, configuration: configuration) }
         let current = files.lazy.compactMap { UIImage(contentsOfFile: $0.path) }.first
         var official = request.official, wait = request.wait, refused = false
         if official == nil, let raw = request.coverURL {
@@ -106,11 +122,22 @@ extension ArtworkStore {
         if case .scene(let index) = pick.use {
             let scene = scenes[index]
             var image: UIImage?
-            // 保存した画質より高画質な配信があれば、選んだ1場面だけをそこから取り出す
-            if !refused, let stream = request.thumbnailVideo, request.file == nil ? request.probeVideo != nil : stream.height > request.height {
-                (image, refused) = await highQualityFrame(stream, seconds: scene.time.seconds, face: pick.face, referer: request.referer, configuration: configuration)
+            // 保存した画質より高画質な配信があれば、選んだ1場面だけをそこから取り出す。取得できなければ、手元の画質で作っておく（rough）
+            var stream = request.thumbnailVideo, later = request.scenesOff || (refused && stream != nil)
+            let improvable = request.file == nil || request.height < sharpHeight
+            if improvable, !later, stream == nil, request.file != nil, let ask = request.sceneStream {
+                switch await ask() {
+                case .stream(let found): stream = found
+                case .unavailable: break
+                case .later: later = true
+                }
+            }
+            if improvable, !later, let stream, request.file == nil ? request.probeVideo != nil : stream.height > request.height {
+                let found = await highQualityFrame(stream, seconds: scene.time.seconds, face: pick.face, referer: request.referer, configuration: configuration)
+                image = found.image; refused = found.refused; later = found.failed
             }
             if image == nil {
+                if improvable, later { result.rough = scene.time.seconds }
                 if let file = request.file { image = await exactFrame(from: file, at: scene.time) } else { image = scene.image }
             }
             guard let chosen = image, !Task.isCancelled else { return nil }
@@ -169,14 +196,24 @@ extension ArtworkStore {
         return (scenes, frames.refused)
     }
 
-    /// 高画質の配信から1場面を取り出す。選んだ場面と同じ条件（不良でない・顔がある）を満たすときだけ使う。
-    nonisolated private static func highQualityFrame(_ stream: ThumbnailVideoStream, seconds: Double, face: ThumbnailRule.FaceKind?, referer: String?, configuration: URLSessionConfiguration) async -> (image: UIImage?, refused: Bool) {
+    /// 決め終えた場面の画像だけを、高画質の配信から取り直す。取得できなければ、今の画像と印を残す。
+    nonisolated private static func sharpen(_ pick: Pick, request: ThumbnailRequest, configuration: URLSessionConfiguration) async -> Decision? {
+        guard let seconds = pick.rough, let stream = request.thumbnailVideo else { return nil }
+        let found = await highQualityFrame(stream, seconds: seconds, face: pick.face, referer: request.referer, configuration: configuration)
+        if Task.isCancelled { return nil }
+        var result = pick
+        if !found.failed { result.rough = nil }
+        return Decision(image: found.image, pick: result, refused: found.refused)
+    }
+
+    /// 高画質の配信から1場面を取り出す。選んだ場面と同じ条件（不良でない・顔がある）を満たすときだけ使う。failed：取得できなかった（あとで取り直せる）。
+    nonisolated private static func highQualityFrame(_ stream: ThumbnailVideoStream, seconds: Double, face: ThumbnailRule.FaceKind?, referer: String?, configuration: URLSessionConfiguration) async -> (image: UIImage?, refused: Bool, failed: Bool) {
         let frames = await DashFrameFetcher.fetchFrames(stream: stream, referer: referer, secondsList: [seconds], maxSide: maxSavedSide, configuration: configuration)
-        guard let image = frames.items.first?.image, let picture = image.cgImage else { return (nil, frames.refused) }
+        guard let image = frames.items.first?.image, let picture = image.cgImage else { return (nil, frames.refused, frames.failed) }
         let look = lookAt(picture).look
         var keepsFace = face == nil || look.clear
         if !keepsFace, face == .real { keepsFace = await realFaceBonus(in: picture) > 0 }
-        return (look.flat || !keepsFace ? nil : image, frames.refused)
+        return (look.flat || !keepsFace ? nil : image, frames.refused, false)
     }
 
     nonisolated private static func frameGenerator(for asset: AVURLAsset, side: CGFloat) -> AVAssetImageGenerator {

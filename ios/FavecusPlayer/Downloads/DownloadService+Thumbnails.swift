@@ -6,6 +6,8 @@ import UIKit
 /// ・画面を開いている間だけ進める。曲の保存中・低電力モード・本体が熱いときは待つ。
 /// ・公開されている動画のサムネイルは、Wi-Fiのときだけ、間隔をあけて1件ずつ確かめる。制限の応答があればすぐに、通信の失敗は続けて3回で、その起動中はやめる。
 ///   確かめられなかった曲（Pick.wait）は、次の起動でもう一度確かめる。
+/// ・動画の中の場面を選んだ曲は、その1場面だけを、保存した画質より高画質な配信（1080pまで）から取り出す（Wi-Fiのときだけ）。
+///   取得できなければ保存したファイルから作っておき（Pick.rough）、次の起動で高画質の画像に替える。
 extension DownloadService {
     @MainActor
     final class ThumbnailRefreshState {
@@ -14,6 +16,7 @@ extension DownloadService {
         var changed = false
         var handled: Set<String> = []
         var networkOff = false
+        var refused = false // 制限の応答があった
         var networkFailures = 0
         var nextRequest = Date.distantPast
         var task: Task<Void, Never>?
@@ -25,6 +28,7 @@ extension DownloadService {
         var file: URL?         // 保存した動画・動画ファイル
         var urgent = false     // 画像がまだない動画ファイルの曲（取り込んだ直後）
         var checksCover = false
+        var sharpens = false   // 決め終えた場面の、高画質の画像の取得だけが残っている
     }
 
     enum OfficialCover {
@@ -97,8 +101,9 @@ extension DownloadService {
                 // 保存も画像もない曲は、自動では取得しない
                 guard file != nil || artwork.hasKnownImage(for: key) else { continue }
                 let checksCover = !artwork.hasCheckedCover(key) && !shared.contains(key)
-                if artwork.isJudged(key, hasVideo: file != nil), !checksCover { continue }
-                let item = ThumbnailItem(key: key, url: url, file: file, checksCover: checksCover)
+                let judged = artwork.isJudged(key, hasVideo: file != nil), sharpens = judged && artwork.pick(for: key)?.rough != nil
+                if judged, !checksCover, !sharpens { continue }
+                let item = ThumbnailItem(key: key, url: url, file: file, checksCover: checksCover, sharpens: sharpens)
                 if file == nil { covers.append(item) } else { videos.append(item) }
             }
         }
@@ -118,14 +123,14 @@ extension DownloadService {
     }
 
     private func refreshThumbnail(_ item: ThumbnailItem, artwork: ArtworkStore) async {
-        guard item.url != nil else {
+        guard let url = item.url else {
             if let file = item.file { await artwork.makeFrame(fromFile: file, key: item.key) }
             return
         }
         var official: UIImage?, wait = false
-        if item.checksCover, let url = item.url {
+        if item.checksCover {
             var cover = OfficialCover.failed
-            if thumbnailNetworkReady?() ?? wifiMonitor.isOnWiFi { cover = await spacedOfficialCover(url: url, interval: thumbnailCoverInterval) }
+            if thumbnailNetworkAllowed { cover = await spacedOfficialCover(url: url, interval: thumbnailCoverInterval) }
             switch cover {
             case .image(let image): official = image
             case .unavailable: break
@@ -133,33 +138,86 @@ extension DownloadService {
             }
         }
         if Task.isCancelled { return }
-        // 表紙の確認だけが残っていた曲：表紙が今も取得できなければ、前回の結果のまま
+        // 表紙の確認か、高画質の場面の取得だけが残っていた曲：今も取得できなければ、前回の結果のまま
         if official == nil, artwork.isJudged(item.key, hasVideo: item.file != nil) {
-            if !wait, var pick = artwork.pick(for: item.key) { pick.wait = nil; artwork.remember(pick, for: item.key) }
+            guard var pick = artwork.pick(for: item.key) else { return }
+            if !wait { pick.wait = nil; artwork.remember(pick, for: item.key) }
+            if item.sharpens { await sharpen(item.key, url: url, pick: pick, coverAsked: item.checksCover, artwork: artwork) }
             return
         }
         // 確かめている間に、曲を外して保存データを整理していたら、作り直さない
         let file = savedFile(key: item.key, kind: "video")
         guard file != nil || artwork.hasImage(for: item.key) else { return }
-        await artwork.choose(ArtworkStore.ThumbnailRequest(official: official, file: file, wait: wait), for: item.key)
+        let ask = sceneStreamSource(url: url, interval: thumbnailCoverInterval, coverAsked: item.checksCover)
+        await artwork.choose(ArtworkStore.ThumbnailRequest(official: official, file: file, height: savedHeight(item.key), referer: url, wait: wait, sceneStream: ask), for: item.key)
     }
 
-    /// 公開されているサムネイルを、間隔をあけて1件ずつ取得する。間隔と、制限の応答・続けての失敗でやめる状態は、裏の選び直しと一括更新で共有する。
-    func spacedOfficialCover(url: String, interval: TimeInterval) async -> OfficialCover {
+    private var thumbnailNetworkAllowed: Bool { thumbnailNetworkReady?() ?? wifiMonitor.isOnWiFi }
+
+    func savedHeight(_ key: String) -> Int { record(key: key, kind: "video")?.quality ?? 0 }
+
+    /// 決め終えた場面の画像だけを、高画質の配信から取り直す。
+    private func sharpen(_ key: String, url: String, pick: ArtworkStore.Pick, coverAsked: Bool, artwork: ArtworkStore) async {
+        switch await spacedSceneStream(url: url, interval: thumbnailCoverInterval, coverAsked: coverAsked) {
+        case .stream(let stream) where stream.height > savedHeight(key):
+            await artwork.choose(ArtworkStore.ThumbnailRequest(thumbnailVideo: stream, referer: url, sharpens: pick), for: key)
+        case .stream, .unavailable:
+            var pick = pick
+            pick.rough = nil
+            artwork.remember(pick, for: key)
+        case .later: break
+        }
+    }
+
+    /// 場面を選んだあとで、高画質の配信を問い合わせる処理（ThumbnailRequest に渡す）。
+    func sceneStreamSource(url: String, interval: TimeInterval, coverAsked: Bool) -> @Sendable () async -> ArtworkStore.SceneStream {
+        { [weak self] in await self?.spacedSceneStream(url: url, interval: interval, coverAsked: coverAsked) ?? .later }
+    }
+
+    /// 選んだ1場面を取り出す高画質の配信を、間隔をあけて問い合わせる。Wi-Fiでなければ取得せず、あとに回す。
+    /// coverAsked：直前に表紙を確かめた曲（動画の情報は、もう一度は問い合わせない）。そうでない曲は、問い合わせ2件分の間隔をあける。
+    private func spacedSceneStream(url: String, interval: TimeInterval, coverAsked: Bool) async -> ArtworkStore.SceneStream {
+        guard thumbnailNetworkAllowed, await waitForTurn(interval: coverAsked ? interval : interval * 2) else { return .later }
+        do {
+            let stream = try await bilibili.sceneStream(url: url)
+            thumbnailRefresh.networkFailures = 0
+            guard let stream else { return .unavailable }
+            return .stream(stream)
+        } catch {
+            let error = error as? BilibiliError
+            if let code = error?.apiCode, Self.gone.contains(code) { return .unavailable }
+            noteNetworkFailure(refused: error?.stopBatch == true)
+            return .later
+        }
+    }
+
+    /// 問い合わせの順番を待つ。戻り値：問い合わせてよいとき true。
+    /// 間隔と、制限の応答・続けての失敗でやめる状態は、表紙・場面と、裏の選び直し・一括更新のすべてで共有する。
+    private func waitForTurn(interval: TimeInterval) async -> Bool {
         let state = thumbnailRefresh
-        guard !state.networkOff else { return .failed }
+        guard !state.networkOff else { return false }
         let start = max(Date(), state.nextRequest)
         state.nextRequest = start.addingTimeInterval(interval)
         let pause = start.timeIntervalSinceNow
         if pause > 0 { try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000)) }
-        if Task.isCancelled || state.networkOff { return .failed }
+        return !Task.isCancelled && !state.networkOff
+    }
+
+    private func noteNetworkFailure(refused: Bool) {
+        let state = thumbnailRefresh
+        state.networkFailures += 1
+        if refused { state.refused = true }
+        if refused || state.networkFailures >= Self.maxNetworkFailures { state.networkOff = true }
+    }
+
+    /// 公開されているサムネイルを、間隔をあけて1件ずつ取得する。
+    func spacedOfficialCover(url: String, interval: TimeInterval) async -> OfficialCover {
+        guard await waitForTurn(interval: interval) else { return .failed }
         let cover = await officialCover(url: url)
         switch cover {
-        case .image, .unavailable: state.networkFailures = 0
-        case .refused: state.networkOff = true
-        case .failed:
-            state.networkFailures += 1
-            if state.networkFailures >= Self.maxNetworkFailures { state.networkOff = true }
+        case .image, .unavailable: thumbnailRefresh.networkFailures = 0
+        case .refused: noteNetworkFailure(refused: true)
+        case .failed: noteNetworkFailure(refused: false)
         }
         return cover
     }

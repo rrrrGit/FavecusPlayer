@@ -64,6 +64,14 @@ test('download metadata selects the exact part CID and stops instead of retrying
  let count=0;const blocked=new BilibiliDownloadSource(async()=>{count++;return new Response('',{status:412});});await assert.rejects(blocked.Resolve(ParseBilibili('av123'),'video',signal()),e=>e.stopBatch===true);assert.equal(count,1);
  const signed=SignQuery({foo:"a!'b"},{img_url:'https://i0.hdslb.com/'+ 'a'.repeat(32)+'.png',sub_url:'https://i0.hdslb.com/'+'b'.repeat(32)+'.png'},1000);assert.match(signed,/foo=ab&wts=1&w_rid=[a-f0-9]{32}$/);
 });
+test('the stream for one thumbnail scene is the best up to 1080p, reuses known details, and is null when the video has none',async()=>{
+ const base={segment_base:{initialization:'0-99',index_range:'100-199'}},rich={dash:{...info.dash,video:info.dash.video.map(v=>({...v,...base}))}},calls=[];let data=rich;
+ const details={pages:[{page:1,cid:10}]},source=new BilibiliDownloadSource(async url=>{calls.push(new URL(url).pathname);return new Response(JSON.stringify(data.code?data:{code:0,data:url.includes('web-interface/view')?details:data}));});
+ const found=await source.SceneStream('https://www.bilibili.com/video/av123/',signal(),details);assert.equal(found.height,1080);assert.deepEqual(calls,['/x/player/playurl']);
+ await source.SceneStream('https://www.bilibili.com/video/av123/',signal());assert.deepEqual(calls.slice(1),['/x/web-interface/view','/x/player/playurl']);
+ for(const none of [info,{...rich,is_drm:1},{dash:{audio:[],video:[]}}]){data=none;assert.equal(await source.SceneStream('https://www.bilibili.com/video/av123/',signal(),details),null);}
+ data={code:-412,message:'refused'};await assert.rejects(source.SceneStream('https://www.bilibili.com/video/av123/',signal(),details),e=>e.stopBatch===true);
+});
 test('stream download retries a truncated backup, validates redirect hosts and never leaves incomplete files',async t=>{
  const root=Temp(t),file=path.join(root,'stream.bin');let calls=0;
  const fetch=async(url,options)=>{calls++;assert.equal(options.credentials,'omit');assert.equal(options.headers.Origin,'https://www.bilibili.com');assert.equal(options.headers.Range,'bytes=0-');return new Response(calls===1?'bad':'good',{headers:{'content-length':'4'}});};

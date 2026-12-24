@@ -449,7 +449,10 @@ final class ArtworkStore: ObservableObject {
         guard !Task.isCancelled else { return false }
         let files = [videoFrameFile(key), coverFile(key), frameFile(key)], config = configuration
         var request = request
-        if scenesOff { request.probeVideo = nil; request.thumbnailVideo = nil }
+        if scenesOff {
+            request.scenesOff = request.thumbnailVideo != nil || request.sceneStream != nil
+            request.probeVideo = nil; request.thumbnailVideo = nil; request.sceneStream = nil
+        }
         let material = request
         let worker = Task.detached(priority: .utility) { await Self.decide(material, current: files, configuration: config) }
         let task = Task { @MainActor [weak self] () -> Bool in

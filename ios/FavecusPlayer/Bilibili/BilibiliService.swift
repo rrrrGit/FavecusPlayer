@@ -64,6 +64,8 @@ final class BilibiliService: @unchecked Sendable {
         var stopBatch: Bool?
         var httpStatus: Int?
         var retryable: Bool?
+        var apiCode: Int?
+        var unsupported: Bool?
     }
 
     /// 動画の情報だけを取得する（view API）。拒否・制限は、そのまま知らせる。
@@ -96,5 +98,15 @@ final class BilibiliService: @unchecked Sendable {
         if let message = response.error { throw BilibiliError.failed(message, stopBatch: response.stopBatch == true, httpStatus: response.httpStatus, retryable: response.retryable == true) }
         guard let resolved = response.resolved else { throw BilibiliError.failed("配信先を取得できません。", stopBatch: false) }
         return resolved
+    }
+
+    /// サムネイルの1場面を取り出すための、最も高画質な配信（1080pまで）。直前に info で取得した動画の情報は、もう一度は問い合わせない。配信がない・形式が合わない動画は nil。
+    func sceneStream(url: String) async throws -> ThumbnailVideoStream? {
+        let payload: [String: Any] = ["url": url, "kind": "video", "height": 1080, "scene": true]
+        let request = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
+        let response = try JSONDecoder().decode(Response.self, from: Data(try await core.call("BiliResolve", request).utf8))
+        if response.unsupported == true { return nil }
+        if let message = response.error { throw BilibiliError.failed(message, stopBatch: response.stopBatch == true, httpStatus: response.httpStatus, retryable: response.retryable == true, apiCode: response.apiCode) }
+        return response.resolved?.thumbnailVideo
     }
 }

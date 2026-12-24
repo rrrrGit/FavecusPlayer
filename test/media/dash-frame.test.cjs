@@ -190,7 +190,10 @@ test('ImproveDownloadedThumbnail keeps the cover unless the saved video has a be
     assert.deepEqual(local, [[82, 1920]]);
   }
   const failed = await run([scene(82, 'anime')], { dashExtractor: { async ExtractAt() { throw new Error('404'); } } });
-  assert.equal(failed.image, 'local-82');
+  assert.equal(failed.image, 'local-82'); assert.equal(failed.pick.rough, 82, 'あとで裏で取り直す');
+  assert.equal('rough' in high.pick, false); assert.equal('rough' in (await run([scene(82, 'anime'), scene(82, null)])).pick, false);
+  // 制限の応答のあと（配信先を渡されない）：手元の画質で決めて、あとで取り直す
+  const later = await run([scene(82, 'anime')], { thumbnailVideo: null, refused: true }); assert.deepEqual([later.image, later.pick.rough, dash], ['local-82', 82, []]);
   // 制限の応答は、握りつぶさずに伝える
   await assert.rejects(run([scene(82, 'anime')], { dashExtractor: { async ExtractAt() { throw Object.assign(new Error('412'), { stopBatch: true }); } } }), /412/);
 
@@ -220,6 +223,9 @@ test('ImproveDownloadedThumbnail looks into the stream for audio only when the c
   assert.deepEqual(dash, [times[3]]);
   const low = await run([cover(null), found, cover(null)]);
   assert.deepEqual([low.image, low.source], [`probe-${times[3]}`, 'dash-probe']);
+
+  assert.equal('rough' in low.pick, false);
+  const slow = await run([cover(null), found], { dashExtractor: { async ExtractAt() { throw new Error('timeout'); } } }); assert.deepEqual([slow.source, slow.pick.rough], ['dash-probe', times[3]]);
 
   const none = await run([cover(null), cover(null)]);
   assert.deepEqual([none.image, none.pick, dash], ['cover', { face: null, scanned: false }, []]);

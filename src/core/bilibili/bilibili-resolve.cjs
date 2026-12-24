@@ -62,10 +62,12 @@ function MediaURL(raw) {
   if (u.protocol !== 'https:' || u.username || u.password || u.port || !['bilivideo.com', 'bilivideo.cn', 'bilivideo.net', 'hdslb.com', 'akamaized.net'].some(h => u.hostname === h || u.hostname.endsWith(`.${h}`))) throw new Error('未対応の動画配信先です。');
   return u.href;
 }
+// この動画では、待っても取得できないもの（配信の形式が合わない・試聴用など）。通信の失敗と見分けるための印を付ける。
+const Unsupported = message => Object.assign(new Error(message), { unsupported: true });
 function Stream(item) {
   const urls = [];
   for (const raw of [item.baseUrl || item.base_url || item.url, ...(item.backupUrl || item.backup_url || [])]) { try { urls.push(MediaURL(raw)); } catch { /* 許可外の配信先は使わない */ } }
-  if (!urls.length) throw new Error('保存可能な動画配信先が見つかりません。');
+  if (!urls.length) throw Unsupported('保存可能な動画配信先が見つかりません。');
   return { urls: [...new Set(urls)], bandwidth: Number.isSafeInteger(item.bandwidth) && item.bandwidth > 0 ? item.bandwidth : 0, size: Number.isSafeInteger(item.size) && item.size > 0 ? item.size : 0 };
 }
 // 配信の画質番号から決まる画質（縦長・横長の動画でも同じ呼び名になる）。
@@ -135,7 +137,7 @@ function SelectProbeVideo(info) {
 }
 function SelectStreams(info, kind, height = 720, options = {}) {
   if (!['video', 'audio'].includes(kind)) throw new Error('保存形式が正しくありません。');
-  if (!info || Number(info.is_preview) > 0 || Number(info.is_drm) > 0 || Number(info.drm_tech_type) > 0) throw new Error('試聴用・保護された動画は保存できません。');
+  if (!info || Number(info.is_preview) > 0 || Number(info.is_drm) > 0 || Number(info.drm_tech_type) > 0) throw Unsupported('試聴用・保護された動画は保存できません。');
   const preferHevc = options?.preferHevc === true;
   const audios = (info.dash?.audio || []).filter(a => /^mp4a/i.test(a.codecs || '') && !a.drm).sort((a, b) => (Number(b.bandwidth) || 0) - (Number(a.bandwidth) || 0));
   const size = v => Number(v.height) || ({ 16: 360, 32: 480, 64: 720, 80: 1080 }[v.id]) || 9999;
@@ -157,7 +159,7 @@ function SelectStreams(info, kind, height = 720, options = {}) {
   // HEVCで保存できず480pを超えるときは、容量を抑えるため480p（なければ、それ以下で最高・さらになければ最も近い画質）にする。
   if (hevcMode && videos.length && !isHevc(videos[0]) && quality(videos[0]) > 480) videos.sort(order(480));
   if (audios.length && (kind === 'audio' || videos.length)) {
-    const thumbnailVideo = SelectThumbnailVideo(info, hevcMode);
+    const thumbnailVideo = SelectThumbnailVideo(info, hevcMode || options?.scene === true); // scene：サムネイルの1場面だけが目的（縦長の動画でも1080pを選べるよう、画質番号で比べる）
     const probeVideo = SelectProbeVideo(info); // 静止画の判定（動画）と、サムネイルの場面探し（音声だけの保存）に使う
     const chosenCodec = kind === 'video' && preferHevc && isHevc(videos[0]) ? 'hevc' : null;
     return {
@@ -173,7 +175,7 @@ function SelectStreams(info, kind, height = 720, options = {}) {
     const durlHeight = Number(info.quality) === 16 ? 360 : Number(info.quality) === 32 ? 480 : null;
     return { layout: info.durl.length === 1 ? 'muxed' : 'segments', streams: info.durl.map(Stream), height: durlHeight };
   }
-  throw new Error('対応するH.264動画・AAC音声を取得できません。ログイン状態と動画の公開範囲を確認してください。');
+  throw Unsupported('対応するH.264動画・AAC音声を取得できません。ログイン状態と動画の公開範囲を確認してください。');
 }
 
 // APIの応答（{code, data}）からデータを取り出す。ログイン要・リスク制御などは、方法を変えて再試行せず、停止して知らせる（stopBatch）。
@@ -195,7 +197,7 @@ function CoverURL(details, page) {
 }
 const QUALITY = { 360: 16, 480: 32, 720: 64, 1080: 80 };
 function PlayQuery(video, page, height) {
-  if (!page || !/^[1-9]\d{0,19}$/.test(String(page.cid))) throw new Error('指定したパートの動画を取得できません。');
+  if (!page || !/^[1-9]\d{0,19}$/.test(String(page.cid))) throw Unsupported('指定したパートの動画を取得できません。');
   return { ...IdOf(video), cid: String(page.cid), qn: String(QUALITY[height] || 64), fnval: '16', fnver: '0', fourk: '0' };
 }
 // 通信の流れ（view → playurl →（未対応のときだけ）署名つきplayurl）。request(endpoint, query) → 応答のJSON。

@@ -24,5 +24,11 @@ class BilibiliDownloadSource {
     if (out.verified) this.identify(entry, out.details);
     return out.resolved;
   }
+  // サムネイルの1場面を取り出すための、最も高画質な配信（1080pまで）。details：取得済みの動画の情報（あれば、もう一度は問い合わせない）。配信がなければ null。
+  async SceneStream(url, signal, details = null) {
+    const request = (endpoint, query) => details && endpoint === '/x/web-interface/view' ? { code: 0, data: details } : this.Request(endpoint, query, signal);
+    try { return (await ResolveWith(request, ParseBilibili(url), 'video', 1080, Date.now(), { scene: true })).resolved.thumbnailVideo || null; }
+    catch (error) { if (error?.unsupported) return null; throw error; }
+  }
 }
 module.exports = { BilibiliDownloadSource, SelectStreams, MediaURL, SignQuery };

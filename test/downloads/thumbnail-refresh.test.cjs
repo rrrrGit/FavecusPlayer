@@ -18,7 +18,7 @@ function Fixture(t, options = {}) {
   const store = new Store(path.join(root, 'data'), { committed: () => library?.ScheduleCleanup() });
   const settings = { directory: path.join(root, 'downloads'), settingsFile: path.join(root, 'settings.json'), ffmpeg: process.execPath, libraryData: () => store.data, referenceData: () => store.SavedData() };
   library = new OfflineLibrary(settings);
-  const h = { root, library, asked: [], details: [], loaded: [], changed: [], extracted: [] }, open = [];
+  const h = { root, library, asked: [], details: [], loaded: [], changed: [], extracted: [], sharp: [] }, open = [];
   t.after(() => { for (const refresh of open) refresh.Close(); library.cleanup.Dispose(); fs.rmSync(root, { recursive: true, force: true }); });
   h.seed = (id, { kind = 'video', part = 1, thumbnailURL = PUBLIC, cover = null, ...extra } = {}) => {
     const url = ParseBilibili(`https://www.bilibili.com/video/${id}?p=${part}`).url; store.Apply({ type: 'add', playlistId: store.data.activePlaylistId, urls: url });
@@ -35,7 +35,8 @@ function Fixture(t, options = {}) {
       pick: async request => { h.asked.push(request); const answer = (options.pick || (() => keep()))(request, h.asked.length); if (answer instanceof Error) throw answer; return answer; },
       extract: async (file, seconds) => { h.extracted.push(seconds); return Jpeg(1); },
       details: async id => { h.details.push(id); return (options.details || (() => ({ pic: PUBLIC, pages: [{ page: 1, first_frame: FIRST }] })))(id); },
-      loadImage: async url => { h.loaded.push(url); return (options.loadImage || (() => Jpeg(2)))(url); }, changed: record => h.changed.push(record.token), ...extra
+      loadImage: async url => { h.loaded.push(url); return (options.loadImage || (() => Jpeg(2)))(url); }, changed: record => h.changed.push(record.token),
+      ...(options.sharp ? { sharp: async request => { h.sharp.push([request.record.url.match(/av\d+/)[0], request.seconds, request.face]); return options.sharp(request); } } : {}), ...extra
     });
     open.push(refresh); return refresh;
   };
@@ -57,6 +58,42 @@ test('a scene with a face replaces the old picture for the video and its audio, 
   const shared = Fixture(t), pair = shared.seed('av124'); shared.seed('av124', { kind: 'audio', cover: pair.thumbnail.file }); await shared.open().Run();
   assert.equal(shared.asked.length, 1); assert.equal(shared.get(pair).thumbnailPick.scanned, true);
   const saved = JSON.parse(fs.readFileSync(path.join(h.library.directory, 'index.json'), 'utf8')).files; assert.ok(saved.every(record => record.thumbnailPick.rule === THUMBNAIL_RULE));
+});
+
+test('a chosen scene is taken from the high quality stream, reusing the video details that were already asked for', async t => {
+  const seen = [], h = Fixture(t, { pick: () => scene(42), sharp: ({ details }) => { seen.push(details.pages.length); return Jpeg(9); } });
+  const single = h.seed('av210', { thumbnailURL: FIRST, height: 360 }), known = h.seed('av211', { height: 360 }), sharpEnough = h.seed('av212', { height: 1080 });
+  await h.open().Run();
+  assert.deepEqual(h.sharp, [['av210', 42, 'anime'], ['av211', 42, 'anime']], '1080pで保存した曲は、通信しない'); assert.deepEqual(h.details, ['av210', 'av211'], '同じ動画の情報を、続けて2度は問い合わせない'); assert.deepEqual(seen, [1, 1]);
+  assert.equal(cover(h, single), Jpeg(9)); assert.equal(cover(h, known), Jpeg(9)); assert.equal(cover(h, sharpEnough), Jpeg(1)); assert.deepEqual(h.extracted, [42]);
+  for (const record of [single, known, sharpEnough]) assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, face: 'anime', scanned: true });
+  await h.open().Run(); assert.equal(h.sharp.length, 2);
+});
+
+test('when the high quality stream cannot be reached the saved video is used for now, and only the picture is replaced at the next start', async t => {
+  let answer = () => { throw Object.assign(new Error('412'), { stopBatch: true }); };
+  const h = Fixture(t, { pick: () => scene(42), sharp: () => answer() }), songs = [h.seed('av220', { height: 360 }), h.seed('av221', { height: 360 })], audio = h.seed('av220', { kind: 'audio', cover: songs[0].thumbnail.file });
+  await h.open().Run();
+  assert.equal(h.sharp.length, 1, '制限の応答のあとは、問い合わせない');
+  for (const record of [...songs, audio]) { assert.equal(cover(h, record), Jpeg(1)); assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, face: 'anime', scanned: true, rough: 42 }); }
+  const asked = h.asked.length; answer = () => Jpeg(9); h.sharp.length = 0; await h.open().Run();
+  assert.equal(h.asked.length, asked, '場面は選び直さない'); assert.deepEqual(h.sharp, [['av220', 42, 'anime'], ['av221', 42, 'anime']]);
+  for (const record of [...songs, audio]) { assert.equal(cover(h, record), Jpeg(9)); assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, face: 'anime', scanned: true }); }
+  h.library.FlushCleanup(); assert.equal(h.images(songs[0]).length, 1); await h.open().Run(); assert.equal(h.sharp.length, 2);
+});
+
+test('a video without a better stream keeps the saved scene for good, and one refused song does not stop the others', async t => {
+  const none = Fixture(t, { pick: () => scene(7), sharp: () => null }), record = none.seed('av230', { height: 360 }); await none.open().Run(); await none.open().Run();
+  assert.equal(none.sharp.length, 1); assert.equal(cover(none, record), Jpeg(1)); assert.equal('rough' in none.get(record).thumbnailPick, false);
+  const some = Fixture(t, { pick: () => scene(7), sharp: ({ record }) => { if (/av231/.test(record.url)) throw Object.assign(new Error('会員限定'), { apiCode: -10403 }); return Jpeg(9); } });
+  const [paid, open] = [some.seed('av231', { height: 360 }), some.seed('av232', { height: 360 })]; await some.open().Run();
+  assert.equal(cover(some, paid), Jpeg(1)); assert.equal(some.get(paid).thumbnailPick.rough, 7); assert.equal(cover(some, open), Jpeg(9));
+  // 動画の情報を取得できなかった曲では、続けて配信を問い合わせない
+  for (const [error, waits] of [[Object.assign(new Error('gone'), { apiCode: -404 }), false], [new Error('timeout'), true]]) {
+    const h = Fixture(t, { pick: () => scene(7), details: () => { throw error; }, sharp: () => Jpeg(9) }), song = h.seed('av233', { thumbnailURL: FIRST, height: 360 }); await h.open().Run();
+    assert.equal(h.details.length, 1); assert.equal(h.sharp.length, 0); assert.equal(cover(h, song), Jpeg(1));
+    assert.deepEqual(h.get(song).thumbnailPick, { rule: THUMBNAIL_RULE, face: 'anime', scanned: true, ...(waits ? { wait: true, rough: 7 } : {}) });
+  }
 });
 
 test('songs whose picture stays are marked together, and failures leave the picture for the next start', async t => {
