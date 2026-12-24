@@ -268,7 +268,7 @@ struct PlaylistDetail: View {
                 Toggle("子プレイリストも対象にする", isOn: $includeChildArtwork).disabled(parent?.childIds.isEmpty != false)
                 Button("未取得のサムネイルのみ取得") { refreshArtwork(reselect: false) }
                 Button("すべてのサムネイルを選び直す") { refreshArtwork(reselect: true) }
-                Text("選び直しでは、人物の顔がある画像を優先します。新しい画像を用意できない曲は、今の画像が残ります。同じ曲の画像はほかのリストでも更新されます。進捗は設定から確認できます。").font(.footnote)
+                Text("選び直しでは、作品の題名ロゴかキャラがはっきり分かる画像を選びます。新しい画像を用意できない曲は、今の画像が残ります。同じ曲の画像はほかのリストでも更新されます。進捗は設定から確認できます。").font(.footnote)
             }
             .scrollContentBackground(.hidden)
             .background(Theme.background)

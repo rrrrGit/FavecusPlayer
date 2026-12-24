@@ -9,6 +9,7 @@ const { Needs, Skip } = require('../support/env.cjs');
 const { FRAME_W, FRAME_H, FRAME_BYTES, SceneShots, SceneDetail, LogoCrop } = require('../../src/core/media/scene-shots.cjs');
 const { SceneNet, ShrinkForNet, LoadSceneNet } = require('../../src/core/media/scene-net.cjs');
 const { ReadFrames, ReadOne, Parts, ScanParts, Pad, ChooseThumbnail, SameImage } = require('../../src/core/media/scene-scan.cjs');
+const { SceneImage } = require('../../src/core/media/thumbnail.cjs');
 const { ScenePicks } = require('../../src/core/media/scene-picks.cjs');
 const { WindowsFaces } = require('../../src/core/media/windows-face.cjs');
 const { ThumbnailPicker } = require('../../src/core/media/thumbnail-picker.cjs');
@@ -28,7 +29,7 @@ const Reader = (cover, videos = {}, calls = [], size = [FRAME_W, FRAME_H]) => as
   const name = path.basename(args[args.indexOf('-i') + 1]), frames = (videos[name] || []).flatMap(([rgb, seconds]) => Array(seconds * 2).fill(rgb));
   if (!args.includes('-vf')) { calls.push('info'); throw Object.assign(new Error('no output'), { log: `Duration: 00:00:${(frames.length / 2).toFixed(2)}, start: 0` }); }
   if (!frames.length) throw new Error('broken video');
-  const from = args.includes('-ss') ? Math.round(Number(args[args.indexOf('-ss') + 1]) * 100) / 100 : 0;
+  const from = Math.round(((args.includes('-ss') ? Number(args[args.indexOf('-ss') + 1]) : 0) + Number(/gte\(t,([\d.]+)\)/.exec(args.at(args.indexOf('-vf') + 1))?.[1] || 0)) * 100) / 100;
   if (args.includes('-frames:v')) { calls.push(`frame ${name} ${from}`); onFrame(frames[Math.floor(from * 2)], FRAME_W, FRAME_H); return ''; }
   calls.push(`video ${name}`); for (const rgb of frames) onFrame(rgb.subarray(0, size[0] * size[1] * 3), ...size); return '';
 };
@@ -48,7 +49,7 @@ test('a video is split where the picture changes, a subtitle does not split it, 
   assert.deepEqual(Run([[one, 10], [two, 6]]).map(({ seconds, held }) => [seconds, held]), [[4.5, 5], [7.5, 3]], '題名は少しずつ現れるため、場面の後ろのほうを代表にする');
   const [scene, ...rest] = Run([[subtitled, 8], [one, 4], [subtitled, 8]]); assert.equal(rest.length, 0, '字幕が替わっただけでは分けない'); assert.equal(scene.held, 10); assert.ok(scene.frame.equals(one), '字幕の少ないコマを代表にする');
   const again = Run([[one, 4], [two, 4], [one, 4]]); assert.deepEqual(again.map(item => item.held), [4, 2], '同じ絵は1つにまとめ、出ていた時間を足す');
-  const many = Run(Array.from({ length: 300 }, (_, i) => [Buffer.from(DrawFrame({ base: [i * 7 % 256, i * 31 % 256, i * 101 % 256] })), i === 5 ? 6 : 2])); assert.ok(many.length <= 260); assert.ok(many.some(item => item.held >= 3 && item.seconds < 8), '長く出ていた場面は捨てない');
+  const many = Run(Array.from({ length: 300 }, (_, i) => [Picture(i), i === 5 ? 6 : 2])); assert.equal(many.length, 260, '場面が多すぎるときは減らす'); assert.equal(many.filter(item => item.held >= 3).length, 1, '長く出ていた場面は捨てない');
 });
 
 test('a calm picture with only a title is cropped around the title, and other pictures are left alone', () => {
@@ -72,6 +73,22 @@ test('an ordinary video is read from start to end, and a very long one in its op
   assert.deepEqual(Parts('a', 300), [{ file: 'a', start: 0, length: null, offset: 0 }]); assert.deepEqual(Parts('a', 0), [{ file: 'a', start: 0, length: null, offset: 0 }]);
   const long = Parts('a', 7200); assert.deepEqual(long[0], { file: 'a', start: 0, length: 240, offset: 0 }); assert.deepEqual(long.at(-1), { file: 'a', start: 7080, length: null, offset: 7080 });
   assert.equal(long.length, 42); assert.ok(long.every((part, i) => !i || part.start > long[i - 1].start)); assert.ok(long.reduce((sum, part) => sum + (part.length || 120), 0) < 600);
+});
+
+test('each part of a long video is read from its own place, a jump is not counted as time on screen, and a file without pictures is given up at once', async () => {
+  const starts = [], read = async ({ args, onFrame }) => { starts.push(args.includes('-ss') ? Number(args[args.indexOf('-ss') + 1]) : 0); for (let i = 0; i < 4; i++) onFrame(Picture(1), FRAME_W, FRAME_H); };
+  const { shots } = await ScanParts({ ffmpeg: 'x', parts: Parts('a.mp4', 7200), read }); assert.deepEqual(starts, Parts('a.mp4', 7200).map(part => part.start)); assert.deepEqual(shots.map(shot => shot.held), [starts.length * 2], '間の、読んでいない時間は数えない');
+  let asked = 0; await assert.rejects(ScanParts({ ffmpeg: 'x', parts: Parts('a.mp3', 7200), read: async () => { asked++; throw new Error('no picture'); } }), /no picture/); assert.equal(asked, 1);
+  const kept = await ScanParts({ ffmpeg: 'x', parts: Parts('a.mp4', 7200), read: async options => { if (++asked === 4) throw new Error('broken part'); return read(options); } }); assert.equal(kept.shots[0].held, (starts.length / 2 - .5) * 2, '途中の一部だけが読めなくても、残りを読む');
+});
+
+test('a 4:3 cover is recognised as the same picture as the scene with black bars at its sides', async () => {
+  const wide = Buffer.from(DrawFrame({ base: [60, 90, 120], shapes: [[50, 0, 25, 180, 250, 240, 230, 0], [110, 0, 20, 180, 10, 20, 30, 0], [170, 0, 25, 180, 250, 240, 230, 0], [240, 0, 25, 180, 10, 20, 30, 0]] })), scene = Buffer.from(wide), inner = Buffer.alloc(240 * FRAME_H * 3);
+  for (let y = 0; y < FRAME_H; y++) { const at = y * FRAME_W * 3; scene.fill(0, at, at + 120); scene.fill(0, at + 840, at + 960); wide.copy(inner, y * 720, at + 120, at + 840); }
+  // 今の画像は最初に調べる。場面のほうが点は高いが、同じ絵なら今の画像を残す
+  const Net = () => { let asked = 0; return { Glance: () => ({ title: .9, brand: 0, person: 0 }), Score: () => ({ title: asked++ ? .95 : .4, brand: 0, person: 0 }) }; }, scenes = Reader(null, { 'song.mp4': [[scene, 6]] });
+  const read = async options => { if (!options.input) return scenes(options); options.onFrame(inner, 240, FRAME_H); return ''; };
+  assert.equal((await Choose(Picture(1), null, { net: Net(), read })).use, 'cover'); assert.equal((await Choose(Picture(1), null, { net: Net(), read: async options => options.input ? options.onFrame(Picture(7), FRAME_W, FRAME_H) : scenes(options) })).use, 'scene');
 });
 
 test('a scene whose title can be read replaces an unclear cover, and a clear published cover stays', async () => {
@@ -196,6 +213,14 @@ test('a real video is scanned in the worker and its scene time is returned', Ski
   const moving = path.join(dir, 'b.mp4'), fit = 'scale=320:180:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=area'; assert.equal(spawnSync('/usr/bin/ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:d=4:r=24000/1001', '-vf', 'hue=h=t*90', '-pix_fmt', 'yuv420p', moving]).status, 0);
   const { shots } = await ScanParts({ ffmpeg: '/usr/bin/ffmpeg', parts: [{ file: moving }] }); assert.ok(shots.length > 1);
   for (const { seconds, frame } of shots) assert.ok((await ReadOne({ ffmpeg: '/usr/bin/ffmpeg', file: moving, seconds, fit })).rgb.equals(frame), String(seconds));
+  // コマの間隔が一定でない動画（Bフレームあり）でも、次の場面を取り出さない
+  const uneven = path.join(dir, 'c.mp4'); assert.equal(spawnSync('/usr/bin/ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:d=12:r=24', '-vf', "hue=h=t*300,setpts='(N/24+0.4*floor(N/7)+0.03*mod(N,3))/TB'", '-fps_mode', 'vfr', '-c:v', 'libx264', '-g', '48', '-bf', '3', '-pix_fmt', 'yuv420p', uneven]).status, 0);
+  const jumps = await ScanParts({ ffmpeg: '/usr/bin/ffmpeg', parts: [{ file: uneven }] }); assert.ok(jumps.shots.length > 5);
+  for (const { seconds, frame } of jumps.shots) assert.ok((await ReadOne({ ffmpeg: '/usr/bin/ffmpeg', file: uneven, seconds, fit })).rgb.equals(frame), `間隔が変わる動画 ${seconds}`);
+  // 切り抜き：左下の4分の1だけが赤い動画から、その範囲を取り出す
+  const corner = path.join(dir, 'd.mp4'); assert.equal(spawnSync('/usr/bin/ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=320x180:d=3:r=10', '-vf', 'drawbox=x=0:y=90:w=160:h=90:color=red:t=fill', '-pix_fmt', 'yuv444p', corner]).status, 0);
+  const cut = Buffer.from((await SceneImage('/usr/bin/ffmpeg', corner, 2.5, { crop: [0.05, 0.6, 0.4, 0.3] })).split(',')[1], 'base64'), part = await ReadOne({ ffmpeg: '/usr/bin/ffmpeg', image: cut, fit: 'scale=iw:ih' });
+  assert.deepEqual([part.width, part.height], [128, 54]); for (let i = 0; i < part.rgb.length; i += 3) assert.ok(part.rgb[i] > 200 && part.rgb[i + 2] < 60, '切り抜く範囲がずれていない');
   const picker = new ThumbnailPicker({ ffmpeg: '/usr/bin/ffmpeg' }); t.after(() => picker.Close());
   const chosen = await picker.Pick({ file, duration: 10 });
   assert.equal(chosen.use, 'scene'); assert.ok(chosen.seconds >= 5, String(chosen.seconds)); assert.equal(chosen.flat, true);

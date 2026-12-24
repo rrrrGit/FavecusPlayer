@@ -638,7 +638,11 @@ class OfflineLibrary {
           } else if (upgraded?.improved) {
             record.thumbnailImproved = true;
           }
-          if (upgraded?.pick) record.thumbnailPick = { rule: THUMBNAIL_RULE, ...upgraded.pick };
+          if (upgraded?.pick) {
+            // 画像が前のままなら（音声を先に保存した曲など）、場面の印と、高画質の画像の取得待ちの印も引き継ぐ
+            const { scene, rough, crop } = coverData && upgraded.image === coverData && record.thumbnailPick || {};
+            record.thumbnailPick = { rule: THUMBNAIL_RULE, ...(scene ? { scene } : {}), ...(rough === undefined ? {} : { rough, ...(crop ? { crop } : {}) }), ...upgraded.pick };
+          }
         } catch (error) {
           if (signal.aborted) throw error;
         }

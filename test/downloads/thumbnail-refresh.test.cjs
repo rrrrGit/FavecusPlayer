@@ -167,6 +167,11 @@ test('a refusal during any part of a save stops the background requests of the s
   const broken = Saving(t, { transfer: async () => { throw Object.assign(new Error('途中で切れました。'), { code: 'ENOSPC' }); } }); await broken.save('av293'); assert.ok(!broken.library.limited, '空き容量の不足は、制限の応答ではない');
 });
 
+test('a scene chosen for the audio is still known as a scene when the video is judged and the picture stays', async t => {
+  const h = Fixture(t, { pick: () => keep('title') }), record = h.seed('av40', { thumbnailPick: { rule: THUMBNAIL_RULE, found: 'title', scanned: false, scene: true } }), refresh = h.open();
+  await refresh.Run(); assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'title', scanned: true, scene: true }); assert.equal(h.asked[0].official, false);
+});
+
 test('songs whose picture stays are marked together, and failures leave the picture for the next start', async t => {
   let writes = 0; const h = Fixture(t, { pick: request => /av3/.test(request.file) ? new Error('ffmpeg') : keep(/av1/.test(request.file) ? 'real' : null) });
   const songs = [h.seed('av1'), h.seed('av2'), h.seed('av3')], commit = h.library.CommitRecords.bind(h.library); h.library.CommitRecords = (...args) => { writes++; return commit(...args); };

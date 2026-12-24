@@ -168,7 +168,7 @@ async function SharpScene({ fetch, ffmpeg, same, stream, seconds, crop = null, r
 // pick・same：ThumbnailPicker の Pick・Same。official：image が、公開されている動画のサムネイルのとき true。
 // report：配信から取得できなかった理由（診断の記録用。黙って手元の画質に替えると、不具合に気づけない）。
 // 戻り値：{ image, improved, source, seconds?, pick: { found, scanned, scene?, rough?, crop? } }。image は、替えないとき今の画像のまま。
-const SHARP_HEIGHT = 1080;
+const SHARP_HEIGHT = 1080, MAX_PROBE_FAILURES = 2;
 async function ImproveDownloadedThumbnail({ fetch, ffmpeg, pick, same, image = null, official = false, file, kind, height = 0, duration = 0, thumbnailVideo = null, probeVideo = null, referer = '', signal, refused = false, report = () => {}, localExtract = SceneImage, dashExtractor, probeExtractor }) {
   const keep = (found, scanned) => ({ image, improved: !!image, source: 'cover', pick: { found, scanned } });
   const extractorFor = stream => CreateDashFrameExtractor({ fetch, ffmpeg, stream, referer, signal });
@@ -190,7 +190,7 @@ async function ImproveDownloadedThumbnail({ fetch, ffmpeg, pick, same, image = n
   if (kind === 'audio') {
     const cover = image ? await pick({ image, official, signal }) : null, stream = probeVideo || thumbnailVideo;
     if (cover?.found || !(stream || probeExtractor)) return keep(cover?.found || null, false);
-    const extractor = probeExtractor || extractorFor(stream), folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'favecus-scenes-')), clips = []; let reported = false;
+    const extractor = probeExtractor || extractorFor(stream), folder = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'favecus-scenes-')), clips = []; let failures = 0;
     try {
       for (const seconds of ProbeTimes(duration)) {
         signal?.throwIfAborted?.();
@@ -198,7 +198,7 @@ async function ImproveDownloadedThumbnail({ fetch, ffmpeg, pick, same, image = n
         try {
           const clip = await extractor.ClipAt(seconds); if (!clip || clips.some(known => known.offset === clip.start)) continue;
           const target = path.join(folder, `${clips.length}.mp4`); await fs.promises.writeFile(target, clip.bytes, { flag: 'wx' }); clips.push({ file: target, offset: clip.start, end: clip.end });
-        } catch (error) { if (signal?.aborted) throw error; if (!reported) report(error); reported = true; if (error?.stopBatch) throw error; }
+        } catch (error) { if (signal?.aborted) throw error; if (!failures) report(error); if (error?.stopBatch) throw error; if (++failures === MAX_PROBE_FAILURES) break; } // 1か所の失敗は飛ばす。続くときは通信できないとみなし、取得できた分から選ぶ
       }
       if (!clips.length) return keep(null, false);
       const chosen = await pick({ image, official, clips: clips.map(({ file: target, offset }) => ({ file: target, offset })), signal });

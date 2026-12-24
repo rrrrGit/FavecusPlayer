@@ -1,7 +1,7 @@
 'use strict';
 // 1コマに「作品の題名ロゴ」「会社などのロゴ」「はっきり分かる人物」が写っているかを見分ける、小さな畳み込みの判別器（計算だけ。学習はしない）。
 // iPhone版の Artwork/SceneNet.swift と同じ計算をする。重み（scene-net.json）は、このアプリのために自作・学習したもので、PC版とiPhone版で共用する。
-// 学習の方法と、もとにした画像の扱いは docs/DESIGN.md。shared/fixtures/cases.json の sceneNet で、両方の結果が同じことを確かめる。
+// 学習の方法と、もとにした画像の扱いは docs/DESIGN.md。shared/fixtures/scenes.json で、両方の結果が同じことを確かめる。
 const fs = require('node:fs');
 const path = require('node:path');
 const { FRAME_W, FRAME_H } = require('./scene-shots.cjs');
@@ -93,4 +93,4 @@ class SceneNet {
 }
 let shared = null;
 const LoadSceneNet = () => shared ||= new SceneNet(JSON.parse(fs.readFileSync(path.join(__dirname, 'scene-net.json'), 'utf8')));
-module.exports = { NET_W, NET_H, ShrinkForNet, SceneNet, LoadSceneNet };
+module.exports = { ShrinkForNet, SceneNet, LoadSceneNet };

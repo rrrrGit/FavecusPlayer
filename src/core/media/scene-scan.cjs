@@ -4,7 +4,7 @@
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { FrameQuality, SeekTo } = require('./thumbnail.cjs');
+const { FrameQuality, FrameAt } = require('./thumbnail.cjs');
 const { DetectAnimeFaces, FaceBonus } = require('./anime-face.cjs');
 const { FRAME_W, FRAME_H, FRAME_BYTES, FRAMES_PER_SECOND, SceneShots, SceneDetail, LogoCrop, LyricAmount } = require('./scene-shots.cjs');
 const { ShrinkForNet, LoadSceneNet } = require('./scene-net.cjs');
@@ -106,8 +106,8 @@ const Local = ['-nostdin', '-protocol_whitelist', 'file,pipe'];
 
 // 1枚の画像を読む。image：画像のバイト列、または file・seconds：動画の1コマ。戻り値：{ rgb, width, height }
 async function ReadOne({ ffmpeg, image = null, file = null, seconds = 0, fit, signal, read = ReadFrames }) {
-  let found = null; const source = image ? ['-i', 'pipe:0'] : [...Local, ...SeekTo(seconds), '-i', path.resolve(file)];
-  await read({ ffmpeg, signal, input: image, args: ['-v', 'error', ...source, '-map', '0:v:0', '-frames:v', '1', '-vf', fit, ...Output], onFrame: (rgb, width, height) => { found ||= { rgb: Buffer.from(rgb), width, height }; } });
+  let found = null; const { seek, select } = FrameAt(image ? 0 : seconds), source = image ? ['-i', 'pipe:0'] : [...Local, ...seek, '-i', path.resolve(file)];
+  await read({ ffmpeg, signal, input: image, args: ['-v', 'error', ...source, '-map', '0:v:0', '-frames:v', '1', '-vf', select + fit, ...Output], onFrame: (rgb, width, height) => { found ||= { rgb: Buffer.from(rgb), width, height }; } });
   if (!found) throw new Error('画像を読み取れませんでした。');
   return found;
 }
@@ -144,12 +144,13 @@ class FrameTimes {
 // 動画を最初から最後まで読み、場面に分ける。parts：[{ file, start（読み始める秒）, length, offset（動画全体の中での位置） }]。戻り値：{ shots: [{ seconds, held, frame }], wide（黒い余白を足していない、16:9の動画） }。
 // seconds は、調べたコマそのものの時刻。1コマでもずれると、切り替わったあとの別の場面を画像にしてしまうため、割り算で求めず、FFmpegの記録から読む。
 async function ScanParts({ ffmpeg, parts, signal, read = ReadFrames }) {
-  const shots = new SceneShots(), times = []; let failure = null, wide = true;
+  const shots = new SceneShots(), times = []; let failure = null, wide = true, unreadable = null;
   for (const { file, start = 0, length = null, offset = 0 } of parts) {
+    if (file === unreadable) continue; // 最初の部分から1コマも読めないファイル（映像のない長い音声など）は、残りの部分も読まない
     let index = 0; const shown = new FrameTimes(); shots.Break();
     const args = ['-hide_banner', '-nostats', '-v', 'info', ...Local, '-threads', '2', '-skip_frame', 'noref', ...(start > 0 ? ['-ss', start.toFixed(3)] : []), ...(length ? ['-t', length.toFixed(3)] : []), '-i', path.resolve(file), '-map', '0:v:0', '-vf', `showinfo=checksum=0,fps=${FRAMES_PER_SECOND}:round=up,${FitFrame}`, '-fps_mode', 'passthrough', ...Output];
     try { await read({ ffmpeg, signal, args, onLog: text => shown.Read(text), onFrame: (rgb, width, height) => { shots.Add(Pad(rgb, width, height), offset + index++ / FRAMES_PER_SECOND); wide &&= width === FRAME_W && height === FRAME_H; } }); }
-    catch (error) { if (signal?.aborted) throw error; failure = error; }
+    catch (error) { if (signal?.aborted) throw error; failure = error; if (!index && !times.length) unreadable = file; }
     for (const time of shown.Shown(index)) times.push(offset + time);
   }
   if (!times.length && failure) throw failure; // 一部だけ読めなかったときは、読めた場面から選ぶ

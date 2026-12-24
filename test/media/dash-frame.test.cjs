@@ -214,6 +214,7 @@ test('ImproveDownloadedThumbnail looks into the stream for audio only when the p
 
   const none = await run([cover(null), cover(null)]); assert.deepEqual([none.image, none.pick, dash], ['cover', { found: null, scanned: false }, []]);
   const offline = await run([cover(null)], { probeExtractor: { async ClipAt() { return null; } } }); assert.equal(offline.image, 'cover'); assert.equal(asked.length, 1);
+  const down = await run([cover(null)], { probeExtractor: { async ClipAt(seconds) { probe.push(seconds); throw new Error('timeout'); } } }); assert.deepEqual([down.image, probe.length, asked.length], ['cover', 2, 1], '通信できないときは、残りの場所を試し続けない');
   await assert.rejects(run([cover(null)], { probeExtractor: { async ClipAt() { throw Object.assign(new Error('412'), { stopBatch: true }); } } }), /412/);
   const stream = await run([cover(null)], { probeExtractor: null, probeVideo: null, thumbnailVideo: null }); assert.deepEqual([stream.image, asked.length], ['cover', 1], '配信先がなければ今の画像のまま');
   // 1つの長い区間に、次の時刻も入っていれば、もう一度は取得しない
@@ -319,6 +320,26 @@ test('a scene chosen when the video is added later also replaces the picture of 
   assert.deepEqual(asked, [['audio', PNG_DATA_URL], ['video', PNG_DATA_URL]], '動画が保存されたら、中を調べて決め直す');
   for (const record of [audio, video]) { assert.equal(record.thumbnail.file, video.thumbnail.file); assert.equal(lib.Cover(record.token), scene); assert.deepEqual(record.thumbnailPick, { rule: THUMBNAIL_RULE, found: 'title', scanned: true, scene: true }); }
   assert.equal(fs.readdirSync(path.dirname(video.path)).filter(name => name.includes('.thumbnail-')).length, 1, '前の画像は残らない');
+});
+
+test('a rough scene saved with the audio keeps its marks when the video is added later and the picture stays, so it is made sharp afterwards', async t => {
+  const url = 'https://www.bilibili.com/video/BV1xx411c7mD/', crop = [0.1, 0.1, 0.8, 0.8], sharp = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString('base64')}`;
+  const Kept = async answer => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-rough-later-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const lib = new OfflineLibrary({
+      directory: path.join(dir, 'dl'), settingsFile: path.join(dir, 'settings.json'), ffmpeg: path.join(dir, 'ffmpeg.exe'), fetch: async () => new Response(PNG_1X1),
+      libraryData: () => ({ settings: { mergeAudioVideo: false }, playlists: [{ id: 'p1', name: 'List', entries: [] }], videoAliases: [] }),
+      resolve: async (_entry, kind) => ({ layout: 'dash', kind, height: kind === 'video' ? 720 : null, duration: 120, url, aliases: [url], thumbnailURL: 'https://i0.hdslb.com/bfs/archive/cover.png', streams: [{ urls: ['https://upos.bilivideo.com/a.m4s'], size: 50 }] }),
+      transfer: async (_fetch, _stream, file) => { fs.writeFileSync(file, 'media-bytes'); return 11; }, assemble: async (_ffmpeg, _plan, _files, output) => { fs.writeFileSync(output, 'assembled'); return 120; },
+      thumbnail: async () => PNG_DATA_URL,
+      improveCover: async ({ plan, coverData }) => plan.kind === 'video' ? answer(coverData) : { image: PNG_DATA_URL, improved: true, pick: { found: 'title', scanned: false, scene: true, rough: 31.5, crop } }
+    });
+    fs.writeFileSync(lib.ffmpeg, 'stub');
+    const entry = { id: 'e1', type: 'bilibili', title: 'Test', url, videoId: 'BV1xx411c7mD', part: 1, playlistId: 'p1' }, Save = async kind => { lib.Start([entry], { kind, height: 720, playlistId: 'p1', playlistName: 'List' }); await lib.done; return lib.Find(entry, 'video', true); };
+    await Save('audio'); return Save('video');
+  };
+  const kept = await Kept(coverData => ({ image: coverData, improved: true, pick: { found: 'title', scanned: true } })); assert.deepEqual(kept.thumbnailPick, { rule: THUMBNAIL_RULE, found: 'title', scanned: true, scene: true, rough: 31.5, crop }); assert.equal(IsOfficialCover(kept), false, '場面の画像を、公開されているサムネイルとみなさない');
+  const replaced = await Kept(() => ({ image: sharp, improved: true, pick: { found: 'title', scanned: true, scene: true } })); assert.deepEqual(replaced.thumbnailPick, { rule: THUMBNAIL_RULE, found: 'title', scanned: true, scene: true }, '画像が替わったら、前の印は残さない');
 });
 
 test('Adding video after audio preserves the exact same cover image and keeps a single thumbnail file on disk', async t => {

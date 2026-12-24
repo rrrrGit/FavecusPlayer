@@ -1,6 +1,6 @@
 'use strict';
 // 動画を場面に分け、場面ごとに代表の1コマを選ぶ計算（端末の機能を使わない）。iPhone版の Artwork/SceneShots.swift と同じ計算をする。
-// shared/fixtures/cases.json の sceneShots で、両方の結果が同じことを確かめる。
+// shared/fixtures/scenes.json で、両方の結果が同じことを確かめる。
 //
 // ・コマは 320×180（RGB、1画素3バイト）。動画全体を FRAMES_PER_SECOND の間隔で、最初から最後まで順に渡す。
 //   題名の画面は最後の数秒に出ることが多く、2〜5秒しか続かないため、間引いたり、最初と最後を避けたりしない。
@@ -112,4 +112,4 @@ class SceneShots {
   // 戻り値：[{ seconds, index（Add で何番目に渡したコマか）, held（出ていた秒数の合計）, frame }]（見つけた順）
   Finish() { this.Close(); return this.scenes.map(({ seconds, index, held, frame }) => ({ seconds, index, held, frame })); }
 }
-module.exports = { FRAME_W, FRAME_H, FRAME_BYTES, FRAMES_PER_SECOND, SceneGrid, GridDistance, LyricAmount, SceneDetail, LogoCrop, SceneShots };
+module.exports = { FRAME_W, FRAME_H, FRAME_BYTES, FRAMES_PER_SECOND, LyricAmount, SceneDetail, LogoCrop, SceneShots };

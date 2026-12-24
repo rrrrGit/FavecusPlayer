@@ -1271,7 +1271,7 @@ final class DownloadService: ObservableObject, MediaProvider {
                 if let failure = job.hevcFailure { record.codecNote = "HEVCを結合できず、\(saved)で保存しました：\(failure)" }
                 else if job.preferHevc, job.codec == nil { record.codecNote = "HEVCの配信がないため、\(saved)で保存しました。" }
             }
-            // サムネイル（規則は ThumbnailRule）：動画は保存したファイルの中を調べ、選んだ1場面だけを高画質の配信から取り出す。音声だけの保存は、表紙に顔がないときだけ、低画質の数場面を部分取得して調べる
+            // サムネイル（規則は ThumbnailRule）：動画は保存したファイルの中を調べ、選んだ1場面だけを高画質の配信から取り出す。音声だけの保存は、表紙で題名も人物も分からないときだけ、低画質の数か所を部分取得して調べる
             if let artwork {
                 let key = job.key, length = job.duration, thumbURL = job.thumbnailURL, thumbVideo = job.thumbnailVideo, probeVideo = job.probeVideo, referer = job.referer, quality = job.quality
                 if job.kind == "video" {

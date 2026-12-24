@@ -32,19 +32,25 @@ async function RemoteImage(fetch, url, signal) {
   } finally { await reader.cancel().catch(() => {}); }
   return ImageData(Buffer.concat(chunks));
 }
-// 動画の seconds の時刻のコマから読み始める指定。時刻の端数の丸めで次のコマへずれないよう、ほんの少し手前を指す（コマの間隔より十分小さい）。
-const SeekTo = seconds => seconds > 0.004 ? ['-ss', (seconds - 0.004).toFixed(3)] : [];
+// 動画の seconds の時刻のコマを読む指定。seek：入力の前に付ける引数、select：最初に付けるフィルター。
+// その時刻を -ss で直接指すと、コマの間隔が一定でない動画では、後ろのキーフレーム（次の場面）が返ることがある。2秒手前から読み、その時刻以後の最初のコマを選ぶ。
+// 0.004秒は、時刻の端数の丸めの分（コマの間隔より十分小さい）。
+function FrameAt(seconds) {
+  if (!(seconds > 0.004)) return { seek: [], select: '' };
+  const start = seconds > 2 ? (seconds - 2).toFixed(3) : null;
+  return { seek: start ? ['-ss', start] : [], select: `select='gte(t,${(seconds - 0.004 - Number(start)).toFixed(3)})',` };
+}
 function LocalImage(executable, file, seconds = 0, options = {}) {
   const maxSide = Number.isFinite(options?.maxSide) && options.maxSide > 0 ? Math.round(options.maxSide) : 1920;
   const format = options?.format === 'jpeg' ? 'jpeg' : 'png';
-  const signal = options?.signal || null;
+  const signal = options?.signal || null, { seek, select } = FrameAt(seconds);
   const crop = options?.crop ? `crop=${['iw', 'ih', 'iw', 'ih'].map((side, i) => `${side}*${Number(options.crop[[2, 3, 0, 1][i]]).toFixed(3)}`).join(':')},` : '';
   const outputArgs = format === 'jpeg'
     ? ['-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', '2', 'pipe:1']
     : ['-f', 'image2pipe', '-c:v', 'png', 'pipe:1'];
   if (signal?.aborted) return Promise.reject(signal.reason || new Error('サムネイルの作成を中止しました。'));
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, ['-nostdin', '-v', 'error', ...SeekTo(seconds), '-protocol_whitelist', 'file,pipe', '-i', path.resolve(file), '-map', '0:v:0', '-frames:v', '1', '-vf', `${crop}scale='min(${maxSide},iw)':'min(${maxSide},ih)':force_original_aspect_ratio=decrease`, ...outputArgs], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = spawn(executable, ['-nostdin', '-v', 'error', ...seek, '-protocol_whitelist', 'file,pipe', '-i', path.resolve(file), '-map', '0:v:0', '-frames:v', '1', '-vf', `${select}${crop}scale='min(${maxSide},iw)':'min(${maxSide},ih)':force_original_aspect_ratio=decrease`, ...outputArgs], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     let size = 0, settled = false; const chunks = [];
     const onAbort = () => { try { child.kill(); } catch {} finish(signal.reason || new Error('サムネイルの作成を中止しました。')); };
     const finish = (error, data) => {
@@ -279,4 +285,4 @@ class Thumbnails {
     this.pending.set(key, task); return task;
   }
 }
-module.exports = { Thumbnails, ImageURL, ImageData, RemoteImage, SeekTo, LocalImage, SceneImage, SmallImage, FlatScore, IsFlatScore, IsPoorScore, FrameQuality };
+module.exports = { Thumbnails, ImageURL, ImageData, RemoteImage, FrameAt, LocalImage, SceneImage, SmallImage, FlatScore, IsFlatScore, IsPoorScore, FrameQuality };
