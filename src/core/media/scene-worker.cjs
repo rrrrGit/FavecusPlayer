@@ -1,7 +1,7 @@
 'use strict';
 // サムネイルの場面選びを行う別スレッド。thumbnail-picker.cjs から起動する。1件ずつ順に処理する。
 const { parentPort, workerData } = require('node:worker_threads');
-const { ChooseThumbnail } = require('./scene-scan.cjs');
+const { ChooseThumbnail, SameImage } = require('./scene-scan.cjs');
 const { WindowsFaces } = require('./windows-face.cjs');
 
 const faces = new WindowsFaces(), jobs = new Map(); let tail = Promise.resolve();
@@ -11,7 +11,8 @@ parentPort.on('message', message => {
   const { id, request } = message, controller = new AbortController(); jobs.set(id, controller);
   tail = tail.then(async () => {
     try {
-      const value = await ChooseThumbnail({ ffmpeg: workerData.ffmpeg, faces, signal: controller.signal, ...request, image: request.image ? Buffer.from(request.image) : null, frames: request.frames?.map(frame => ({ ...frame, image: Buffer.from(frame.image) })) });
+      const Image = bytes => bytes ? Buffer.from(bytes) : null, common = { ffmpeg: workerData.ffmpeg, signal: controller.signal };
+      const value = message.op === 'same' ? await SameImage({ ...common, a: Image(request.a), b: Image(request.b) }) : await ChooseThumbnail({ ...common, faces, ...request, image: Image(request.image) });
       parentPort.postMessage({ id, value });
     } catch (error) { parentPort.postMessage({ id, error: String(error?.message || error) }); }
     finally { jobs.delete(id); }

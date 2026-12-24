@@ -88,14 +88,13 @@ const CALLS = {
   BiliSign: (query, images, now) => bilibili.SignQuery(query, images, now),
   BiliMediaURL: raw => bilibili.MediaURL(raw),
   BiliCoverURL: (details, page) => bilibili.CoverURL(details, (details?.pages || []).find(item => item.page === page)),
-  BiliFrameTarget: duration => bilibili.FrameTarget(duration),
-  BiliShotCell: spec => bilibili.ShotCell(spec.shot, spec.target, spec.duration),
   BiliSelect: (info, kind, height, options) => bilibili.SelectStreams(info, kind, height, options),
   // サムネイルの選び方。iPhone版は同じ規則をSwiftで持ち（ThumbnailRule.swift）、ArtworkTests が同じ例で照合する。
   // 画像の明るさ（16×16）は、1画素2桁の16進数の文字列で渡す。
   ThumbnailPick: (cover, scenes) => thumbnailRule.PickThumbnail(cover, scenes),
-  ThumbnailTimes: (duration, limit) => thumbnailRule.SceneTimes(duration, limit),
-  ThumbnailCoverFace: (faces, ratio) => thumbnailRule.CoverFace(faces, ratio),
+  ThumbnailShortlist: scenes => thumbnailRule.Shortlist(scenes),
+  ThumbnailScore: spec => { const { title, person, total } = thumbnailRule.SceneScore(spec), Round = value => Math.round(value * 1e6) / 1e6; return [Round(title), Round(person), Round(total), thumbnailRule.LogoOnly({ title, person })]; },
+  ThumbnailTimes: duration => thumbnailRule.ProbeTimes(duration),
   ThumbnailRealFace: (width, centerX) => thumbnailRule.RealFaceBonus(width, centerX),
   ThumbnailSamePrint: (a, b) => thumbnailRule.SamePrint(...[a, b].map(hex => (hex.match(/../g) || []).map(value => parseInt(value, 16)))),
   // 通信の順番：決まった応答を順に渡し、要求（endpoint・query）と最終結果を返す。
@@ -243,7 +242,6 @@ const SyncVerifyCode = json => Json(() => syncRuntime.VerifyCode(json ? JSON.par
 const BiliResolveAsync = json => Json(() => biliRuntime.Resolve(JSON.parse(json)));
 const BiliProfile = () => Json(() => biliRuntime.Profile());
 const BiliInfoAsync = json => Json(() => biliRuntime.Info(JSON.parse(json)));
-const BiliShotsAsync = json => Json(() => biliRuntime.Shots(JSON.parse(json)));
 const QueueSync = json => JSON.stringify(libraryApp.QueueSync(JSON.parse(json)));
 const QueuePeek = json => JSON.stringify(libraryApp.QueuePeek(JSON.parse(json)));
 const QueueInsert = json => JSON.stringify(libraryApp.QueueInsert(JSON.parse(json)));
@@ -288,4 +286,4 @@ const PlayStop = json => JSON.stringify(libraryApp.PlayStop(JSON.parse(json)));
 const TransferPrepare = json => JSON.stringify(libraryApp.TransferPrepare(JSON.parse(json)));
 const TransferImport = json => JSON.stringify(libraryApp.TransferImport(JSON.parse(json)));
 const TransferExport = json => JSON.stringify(libraryApp.TransferExport(JSON.parse(json)));
-module.exports = { RunCases, Observe, Bench, MediaKeys, LibraryOpen, LibraryApply, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, ArrangeEntries, Search, ListSearch, SongPlaces, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerTransferKey, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop, SyncOpen, SyncEnable, SyncCycle, SyncUnblock, SyncChanged, SyncReset, SyncState, SyncValidate, SyncSendCode, SyncVerifyCode, BiliResolveAsync, BiliInfoAsync, BiliShotsAsync, BiliProfile, TransferPrepare, TransferImport, TransferExport };
+module.exports = { RunCases, Observe, Bench, MediaKeys, LibraryOpen, LibraryApply, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, ArrangeEntries, Search, ListSearch, SongPlaces, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerTransferKey, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop, SyncOpen, SyncEnable, SyncCycle, SyncUnblock, SyncChanged, SyncReset, SyncState, SyncValidate, SyncSendCode, SyncVerifyCode, BiliResolveAsync, BiliInfoAsync, BiliProfile, TransferPrepare, TransferImport, TransferExport };

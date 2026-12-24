@@ -32,17 +32,19 @@ async function RemoteImage(fetch, url, signal) {
   } finally { await reader.cancel().catch(() => {}); }
   return ImageData(Buffer.concat(chunks));
 }
+// 動画の seconds の時刻のコマから読み始める指定。時刻の端数の丸めで次のコマへずれないよう、ほんの少し手前を指す（コマの間隔より十分小さい）。
+const SeekTo = seconds => seconds > 0.004 ? ['-ss', (seconds - 0.004).toFixed(3)] : [];
 function LocalImage(executable, file, seconds = 0, options = {}) {
   const maxSide = Number.isFinite(options?.maxSide) && options.maxSide > 0 ? Math.round(options.maxSide) : 1920;
   const format = options?.format === 'jpeg' ? 'jpeg' : 'png';
   const signal = options?.signal || null;
+  const crop = options?.crop ? `crop=${['iw', 'ih', 'iw', 'ih'].map((side, i) => `${side}*${Number(options.crop[[2, 3, 0, 1][i]]).toFixed(3)}`).join(':')},` : '';
   const outputArgs = format === 'jpeg'
     ? ['-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', '2', 'pipe:1']
     : ['-f', 'image2pipe', '-c:v', 'png', 'pipe:1'];
   if (signal?.aborted) return Promise.reject(signal.reason || new Error('サムネイルの作成を中止しました。'));
-  const seekSec = Number.isFinite(seconds) && seconds > 0 ? (Number.isInteger(seconds) ? String(seconds) : seconds.toFixed(3)) : '';
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, ['-nostdin', '-v', 'error', ...(seekSec ? ['-ss', seekSec] : []), '-protocol_whitelist', 'file,pipe', '-i', path.resolve(file), '-map', '0:v:0', '-frames:v', '1', '-vf', `scale='min(${maxSide},iw)':'min(${maxSide},ih)':force_original_aspect_ratio=decrease`, ...outputArgs], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = spawn(executable, ['-nostdin', '-v', 'error', ...SeekTo(seconds), '-protocol_whitelist', 'file,pipe', '-i', path.resolve(file), '-map', '0:v:0', '-frames:v', '1', '-vf', `${crop}scale='min(${maxSide},iw)':'min(${maxSide},ih)':force_original_aspect_ratio=decrease`, ...outputArgs], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     let size = 0, settled = false; const chunks = [];
     const onAbort = () => { try { child.kill(); } catch {} finish(signal.reason || new Error('サムネイルの作成を中止しました。')); };
     const finish = (error, data) => {
@@ -67,6 +69,12 @@ function LocalImage(executable, file, seconds = 0, options = {}) {
     if (signal?.aborted) onAbort();
   });
 }
+// 動画から選んだ1場面（JPEG、長辺1920pxまで）。動画の終わりぎわでコマがないときは、少し前を読む。crop：切り抜く範囲 [左, 上, 幅, 高さ]（割合。なければ全体）。
+async function SceneImage(executable, file, seconds, { crop = null, signal = null } = {}) {
+  const options = { maxSide: 1920, format: 'jpeg', crop, signal };
+  try { return await LocalImage(executable, file, seconds, options); }
+  catch (error) { if (signal?.aborted || !(seconds > 0)) throw error; return LocalImage(executable, file, Math.max(0, seconds - 0.6), options); }
+}
 // 一覧・カード共通の縮小プレビュー画像（元アスペクト比のまま長辺上限320px）。1曲1系統のみキャッシュし、1:1枠は表示側CSSで中央切り抜きする。
 function SmallImage(data, nativeImage, options = {}) {
   const image = nativeImage.createFromDataURL(data);
@@ -78,102 +86,6 @@ function SmallImage(data, nativeImage, options = {}) {
   const resized = image.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: 'good' });
   const bytes = typeof resized.toJPEG === 'function' ? resized.toJPEG(84) : resized.toPNG();
   return ImageData(bytes);
-}
-// 1:1切り抜きが必要な互換呼び出し向け。常に中央の一定座標を切り抜く（スマートクロップは行わない）。
-function CoverImage(data, nativeImage) {
-  const image = nativeImage.createFromDataURL(data);
-  if (image.isEmpty()) return null;
-  const { width, height } = image.getSize(), side = Math.min(width, height);
-  if (!Number.isFinite(side) || side <= 0) return null;
-  const square = image.crop(CropRectForFocus(width, height, null)), out = Math.min(300, side);
-  return ImageData(square.resize({ width: out, height: out, quality: 'good' }).toJPEG(82));
-}
-function CropRectForFocus(width, height) {
-  const side = Math.min(width, height);
-  return { x: Math.floor((width - side) / 2), y: Math.floor((height - side) / 2), width: side, height: side };
-}
-// 縮小BGRAビットマップから、実際の正方形クロップ枠全体の注目度（エッジ・彩度・肌色近似・四隅ロゴ減点・上部バイアス）を比較して焦点(fx, fy)を算出する。
-// 中央にすでに主役がある構図を崩さないよう、中央スコアを有意（+12%超）に上回る偏りがあるときだけシフトする。
-function SmartFocus(bitmap, width, height) {
-  if (!bitmap || width < 4 || height < 4 || bitmap.length < width * height * 4) return { fx: 0.5, fy: 0.5 };
-  const n = width * height, luma = new Float32Array(n), weight = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const o = i * 4;
-    luma[i] = .114 * bitmap[o] + .587 * bitmap[o + 1] + .299 * bitmap[o + 2];
-  }
-  for (let y = 0; y < height; y++) {
-    const ny = (y + 0.5) / height;
-    const upperBias = 1 + 0.25 * Math.exp(-Math.pow((ny - 0.36) / 0.28, 2));
-    for (let x = 0; x < width; x++) {
-      const i = y * width + x, o = i * 4;
-      const b = bitmap[o], g = bitmap[o + 1], r = bitmap[o + 2];
-      const xl = x > 0 ? luma[i - 1] : luma[i], xr = x + 1 < width ? luma[i + 1] : luma[i];
-      const yt = y > 0 ? luma[i - width] : luma[i], yb = y + 1 < height ? luma[i + width] : luma[i];
-      const edge = (Math.abs(xr - xl) + Math.abs(yb - yt)) / 510;
-      const sat = (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
-      const skin = r >= 125 && r > g && g > b && (r - b) >= 14 && (r - b) <= 130 && g >= r * 0.52 && g <= r * 0.94 && b >= r * 0.30 ? 0.45 : 0;
-      const nx = (x + 0.5) / width;
-      // Bilibili右上透かし・左上ロゴ・下部字幕・外周余白を減点して引きずられを防ぐ
-      let mask = 1;
-      if (ny < 0.16 && (nx < 0.28 || nx > 0.72)) mask = 0.15;
-      else if (ny > 0.86 || ny < 0.05 || nx < 0.06 || nx > 0.94) mask = 0.30;
-      weight[i] = (edge * 1.4 + sat * 0.7 + skin) * mask * upperBias;
-    }
-  }
-  const side = Math.min(width, height);
-  if (width > height) {
-    const colSum = new Float64Array(width);
-    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) colSum[x] += weight[y * width + x];
-    const centerX = Math.floor((width - side) / 2);
-    let winSum = 0;
-    for (let x = 0; x < side; x++) winSum += colSum[x];
-    let bestX = 0, bestSum = winSum, centerSum = centerX === 0 ? winSum : 0;
-    for (let x = 1; x <= width - side; x++) {
-      winSum += colSum[x + side - 1] - colSum[x - 1];
-      if (x === centerX) centerSum = winSum;
-      if (winSum > bestSum) { bestSum = winSum; bestX = x; }
-    }
-    if (bestSum <= 1e-6) return { fx: 0.5, fy: 0.5 };
-    const chosenX = bestSum > centerSum * 1.12 ? bestX : centerX;
-    let yWeighted = 0, yTotal = 0;
-    for (let y = 0; y < height; y++) {
-      let rowSum = 0;
-      for (let x = chosenX; x < chosenX + side; x++) rowSum += weight[y * width + x];
-      yWeighted += ((y + 0.5) / height) * rowSum;
-      yTotal += rowSum;
-    }
-    return {
-      fx: chosenX === centerX ? 0.5 : Math.max(0.05, Math.min(0.95, (chosenX + side / 2) / width)),
-      fy: yTotal > 1e-6 ? Math.max(0.32, Math.min(0.62, yWeighted / yTotal)) : 0.5
-    };
-  }
-  if (height > width) {
-    const rowSum = new Float64Array(height);
-    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) rowSum[y] += weight[y * width + x];
-    const centerY = Math.floor((height - side) / 2);
-    let winSum = 0;
-    for (let y = 0; y < side; y++) winSum += rowSum[y];
-    let bestY = 0, bestSum = winSum, centerSum = centerY === 0 ? winSum : 0;
-    for (let y = 1; y <= height - side; y++) {
-      winSum += rowSum[y + side - 1] - rowSum[y - 1];
-      if (y === centerY) centerSum = winSum;
-      if (winSum > bestSum) { bestSum = winSum; bestY = y; }
-    }
-    if (bestSum <= 1e-6) return { fx: 0.5, fy: 0.5 };
-    const chosenY = bestSum > centerSum * 1.12 ? bestY : centerY;
-    let xWeighted = 0, xTotal = 0;
-    for (let x = 0; x < width; x++) {
-      let cSum = 0;
-      for (let y = chosenY; y < chosenY + side; y++) cSum += weight[y * width + x];
-      xWeighted += ((x + 0.5) / width) * cSum;
-      xTotal += cSum;
-    }
-    return {
-      fx: xTotal > 1e-6 ? Math.max(0.32, Math.min(0.68, xWeighted / xTotal)) : 0.5,
-      fy: chosenY === centerY ? 0.5 : Math.max(0.05, Math.min(0.95, (chosenY + side / 2) / height))
-    };
-  }
-  return { fx: 0.5, fy: 0.5 };
 }
 // 一色に近い画像（真っ白・真っ黒・単色の背景など）の判定。何の動画か分からないサムネイルを、動画の別の場面へ置き換えるために使う。
 // bitmap：小さく縮めた画像のBGRA（nativeImage.toBitmap）。輝度の標準偏差と最大・最小の差で判定する。
@@ -296,7 +208,7 @@ class Thumbnails {
   constructor(account, fetch, executable, media, options = {}) {
     this.account = account; this.fetch = fetch; this.executable = executable; this.media = media;
     this.cache = new Map(); this.pending = new Map(); this.previews = new Map(); this.resize = options.resize; this.now = options.now || Date.now;
-    this.picker = options.picker || null; this.picks = options.picks || null; this.extract = options.extract || ((file, seconds) => LocalImage(this.executable, file, seconds, { maxSide: 1920, format: 'jpeg' }));
+    this.picker = options.picker || null; this.picks = options.picks || null; this.extract = options.extract || ((file, seconds, crop) => SceneImage(this.executable, file, seconds, { crop }));
     this.concurrency = Math.max(1, Number(options.concurrency) || 5);
   }
   // 画像キャッシュは1曲1系統のみ保持する（1:1切り抜きは表示側CSSで中央固定にする）。
@@ -325,16 +237,16 @@ class Thumbnails {
     while (this.previews.size > 96) this.previews.delete(this.previews.keys().next().value);
     return image;
   }
-  // ローカルの動画から、顔のある場面（なければ見栄えのよい場面）を1枚選ぶ。選んだ時刻は覚えておき、次からは調べ直さない。
+  // ローカルの動画から、題名か人物の分かる場面（なければ見栄えのよい場面）を1枚選ぶ。選んだ時刻は覚えておき、次からは調べ直さない。
   async Frame(entry) {
     if (entry.type !== 'local' || !entry.fileName || !this.picker) return null;
     const file = path.join(this.media, entry.fileName);
-    let seconds = this.picks?.Get(file);
-    if (seconds === undefined) {
-      const picked = await this.picker.Pick({ file, duration: Number(entry.duration) || 0 });
-      seconds = picked.use === 'scene' ? picked.seconds : null; this.picks?.Set(file, seconds);
+    let known = this.picks?.Get(file);
+    if (known === undefined) {
+      const { use, seconds, crop } = await this.picker.Pick({ file, duration: Number(entry.duration) || 0 });
+      known = use === 'scene' ? { seconds, crop: crop || null } : null; this.picks?.Set(file, known);
     }
-    return seconds === null ? null : this.extract(file, seconds);
+    return known && this.extract(file, known.seconds, known.crop);
   }
   HasCached(entry) {
     const key = ImageKey(entry);
@@ -367,4 +279,4 @@ class Thumbnails {
     this.pending.set(key, task); return task;
   }
 }
-module.exports = { Thumbnails, ImageURL, ImageData, RemoteImage, LocalImage, SmallImage, CoverImage, CropRectForFocus, SmartFocus, FlatScore, IsFlatScore, IsPoorScore, FrameQuality };
+module.exports = { Thumbnails, ImageURL, ImageData, RemoteImage, SeekTo, LocalImage, SceneImage, SmallImage, FlatScore, IsFlatScore, IsPoorScore, FrameQuality };

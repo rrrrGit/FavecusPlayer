@@ -6,18 +6,18 @@
 //   制限の応答があればすぐに（曲の保存中に受けたものも含む）、通信の失敗は表紙・場面のどちらかで続けて3回で、その起動中の問い合わせをやめ、保存済みのファイルだけで選ぶ。
 //   取得できなかった曲（wait）は、次の起動でもう一度確かめる。同じ動画を、1回の起動で2度は問い合わせない。
 // ・動画の中の場面を選んだ曲は、その1場面だけを、保存した画質より高画質な配信（1080pまで）から取り出す。
-//   今は取得できないときは、保存したファイルから取り出しておき（rough＝場面の時刻）、次の起動で高画質の画像に替える。
+//   今は取得できないときは、保存したファイルから取り出しておき（rough＝場面の時刻、crop＝切り抜く範囲）、次の起動で高画質の画像に替える。
 const { ParseBilibili } = require('../bilibili/urls.cjs');
 const { CoverURL } = require('../bilibili/bilibili-resolve.cjs');
 const { THUMBNAIL_RULE } = require('../media/thumbnail-rule.cjs');
-const { SHARP_HEIGHT, IsEnlargedFrame } = require('../media/dash-frame.cjs');
+const { SHARP_HEIGHT, IsEnlargedFrame, IsOfficialCover } = require('../media/dash-frame.cjs');
 
 const COVER_INTERVAL_MS = 4000, SONG_INTERVAL_MS = 500, RETRY_MS = 30000, MARK_BATCH = 20, MAX_FAILURES = 2, MAX_NETWORK_FAILURES = 3;
 const GONE = new Set([-400, -403, -404, 62002, 62004, 62012]); // 削除・非公開など、待っても表紙を取得できないもの
 const NO_IMAGE = new Set([400, 403, 404, 410]);
 
 class ThumbnailRefresh {
-  // pick：ThumbnailPicker の Pick。extract(file, seconds)：動画から1場面。details(videoId)：動画の情報。loadImage(url)：画像（data URL）。sharp({ record, details, seconds, face, signal })：高画質の配信からの1場面（なければ null）。report(error)：高画質の配信から取得できなかった理由。changed(record)：画像が替わった通知。
+  // pick：ThumbnailPicker の Pick。extract(file, seconds, crop)：保存した動画から1場面。details(videoId)：動画の情報。loadImage(url)：画像（data URL）。sharp({ record, details, seconds, crop, reference, signal })：高画質の配信からの1場面（なければ null）。report(error)：高画質の配信から取得できなかった理由。changed(record)：画像が替わった通知。
   constructor({ library, pick, extract, details, loadImage, sharp = null, report = () => {}, changed = () => {}, coverInterval = COVER_INTERVAL_MS, songInterval = SONG_INTERVAL_MS, retry = RETRY_MS }) {
     Object.assign(this, { library, pick, extract, details, loadImage, sharp, report, changed, coverInterval, songInterval, retry });
     this.first = new Set(); this.failures = new Map(); this.marks = []; this.asked = new Set(); this.askedScene = new Set(); this.networkOff = false; this.networkFailures = { cover: 0, scene: 0 }; this.halted = false; this.nextRequest = 0; this.known = null; this.controller = new AbortController(); this.running = null; this.timer = null;
@@ -31,7 +31,7 @@ class ThumbnailRefresh {
   // 画面に出ている曲を先に行う。
   Prefer(record) { if (record && !this.Settled(record)) { this.first.delete(record.token); this.first.add(record.token); while (this.first.size > 60) this.first.delete(this.first.values().next().value); } }
   // 今の規則で決め終えているか。音声と画像を共有していて、音声の側だけで決めた動画は、まだ中を調べていない。
-  Judged(record) { const pick = record.thumbnailPick; return pick?.rule === THUMBNAIL_RULE && !!(record.kind !== 'video' || pick.face || pick.scanned); }
+  Judged(record) { const pick = record.thumbnailPick; return pick?.rule === THUMBNAIL_RULE && (record.kind !== 'video' || pick.scanned === true); }
   Settled(record) {
     if (!this.Judged(record)) return false;
     const { wait, rough } = record.thumbnailPick;
@@ -105,8 +105,8 @@ class ThumbnailRefresh {
       return unusable ? null : this.NetworkFailed(error, 'cover');
     }
   }
-  // 選んだ場面を、保存した画質より高画質な配信から取り出す。戻り値：{ image }・{ wait: true }（今は取得できない）・null（高画質の配信がない）。
-  async Sharpen(record, seconds, face) {
+  // 選んだ場面を、保存した画質より高画質な配信から取り出す。reference：今ある画質での、同じ場面の画像。戻り値：{ image }・{ wait: true }（今は取得できない）・null（高画質の配信がない）。
+  async Sharpen(record, { seconds, crop = null }, reference) {
     if (!this.sharp || Number(record.height) >= SHARP_HEIGHT) return null;
     if (this.networkOff || this.askedScene.has(record.url)) return { wait: true };
     this.askedScene.add(record.url);
@@ -116,7 +116,7 @@ class ThumbnailRefresh {
     try {
       if (!details) { await this.Turn(); details = await this.details(ParseBilibili(record.url).videoId); }
       await this.Turn();
-      const image = await this.sharp({ record, details, seconds, face, signal }); this.networkFailures.scene = 0;
+      const image = await this.sharp({ record, details, seconds, crop, reference, signal }); this.networkFailures.scene = 0;
       return image ? { image } : null;
     } catch (error) {
       signal.throwIfAborted(); this.report(error);
@@ -132,34 +132,39 @@ class ThumbnailRefresh {
   async Refresh(record) {
     const { library, controller: { signal } } = this, saved = library.File(record.token);
     if (!saved) throw new Error('保存済みのファイルがありません。');
-    const current = library.Cover(record.token), judged = this.Judged(record), enlarged = IsEnlargedFrame(record, current);
-    const official = judged && !record.thumbnailPick.wait ? null : await this.Cover(record, enlarged);
+    const file = record.kind === 'video' ? saved.path : null, current = library.Cover(record.token), judged = this.Judged(record), old = record.thumbnailPick && record.thumbnailPick.rule !== THUMBNAIL_RULE;
+    const enlarged = IsEnlargedFrame(record, current);
+    const official = judged && !record.thumbnailPick.wait ? null : await this.Cover(record, enlarged || old); // 前の規則で選んだ画像は、動画の場面のこともある
     if (judged && !official?.image) { // 表紙の確認か、高画質の場面の取得だけが残っていた曲：今も取得できなければ、前回の結果のまま
-      const { rule, wait, rough, ...pick } = record.thumbnailPick, better = rough === undefined ? null : await this.Sharpen(record, rough, pick.face);
+      const { rule, wait, rough, crop, ...pick } = record.thumbnailPick, local = rough === undefined ? null : file ? await this.extract(file, rough, crop) : current;
+      const better = local ? await this.Sharpen(record, { seconds: rough, crop }, local) : null;
       if (official?.wait) pick.wait = true;
-      if (better?.wait) pick.rough = rough;
+      if (better?.wait) Object.assign(pick, { rough }, crop && { crop });
       // 高画質の配信がない：あとから動画を保存した曲は、保存したファイルのほうが高画質なこともあるため、同じ場面を作り直す。
-      const image = better ? better.image : rough !== undefined && record.kind === 'video' ? await this.extract(saved.path, rough) : null;
+      const image = better ? better.image : file ? local : null;
       if (image) await this.Replace(record, image, { pick });
       else if (pick.wait !== wait || pick.rough !== rough) this.marks.push({ seen: record, pick });
       return;
     }
-    const cover = official?.image || (enlarged ? null : current), file = record.kind === 'video' ? saved.path : null;
-    const chosen = await this.pick({ image: cover, file, duration: record.duration || 0, signal });
-    const pick = { face: chosen.face, scanned: !!file, ...(official?.wait ? { wait: true } : {}) };
+    const cover = official?.image || (enlarged ? null : current);
+    const chosen = await this.pick({ image: cover, official: !!official?.image || IsOfficialCover(record), file, duration: record.duration || 0, signal });
+    const pick = { found: chosen.found, scanned: !!file, ...(official?.wait ? { wait: true } : {}) };
     let image = official?.image || null;
     if (chosen.use === 'scene') {
-      const better = await this.Sharpen(record, chosen.seconds, chosen.face);
-      if (better?.wait) pick.rough = chosen.seconds;
-      image = better?.image || await this.extract(file, chosen.seconds);
+      const local = await this.extract(file, chosen.seconds, chosen.crop), better = await this.Sharpen(record, chosen, local);
+      if (better?.wait) Object.assign(pick, { rough: chosen.seconds }, chosen.crop && { crop: chosen.crop });
+      image = better?.image || local; pick.scene = true;
     }
-    // 取り直した表紙にも動画の中にも顔がないとき：表紙が不良か、今の画像に顔があれば、今の画像を残す。
-    if (image && chosen.use !== 'scene' && !chosen.face && current) {
+    // 取り直した表紙にも動画の中にも、題名も人物も見つからないとき：表紙が不良か、今の画像で分かるなら、今の画像を残す。
+    if (image && chosen.use !== 'scene' && !chosen.found && current) {
       const now = chosen.flat ? null : await this.pick({ image: current, signal });
-      if (!now || now.face) { image = null; pick.face = now?.face || null; }
+      if (!now || now.found) { image = null; pick.found = now?.found || null; }
     }
     signal.throwIfAborted();
-    if (!image) { const rough = record.thumbnailPick?.rough; this.marks.push({ seen: record, pick: rough === undefined ? pick : { ...pick, rough } }); return; } // 画像が前のままなら、取得待ちの印も残す
+    if (!image) { // 画像が前のままなら、場面の印と取得待ちの印も残す
+      const { rough, crop, scene } = record.thumbnailPick || {};
+      this.marks.push({ seen: record, pick: { ...pick, ...(rough === undefined ? {} : { rough, ...(crop ? { crop } : {}) }), ...(scene || enlarged ? { scene: true } : {}) } }); return;
+    }
     await this.Replace(record, image, { url: official?.url || null, pick });
   }
   async Replace(record, image, options) {

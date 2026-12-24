@@ -222,7 +222,7 @@ const listArtwork = window.FavecusListArtwork && api?.entryThumbnail && typeof I
   root: $('entries'), load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, ViewScope()), observe: (callback, options) => new IntersectionObserver(callback, options)
 }) : null;
 const homeArtwork = window.FavecusListArtwork && api?.entryThumbnail && typeof IntersectionObserver !== 'undefined' ? new window.FavecusListArtwork.ListArtwork({
-  root: $('home'), load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*', 'cover'), observe: (callback, options) => new IntersectionObserver(callback, options)
+  root: $('home'), load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*'), observe: (callback, options) => new IntersectionObserver(callback, options)
 }) : null;
 const searchArtwork = window.FavecusListArtwork && api?.entryThumbnail && typeof IntersectionObserver !== 'undefined' ? new window.FavecusListArtwork.ListArtwork({
   root: $('home'), load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*'), observe: (callback, options) => new IntersectionObserver(callback, options)
@@ -432,7 +432,7 @@ function PickerThumbOptions(root) {
   let loader = null;
   if (window.FavecusListArtwork && api?.entryThumbnail && typeof IntersectionObserver !== 'undefined') {
     loader = new window.FavecusListArtwork.ListArtwork({
-      root, load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*', 'cover'),
+      root, load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*'),
       observe: (callback, options) => new IntersectionObserver(callback, options)
     });
     loader.SetEnabled(true);

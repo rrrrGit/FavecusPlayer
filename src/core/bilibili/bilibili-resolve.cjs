@@ -2,7 +2,6 @@
 // Bilibiliの動画情報から、保存・再生に使う配信先（ストリーム）を決める規則（端末APIなし。Windows版・iPhone版で共通）。
 // 通信は注入された request(endpoint, query) → JSON（api.bilibili.com 宛て。Cookieの扱いは端末側）で行う。
 // 方針：試聴用・保護（DRM）された動画は扱わない。認証・レート制限・リスク制御の応答では、方法を変えて再試行しない（停止して知らせる）。
-const { ParseBilibili } = require('./urls.cjs');
 const { VideoIdentity } = require('../media/media-identity.cjs');
 const { ParseByteRange } = require('../media/mp4-sidx.cjs');
 
@@ -224,22 +223,4 @@ async function ResolveWith(request, video, kind, height = 720, now = Date.now(),
   while (!step.done) step = steps.next(await request(step.value.endpoint, step.value.query));
   return step.value;
 }
-// 動画のURL（または BV/av）から、解決する。
-const ResolveEntry = (request, url, kind, height, now) => ResolveWith(request, ParseBilibili(url), kind, height, now);
-// サムネイルに使う動画の場面（PC版と同じ規則）：60秒付近。長さが分かる短い動画は、長さの30%（1秒以上）。
-function FrameTarget(duration) { const length = Number(duration); return length > 0 ? Math.min(60, Math.max(1, length * 0.3)) : 60; }
-// 公式のプレビュー画像（videoshot：一定間隔の場面を並べた画像）から、目標の時刻に最も近い1コマを選ぶ。戻り値：{ sheet, x, y, width, height, time }（sheet はプレビュー画像のURL）。選べなければ null。
-function ShotCell(shot, target, duration) {
-  const times = Array.isArray(shot && shot.index) ? shot.index : [], images = Array.isArray(shot && shot.image) ? shot.image : [];
-  const columns = Number(shot && shot.img_x_len), rows = Number(shot && shot.img_y_len), width = Number(shot && shot.img_x_size), height = Number(shot && shot.img_y_size);
-  if (![columns, rows, width, height].every(n => Number.isInteger(n) && n > 0 && n < 4000) || !times.length || !images.length) return null;
-  const wanted = Math.min(target, Number(duration) > 0 ? Number(duration) * 0.5 : target);
-  let best = 0;
-  for (let i = 0; i < times.length; i++) if (Math.abs(times[i] - wanted) < Math.abs(times[best] - wanted)) best = i;
-  const perSheet = columns * rows, sheet = images[Math.floor(best / perSheet)];
-  if (!sheet) return null;
-  const position = best % perSheet;
-  let url; try { url = ImageURL(sheet); } catch { return null; }
-  return { sheet: url, x: (position % columns) * width, y: Math.floor(position / columns) * height, width, height, time: times[best] };
-}
-module.exports = { CoverURL, FrameTarget, ShotCell, Md5, ImageURL, SignQuery, MediaURL, Stream, SelectStreams, SelectThumbnailVideo, SelectProbeVideo, ApiData, ViewQuery, PlayQuery, ResolveSteps, ResolveWith, ResolveEntry };
+module.exports = { CoverURL, Md5, ImageURL, SignQuery, MediaURL, Stream, SelectStreams, SelectThumbnailVideo, SelectProbeVideo, ApiData, ViewQuery, PlayQuery, ResolveSteps, ResolveWith };

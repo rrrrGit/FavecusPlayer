@@ -614,8 +614,8 @@ class OfflineLibrary {
           }
         }
       }
-      // 今の規則で顔のある画像に決まっていれば、音声・動画のどちらを後から保存しても替えない。顔がなかったときだけ、動画が保存されたら中を調べる。
-      const settled = record.thumbnailPick?.rule === THUMBNAIL_RULE && (record.thumbnailPick.face || record.thumbnailPick.scanned || plan.kind === 'audio');
+      // 今の規則で決まっていれば替えない。音声の側だけで決めた曲は、動画が保存されたら、中を最後まで調べて決め直す。
+      const settled = record.thumbnailPick?.rule === THUMBNAIL_RULE && (record.thumbnailPick.scanned || plan.kind === 'audio');
       if (this.improveCover && !settled) {
         task.phase = '高画質サムネイルを確認中'; task.stage = 'cover'; this.Notify();
         try {

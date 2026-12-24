@@ -147,7 +147,7 @@ test('067 home cards request the first track thumbnail of their list or its desc
   assert.equal(requests.length, 0, '見えるまで取得しない');
   h.homeObserver.callback([{ target: imageOf(h.id), isIntersecting: true }, { target: imageOf(ids.other), isIntersecting: true }, { target: imageOf(empty), isIntersecting: true }]);
   for (let i = 0; i < 4; i++) await new Promise(setImmediate);
-  assert.deepEqual(requests.map(r => r.join('|')).sort(), [[h.id, s.Playlist(h.id).entries[0].id, '*', 'cover'], [child, childEntry.id, '*', 'cover']].map(r => r.join('|')).sort(), '所属リストのID・範囲*・大きい正方形(cover)で、先頭曲（自身の先頭、なければ子孫）だけを取得');
+  assert.deepEqual(requests.map(r => r.join('|')).sort(), [[h.id, s.Playlist(h.id).entries[0].id, '*'], [child, childEntry.id, '*']].map(r => r.join('|')).sort(), '所属リストのID・範囲*で、先頭曲（自身の先頭、なければ子孫）だけを取得');
   assert.ok(imageOf(h.id).src.startsWith('data:image/png')); assert.equal(imageOf(empty).src, 'music.png', '曲のないリストは音楽アイコンのまま');
   assert.equal(cardOf(empty).querySelector('.home-card-play').hidden, true, '曲のないリストには再生ボタンを出さない');
 });

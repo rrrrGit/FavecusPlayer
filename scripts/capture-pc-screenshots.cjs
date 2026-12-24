@@ -207,13 +207,12 @@ function MakeMockPreviewJs(demoIds) {
   const demoIds = ${JSON.stringify(demoIds)};
   const statsData = ${JSON.stringify(statsData)};
 
-  const makeArtwork = (seedText, variant) => {
+  const makeArtwork = seedText => {
     let h = 0;
     for (const c of String(seedText || 'favecus')) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-    const cover = variant === 'cover';
     const canvas = document.createElement('canvas');
-    canvas.width = cover ? 300 : 128;
-    canvas.height = cover ? 300 : 72;
+    canvas.width = 320;
+    canvas.height = 180;
     const g = canvas.getContext('2d');
     const hue = h % 360;
     const grad = g.createLinearGradient(0, 0, canvas.width, canvas.height);
@@ -226,11 +225,11 @@ function MakeMockPreviewJs(demoIds) {
     g.arc(canvas.width * 0.78, canvas.height * 0.25, canvas.height * 0.34, 0, Math.PI * 2);
     g.fill();
     g.fillStyle = 'rgba(255,255,255,0.88)';
-    g.font = cover ? 'bold 84px sans-serif' : 'bold 34px sans-serif';
+    g.font = 'bold 84px sans-serif';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.fillText('♫', canvas.width / 2, canvas.height / 2);
-    return canvas.toDataURL(cover ? 'image/jpeg' : 'image/png', 0.88);
+    return canvas.toDataURL('image/jpeg', 0.88);
   };
 
   const post = async (name, ...args) => {
@@ -273,7 +272,7 @@ function MakeMockPreviewJs(demoIds) {
   window.favecusApp = {
     state: () => post('state'),
     action: action => post('action', action),
-    entryThumbnail: async (playlistId, entryId, scope, variant) => makeArtwork(entryId, variant),
+    entryThumbnail: async (_playlistId, entryId) => makeArtwork(entryId),
     accounts: async () => ({ bilibili: { loggedIn: true, name: 'Favecus Demo' } }),
     listViewSet: async (id, view) => {
       const EV = window.FavecusEntryView;
@@ -736,7 +735,7 @@ async function RunCapture(outDir, chromePath) {
       });
       window.__demoEmit({
         type: 'thumbnail',
-        value: { image: window.__demoMakeArtwork(cur.id, 'cover'), pending: false }
+        value: { image: window.__demoMakeArtwork(cur.id), pending: false }
       });
       window.__demoEmit({
         type: 'playback',

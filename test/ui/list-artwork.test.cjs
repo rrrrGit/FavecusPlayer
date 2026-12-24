@@ -5,9 +5,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { ListArtwork } = require('../../src/ui/list-artwork.js');
-const { Thumbnails, SmallImage, CoverImage, CropRectForFocus, SmartFocus, FlatScore, IsFlatScore, IsPoorScore, FrameQuality } = require('../../src/core/media/thumbnail.cjs');
+const { Thumbnails, SmallImage, FlatScore, IsFlatScore, IsPoorScore, FrameQuality } = require('../../src/core/media/thumbnail.cjs');
 const { ScenePicks } = require('../../src/core/media/scene-picks.cjs');
-const { LoadCascade, DetectAnimeFaces, DetectCenterPillarbox, FaceBonus, FaceFocus, DetectPortraitHint } = require('../../src/core/media/anime-face.cjs');
+const { LoadCascade, DetectAnimeFaces, FaceBonus } = require('../../src/core/media/anime-face.cjs');
 const flush = () => new Promise(setImmediate);
 const png = fs.readFileSync(path.join(__dirname, '../../build/music.png'));
 const art = 'data:image/png;base64,aWNvbg==';
@@ -38,21 +38,12 @@ test('small artwork keeps image proportions within 320px and handles an undecoda
   assert.ok(SmallImage(art, native).startsWith('data:image/jpeg;base64,')); assert.equal(resized.width, 320); assert.equal(resized.height, 180);
   assert.equal(SmallImage(art, { createFromDataURL: () => ({ isEmpty: () => true }) }), null);
 });
-test('cover art always crops fixed center square and Thumbnails caches a single preview per track', async () => {
-  const calls = [], jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
-  const native = { createFromDataURL: () => ({ isEmpty: () => false, getSize: () => ({ width: 1920, height: 1080 }),
-    crop: rect => { calls.push(['crop', rect]); return { resize: options => { calls.push(['resize', options]); return { toJPEG: quality => { calls.push(['jpeg', quality]); return jpeg; } }; } }; } }) };
-  assert.ok(CoverImage(art, native).startsWith('data:image/jpeg;base64,'));
-  assert.deepEqual(calls[0], ['crop', { x: 420, y: 0, width: 1080, height: 1080 }]); assert.equal(calls[1][1].width, 300); assert.equal(calls[1][1].height, 300);
-  assert.equal(CoverImage(art, { createFromDataURL: () => ({ isEmpty: () => true }) }), null);
-  assert.equal(CoverImage(art, { createFromDataURL: () => ({ isEmpty: () => false, getSize: () => ({ width: 0, height: 0 }) }) }), null);
-  const small = { createFromDataURL: () => ({ isEmpty: () => false, getSize: () => ({ width: 100, height: 100 }), crop: () => ({ resize: o => { calls.push(['small', o]); return { toJPEG: () => jpeg }; } }) }) };
-  CoverImage(art, small); assert.equal(calls.at(-1)[1].width, 100, '元より大きくしない');
+test('Thumbnails caches a single preview per track', async () => {
   let resizedCount = 0;
   const thumbs = new Thumbnails({ Details: async () => ({ pic: 'https://i0.hdslb.com/a.png' }) }, async () => new Response(png), '', '', { resize: () => { resizedCount++; return 'preview-single'; } });
   const entry = { type: 'bilibili', videoId: 'BV1xx411c7mD' };
   assert.equal(await thumbs.GetPreview(entry), 'preview-single');
-  assert.equal(await thumbs.GetPreview(entry, () => true, 'cover'), 'preview-single');
+  assert.equal(await thumbs.GetPreview(entry, () => true), 'preview-single');
   assert.equal(await thumbs.GetPreview(entry), 'preview-single');
   assert.equal(resizedCount, 1, '1曲につき1系統のプレビューだけを生成・キャッシュする');
   assert.equal(thumbs.previews.size, 1);
@@ -71,42 +62,7 @@ test('flat (single-colour) images are detected, but real pictures and pictures w
   assert.equal(flat(i => i < 32 * 18 / 2 ? [200, 200, 200] : [40, 40, 40]), false, '明暗が2分された画像');
   assert.equal(IsFlatScore(FlatScore(Buffer.alloc(0))), false, '空の入力は一色とみなさない');
 });
-test('1:1 cover crop stays fixed at center even when off-center subject exists', () => {
-  const w = 64, h = 36;
-  const makePattern = side => {
-    const b = Buffer.alloc(w * h * 4);
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const o = (y * w + x) * 4;
-      const inLeft = side === 'left' && x >= 4 && x < 20 && y >= 4 && y < 20;
-      const inRight = side === 'right' && x >= 44 && x < 60 && y >= 4 && y < 20;
-      if (inLeft || inRight) {
-        const stripe = (x + y) % 2 === 0;
-        b[o] = stripe ? 150 : 60; b[o + 1] = stripe ? 190 : 80; b[o + 2] = stripe ? 235 : 140; b[o + 3] = 255;
-      } else {
-        b[o] = 28; b[o + 1] = 28; b[o + 2] = 32; b[o + 3] = 255;
-      }
-    }
-    return b;
-  };
-  const rect = CropRectForFocus(1920, 1080);
-  assert.deepEqual(rect, { x: 420, y: 0, width: 1080, height: 1080 });
-  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
-  const calls = [];
-  const makeNative = bitmap => ({
-    createFromDataURL: () => ({
-      isEmpty: () => false,
-      getSize: () => ({ width: 1920, height: 1080 }),
-      resize: () => ({ toBitmap: () => bitmap }),
-      crop: r => { calls.push(r); return { resize: () => ({ toJPEG: () => jpeg }) }; }
-    })
-  });
-  CoverImage(art, makeNative(makePattern('right')), { smart: false });
-  assert.equal(calls.at(-1).x, 420, '常に中央座標を切り抜く');
-  CoverImage(art, makeNative(makePattern('right')), { smart: true });
-  assert.equal(calls.at(-1).x, 420, 'smart 指定があっても中央の一定座標を切り抜く');
-});
-
-test('frame scoring penalizes credit screens and letterbox, prefers centered faces and detects portrait hint', () => {
+test('frame scoring penalizes credit screens and letterbox, and faces in the middle count more', () => {
   // 黒背景＋白文字のスタッフロール様フレームは鮮明な通常フレームより大幅減点される
   const credit = Buffer.alloc(64 * 36 * 4);
   const scene = Buffer.alloc(64 * 36 * 4);
@@ -141,22 +97,8 @@ test('frame scoring penalizes credit screens and letterbox, prefers centered fac
   const centered = FaceBonus([{ w: 0.22, cx: 0.50, neighbors: 12, clarity: 1.0 }]);
   const edgeFace = FaceBonus([{ w: 0.22, cx: 0.90, neighbors: 12, clarity: 1.0 }]);
   assert.ok(centered > edgeFace * 1.4, '中央の顔が端で見切れる顔より大きく優遇される');
-
-  // 実写人物ヒント：中央の肌色＋輪郭には反応し、単色画像には0を返す
-  const portrait = Buffer.alloc(160 * 90 * 4);
-  for (let y = 0; y < 90; y++) for (let x = 0; x < 160; x++) {
-    const o = (y * 160 + x) * 4;
-    if (x >= 60 && x < 100 && y >= 18 && y < 58) {
-      const shade = ((x + y) % 2 === 0) ? 0 : -38;
-      portrait[o] = 135 + shade; portrait[o + 1] = 175 + shade; portrait[o + 2] = 225 + shade; portrait[o + 3] = 255;
-    } else {
-      portrait[o] = 35; portrait[o + 1] = 40; portrait[o + 2] = 55; portrait[o + 3] = 255;
-    }
-  }
-  assert.ok(DetectPortraitHint(portrait, 160, 90) > 5);
-  assert.equal(DetectPortraitHint(Buffer.alloc(160 * 90 * 4, 180), 160, 90), 0);
 });
-test('poor covers, side bands and centred jackets are recognised', () => {
+test('poor pictures are recognised, and the face detector is ready', () => {
   assert.equal(IsPoorScore(FlatScore(Bitmap(() => [5, 5, 5]))), true, '暗転を不良表紙と判定');
   // 左右黒帯＋中央白無地（4:3本編無地）も不良表紙と判定
   const centerWhitePillar = Buffer.alloc(64 * 36 * 4);
@@ -172,43 +114,29 @@ test('poor covers, side bands and centred jackets are recognised', () => {
     blurGrad[o] = v; blurGrad[o + 1] = v; blurGrad[o + 2] = v; blurGrad[o + 3] = 255;
   }
   assert.equal(FrameQuality(blurGrad, 64, 36).flat, true, 'ぼかしグラデーションを不良表紙と判定');
-  // 中央に正方形ジャケット＋左右がぼかし背景の画像はピラーボックス検出・中央維持
-  const centerJacket = Buffer.alloc(160 * 90 * 4);
-  for (let y = 0; y < 90; y++) for (let x = 0; x < 160; x++) {
-    const o = (y * 160 + x) * 4;
-    if (x >= 35 && x < 125) {
-      const s = (x + y) % 2 === 0;
-      centerJacket[o] = s ? 180 : 60; centerJacket[o + 1] = s ? 200 : 80; centerJacket[o + 2] = s ? 230 : 120; centerJacket[o + 3] = 255;
-    } else {
-      centerJacket[o] = 160; centerJacket[o + 1] = 150; centerJacket[o + 2] = 140; centerJacket[o + 3] = 255;
-    }
-  }
-  assert.equal(DetectCenterPillarbox(centerJacket, 160, 90), true, '中央1:1ジャケット＋左右ぼかし帯を検出');
-  assert.equal(SmartFocus(centerJacket, 160, 90).fx, 0.5, '中央ジャケットは中央を維持');
   assert.equal(FrameQuality(Bitmap(i => [i * 7 % 256, i * 13 % 256, i * 29 % 256]), 32, 18).score > 0, true);
-  // LBPカスケード読込・スコア／焦点ヘルパーの基本動作
+  // LBPカスケードの読込とスコア
   const cascade = LoadCascade();
   assert.ok(cascade && cascade.stages.length === 20 && cascade.fx.length === 642, 'lbpcascade_animeface.json を正常読込');
   assert.deepEqual(DetectAnimeFaces(Buffer.alloc(64 * 36 * 4), 64, 36), [], '単色画像では誤検出0');
   assert.ok(FaceBonus([{ w: 0.25, neighbors: 30, clarity: 1.0 }]) >= 54, '高信頼顔のスコア保証');
-  assert.equal(FaceFocus([{ x: 0.41, y: 0.2, w: 0.18, h: 0.32, cx: 0.50, cy: 0.36, neighbors: 10, areaRatio: 0.06, clarity: 1 }], 1280, 720).fx, 0.5);
 });
 test('a local video asks for its best scene once and remembers it across restarts until the file changes', async t => {
   const media = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-scene-picks-')); t.after(() => fs.rmSync(media, { recursive: true, force: true }));
   const file = path.join(media, 'a.mp4'), asked = [], extracted = []; fs.writeFileSync(file, 'video');
-  let answer = { use: 'scene', seconds: 42.5, face: 'anime', flat: true };
+  const crop = [0.2, 0.2, 0.6, 0.6]; let answer = { use: 'scene', seconds: 42.5, crop, found: 'title', flat: true };
   const make = () => new Thumbnails({ Details: async () => { throw new Error('online'); } }, async () => { throw new Error('online'); }, '', media, {
-    picker: { Pick: async request => { asked.push(request); if (answer instanceof Error) throw answer; return answer; } }, picks: new ScenePicks(path.join(media, 'scene-picks.json')), extract: async (target, seconds) => { extracted.push([target, seconds]); return `frame-${seconds}`; }
+    picker: { Pick: async request => { asked.push(request); if (answer instanceof Error) throw answer; return answer; } }, picks: new ScenePicks(path.join(media, 'scene-picks.json')), extract: async (target, seconds, area) => { extracted.push([target, seconds, area]); return `frame-${seconds}`; }
   });
   const entry = { type: 'local', fileName: 'a.mp4', duration: 100 };
   assert.equal(await make().Frame(entry), 'frame-42.5'); assert.equal(await make().Frame(entry), 'frame-42.5');
-  assert.deepEqual(asked, [{ file, duration: 100 }]); assert.deepEqual(extracted, [[file, 42.5], [file, 42.5]]);
+  assert.deepEqual(asked, [{ file, duration: 100 }]); assert.deepEqual(extracted, [[file, 42.5, crop], [file, 42.5, crop]]);
   // 使える場面がないことも覚える
-  fs.writeFileSync(file, 'changed video'); answer = { use: 'none', seconds: null, face: null, flat: true };
+  fs.writeFileSync(file, 'changed video'); answer = { use: 'none', seconds: null, crop: null, found: null, flat: true };
   assert.equal(await make().Frame(entry), null); assert.equal(await make().Frame(entry), null); assert.equal(asked.length, 2);
   // 失敗は覚えず、次に見たときにやり直す
   fs.writeFileSync(file, 'changed again!'); answer = new Error('ffmpeg');
-  await assert.rejects(make().Frame(entry), /ffmpeg/); answer = { use: 'scene', seconds: 3, face: null, flat: true };
+  await assert.rejects(make().Frame(entry), /ffmpeg/); answer = { use: 'scene', seconds: 3, crop: null, found: null, flat: true };
   assert.equal(await make().Frame(entry), 'frame-3');
   // 壊れた記録は、空から始める
   fs.writeFileSync(path.join(media, 'scene-picks.json'), '{broken'); assert.equal(await make().Frame(entry), 'frame-3'); assert.equal(asked.length, 5);

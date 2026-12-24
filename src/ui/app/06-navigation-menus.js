@@ -79,7 +79,7 @@ function ShowPlaces(entry, found) {
   box.append(Element('p', 'form-note', `「${EntryTitle(entry)}」が入っているリストです。選ぶと、そのリストを開きます。`));
   if (window.FavecusListArtwork && api?.entryThumbnail && typeof IntersectionObserver !== 'undefined') {
     placeArtwork = new window.FavecusListArtwork.ListArtwork({
-      root: $('modal-body'), load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*', 'cover'),
+      root: $('modal-body'), load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*'),
       observe: (callback, options) => new IntersectionObserver(callback, options)
     });
     placeArtwork.SetEnabled(true);
@@ -215,7 +215,7 @@ function OpenCrumbPopup(trigger, ids, currentId) {
   const listBox = Element('div', 'crumb-jump-list');
   if (window.FavecusListArtwork && api?.entryThumbnail && typeof IntersectionObserver !== 'undefined') {
     crumbArtwork = new window.FavecusListArtwork.ListArtwork({
-      root: listBox, load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*', 'cover'),
+      root: listBox, load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*'),
       observe: (callback, options) => new IntersectionObserver(callback, options)
     });
     crumbArtwork.SetEnabled(true);

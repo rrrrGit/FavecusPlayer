@@ -4,10 +4,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { THUMBNAIL_RULE, SceneTimes } = require('../../src/core/media/thumbnail-rule.cjs');
+const { THUMBNAIL_RULE, ProbeTimes } = require('../../src/core/media/thumbnail-rule.cjs');
 const { ParseByteRange, ParseSidx, PickSegment } = require('../../src/core/media/mp4-sidx.cjs');
 const { SelectStreams } = require('../../src/core/bilibili/bilibili-resolve.cjs');
-const { CreateDashFrameExtractor, ImproveDownloadedThumbnail } = require('../../src/core/media/dash-frame.cjs');
+const { CreateDashFrameExtractor, SharpScene, IsOfficialCover, ImproveDownloadedThumbnail } = require('../../src/core/media/dash-frame.cjs');
 const { OfflineLibrary } = require('../../src/core/downloads/offline-library.cjs');
 
 function BuildSidx({ version = 0, timescale = 1000, earliest = 0, firstOffset = 0, entries = [] }) {
@@ -153,87 +153,79 @@ test('CreateDashFrameExtractor performs 1 combined header Range + 1 segment Rang
   assert.equal(ranges[0], `bytes=0-${indexEnd}`);
   assert.equal(ranges[1], `bytes=${indexEnd + 1 + 200}-${indexEnd + 1 + 200 + 300 - 1}`);
   assert.deepEqual(receivedClip, Buffer.concat([initBytes, seg1]));
+  assert.deepEqual(await extractor.ClipAt(1.5), { bytes: Buffer.concat([initBytes, seg0]), start: 0, end: 5, seek: 1.5 }); assert.equal(ranges.length, 3, 'header は1回だけ');
 });
 
-test('ImproveDownloadedThumbnail keeps the cover unless the saved video has a better scene, and takes only that scene in high quality', async () => {
-  const dash = [], local = [], asked = [];
+test('ImproveDownloadedThumbnail keeps the picture unless the saved video has a better scene, and takes only that scene in high quality', async () => {
+  const dash = [], local = [], asked = [], compared = [];
   const base = {
-    file: '/v.mp4', kind: 'video', height: 360, duration: 200, image: 'cover',
+    file: '/v.mp4', kind: 'video', height: 360, duration: 200, image: 'cover', official: true, same: async (a, b) => { compared.push([a, b]); return true; },
     thumbnailVideo: { urls: ['https://upos.bilivideo.com/1080.m4s'], height: 1080 },
-    dashExtractor: { async ExtractAt(seconds) { dash.push(seconds); return `dash-${seconds}`; } },
-    localExtract: async (_file, seconds, { maxSide }) => { local.push([seconds, maxSide]); return `local-${seconds}`; }
+    dashExtractor: { async ExtractAt(seconds, crop) { dash.push([seconds, crop]); return `dash-${seconds}`; } },
+    localExtract: async (_ffmpeg, file, seconds, { crop }) => { local.push([file, seconds, crop]); return `local-${seconds}`; }
   };
-  const run = (answers, extra = {}) => {
-    dash.length = local.length = asked.length = 0;
-    return ImproveDownloadedThumbnail({ ...base, pick: async request => { asked.push(request); const answer = answers[asked.length - 1]; if (answer instanceof Error) throw answer; return answer; }, ...extra });
-  };
-  const scene = (seconds, face) => ({ use: 'scene', seconds, face, flat: false }), cover = face => ({ use: 'cover', seconds: null, face, flat: false });
+  const run = (answer, extra = {}) => { dash.length = local.length = asked.length = compared.length = 0; return ImproveDownloadedThumbnail({ ...base, pick: async request => { asked.push(request); return answer; }, ...extra }); };
+  const crop = [0.2, 0.2, 0.6, 0.6], scene = { use: 'scene', seconds: 82, crop, found: 'title', flat: false };
 
-  // 表紙に顔がある・動画にも顔がない：表紙のまま。通信も切り出しもしない
-  for (const face of ['anime', null]) {
-    const kept = await run([cover(face)]);
-    assert.deepEqual([kept.image, kept.source, kept.pick], ['cover', 'cover', { face, scanned: true }]);
-    assert.deepEqual([dash, local, asked.length], [[], [], 1]);
+  // 今の画像のまま：通信も切り出しもしない
+  for (const found of ['person', null]) {
+    const kept = await run({ use: 'cover', seconds: null, crop: null, found, flat: false });
+    assert.deepEqual([kept.image, kept.source, kept.pick], ['cover', 'cover', { found, scanned: true }]); assert.deepEqual([dash, local], [[], []]);
   }
-  assert.equal(asked[0].file, '/v.mp4'); assert.equal(asked[0].image, 'cover');
+  assert.deepEqual([asked[0].file, asked[0].image, asked[0].official], ['/v.mp4', 'cover', true]);
 
-  // 動画の中に顔：その1場面だけを高画質で取り出し、もう一度確かめてから使う
-  const high = await run([scene(82, 'anime'), scene(82, 'anime')]);
-  assert.deepEqual([high.image, high.source, high.pick], ['dash-82', 'dash-1080', { face: 'anime', scanned: true }]);
-  assert.deepEqual([dash, local], [[82], []]);
-  assert.deepEqual(asked[1].frames, [{ seconds: 82, image: 'dash-82' }]);
+  // 動画の中によい場面：その1場面だけを、同じ範囲で高画質に取り出し、手元の画質の同じ場面と見比べてから使う
+  const high = await run(scene);
+  assert.deepEqual([high.image, high.source, high.pick], ['dash-82', 'dash-1080', { found: 'title', scanned: true, scene: true }]);
+  assert.deepEqual([dash, local, compared, asked.length], [[[82, crop]], [['/v.mp4', 82, crop]], [['dash-82', 'local-82']], 1]);
 
-  // 高画質の場面に顔が残っていない・不良・取得できない：保存した動画から取り出す
-  for (const answer of [scene(82, null), { use: 'none', seconds: null, face: null, flat: true }]) {
-    const fallback = await run([scene(82, 'anime'), answer]);
-    assert.deepEqual([fallback.image, fallback.source], ['local-82', 'local-video']);
-    assert.deepEqual(local, [[82, 1920]]);
-  }
-  const failed = await run([scene(82, 'anime')], { dashExtractor: { async ExtractAt() { throw new Error('404'); } } });
-  assert.equal(failed.image, 'local-82'); assert.equal(failed.pick.rough, 82, 'あとで裏で取り直す');
-  assert.equal('rough' in high.pick, false); assert.equal('rough' in (await run([scene(82, 'anime'), scene(82, null)])).pick, false);
+  // 別の場面だった・取得できなかった：保存した動画から取り出した画像を使う
+  const other = await run(scene, { same: async () => false }); assert.deepEqual([other.image, other.source, 'rough' in other.pick], ['local-82', 'local-video', false]);
+  const reports = [], failed = await run(scene, { report: error => reports.push(error.message), dashExtractor: { async ExtractAt() { throw new Error('404'); } } });
+  assert.equal(failed.image, 'local-82'); assert.deepEqual([failed.pick.rough, failed.pick.crop, reports], [82, crop, ['404']], 'あとで裏で取り直す');
   // 制限の応答のあと（配信先を渡されない）：手元の画質で決めて、あとで取り直す
-  const later = await run([scene(82, 'anime')], { thumbnailVideo: null, refused: true }); assert.deepEqual([later.image, later.pick.rough, dash], ['local-82', 82, []]);
+  const later = await run({ ...scene, crop: null }, { thumbnailVideo: null, refused: true }); assert.deepEqual([later.image, later.pick, dash], ['local-82', { found: 'title', scanned: true, scene: true, rough: 82 }, []]);
   // 制限の応答は、握りつぶさずに伝える
-  await assert.rejects(run([scene(82, 'anime')], { dashExtractor: { async ExtractAt() { throw Object.assign(new Error('412'), { stopBatch: true }); } } }), /412/);
-
+  await assert.rejects(run(scene, { dashExtractor: { async ExtractAt() { throw Object.assign(new Error('412'), { stopBatch: true }); } } }), /412/);
   // 保存した画質が配信と同じなら、通信しない
-  const same = await run([scene(82, 'real')], { height: 1080 });
-  assert.deepEqual([same.image, dash], ['local-82', []]);
+  const same = await run(scene, { height: 1080 }); assert.deepEqual([same.image, dash, 'rough' in same.pick], ['local-82', [], false]);
 });
 
-test('ImproveDownloadedThumbnail looks into the stream for audio only when the cover has no face', async () => {
-  const probe = [], dash = [], asked = [];
+test('ImproveDownloadedThumbnail looks into the stream for audio only when the picture shows neither a title nor a person', async () => {
+  const probe = [], dash = [], asked = [], local = []; let folder = null;
+  const Clip = seconds => { const start = Math.floor(seconds / 5) * 5; return { bytes: Buffer.from(`clip-${start}`), start, end: start + 5, seek: seconds - start }; };
   const base = {
-    kind: 'audio', image: 'cover', duration: 200, thumbnailVideo: { height: 1080 }, probeVideo: { height: 360 },
-    probeExtractor: { async ExtractAt(seconds) { probe.push(seconds); if (probe.length === 2) throw new Error('timeout'); return `probe-${seconds}`; } },
-    dashExtractor: { async ExtractAt(seconds) { dash.push(seconds); return `dash-${seconds}`; } }
+    kind: 'audio', image: 'cover', official: true, duration: 200, thumbnailVideo: { height: 1080 }, probeVideo: { height: 360 }, same: async () => true,
+    probeExtractor: { async ClipAt(seconds) { probe.push(seconds); if (probe.length === 2) throw new Error('timeout'); return Clip(seconds); } },
+    dashExtractor: { async ExtractAt(seconds, crop) { dash.push([seconds, crop]); return `dash-${seconds}`; } },
+    localExtract: async (_ffmpeg, file, seconds, { crop }) => { local.push([fs.readFileSync(file, 'utf8'), seconds, crop]); return `local-${seconds}`; }
   };
-  const run = (answers, extra = {}) => { probe.length = dash.length = asked.length = 0; return ImproveDownloadedThumbnail({ ...base, pick: async request => { asked.push(request); return answers[asked.length - 1]; }, ...extra }); };
-  const cover = face => ({ use: 'cover', seconds: null, face, flat: false });
+  const run = (answers, extra = {}) => { probe.length = dash.length = asked.length = local.length = 0; return ImproveDownloadedThumbnail({ ...base, pick: async request => { asked.push(request); if (request.clips) { folder = path.dirname(request.clips[0].file); assert.ok(request.clips.every(clip => fs.existsSync(clip.file))); } return answers[asked.length - 1]; }, ...extra }); };
+  const cover = found => ({ use: 'cover', seconds: null, crop: null, found, flat: false }), crop = [0.1, 0.1, 0.8, 0.8], found = { use: 'scene', seconds: 31.5, crop, found: 'title', flat: false };
 
-  const kept = await run([cover('real')]);
-  assert.deepEqual([kept.image, kept.pick, probe, dash], ['cover', { face: 'real', scanned: false }, [], []]);
+  const kept = await run([cover('person')]); assert.deepEqual([kept.image, kept.pick, probe, dash], ['cover', { found: 'person', scanned: false }, [], []]);
 
-  // 顔がない：低い画質で8場面を調べ（取得できない場面は飛ばす）、選んだ1場面だけを高画質で取得
-  const times = SceneTimes(200, 8), found = { use: 'scene', seconds: times[3], face: 'anime', flat: false };
-  const better = await run([cover(null), found, found]);
-  assert.deepEqual(probe, times); assert.equal(asked[1].frames.length, 7); assert.equal(asked[1].image, 'cover');
-  assert.deepEqual([better.image, better.source, better.pick], [`dash-${times[3]}`, 'dash-1080', { face: 'anime', scanned: false }]);
-  assert.deepEqual(dash, [times[3]]);
-  const low = await run([cover(null), found, cover(null)]);
-  assert.deepEqual([low.image, low.source], [`probe-${times[3]}`, 'dash-probe']);
+  // 分からない：低い画質で、題名の出やすい時刻だけを調べ（取得できない区間は飛ばす）、選んだ1場面だけを高画質で取得
+  const better = await run([cover(null), found]), times = ProbeTimes(200);
+  assert.deepEqual(probe, times); assert.deepEqual(asked[1].clips.map(clip => clip.offset), times.filter((_, i) => i !== 1).map(seconds => Math.floor(seconds / 5) * 5)); assert.deepEqual([asked[1].image, asked[1].official], ['cover', true]);
+  assert.deepEqual([better.image, better.source, better.pick], ['dash-31.5', 'dash-1080', { found: 'title', scanned: false, scene: true }]); assert.deepEqual([dash, local], [[[31.5, crop]], [['clip-30', 1.5, crop]]]); assert.equal(fs.existsSync(folder), false, '取得した区間は残さない');
+  const low = await run([cover(null), found], { same: async () => false }); assert.deepEqual([low.image, low.source, 'rough' in low.pick], ['local-1.5', 'dash-probe', false]);
+  const slow = await run([cover(null), found], { dashExtractor: { async ExtractAt() { throw new Error('timeout'); } } }); assert.deepEqual([slow.source, slow.pick.rough, slow.pick.crop], ['dash-probe', 31.5, crop]);
 
-  assert.equal('rough' in low.pick, false);
-  const slow = await run([cover(null), found], { dashExtractor: { async ExtractAt() { throw new Error('timeout'); } } }); assert.deepEqual([slow.source, slow.pick.rough], ['dash-probe', times[3]]);
+  const none = await run([cover(null), cover(null)]); assert.deepEqual([none.image, none.pick, dash], ['cover', { found: null, scanned: false }, []]);
+  const offline = await run([cover(null)], { probeExtractor: { async ClipAt() { return null; } } }); assert.equal(offline.image, 'cover'); assert.equal(asked.length, 1);
+  await assert.rejects(run([cover(null)], { probeExtractor: { async ClipAt() { throw Object.assign(new Error('412'), { stopBatch: true }); } } }), /412/);
+  const stream = await run([cover(null)], { probeExtractor: null, probeVideo: null, thumbnailVideo: null }); assert.deepEqual([stream.image, asked.length], ['cover', 1], '配信先がなければ今の画像のまま');
+  // 1つの長い区間に、次の時刻も入っていれば、もう一度は取得しない
+  await run([cover(null), cover(null)], { probeExtractor: { async ClipAt(seconds) { probe.push(seconds); return { bytes: Buffer.from('x'), start: 0, end: 60, seek: seconds }; } } }); assert.deepEqual(probe, times.filter((seconds, i) => !i || seconds >= 60).slice(0, probe.length)); assert.equal(asked[1].clips.length, 1);
+});
 
-  const none = await run([cover(null), cover(null)]);
-  assert.deepEqual([none.image, none.pick, dash], ['cover', { face: null, scanned: false }, []]);
-  const offline = await run([cover(null)], { probeExtractor: { async ExtractAt() { return null; } } });
-  assert.equal(offline.image, 'cover'); assert.equal(asked.length, 1);
-  await assert.rejects(run([cover(null)], { probeExtractor: { async ExtractAt() { throw Object.assign(new Error('412'), { stopBatch: true }); } } }), /412/);
-  const stream = await run([cover(null)], { probeExtractor: null, probeVideo: null, thumbnailVideo: null });
-  assert.deepEqual([stream.image, asked.length], ['cover', 1], '配信先がなければ表紙のまま');
+test('a scene in high quality is used only when it shows the same picture, and scene pictures are never taken for the published thumbnail', async () => {
+  const extractor = { async ExtractAt(seconds, crop) { return seconds > 5 ? `sharp-${seconds}-${crop}` : null; } }, Same = answer => async (image, reference) => { assert.equal(reference, 'now'); return answer; };
+  assert.equal(await SharpScene({ extractor, seconds: 9, crop: null, reference: 'now', same: Same(true) }), 'sharp-9-null'); assert.equal(await SharpScene({ extractor, seconds: 9, reference: 'now', same: Same(false) }), null);
+  assert.equal(await SharpScene({ extractor, seconds: 2, reference: 'now', same: () => assert.fail('画像がなければ見比べない') }), null);
+  const published = 'https://i0.hdslb.com/bfs/archive/a.jpg', first = 'https://i0.hdslb.com/bfs/storyff/a.jpg', rule = THUMBNAIL_RULE;
+  for (const [record, expected] of [[{ thumbnailURL: published }, true], [{ thumbnailURL: first }, false], [{}, false], [{ thumbnailURL: published, thumbnailPick: { rule } }, true], [{ thumbnailURL: published, thumbnailPick: { rule, scene: true } }, false], [{ thumbnailURL: published, thumbnailPick: { rule: rule - 1 } }, false]]) assert.equal(IsOfficialCover(record), expected, JSON.stringify(record));
 });
 
 test('after a refused request the rest of the job saves songs without fetching scenes, and a shared picture survives', async t => {
@@ -245,13 +237,13 @@ test('after a refused request the rest of the job saves songs without fetching s
     resolve: async (entry, kind) => ({ layout: 'dash', kind, height: kind === 'video' ? 360 : null, duration: 120, url: entry.url, aliases: [entry.url], thumbnailURL: coverURL, thumbnailVideo: { height: 1080 }, probeVideo: { height: 360 }, streams: Array(kind === 'video' ? 2 : 1).fill({ urls: ['https://upos.bilivideo.com/a.m4s'], size: 50 }) }),
     transfer: async (_fetch, _stream, file) => { fs.writeFileSync(file, 'media'); return 5; }, assemble: async (_ffmpeg, _plan, _files, output) => { fs.writeFileSync(output, 'assembled'); return 120; },
     thumbnail: async () => { if (refuseCover) throw Object.assign(new Error('412'), { stopBatch: true, httpStatus: 412 }); return PNG_DATA_URL; },
-    improveCover: async ({ plan, coverData }) => { calls.push(!!plan.probeVideo); if (plan.probeVideo) throw Object.assign(new Error('412'), { stopBatch: true }); return { image: coverData, improved: true, pick: { face: null, scanned: false } }; }
+    improveCover: async ({ plan, coverData }) => { calls.push(!!plan.probeVideo); if (plan.probeVideo) throw Object.assign(new Error('412'), { stopBatch: true }); return { image: coverData, improved: true, pick: { found: null, scanned: false } }; }
   });
   t.after(() => lib.cleanup.Dispose());
   const entries = ['BV1xx411c7mD', 'BV1GJ411x7h7', 'BV1Q541167Qg'].map((videoId, i) => ({ id: `e${i}`, type: 'bilibili', title: videoId, url: `https://www.bilibili.com/video/${videoId}/`, videoId, part: 1, playlistId: 'p1' }));
   const save = async (list, kind) => { lib.Start(list, { kind, height: 360, playlistId: 'p1', playlistName: 'List' }); await lib.done; assert.equal(lib.job.status, 'completed'); };
   await save(entries, 'audio');
-  assert.deepEqual(calls, [true, false, false, false], '制限のあとは、場面を取得しない'); for (const entry of entries) assert.equal(lib.Find(entry, 'audio', true).thumbnailPick.face, null);
+  assert.deepEqual(calls, [true, false, false, false], '制限のあとは、場面を取得しない'); for (const entry of entries) assert.equal(lib.Find(entry, 'audio', true).thumbnailPick.found, null);
 
   // 前の規則の音声があり、動画の保存で公開サムネイルの取得が断られたとき：音声と同じ画像を使う
   const [entry] = entries, audio = lib.Find(entry, 'audio', true), { path: _path, thumbnailPick: _pick, ...old } = audio; lib.records.set(audio.token, old); lib.CommitRecords(new Map(lib.records));
@@ -309,6 +301,26 @@ test('OfflineLibrary SaveEntry stores upgraded 1080p thumbnail and marks thumbna
   assert.ok(thumbs[0].endsWith('.jpeg'));
 });
 
+test('a scene chosen when the video is added later also replaces the picture of the audio saved before, as one file', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-later-video-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const scene = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString('base64')}`, url = 'https://www.bilibili.com/video/BV1xx411c7mD/', asked = [];
+  const lib = new OfflineLibrary({
+    directory: path.join(dir, 'dl'), settingsFile: path.join(dir, 'settings.json'), ffmpeg: path.join(dir, 'ffmpeg.exe'), fetch: async () => new Response(PNG_1X1),
+    libraryData: () => ({ settings: { mergeAudioVideo: false }, playlists: [{ id: 'p1', name: 'List', entries: [] }], videoAliases: [] }),
+    resolve: async (_entry, kind) => ({ layout: 'dash', kind, height: kind === 'video' ? 720 : null, duration: 120, url, aliases: [url], thumbnailURL: 'https://i0.hdslb.com/cover.png', streams: [{ urls: ['https://upos.bilivideo.com/a.m4s'], size: 50 }] }),
+    transfer: async (_fetch, _stream, file) => { fs.writeFileSync(file, 'media-bytes'); return 11; }, assemble: async (_ffmpeg, _plan, _files, output) => { fs.writeFileSync(output, 'assembled'); return 120; },
+    thumbnail: async () => PNG_DATA_URL,
+    improveCover: async ({ plan, coverData }) => { asked.push([plan.kind, coverData]); return plan.kind === 'video' ? { image: scene, improved: true, pick: { found: 'title', scanned: true, scene: true } } : { image: coverData, improved: true, pick: { found: null, scanned: false } }; }
+  });
+  fs.writeFileSync(lib.ffmpeg, 'stub');
+  const entry = { id: 'e1', type: 'bilibili', title: 'Test', url, videoId: 'BV1xx411c7mD', part: 1, playlistId: 'p1' }, Save = async kind => { lib.Start([entry], { kind, height: 720, playlistId: 'p1', playlistName: 'List' }); await lib.done; return ['audio', 'video'].map(item => lib.Find(entry, item, true)); };
+  const [before] = await Save('audio'); assert.equal(lib.Cover(before.token), PNG_DATA_URL);
+  const [audio, video] = await Save('video');
+  assert.deepEqual(asked, [['audio', PNG_DATA_URL], ['video', PNG_DATA_URL]], '動画が保存されたら、中を調べて決め直す');
+  for (const record of [audio, video]) { assert.equal(record.thumbnail.file, video.thumbnail.file); assert.equal(lib.Cover(record.token), scene); assert.deepEqual(record.thumbnailPick, { rule: THUMBNAIL_RULE, found: 'title', scanned: true, scene: true }); }
+  assert.equal(fs.readdirSync(path.dirname(video.path)).filter(name => name.includes('.thumbnail-')).length, 1, '前の画像は残らない');
+});
+
 test('Adding video after audio preserves the exact same cover image and keeps a single thumbnail file on disk', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-same-cover-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -340,7 +352,7 @@ test('Adding video after audio preserves the exact same cover image and keeps a 
     thumbnail: async () => { coverFetchCount++; return PNG_DATA_URL; },
     improveCover: async ({ coverData }) => {
       improveCalls++;
-      return { image: coverData, improved: true, source: 'cover', pick: { face: 'anime', scanned: false } };
+      return { image: coverData, improved: true, source: 'cover', pick: { found: 'person', scanned: true } };
     }
   });
 
@@ -351,7 +363,7 @@ test('Adding video after audio preserves the exact same cover image and keeps a 
   const audioSaved = lib.Find(entry, 'audio', true);
   assert.ok(audioSaved?.thumbnail?.file);
   assert.equal(audioSaved.thumbnailImproved, true);
-  assert.deepEqual(audioSaved.thumbnailPick, { rule: THUMBNAIL_RULE, face: 'anime', scanned: false });
+  assert.deepEqual(audioSaved.thumbnailPick, { rule: THUMBNAIL_RULE, found: 'person', scanned: true });
   assert.equal(coverFetchCount, 1);
   assert.equal(improveCalls, 1);
 

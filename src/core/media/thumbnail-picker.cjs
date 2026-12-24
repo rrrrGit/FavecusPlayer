@@ -5,20 +5,25 @@ const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 
 const IDLE_MS = 30000;
+const Bytes = data => { const bytes = new Uint8Array(Buffer.from(String(data || '').split(',')[1] || '', 'base64')); return bytes.length ? bytes : null; };
 class ThumbnailPicker {
   constructor({ ffmpeg, idle = IDLE_MS, createWorker = options => new Worker(path.join(__dirname, 'scene-worker.cjs'), options) }) {
     Object.assign(this, { ffmpeg, idle, createWorker }); this.jobs = new Map(); this.next = 1; this.worker = null; this.timer = null; this.closed = false;
   }
-  // image：表紙（data URL。なければ null）。file：動画（なければ null）。frames：動画の代わりに調べる場面 [{ seconds, image（data URL）}]。戻り値は scene-scan.cjs の ChooseThumbnail と同じ。
-  Pick({ image = null, file = null, duration = 0, frames = null, signal = null }) {
+  // image：今の画像（data URL。なければ null）。official：公開されている動画のサムネイルのとき true。file：動画（なければ null）。clips：動画の代わりに調べる部分 [{ file, offset }]。
+  // 戻り値は scene-scan.cjs の ChooseThumbnail と同じ。
+  Pick({ image = null, official = false, file = null, duration = 0, clips = null, signal = null }) { return this.Ask({ op: 'pick', request: { image: Bytes(image), official, file, duration, clips } }, signal); }
+  // 2枚の画像（data URL）が、同じ場面のものか。
+  Same(a, b, { signal = null } = {}) { return this.Ask({ op: 'same', request: { a: Bytes(a), b: Bytes(b) } }, signal); }
+  Ask(message, signal) {
     if (this.closed) return Promise.reject(new Error('終了処理中です。'));
     if (signal?.aborted) return Promise.reject(signal.reason);
     return new Promise((resolve, reject) => {
-      const id = this.next++, worker = this.Start(), Bytes = data => new Uint8Array(Buffer.from(String(data || '').split(',')[1] || '', 'base64')), bytes = Bytes(image);
+      const id = this.next++, worker = this.Start();
       const abort = () => { worker.postMessage({ op: 'abort', id }); this.Finish(id, signal.reason || new Error('中止しました。')); };
       this.jobs.set(id, { resolve, reject, release: () => signal?.removeEventListener('abort', abort) });
       signal?.addEventListener('abort', abort, { once: true });
-      worker.postMessage({ op: 'pick', id, request: { image: bytes.length ? bytes : null, file, duration, frames: frames?.map(({ seconds, image: data }) => ({ seconds, image: Bytes(data) })) || null } });
+      worker.postMessage({ ...message, id });
     });
   }
   Start() {

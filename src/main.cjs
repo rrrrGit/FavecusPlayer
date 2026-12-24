@@ -39,12 +39,12 @@ const { MiniPlayer } = require('./core/desktop/mini-player.cjs');
 const { MediaResponse } = require('./core/storage/files.cjs');
 const { ConvertWma } = require('./core/transfer/audio-import.cjs');
 const { BilibiliAccount } = require('./core/bilibili/bilibili.cjs');
-const { Thumbnails, SmallImage, CoverImage, LocalImage, RemoteImage } = require('./core/media/thumbnail.cjs');
+const { Thumbnails, SmallImage, SceneImage, RemoteImage } = require('./core/media/thumbnail.cjs');
 const { ThumbnailPicker } = require('./core/media/thumbnail-picker.cjs');
 const { ScenePicks } = require('./core/media/scene-picks.cjs');
 const { ThumbnailRefresh } = require('./core/downloads/thumbnail-refresh.cjs');
 const { DownloadDiagnostic } = require('./core/downloads/download-errors.cjs');
-const { ImproveDownloadedThumbnail, SharpScene } = require('./core/media/dash-frame.cjs');
+const { ImproveDownloadedThumbnail, SharpScene, IsOfficialCover } = require('./core/media/dash-frame.cjs');
 const { SleepTimer } = require('./core/playback/sleep-timer.cjs');
 const { ResumeStore } = require('./core/playback/resume-point.cjs');
 const AutoListsCore = require('./core/library/auto-lists.cjs');
@@ -945,7 +945,7 @@ function MakeContext() {
     get visibleBounds() { return visibleBounds; }, set visibleBounds(value) { visibleBounds = value; },
     get win() { return win; },
     AcceptPlayback, Accounts, AllPlay, AutoEntries, AutoPlay, BuildAutoLists,
-    ChangeVolume, Command, Configure, CoverImage, DriveURL, Emit,
+    ChangeVolume, Command, Configure, DriveURL, Emit,
     ExitVideoFullscreen, ExpandShortBilibiliURLs, FavoriteIds, Foreground,
     Handle, LibraryAudit, LoadEntry, LoadThumbnail, LocalDuration,
     MEDIA_EXTENSIONS, MatchesCurrentURL, NormalizeMedia, Notify, OpenAccount,
@@ -1066,7 +1066,7 @@ async function Start() {
   stillImageCache = new StillImageCache(path.join(app.getPath('userData'), 'still-image-cache.json'));
   thumbnailPicker = new ThumbnailPicker({ ffmpeg });
   let lastDownloadStatus = null;
-  offline = new OfflineLibrary({ directory: path.join(process.env.FAVECUS_INSTALL_ROOT || (app.isPackaged ? path.dirname(app.getPath('exe')) : app.getAppPath()), 'downloads'), previousDirectories: process.env.FAVECUS_INSTALL_ROOT ? PreviousInstallRoots(process.env.FAVECUS_INSTALL_ROOT).map(p => path.join(p, 'downloads')) : [], settingsFile: path.join(app.getPath('userData'), 'download-settings.json'), fetch: mediaFetch, ffmpeg, libraryData: () => store.data, referenceData: () => WithTrashedEntries(store.SavedData()), listedData: () => store.SavedData(), identify: RememberVideo, diagnostic: DownloadDiagnosticLog, stillImageCache, detectStillImage: ({ plan, signal }) => DetectStillImageVideo({ fetch: mediaFetch, report: PartFailed('probe'), ffmpeg, stream: plan.probeVideo, duration: plan.duration || 0, referer: plan.url, signal }), prepareAudio: file => { savedAudioPaths.add(path.resolve(file)); return loudness.GainFor(file); }, improveCover: ({ plan, record, file, coverData, signal }) => ImproveDownloadedThumbnail({ fetch: mediaFetch, report: PartFailed('scene'), ffmpeg, pick: request => thumbnailPicker.Pick(request), image: coverData, file, kind: plan.kind, height: plan.height || record.height || 0, duration: record.duration || plan.duration || 0, thumbnailVideo: plan.thumbnailVideo || null, probeVideo: plan.probeVideo || null, refused: plan.scenesOff === true, referer: plan.url, signal }), changed: value => {
+  offline = new OfflineLibrary({ directory: path.join(process.env.FAVECUS_INSTALL_ROOT || (app.isPackaged ? path.dirname(app.getPath('exe')) : app.getAppPath()), 'downloads'), previousDirectories: process.env.FAVECUS_INSTALL_ROOT ? PreviousInstallRoots(process.env.FAVECUS_INSTALL_ROOT).map(p => path.join(p, 'downloads')) : [], settingsFile: path.join(app.getPath('userData'), 'download-settings.json'), fetch: mediaFetch, ffmpeg, libraryData: () => store.data, referenceData: () => WithTrashedEntries(store.SavedData()), listedData: () => store.SavedData(), identify: RememberVideo, diagnostic: DownloadDiagnosticLog, stillImageCache, detectStillImage: ({ plan, signal }) => DetectStillImageVideo({ fetch: mediaFetch, report: PartFailed('probe'), ffmpeg, stream: plan.probeVideo, duration: plan.duration || 0, referer: plan.url, signal }), prepareAudio: file => { savedAudioPaths.add(path.resolve(file)); return loudness.GainFor(file); }, improveCover: ({ plan, record, file, coverData, signal }) => ImproveDownloadedThumbnail({ fetch: mediaFetch, report: PartFailed('scene'), ffmpeg, pick: request => thumbnailPicker.Pick(request), same: (...args) => thumbnailPicker.Same(...args), image: coverData, official: IsOfficialCover(record), file, kind: plan.kind, height: plan.height || record.height || 0, duration: record.duration || plan.duration || 0, thumbnailVideo: plan.thumbnailVideo || null, probeVideo: plan.probeVideo || null, refused: plan.scenesOff === true, referer: plan.url, signal }), changed: value => {
     if (value.available && !offline.controller) { void PrepareSavedAudio().catch(() => {}); if (!isSmoke) thumbnailRefresh?.Start(5000); }
     Emit('downloads', value);
     const status = value?.job?.status || null;
@@ -1094,12 +1094,12 @@ async function Start() {
   thumbnails = new Thumbnails(biliAccount, (...args) => net.fetch(...args), ffmpeg, store.media, { resize: data => SmallImage(data, nativeImage), picker: thumbnailPicker, picks: new ScenePicks(path.join(app.getPath('userData'), 'scene-picks.json')) });
   const sceneSource = new BilibiliDownloadSource(mediaFetch);
   thumbnailRefresh = new ThumbnailRefresh({
-    library: offline, pick: request => thumbnailPicker.Pick(request), extract: (file, seconds) => LocalImage(ffmpeg, file, seconds, { maxSide: 1920, format: 'jpeg' }),
+    library: offline, pick: request => thumbnailPicker.Pick(request), extract: (file, seconds, crop) => SceneImage(ffmpeg, file, seconds, { crop }),
     details: id => biliAccount.Details(id), loadImage: url => RemoteImage((...args) => net.fetch(...args), url),
-    sharp: async ({ record, details, seconds, face, signal }) => {
+    sharp: async ({ record, details, seconds, crop, reference, signal }) => {
       const stream = await sceneSource.SceneStream(record.url, signal, details);
       if (!stream || stream.height <= (Number(record.height) || 0)) return null;
-      return SharpScene({ fetch: mediaFetch, ffmpeg, pick: request => thumbnailPicker.Pick(request), stream, seconds, face, referer: record.url, signal });
+      return SharpScene({ fetch: mediaFetch, ffmpeg, same: (...args) => thumbnailPicker.Same(...args), stream, seconds, crop, reference, referer: record.url, signal });
     }, report: PartFailed('scene'), changed: ThumbnailReplaced
   });
   session.defaultSession.setPermissionRequestHandler((_c, permission, callback) => callback(permission === 'fullscreen'));
