@@ -11,6 +11,7 @@ const Ledger = require('../playback/play-ledger.cjs');
 const FavCore = require('../library/favorites-core.cjs');
 const History = require('../playback/play-history.cjs');
 const { ValidateTitleWords } = require('../media/title-cleanup.cjs');
+const { CleanDecision, Stronger } = require('../media/shared-cover.cjs');
 
 class SyncError extends Error {
   constructor(code, message) { super(message); this.code = code; } // code: offline | auth | paused | server | bad
@@ -171,7 +172,7 @@ class SupabaseSyncRepository {
   // ---- v0.7.1〜v0.7.5：再生回数・設定・お気に入り・再生履歴（別テーブル。supabase/schema.sql を再実行していないときは、code: 'missing' で知らせる。ライブラリの同期は、これと無関係に動く）
   async Extra(method, path, options) {
     try { return await this.Call(method, path, options); }
-    catch (error) { if (error instanceof SyncError && error.code === 'bad' && /404/.test(error.message)) throw new SyncError('missing', '再生回数・お気に入り・再生履歴の同期は、まだ設定されていません（Supabaseで最新の schema.sql を実行してください）。'); throw error; }
+    catch (error) { if (error instanceof SyncError && error.code === 'bad' && /404/.test(error.message)) throw new SyncError('missing', '再生回数・お気に入り・再生履歴・サムネイルの同期の一部が、まだ設定されていません（Supabaseで最新の schema.sql を実行してください）。'); throw error; }
   }
   // 自分の端末の行を、一意化・ソートして上書きで送る（サーバーは、回数が減る更新を拒む）。rows：[{ epoch, month, key, n }]
   async PushCounts(deviceId, rows) {
@@ -320,6 +321,37 @@ class SupabaseSyncRepository {
     const clean = ValidateTitleWords(words);
     const updatedAt = Number.isFinite(at) && at >= 0 ? Math.floor(at) : 0;
     await this.Extra('POST', 'sync_title_words?on_conflict=user_id', { body: [{ words: clean, updated_at: updatedAt }], prefer: 'resolution=merge-duplicates,return=minimal' });
+  }
+  // サムネイルに選んだ場面：曲ごとに1つの決定だけを持つ。同格の決定は、サーバーに先に届いたほうが残る（規則は shared-cover.cjs と schema.sql）。rows：[{ key, rule, grade, view }]
+  async PushThumbnails(deviceId, rows) {
+    CheckDeviceId(deviceId);
+    const best = new Map();
+    for (const row of rows || []) {
+      const clean = FavCore.IsSyncKey(row?.key) && CleanDecision({ rule: row.rule, grade: row.grade, ...row.view });
+      if (clean && Stronger(clean, best.get(row.key))) best.set(row.key, clean);
+    }
+    const body = [...best.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))
+      .map(([key, { rule, grade, view }]) => ({ media_key: key, rule, grade, at_ms: view.at, crop: view.crop, device_id: deviceId }));
+    for (let i = 0; i < body.length; i += this.chunk) {
+      await this.Extra('POST', 'sync_thumbnails?on_conflict=user_id,media_key', { body: body.slice(i, i + this.chunk), prefer: 'resolution=merge-duplicates,return=minimal' });
+    }
+  }
+  // 自分の端末が送った行も受け取る（サーバーに残った決定が、そのまま正になる）。読めない形の行（新しい版のアプリなど）は飛ばす。
+  async PullThumbnails(cursor) {
+    const rows = []; let last = Number.isInteger(cursor) && cursor >= 0 ? cursor : 0, done = false;
+    for (let page = 0; page < 10000; page++) {
+      const got = await this.Extra('GET', `sync_thumbnails?select=seq,media_key,rule,grade,at_ms,crop&seq=gt.${last}&order=seq.asc&limit=${this.pageSize}`);
+      if (!Array.isArray(got)) throw new SyncError('bad', FRIENDLY.bad);
+      if (got.length === 0) { done = true; break; }
+      for (const row of got) {
+        if (!Number.isInteger(row.seq) || row.seq <= last) throw new SyncError('bad', FRIENDLY.bad);
+        last = row.seq;
+        const clean = FavCore.IsSyncKey(row.media_key) && CleanDecision({ rule: row.rule, grade: row.grade, at: row.at_ms, crop: row.crop });
+        if (clean) rows.push({ key: row.media_key, ...clean });
+      }
+    }
+    if (!done) throw new SyncError('bad', FRIENDLY.bad);
+    return { rows, cursor: last };
   }
   // 保持期間を過ぎたTombstoneの整理。どのレコードを消すかは共通の規則（S.Compact：復旧に使われるTombstoneは残す）で決め、サーバーは指定されたIDの行を消すだけ。
   async Compact(now = this.now(), retentionMs = RETENTION_MS) {

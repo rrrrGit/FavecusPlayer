@@ -79,6 +79,8 @@ final class DownloadService: ObservableObject, MediaProvider {
     var thumbnailCoverInterval: TimeInterval = 4
     var thumbnailRefreshReady: (() -> Bool)?
     var thumbnailNetworkReady: (() -> Bool)?
+    var thumbnailsSynced: (() async -> Void)? // 今の同期が終わるのを待つ（先に、ほかの端末が選んだ場面を受け取る）
+    var thumbnailsDecided: (() -> Void)?      // 続けて行う分の選び直しが終わった
     var frameFailures: [String: Date] = [:]
     private var batchID = 0
     var refreshKeysGeneration = 0

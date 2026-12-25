@@ -190,6 +190,14 @@ final class AppEnvironment: ObservableObject {
             }
             let artworkStore = ArtworkStore(directory: appDataDirectory.appendingPathComponent("thumbnails", isDirectory: true))
             downloadService?.artwork = artworkStore
+            // ほかの端末が選んだサムネイルの場面（同期する。この端末で決めた分は、ライブラリにある曲だけを送る）
+            let sharedCovers = SharedCoverStore(directory: appDataDirectory, aliasesProvider: aliasesProvider)
+            artworkStore.sharedCovers = sharedCovers
+            sharedCovers.rows = { [weak artworkStore, weak downloadService] in
+                guard let artworkStore, let downloadService else { return [] }
+                return artworkStore.sharedRows(songs: Set(downloadService.entryKeys.values), multiPart: downloadService.multiPartKeys())
+            }
+            sharedCovers.onArrived = { [weak downloadService] in downloadService?.sharedCoversArrived($0) }
             let autoDownloadStore = AutoDownloadStore(directory: appDataDirectory)
             downloadService?.bindAutoDownloads(autoDownloadStore) { [weak store] in store?.document }
             artwork = artworkStore
@@ -217,14 +225,19 @@ final class AppEnvironment: ObservableObject {
             player = engine
             // 同期は、再生などとは別のJavaScriptCoreで動かす。Keychainが使えない環境でも、起動は妨げない（同期の画面にエラーとして出る）。
             let vault = KeychainVault()
-            let host = StoreSyncHost(store: store, directory: store.syncDirectory, vault: vault, counts: playCounts, favorites: favoritesStore, history: history)
+            let host = StoreSyncHost(store: store, directory: store.syncDirectory, vault: vault, counts: playCounts, favorites: favoritesStore, history: history, thumbnails: sharedCovers)
             let coordinator = (try? SyncCore(bundle: .main, host: host)).map { SyncCoordinator(store: store, core: $0, host: host, vault: vault) }
             sync = coordinator
             playCounts.onChange = { [weak coordinator] in coordinator?.scheduleExtras() }
             favoritesStore.onChange = { [weak coordinator] in coordinator?.scheduleExtras() }
             history.onChange = { [weak coordinator] in coordinator?.scheduleExtras() }
             store.onTitleWordsChange = { [weak coordinator] in coordinator?.scheduleExtras() }
+            let coverBatch = CoverBatch { [weak coordinator] in coordinator?.scheduleExtras() }
+            artworkStore.onDecided = { coverBatch.add() }
+            downloadService?.thumbnailsDecided = { coverBatch.flush() }
+            downloadService?.thumbnailsSynced = { [weak coordinator] in await coordinator?.idle() }
             coordinator?.onResetExtras = {
+                sharedCovers.resetSync()
                 playCounts.resetSync()
                 favoritesStore.resetSync()
                 history.resetSync()

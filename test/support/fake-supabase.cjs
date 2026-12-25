@@ -14,7 +14,7 @@ function FakeServer(options = {}) {
     countsTable: true, counts: new Map(), countsSeq: 0, prefs: null, prefsHasShuffle: true,
     favoritesTable: true, favorites: new Map(), favoritesSeq: 0,
     skipTable: true, skips: new Map(), historyTable: true, history: new Map(), historySeq: 0, historyState: null,
-    titleWordsTable: true, titleWords: null };
+    titleWordsTable: true, titleWords: null, thumbnailsTable: true, thumbnails: new Map(), thumbnailsSeq: 0 };
   const issue = user => {
     const n = s.tokens.size + 1, access = `acc-${n}`, refresh = `ref-${n}`;
     s.tokens.set(access, { user, exp: Math.floor(s.now / 1000) + s.ttl }); s.tokens.set(refresh, { user, refresh: true });
@@ -104,6 +104,26 @@ function FakeServer(options = {}) {
       }
       const after = Number(u.searchParams.get('seq').replace('gt.', '')), limit = Number(u.searchParams.get('limit'));
       return { status: 200, json: [...s.favorites.values()].filter(r => r.seq > after).sort((a, b) => a.seq - b.seq).slice(0, limit) };
+    }
+    if (path === '/rest/v1/sync_thumbnails') {
+      if (!s.thumbnailsTable) return { status: 404, json: { code: 'PGRST205' } };
+      if (method === 'POST') {
+        const seen = new Set();
+        for (const row of body) {
+          if (seen.has(row.media_key)) return { status: 400, json: { code: '21000' } }; seen.add(row.media_key);
+          assert.deepEqual(Object.keys(row).sort(), ['at_ms', 'crop', 'device_id', 'grade', 'media_key', 'rule'], '送るのは数字とキーだけ');
+          const { rule, grade, at_ms: at, crop } = row, Whole = (value, low, high) => Number.isInteger(value) && value >= low && value <= high;
+          if (!Whole(rule, 1, 1000000) || !Whole(grade, 0, 1) || at !== null && !Whole(at, 0, 1000000000) || crop !== null && (at === null || crop.length !== 4 || !crop.every(value => Whole(value, 0, 1000)))) return { status: 400, json: { code: '23514' } };
+        }
+        for (const row of body) {
+          const old = s.thumbnails.get(row.media_key);
+          if (old && (row.rule < old.rule || row.rule === old.rule && row.grade <= old.grade)) { s.thumbnailsSeq++; continue; } // 同格なら先に届いたほうを残す（連番は、INSERTのトリガーが先に消費する）
+          s.thumbnails.set(row.media_key, { ...row, seq: s.thumbnailsSeq += old ? 2 : 1 });
+        }
+        return { status: 201, json: null };
+      }
+      const after = Number(u.searchParams.get('seq').replace('gt.', '')), limit = Number(u.searchParams.get('limit'));
+      return { status: 200, json: [...s.thumbnails.values()].filter(r => r.seq > after).sort((a, b) => a.seq - b.seq).slice(0, limit).map(({ device_id: _device, ...row }) => ({ ...row })) };
     }
     const skip = path === '/rest/v1/sync_shuffle_skips';
     const times = skip ? s.skips : s.history;

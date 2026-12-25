@@ -21576,6 +21576,1051 @@
   "expect": false
  },
  {
+  "name": "shared cover: a scene with a crop",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 82000,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": {
+   "rule": 3,
+   "grade": 1,
+   "view": {
+    "at": 82000,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  }
+ },
+ {
+  "name": "shared cover: the published thumbnail",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 0,
+    "at": null,
+    "crop": null
+   }
+  ],
+  "expect": {
+   "rule": 3,
+   "grade": 0,
+   "view": {
+    "at": null,
+    "crop": null
+   }
+  }
+ },
+ {
+  "name": "shared cover: the first moment without a crop",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 0
+   }
+  ],
+  "expect": {
+   "rule": 3,
+   "grade": 1,
+   "view": {
+    "at": 0,
+    "crop": null
+   }
+  }
+ },
+ {
+  "name": "shared cover: refused: no rule",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": null,
+    "grade": 1,
+    "at": 82000,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: rule zero",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 0,
+    "grade": 1,
+    "at": 82000,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a fraction of a rule",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 1.5,
+    "grade": 1,
+    "at": 82000,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: an unknown grade",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 2,
+    "at": 82000,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: no grade",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": null,
+    "at": 82000,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a negative time",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": -1,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a fraction of a millisecond",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 1.5,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a time as text",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": "82000",
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a time that is too late",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 1000000001,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a crop without a time",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": null,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a crop of three numbers",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 82000,
+    "crop": [
+     0,
+     0,
+     500
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: an empty crop",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 82000,
+    "crop": [
+     0,
+     0,
+     0,
+     500
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a crop past the right edge",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 82000,
+    "crop": [
+     500,
+     0,
+     501,
+     500
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a crop past the bottom edge",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 82000,
+    "crop": [
+     0,
+     500,
+     500,
+     501
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a fraction in a crop",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 82000,
+    "crop": [
+     0.5,
+     0,
+     500,
+     500
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a crop as text",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 82000,
+    "crop": "0,0,500,500"
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: nothing",
+  "call": "SharedCoverClean",
+  "args": [
+   null
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: seconds and a crop as whole numbers",
+  "call": "SharedCoverView",
+  "args": [
+   187.458313,
+   [
+    0.1234,
+    0.0006,
+    0.7499,
+    0.5
+   ]
+  ],
+  "expect": {
+   "view": {
+    "at": 187458,
+    "crop": [
+     123,
+     1,
+     750,
+     500
+    ]
+   },
+   "scene": {
+    "seconds": 187.458,
+    "crop": [
+     0.123,
+     0.001,
+     0.75,
+     0.5
+    ]
+   }
+  }
+ },
+ {
+  "name": "shared cover: a whole picture",
+  "call": "SharedCoverView",
+  "args": [
+   42,
+   null
+  ],
+  "expect": {
+   "view": {
+    "at": 42000,
+    "crop": null
+   },
+   "scene": {
+    "seconds": 42,
+    "crop": null
+   }
+  }
+ },
+ {
+  "name": "shared cover: a crop that would pass the edge after rounding",
+  "call": "SharedCoverView",
+  "args": [
+   0.0004,
+   [
+    0.3336,
+    0.9999,
+    0.6668,
+    0.0001
+   ]
+  ],
+  "expect": {
+   "view": {
+    "at": 0,
+    "crop": [
+     334,
+     999,
+     666,
+     1
+    ]
+   },
+   "scene": {
+    "seconds": 0,
+    "crop": [
+     0.334,
+     0.999,
+     0.666,
+     0.001
+    ]
+   }
+  }
+ },
+ {
+  "name": "shared cover: use: nothing chosen here yet",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   null,
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   true,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: another scene of the same strength: the shared one wins",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 2000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   false,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: the same scene is already used",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   false,
+   true,
+   false
+  ]
+ },
+ {
+  "name": "shared cover: use: the same scene with another crop",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": [
+      0,
+      0,
+      500,
+      500
+     ]
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   false,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: the published thumbnail instead of a scene",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": null,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   false,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: a scene chosen from sound only is not used for a video",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 0,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   null,
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   true,
+   false,
+   false
+  ]
+ },
+ {
+  "name": "shared cover: use: a scene chosen from sound only is used for sound only",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 0,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 0,
+    "view": {
+     "at": null,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": false
+   }
+  ],
+  "expect": [
+   false,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: a video looked through to the end wins for sound only",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 0,
+    "view": {
+     "at": null,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": false
+   }
+  ],
+  "expect": [
+   true,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: own video looked through to the end is not replaced",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 0,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 2000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": false
+   }
+  ],
+  "expect": [
+   false,
+   false,
+   false
+  ]
+ },
+ {
+  "name": "shared cover: use: an older rule is not used",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 2,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   null,
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   true,
+   false,
+   false
+  ]
+ },
+ {
+  "name": "shared cover: use: an older rule does not beat a new choice",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 2,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 0,
+    "view": {
+     "at": 2000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": false
+   }
+  ],
+  "expect": [
+   false,
+   false,
+   false
+  ]
+ },
+ {
+  "name": "shared cover: use: a newer rule is used",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 4,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 2000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   true,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: an own choice by an older rule gives way",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 2,
+    "grade": 1,
+    "view": {
+     "at": 2000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   true,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: a scene this device could not use is not tried again",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 2000,
+     "crop": null
+    },
+    "declined": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   false,
+   false,
+   false
+  ]
+ },
+ {
+  "name": "shared cover: use: another scene is tried after one that could not be used",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 4,
+    "grade": 1,
+    "view": {
+     "at": 2000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": null,
+     "crop": null
+    },
+    "declined": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   true,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: an own choice without a known scene",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": null
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   false,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: nothing shared",
+  "call": "SharedCoverUse",
+  "args": [
+   null,
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   false,
+   false,
+   false
+  ]
+ },
+ {
+  "name": "shared cover: use: the same scene chosen by an older rule is settled without looking again",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 2,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   true,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: the same scene chosen from sound only is settled by the video",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 0,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": false
+   }
+  ],
+  "expect": [
+   true,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: the same scene chosen by a newer rule is already settled",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 4,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   true,
+   true,
+   false
+  ]
+ },
+ {
   "name": "bilibili cover: a single video uses its published thumbnail",
   "call": "BiliCoverURL",
   "args": [

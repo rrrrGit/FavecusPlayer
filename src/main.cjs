@@ -45,6 +45,7 @@ const { ScenePicks } = require('./core/media/scene-picks.cjs');
 const { ThumbnailRefresh } = require('./core/downloads/thumbnail-refresh.cjs');
 const { DownloadDiagnostic } = require('./core/downloads/download-errors.cjs');
 const { ImproveDownloadedThumbnail, SharpScene, IsOfficialCover } = require('./core/media/dash-frame.cjs');
+const { SharedCoverStore, CoverBatch } = require('./core/media/shared-cover-store.cjs');
 const { SleepTimer } = require('./core/playback/sleep-timer.cjs');
 const { ResumeStore } = require('./core/playback/resume-point.cjs');
 const AutoListsCore = require('./core/library/auto-lists.cjs');
@@ -72,7 +73,7 @@ let win, store, presence, remoteView, mini, volumeSaveTimer, backgroundMode, syn
 const autoDownloadAttempted = new Set();
 let viewVisible = false;
 let current = null, playback = null;
-let thumbnails, thumbnailPicker = null, thumbnailRefresh = null, thumbnail = null, sleepTimer = null, resumeStore = null, trashStore = null, loudness = null, songGain = 1, favorites = null, speedStore = null, mediaKeys = null, listViews = null, historyStore = null, playTimeStore = null, autoListSettings = null, outputStore = null;
+let thumbnails, thumbnailPicker = null, thumbnailRefresh = null, sharedCovers = null, coverBatch = null, thumbnail = null, sleepTimer = null, resumeStore = null, trashStore = null, loudness = null, songGain = 1, favorites = null, speedStore = null, mediaKeys = null, listViews = null, historyStore = null, playTimeStore = null, autoListSettings = null, outputStore = null;
 let visibleBounds = { x: 0, y: 0, width: 0, height: 0, visible: false };
 let statuses = { discord: { code: 'off', text: 'Discord連携はオフです' }, taskbar: { code: 'off', text: '下向き矢印を押すと埋め込みを試します' } };
 let playCounts;
@@ -1017,9 +1018,15 @@ async function Start() {
         Apply: async ({ words, at }) => {
           Emit('state', sync.SuppressChanged(() => store.Apply({ type: 'settings', settings: { titleCleanupWords: words, titleCleanupWordsUpdatedAt: at } })));
         }
+      },
+      // サムネイルに選んだ場面。画像の取り出しは同期の中では行わず、裏の選び直し（ThumbnailRefresh）に任せる
+      thumbnails: {
+        Read: async () => sharedCovers.SyncRead(playCounts.ledger.deviceId),
+        Apply: async value => { if (sharedCovers.SyncApply(value) && !isSmoke) thumbnailRefresh?.Start(); },
+        Rows: async () => sharedCovers.SyncRows()
       }
     }),
-    onResetExtras: () => { playCounts?.ResetSync(); favorites?.ResetSync(); historyStore?.ResetSync(); },
+    onResetExtras: () => { playCounts?.ResetSync(); favorites?.ResetSync(); historyStore?.ResetSync(); sharedCovers?.ResetSync(); },
     onStatus: status => Emit('sync', status), onApplied: () => {
       const { histChanged } = MigrateAliases();
       if (current?.playlistId) SyncPlayingQueue(false);
@@ -1065,8 +1072,10 @@ async function Start() {
   const PartFailed = phase => error => DownloadDiagnosticLog({ at: new Date().toISOString(), ...DownloadDiagnostic(error, phase) });
   stillImageCache = new StillImageCache(path.join(app.getPath('userData'), 'still-image-cache.json'));
   thumbnailPicker = new ThumbnailPicker({ ffmpeg });
+  sharedCovers = new SharedCoverStore(path.join(app.getPath('userData'), 'shared-covers.json'), { records: () => offline?.records.values() || [], aliases: () => store.data.videoAliases });
+  coverBatch = new CoverBatch(() => sync?.ScheduleExtras());
   let lastDownloadStatus = null;
-  offline = new OfflineLibrary({ directory: path.join(process.env.FAVECUS_INSTALL_ROOT || (app.isPackaged ? path.dirname(app.getPath('exe')) : app.getAppPath()), 'downloads'), previousDirectories: process.env.FAVECUS_INSTALL_ROOT ? PreviousInstallRoots(process.env.FAVECUS_INSTALL_ROOT).map(p => path.join(p, 'downloads')) : [], settingsFile: path.join(app.getPath('userData'), 'download-settings.json'), fetch: mediaFetch, ffmpeg, libraryData: () => store.data, referenceData: () => WithTrashedEntries(store.SavedData()), listedData: () => store.SavedData(), identify: RememberVideo, diagnostic: DownloadDiagnosticLog, stillImageCache, detectStillImage: ({ plan, signal }) => DetectStillImageVideo({ fetch: mediaFetch, report: PartFailed('probe'), ffmpeg, stream: plan.probeVideo, duration: plan.duration || 0, referer: plan.url, signal }), prepareAudio: file => { savedAudioPaths.add(path.resolve(file)); return loudness.GainFor(file); }, improveCover: ({ plan, record, file, coverData, signal }) => ImproveDownloadedThumbnail({ fetch: mediaFetch, report: PartFailed('scene'), ffmpeg, pick: request => thumbnailPicker.Pick(request), same: (...args) => thumbnailPicker.Same(...args), image: coverData, official: IsOfficialCover(record), file, kind: plan.kind, height: plan.height || record.height || 0, duration: record.duration || plan.duration || 0, thumbnailVideo: plan.thumbnailVideo || null, probeVideo: plan.probeVideo || null, refused: plan.scenesOff === true, referer: plan.url, signal }), changed: value => {
+  offline = new OfflineLibrary({ directory: path.join(process.env.FAVECUS_INSTALL_ROOT || (app.isPackaged ? path.dirname(app.getPath('exe')) : app.getAppPath()), 'downloads'), previousDirectories: process.env.FAVECUS_INSTALL_ROOT ? PreviousInstallRoots(process.env.FAVECUS_INSTALL_ROOT).map(p => path.join(p, 'downloads')) : [], settingsFile: path.join(app.getPath('userData'), 'download-settings.json'), fetch: mediaFetch, ffmpeg, libraryData: () => store.data, referenceData: () => WithTrashedEntries(store.SavedData()), listedData: () => store.SavedData(), identify: RememberVideo, diagnostic: DownloadDiagnosticLog, stillImageCache, detectStillImage: ({ plan, signal }) => DetectStillImageVideo({ fetch: mediaFetch, report: PartFailed('probe'), ffmpeg, stream: plan.probeVideo, duration: plan.duration || 0, referer: plan.url, signal }), prepareAudio: file => { savedAudioPaths.add(path.resolve(file)); return loudness.GainFor(file); }, improveCover: ({ plan, record, file, coverData, signal }) => { coverBatch.Add(); return ImproveDownloadedThumbnail({ fetch: mediaFetch, shared: sharedCovers.For(record), report: PartFailed('scene'), ffmpeg, pick: request => thumbnailPicker.Pick(request), same: (...args) => thumbnailPicker.Same(...args), image: coverData, official: IsOfficialCover(record), file, kind: plan.kind, height: plan.height || record.height || 0, duration: record.duration || plan.duration || 0, thumbnailVideo: plan.thumbnailVideo || null, probeVideo: plan.probeVideo || null, refused: plan.scenesOff === true, referer: plan.url, signal }); }, changed: value => {
     if (value.available && !offline.controller) { void PrepareSavedAudio().catch(() => {}); if (!isSmoke) thumbnailRefresh?.Start(5000); }
     Emit('downloads', value);
     const status = value?.job?.status || null;
@@ -1100,7 +1109,8 @@ async function Start() {
       const stream = await sceneSource.SceneStream(record.url, signal, details);
       if (!stream || stream.height <= (Number(record.height) || 0)) return null;
       return SharpScene({ fetch: mediaFetch, ffmpeg, same: (...args) => thumbnailPicker.Same(...args), stream, seconds, crop, reference, referer: record.url, signal });
-    }, report: PartFailed('scene'), changed: ThumbnailReplaced
+    }, report: PartFailed('scene'), changed: ThumbnailReplaced,
+    shared: record => sharedCovers.For(record), decided: end => { if (end) coverBatch.Flush(); else coverBatch.Add(); }, ready: () => sync.Idle()
   });
   session.defaultSession.setPermissionRequestHandler((_c, permission, callback) => callback(permission === 'fullscreen'));
   session.defaultSession.setPermissionCheckHandler((_c, permission, origin) => permission === 'fullscreen' || (permission === 'media' && origin === 'favecus://app')); // 出力デバイスの名前の確認だけ（自分のページのみ。マイク・カメラの要求は、許可しない）
@@ -1239,7 +1249,7 @@ app.on('before-quit', () => {
   if (presenceTimer) { if (typeof clearInterval === 'function') clearInterval(presenceTimer); presenceTimer = null; }
   if (autoDownloadTimer) { clearTimeout(autoDownloadTimer); autoDownloadTimer = null; }
   mediaKeys?.Dispose(); mediaKeys = null;
-  loudness?.Dispose(); thumbnailRefresh?.Close(); thumbnailPicker?.Close();
+  loudness?.Dispose(); coverBatch?.Dispose(); thumbnailRefresh?.Close(); thumbnailPicker?.Close();
   resumeStore?.Flush(); playTimeStore?.Flush(); loadRequest++; sync?.Dispose(); offline?.CancelEstimate();
   if (volumeSaveTimer) { clearTimeout(volumeSaveTimer); volumeSaveTimer = null; try { store?.PersistVolume(); } catch {} }
   CloseView(); for (const view of retiredPlayers.keys()) DisposePlayer(view); offline?.cleanup.Dispose();

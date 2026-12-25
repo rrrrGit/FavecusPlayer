@@ -19,6 +19,7 @@ final class StoreSyncHost: SyncHost, @unchecked Sendable {
     private let counts: PlayCountStore?
     private let favorites: FavoritesStore?
     private let history: PlayHistoryStore?
+    private let thumbnails: SharedCoverStore?
     private let fallbackDeviceId = "ios-\(String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(12)))"
     private let sessionLock = NSLock()
     private var sessionRevision = 0
@@ -33,10 +34,11 @@ final class StoreSyncHost: SyncHost, @unchecked Sendable {
         return URLSession(configuration: config, delegate: SyncNoRedirectDelegate(), delegateQueue: nil)
     }
 
-    init(store: LibraryStore, directory: URL, vault: SessionVault, session: URLSession? = nil, counts: PlayCountStore? = nil, favorites: FavoritesStore? = nil, history: PlayHistoryStore? = nil) {
+    init(store: LibraryStore, directory: URL, vault: SessionVault, session: URLSession? = nil, counts: PlayCountStore? = nil, favorites: FavoritesStore? = nil, history: PlayHistoryStore? = nil, thumbnails: SharedCoverStore? = nil) {
         self.counts = counts
         self.favorites = favorites
         self.history = history
+        self.thumbnails = thumbnails
         self.store = store
         self.directory = directory
         self.vault = vault
@@ -192,6 +194,13 @@ final class StoreSyncHost: SyncHost, @unchecked Sendable {
     }
     func historyApply(_ json: String) async { await history?.syncApply(json) }
     func historyPushed() async { await history?.syncPushed() }
+
+    func thumbnailsRead() async -> String? {
+        guard let thumbnails else { return nil }
+        return await thumbnails.syncRead(deviceId: await sharedDeviceId())
+    }
+    func thumbnailsApply(_ json: String) async { await thumbnails?.syncApply(json) }
+    func thumbnailsRows() async -> String? { await thumbnails?.syncRows() }
 
     func titleWordsRead() async -> String? {
         let payload: [String: Any] = await MainActor.run {

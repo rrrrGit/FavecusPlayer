@@ -9,6 +9,7 @@ extension ArtworkStore {
     /// 今の規則で決めた結果（artwork-state.json に、曲ごとに残す）。scanned：動画の中まで調べた。published：今の画像が、公開されているサムネイル。
     /// wait：公開されているサムネイルを、まだ確かめられていない。
     /// rough：高画質の配信を取得できず、手元の画質で作った場面の時刻（秒）。crop：その場面を切り抜く範囲。あとで裏で取り直す。
+    /// view：今の画像がどの場面か（SharedCover。分からなければ nil）。declined：ほかの端末が選んだ場面のうち、この端末では使えないと分かったもの。
     struct Pick: Codable, Equatable, Sendable {
         var rule = ThumbnailRule.version
         var found: ThumbnailRule.Found?
@@ -17,6 +18,13 @@ extension ArtworkStore {
         var wait: Bool?
         var rough: Double?
         var crop: [Double]?
+        var view: SharedCover.View?
+        var declined: SharedCover.View?
+
+        /// 今の画像がどの場面か。view を残していなかった版の記録は、残っている印から分かるものだけ。
+        var currentView: SharedCover.View? {
+            view ?? rough.map { SharedCover.View(seconds: $0, crop: crop) } ?? (published == true ? .cover : nil)
+        }
     }
 
     /// 選んだ1場面だけを取り出す高画質の配信の、問い合わせの結果。later：今は取得できない。
@@ -30,7 +38,7 @@ extension ArtworkStore {
     struct ThumbnailRequest: Sendable {
         var coverURL: String?                    // 公開されている動画のサムネイル（これから取得する）
         var official: UIImage?                   // 同じもの（取得済み）
-        var keepsPublished = false               // 今の画像が、公開されているサムネイル（choose が入れる）
+        var coverGone = false                    // 公開されているサムネイルは、待っても使えないと確かめた（複数パートの曲・削除された動画など）
         var file: URL?                           // 保存した動画
         var duration = 0.0
         var height = 0                           // 保存した動画の画質
@@ -41,6 +49,9 @@ extension ArtworkStore {
         var sceneStream: (@Sendable () async -> SceneStream)? // thumbnailVideo がまだ分からないとき、場面を選んだあとで問い合わせる
         var sceneFetched: (@Sendable (_ failed: Bool, _ refused: Bool) async -> Void)? // 高画質の配信から取得した結果の知らせ
         var scenesOff = false                    // 制限の応答があったため、高画質の配信から取得しない
+        var old: Pick?                           // 今の画像を決めた結果（choose が入れる）
+        var shared: SharedCover.Decision?        // ほかの端末が選んだ、まだこの曲に反映していない決定（choose が入れる）
+        var lastTry = false                      // shared の場面を保存した動画から取り出せなければ、あきらめて自分で選ぶ
         var sharpens: Pick?                      // 決め終えた場面（rough）の、高画質の画像だけを取り直す（thumbnailVideo がなければ、保存した動画から）
     }
 
@@ -52,22 +63,56 @@ extension ArtworkStore {
         var image: UIImage?
         var pick: Pick
         var refused = false
+        var adopted = false   // ほかの端末が選んだ決定に合わせた
+        var postponed = false // ほかの端末と同じ画像を、今は用意できない。画像も結果も変えず、次の起動でもう一度試す
+    }
+
+    /// 公開されているサムネイル。wait：まだ確かめられていない。gone：待っても使えない。
+    private struct Cover { var image: UIImage?, wait = false, gone = false, refused = false }
+
+    nonisolated private static func loadCover(_ request: ThumbnailRequest, configuration: URLSessionConfiguration) async -> Cover {
+        guard request.official == nil, let raw = request.coverURL else { return Cover(image: request.official, wait: request.wait, gone: request.coverGone) }
+        switch await downloadCover(raw, configuration: configuration) {
+        case .image(let image): return Cover(image: image, wait: request.wait)
+        case .unusable: return Cover(wait: request.wait, gone: true)
+        case .failed(let refused): return Cover(wait: true, refused: refused)
+        }
+    }
+
+    private enum Adoption {
+        case decided(Decision)
+        case later(refused: Bool)    // 今は同じ画像を用意できない
+        case unusable(refused: Bool) // この端末では、同じ画像を用意できない
+        case failed                  // 中止・読み取りの失敗
     }
 
     /// 材料から、サムネイルにする画像を決める。中止されたとき・選んだ場面を取り出せないときは nil（今の画像を変えない）。
     nonisolated static func decide(_ request: ThumbnailRequest, current files: [URL], configuration: URLSessionConfiguration) async -> Decision? {
         let current = files.lazy.compactMap { UIImage(contentsOfFile: $0.path) }.first
         if let pick = request.sharpens { return await sharpen(pick, request: request, current: current, configuration: configuration) }
-        var official = request.official, wait = request.wait, refused = false
-        if official == nil, let raw = request.coverURL {
-            switch await downloadCover(raw, configuration: configuration) {
-            case .image(let image): official = image
-            case .unusable: break
-            case .failed(let stop): wait = true; refused = stop
+        var material: Cover?, refused = false, declined = request.old?.declined
+        if let shared = request.shared {
+            if shared.view == .cover { material = await loadCover(request, configuration: configuration) }
+            switch await adopt(shared, request: request, current: current, cover: material, configuration: configuration) {
+            case .decided(let decision): return decision
+            case .failed: return nil
+            case .later(let stop):
+                if current != nil { return Decision(pick: request.old ?? Pick(), refused: stop, postponed: true) }
+                refused = stop // 画像がまだないので、今は自分で選んでおく
+            case .unusable(let stop):
+                if var pick = request.old, current != nil, pick.rule == ThumbnailRule.version, pick.scanned || request.file == nil {
+                    pick.declined = shared.view
+                    return Decision(pick: pick, refused: stop)
+                }
+                refused = stop; declined = shared.view
             }
         }
+        if material == nil { material = await loadCover(request, configuration: configuration) }
+        if Task.isCancelled { return nil }
+        let official = material?.image, wait = material?.wait == true, keepsPublished = request.old?.published == true
+        refused = refused || material?.refused == true
         // 動画を保存した曲は、いつも動画の中まで調べる。音声だけの曲は、表紙で題名も人物も分からないときだけ、配信から数か所を取得して調べる
-        let cover = (official ?? current)?.cgImage, isOfficial = official != nil || request.keepsPublished
+        let cover = (official ?? current)?.cgImage, isOfficial = official != nil || keepsPublished
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("favecus-scenes-\(UUID().uuidString.lowercased())", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         var sources: [SceneScan.Source] = []
@@ -84,42 +129,83 @@ extension ArtworkStore {
             }
         }
         if Task.isCancelled { return nil }
-        var result = Pick(found: choice.found, scanned: scanned, wait: wait ? true : nil)
+        var result = Pick(found: choice.found, scanned: scanned, wait: wait ? true : nil, declined: declined)
 
         if let scene = choice.scene {
             guard let local = await SceneScan.frame(in: sources, at: scene.seconds, side: Int(maxSavedSide), crop: scene.crop) else { return nil }
-            var image: CGImage?
-            // 保存した画質より高画質な配信があれば、選んだ1場面だけをそこから取り出す。取得できなければ、手元の画質で作っておく（rough）
-            var stream = request.thumbnailVideo, later = request.scenesOff || (refused && stream != nil)
-            let improvable = request.file == nil || request.height < sharpHeight
-            if improvable, !later, stream == nil, request.file != nil, let ask = request.sceneStream {
-                switch await ask() {
-                case .stream(let found): stream = found
-                case .unavailable: break
-                case .later: later = true
-                }
-            }
-            if improvable, !later, let stream, request.file == nil ? (request.probeVideo.map { stream.height > $0.height } ?? false) : stream.height > request.height {
-                let found = await highQualityFrame(stream, scene: scene, reference: local, referer: request.referer, configuration: configuration)
-                image = found.image; refused = found.refused; later = found.failed
-                await request.sceneFetched?(found.failed, found.refused)
-            }
+            let better = await sharper(scene, local: local, request: request, refused: refused, configuration: configuration)
             if Task.isCancelled { return nil }
-            if image == nil, improvable, later { result.rough = scene.seconds; result.crop = scene.crop }
-            return Decision(image: UIImage(cgImage: image ?? local), pick: result, refused: refused)
+            result.view = SharedCover.View(seconds: scene.seconds, crop: scene.crop)
+            if better.image == nil, better.later { result.rough = scene.seconds; result.crop = scene.crop }
+            return Decision(image: UIImage(cgImage: better.image ?? local), pick: result, refused: better.refused)
         }
         guard let published = official else { return Decision(image: nil, pick: result, refused: refused) }
         // 取り直した表紙にも動画の中にも、題名も人物も見つからないとき：表紙が不良か、今の画像で分かるなら、今の画像を残す
         if choice.found == nil, let current {
             if choice.flat { return Decision(image: nil, pick: result, refused: refused) }
-            guard let kept = await SceneScan.choose(image: current.cgImage, official: request.keepsPublished) else { return nil }
+            guard let kept = await SceneScan.choose(image: current.cgImage, official: keepsPublished) else { return nil }
             if let found = kept.found {
                 result.found = found
                 return Decision(image: nil, pick: result, refused: refused)
             }
         }
-        result.published = true
+        result.published = true; result.view = .cover
         return Decision(image: published, pick: result, refused: refused)
+    }
+
+    /// ほかの端末が選んだ決定（shared）と同じ画像にする。動画の中は調べない。
+    nonisolated private static func adopt(_ shared: SharedCover.Decision, request: ThumbnailRequest, current: UIImage?, cover: Cover?, configuration: URLSessionConfiguration) async -> Adoption {
+        var pick = Pick(scanned: shared.grade == 1, view: shared.view)
+        if var old = request.old, current != nil, old.rule > 0, old.currentView == shared.view { // すでに同じ画像（rule 0 は、選び直しを求められた曲）
+            old.rule = ThumbnailRule.version; old.scanned = pick.scanned
+            return .decided(Decision(pick: old, adopted: true))
+        }
+        guard let scene = shared.view.scene else {
+            pick.published = true
+            if let image = cover?.image { return .decided(Decision(image: image, pick: pick, adopted: true)) }
+            if current != nil, request.old?.published == true { return .decided(Decision(pick: pick, adopted: true)) }
+            return cover?.gone == true ? .unusable(refused: false) : .later(refused: cover?.refused == true)
+        }
+        var local: CGImage?
+        if let file = request.file {
+            if let video = await SceneScan.open(file) {
+                if video.duration > 0, scene.seconds > video.duration + 1 { return .unusable(refused: false) } // 長さの違う動画
+                local = await SceneScan.frame(in: [SceneScan.Source(video: video)], at: scene.seconds, side: Int(maxSavedSide), crop: scene.crop)
+            }
+            if Task.isCancelled { return .failed }
+            if local == nil {
+                // 画面を閉じたための失敗は、使えないとは限らない
+                guard request.lastTry, await MainActor.run(body: { UIApplication.shared.applicationState == .active }) else { return current == nil ? .later(refused: false) : .failed }
+                return .unusable(refused: false)
+            }
+        }
+        let better = await sharper(scene, local: local, request: request, refused: false, configuration: configuration)
+        if Task.isCancelled { return .failed }
+        guard let image = better.image ?? local else { return better.later ? .later(refused: better.refused) : .unusable(refused: better.refused) }
+        if better.image == nil, better.later { pick.rough = scene.seconds; pick.crop = scene.crop }
+        return .decided(Decision(image: UIImage(cgImage: image), pick: pick, refused: better.refused, adopted: true))
+    }
+
+    /// 選んだ1場面だけを、手元の画質より高画質な配信から取り出す。local：手元の画質の、同じ場面の画像（なければ nil。配信の画像を、確かめずに使う）。
+    /// later：今は取得できない（あとで取り直せる）。image も later もなければ、高画質の配信がない。
+    nonisolated private static func sharper(_ scene: SceneScan.Choice.Scene, local: CGImage?, request: ThumbnailRequest, refused: Bool, configuration: URLSessionConfiguration) async -> (image: CGImage?, later: Bool, refused: Bool) {
+        if local != nil, request.file != nil, request.height >= sharpHeight { return (nil, false, refused) }
+        var stream = request.thumbnailVideo ?? (local == nil ? request.probeVideo : nil)
+        var later = request.scenesOff || (refused && stream != nil)
+        if !later, stream == nil, local == nil || request.file != nil {
+            if let ask = request.sceneStream {
+                switch await ask() {
+                case .stream(let found): stream = found
+                case .unavailable: break
+                case .later: later = true
+                }
+            } else if local == nil { later = true } // 配信を問い合わせられない（曲を追加したときなど）
+        }
+        let height = local == nil ? -1 : request.file != nil ? request.height : request.probeVideo?.height ?? Int.max
+        guard !later, let stream, stream.height > height else { return (nil, later, refused) }
+        let found = await highQualityFrame(stream, scene: scene, reference: local, referer: request.referer, configuration: configuration)
+        await request.sceneFetched?(found.failed, found.refused)
+        return (found.image, found.failed, refused || found.refused)
     }
 
     /// 決め終えた場面の画像だけを、高画質の配信から取り直す。取得できなければ、今の画像と印を残す。
@@ -142,14 +228,14 @@ extension ArtworkStore {
         return Decision(image: (found.image ?? local).map { UIImage(cgImage: $0) }, pick: result, refused: found.refused)
     }
 
-    /// 高画質の配信から1場面を取り出す。reference（手元の画質の、同じ時刻・同じ範囲の画像）と同じ場面だと確かめられたときだけ使う。failed：取得できなかった（あとで取り直せる）。
-    nonisolated private static func highQualityFrame(_ stream: ThumbnailVideoStream, scene: SceneScan.Choice.Scene, reference: CGImage, referer: String?, configuration: URLSessionConfiguration) async -> (image: CGImage?, refused: Bool, failed: Bool) {
+    /// 高画質の配信から1場面を取り出す。reference（手元の画質の、同じ時刻・同じ範囲の画像）があれば、同じ場面だと確かめられたときだけ使う。failed：取得できなかった（あとで取り直せる）。
+    nonisolated private static func highQualityFrame(_ stream: ThumbnailVideoStream, scene: SceneScan.Choice.Scene, reference: CGImage?, referer: String?, configuration: URLSessionConfiguration) async -> (image: CGImage?, refused: Bool, failed: Bool) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("favecus-scenes-\(UUID().uuidString.lowercased())", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let clips = await DashFrameFetcher.fetchClips(stream: stream, referer: referer, times: [scene.seconds], folder: folder, configuration: configuration)
         guard let clip = clips.items.first, let video = await SceneScan.open(clip.file) else { return (nil, clips.refused, clips.failed) }
-        guard let image = await SceneScan.frame(in: [SceneScan.Source(video: video, offset: clip.start)], at: scene.seconds, side: Int(maxSavedSide), crop: scene.crop),
-              await SceneScan.isSameScene(image, reference) else { return (nil, clips.refused, false) }
+        guard let image = await SceneScan.frame(in: [SceneScan.Source(video: video, offset: clip.start)], at: scene.seconds, side: Int(maxSavedSide), crop: scene.crop) else { return (nil, clips.refused, false) }
+        if let reference, !(await SceneScan.isSameScene(image, reference)) { return (nil, clips.refused, false) }
         return (image, clips.refused, false)
     }
 

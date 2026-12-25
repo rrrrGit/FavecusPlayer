@@ -102,6 +102,56 @@ final class ArtworkTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(checked["ThumbnailPick"] ?? 0, 15)
     }
 
+    /// 端末間で共有するサムネイルの決定も、PC版と同じ例（SharedCover〜）で同じ結果になること。
+    func testSharedCoverMatchesSharedCases() throws {
+        let url = try XCTUnwrap(Bundle(for: ArtworkTests.self).url(forResource: "cases", withExtension: "json"))
+        let cases = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+        func whole(_ value: Any?) -> Int? {
+            guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue == number.doubleValue.rounded() else { return nil }
+            return number.intValue
+        }
+        /// 整数でない値が入っていたら nil（iPhone版では、JSONを読み取るときに断る）。
+        func view(_ value: Any?) -> SharedCover.View? {
+            guard let row = value as? [String: Any] else { return nil }
+            let at = whole(row["at"]), crop = (row["crop"] as? [Any])?.compactMap { whole($0) }
+            if at == nil, let raw = row["at"], !(raw is NSNull) { return nil }
+            if let raw = row["crop"], !(raw is NSNull), crop?.count != (raw as? [Any])?.count || crop == nil { return nil }
+            return SharedCover.View(at: at, crop: crop)
+        }
+        func decision(_ value: Any?, view: SharedCover.View?) -> SharedCover.Decision? {
+            guard let row = value as? [String: Any], let rule = whole(row["rule"]), let grade = whole(row["grade"]), let view else { return nil }
+            return SharedCover.Decision(rule: rule, grade: grade, view: view)
+        }
+        func shared(_ value: Any?) -> SharedCover.Decision? { decision(value, view: view((value as? [String: Any])?["view"])) }
+        var checked: [String: Int] = [:]
+        for item in cases {
+            guard let call = item["call"] as? String, call.hasPrefix("SharedCover"), let name = item["name"] as? String, let args = item["args"] as? [Any] else { continue }
+            switch call {
+            case "SharedCoverClean":
+                let clean = decision(args[0], view: view(args[0])).flatMap { $0.isValid ? $0 : nil }
+                XCTAssertEqual(clean, shared(item["expect"]), name)
+            case "SharedCoverView":
+                let wanted = try XCTUnwrap(item["expect"] as? [String: Any], name), seconds = try XCTUnwrap(args[0] as? NSNumber, name)
+                let made = SharedCover.View(seconds: seconds.doubleValue, crop: (args[1] as? [NSNumber])?.map(\.doubleValue))
+                XCTAssertEqual(made, view(wanted["view"]), name)
+                let scene = try XCTUnwrap(made.scene, name), back = try XCTUnwrap(wanted["scene"] as? [String: Any], name)
+                XCTAssertEqual(scene.seconds, (back["seconds"] as? NSNumber)?.doubleValue ?? -1, accuracy: 0.000_001, name)
+                XCTAssertEqual(scene.crop?.count, (back["crop"] as? [NSNumber])?.count, name)
+                for (value, want) in zip(scene.crop ?? [], back["crop"] as? [NSNumber] ?? []) { XCTAssertEqual(value, want.doubleValue, accuracy: 0.000_001, name) }
+            case "SharedCoverUse":
+                let device = try XCTUnwrap(args[2] as? [String: Any], name), rule = try XCTUnwrap(whole(device["rule"]), name), hasVideo = device["hasVideo"] as? Bool == true
+                let row = args[1] as? [String: Any]
+                let own = try row.map { SharedCover.Own(rule: try XCTUnwrap(whole($0["rule"]), name), grade: try XCTUnwrap(whole($0["grade"]), name), view: view($0["view"]), declined: view($0["declined"])) }
+                let result = shared(args[0]).map { [SharedCover.stronger($0, than: own), SharedCover.adopts($0, own: own, rule: rule, hasVideo: hasVideo), SharedCover.pending($0, own: own, rule: rule, hasVideo: hasVideo)] }
+                XCTAssertEqual(result ?? [false, false, false], item["expect"] as? [Bool], name)
+            default: XCTFail("確かめていない例：\(name)")
+            }
+            checked[call, default: 0] += 1
+        }
+        XCTAssertEqual(checked.count, 3)
+        XCTAssertGreaterThanOrEqual(checked["SharedCoverUse"] ?? 0, 15)
+    }
+
     func testPicturePrintMatchesACroppedCover() {
         // 上下を切り落とした表紙と、元の動画の場面を、同じ絵とみなす
         func color(_ x: Int, _ y: Int) -> UInt8 { ((x / 20) * 7 + (y / 20) * 5) % 4 < 2 ? 220 : 30 }
@@ -118,6 +168,14 @@ final class ArtworkTests: XCTestCase {
     /// 市松模様の画像（不良と判定されない）。
     private func pattern(_ width: Int, _ height: Int, _ first: (UInt8, UInt8, UInt8) = (230, 120, 60), _ second: (UInt8, UInt8, UInt8) = (40, 90, 200)) -> UIImage {
         makeImage(width: width, height: height) { x, y in (x * 16 / width + y * 9 / height).isMultiple(of: 2) ? first : second }
+    }
+
+    /// どの場面かの印を除いた結果（場面の時刻は、動画の読み取り方で決まる）。場面を選んだことは、印があることで確かめる。
+    private func scene(_ pick: ArtworkStore.Pick?, _ message: String = "", line: UInt = #line) -> ArtworkStore.Pick? {
+        XCTAssertNotNil(pick?.view?.at, message, line: line)
+        var plain = pick
+        plain?.view = nil
+        return plain
     }
 
     /// 前半は真っ黒、後半は市松模様の動画（10コマ/秒）。swapped：市松模様の2色を入れ替える。
@@ -169,7 +227,7 @@ final class ArtworkTests: XCTestCase {
         XCTAssertNotEqual(try Data(contentsOf: store.coverFile(bad)), black)
         let replaced = try XCTUnwrap(store.image(for: bad)?.cgImage), chosen = await SceneScan.choose(image: replaced, official: false)
         XCTAssertEqual(chosen?.flat, false, "真っ黒な前半ではなく、後半の場面を選ぶ")
-        XCTAssertEqual(store.pick(for: bad), ArtworkStore.Pick(scanned: true, wait: true), "公開されているサムネイルを確かめずに決めたことを残す")
+        XCTAssertEqual(scene(store.pick(for: bad)), ArtworkStore.Pick(scanned: true, wait: true), "公開されているサムネイルを確かめずに決めたことを残す")
         XCTAssertFalse(store.hasCheckedCover(bad))
         XCTAssertTrue(store.isJudged(bad, hasVideo: true))
 
@@ -594,7 +652,7 @@ final class ArtworkTests: XCTestCase {
         for key in [sharp, enough, none, later, other] { try black.write(to: store.coverFile(key)) }
         await store.choose(ArtworkStore.ThumbnailRequest(file: video, height: 360, sceneStream: { .stream(stream) }), for: sharp)
         XCTAssertEqual(width(sharp), 640)
-        XCTAssertEqual(store.pick(for: sharp), ArtworkStore.Pick(scanned: true))
+        XCTAssertEqual(scene(store.pick(for: sharp)), ArtworkStore.Pick(scanned: true))
         XCTAssertEqual(StubProtocol.requests.count, 2, "初期化と目次、1場面だけを取得する")
 
         // 配信の同じ時刻に、選んだ場面とは別の絵が映っている：手元の画質のままで決め終える
@@ -606,7 +664,7 @@ final class ArtworkTests: XCTestCase {
         await store.choose(ArtworkStore.ThumbnailRequest(file: video, height: 360, sceneStream: { .unavailable }), for: none)
         for key in [other, enough, none] {
             XCTAssertEqual(width(key), 320)
-            XCTAssertEqual(store.pick(for: key), ArtworkStore.Pick(scanned: true))
+            XCTAssertEqual(scene(store.pick(for: key), key), ArtworkStore.Pick(scanned: true))
         }
 
         // 取得できない：手元の画質で作り、あとで画像だけを取り直す
@@ -620,7 +678,8 @@ final class ArtworkTests: XCTestCase {
         StubProtocol.install { Self.part(of: dash, for: $0) }
         await store.choose(ArtworkStore.ThumbnailRequest(thumbnailVideo: stream, sharpens: rough), for: later)
         XCTAssertEqual(width(later), 640)
-        XCTAssertEqual(store.pick(for: later), ArtworkStore.Pick(scanned: true))
+        XCTAssertEqual(store.pick(for: later)?.view, rough.view, "どの場面かの印は残す")
+        XCTAssertEqual(scene(store.pick(for: later)), ArtworkStore.Pick(scanned: true))
 
         // 音声のみの保存で、低い画質の配信と高画質の配信が同じ画質（360pのみなど）のときは、同じ区間を二度取得しない
         let sameHeight = ThumbnailVideoStream(urls: stream.urls, height: 360, initStart: stream.initStart, initEnd: stream.initEnd, indexStart: stream.indexStart, indexEnd: stream.indexEnd)
@@ -629,6 +688,241 @@ final class ArtworkTests: XCTestCase {
         StubProtocol.install { Self.part(of: dash, for: $0) }
         await store.choose(ArtworkStore.ThumbnailRequest(duration: 3, probeVideo: sameHeight, thumbnailVideo: sameHeight), for: audioOnly)
         XCTAssertEqual(StubProtocol.requests.count, 2, "probeで取得済みの画質と同じなら再取得しない")
+    }
+
+    /// 同期で届いた決定を、保存先へ入れる。
+    private func receive(_ store: SharedCoverStore, _ key: String, _ view: SharedCover.View, grade: Int = 1, rule: Int = ThumbnailRule.version, cursor: Int = 1) throws {
+        struct Payload: Encodable { var rows: [SharedCover.Row], cursor: Int }
+        let payload = Payload(rows: [SharedCover.Row(key: key, rule: rule, grade: grade, view: view)], cursor: cursor)
+        store.syncApply(String(decoding: try JSONEncoder().encode(payload), as: UTF8.self))
+    }
+
+    /// ほかの端末が選んだ場面：調べ直さずに、同じ時刻の場面を自分の動画から取り出す。使えないときだけ、自分で選ぶ。
+    func testSharedSceneIsTakenFromTheSavedVideo() async throws {
+        let covers = directory.appendingPathComponent("covers", isDirectory: true)
+        try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
+        let video = try await makeVideo(seconds: 3, darkUntil: 1.5), broken = directory.appendingPathComponent("broken.mp4")
+        try Data("broken".utf8).write(to: broken)
+        let old = try XCTUnwrap(pattern(640, 360, (240, 60, 60), (20, 60, 120)).jpegData(compressionQuality: 0.9))
+        let store = ArtworkStore(directory: covers), shared = SharedCoverStore(directory: directory)
+        store.sharedCovers = shared
+        var decided = 0
+        store.onDecided = { decided += 1 }
+        func dark(_ key: String) async throws -> Bool? { await SceneScan.choose(image: try XCTUnwrap(store.image(for: key)?.cgImage), official: false)?.flat }
+
+        // 自分では選ばない、真っ黒な場面でも、同じ場面にする（自分の判断を入れると、端末ごとに違う画像になる）
+        let same = "bili:BV1aaaaaaaaa:p1", early = SharedCover.View(at: 500)
+        try old.write(to: store.coverFile(same))
+        store.remember(ArtworkStore.Pick(scanned: true, view: SharedCover.View(at: 2000)), for: same)
+        try receive(shared, same, early)
+        XCTAssertNotNil(store.pendingShared(same, hasVideo: true))
+        await store.choose(ArtworkStore.ThumbnailRequest(file: video, height: 1080), for: same)
+        XCTAssertEqual(store.pick(for: same), ArtworkStore.Pick(scanned: true, view: early))
+        let isDark = try await dark(same)
+        XCTAssertEqual(isDark, true)
+        XCTAssertNil(store.pendingShared(same, hasVideo: true))
+        XCTAssertEqual(decided, 0, "ほかの端末に合わせた結果は、送り返さない")
+        XCTAssertTrue(store.sharedRows(songs: [same], multiPart: []).isEmpty)
+
+        // 選び直しを求められても、同じ場面を作り直す
+        try old.write(to: store.coverFile(same))
+        store.forgetPicks(for: [same])
+        await store.choose(ArtworkStore.ThumbnailRequest(file: video, height: 1080), for: same)
+        XCTAssertNotEqual(try Data(contentsOf: store.coverFile(same)), old)
+        XCTAssertEqual(store.pick(for: same)?.view, early)
+
+        // 長さの違う動画：この端末では使えないので、自分で選び、同じ決定は二度と試さない
+        let long = "bili:BV1bbbbbbbbb:p1", late = SharedCover.View(at: 60_000)
+        try receive(shared, long, late, cursor: 2)
+        await store.choose(ArtworkStore.ThumbnailRequest(file: video, height: 1080), for: long)
+        XCTAssertEqual(store.pick(for: long)?.declined, late)
+        XCTAssertLessThan(try XCTUnwrap(store.pick(for: long)?.view?.at), 3000)
+        XCTAssertNil(store.pendingShared(long, hasVideo: true))
+        XCTAssertEqual(decided, 1)
+
+        // 決め終えていた曲：自分の結果をそのまま残す
+        let settled = "bili:BV1ccccccccc:p1", mine = ArtworkStore.Pick(found: .title, scanned: true, view: SharedCover.View(at: 2000))
+        try old.write(to: store.coverFile(settled))
+        store.remember(mine, for: settled)
+        try receive(shared, settled, late, cursor: 3)
+        await store.choose(ArtworkStore.ThumbnailRequest(file: video, height: 1080), for: settled)
+        XCTAssertEqual(store.pick(for: settled), ArtworkStore.Pick(found: .title, scanned: true, view: SharedCover.View(at: 2000), declined: late))
+        XCTAssertEqual(try Data(contentsOf: store.coverFile(settled)), old)
+
+        // 読めない動画：1回目は何も変えない（一時的な失敗のこともある）
+        let unreadable = "bili:BV1ddddddddd:p1"
+        try old.write(to: store.coverFile(unreadable))
+        try receive(shared, unreadable, early, cursor: 4)
+        let done = await store.choose(ArtworkStore.ThumbnailRequest(file: broken, height: 1080), for: unreadable)
+        XCTAssertFalse(done)
+        XCTAssertNil(store.pick(for: unreadable))
+        XCTAssertEqual(try Data(contentsOf: store.coverFile(unreadable)), old)
+
+        // 音声だけで決めた決定は、動画を保存した曲には使わない
+        try receive(shared, "bili:BV1eeeeeeeee:p1", early, grade: 0, cursor: 5)
+        XCTAssertNil(store.pendingShared("bili:BV1eeeeeeeee:p1", hasVideo: true))
+        XCTAssertNotNil(store.pendingShared("bili:BV1eeeeeeeee:p1", hasVideo: false))
+    }
+
+    /// ほかの端末が選んだものが、公開されているサムネイルのとき・動画を保存していない曲のとき。今は取得できなければ、画像を変えずにあとへ回す。
+    func testSharedCoverAndSharedSceneWithoutASavedVideo() async throws {
+        let covers = directory.appendingPathComponent("covers", isDirectory: true)
+        try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
+        let dash = try Data(contentsOf: XCTUnwrap(Bundle(for: ArtworkTests.self).url(forResource: "scene-dash", withExtension: "mp4")))
+        let old = try XCTUnwrap(pattern(320, 180).jpegData(compressionQuality: 0.85)), published = pattern(1280, 720)
+        let store = ArtworkStore(directory: covers, configuration: StubProtocol.session().configuration), shared = SharedCoverStore(directory: directory), stream = sceneDash
+        store.sharedCovers = shared
+        func width(_ key: String) -> Int { Int(store.image(for: key)?.size.width ?? 0) }
+
+        // 公開されているサムネイル
+        let cover = "bili:BV1aaaaaaaaa:p1", mine = ArtworkStore.Pick(scanned: true, view: SharedCover.View(at: 1000))
+        try old.write(to: store.coverFile(cover))
+        store.remember(mine, for: cover)
+        try receive(shared, cover, .cover)
+        let postponed = await store.choose(ArtworkStore.ThumbnailRequest(wait: true), for: cover)
+        XCTAssertTrue(postponed)
+        XCTAssertEqual(store.pick(for: cover), mine, "取得できないときは、何も変えない")
+        await store.choose(ArtworkStore.ThumbnailRequest(official: published), for: cover)
+        XCTAssertEqual(store.pick(for: cover), ArtworkStore.Pick(scanned: true, published: true, view: .cover))
+        XCTAssertEqual(width(cover), 1280)
+
+        // 削除された動画など、待っても取得できないとき
+        let gone = "bili:BV1bbbbbbbbb:p1"
+        try old.write(to: store.coverFile(gone))
+        store.remember(mine, for: gone)
+        try receive(shared, gone, .cover, cursor: 2)
+        await store.choose(ArtworkStore.ThumbnailRequest(coverGone: true), for: gone)
+        XCTAssertEqual(store.pick(for: gone)?.declined, .cover)
+        XCTAssertEqual(store.pick(for: gone)?.view, mine.view)
+
+        // 動画を保存していない曲：その1場面だけを配信から取り出す
+        let scene = "bili:BV1ccccccccc:p1", view = SharedCover.View(at: 1000)
+        try old.write(to: store.coverFile(scene))
+        try receive(shared, scene, view, cursor: 3)
+        await store.choose(ArtworkStore.ThumbnailRequest(sceneStream: { .later }), for: scene)
+        XCTAssertNil(store.pick(for: scene))
+        StubProtocol.install { _ in (503, Data()) }
+        await store.choose(ArtworkStore.ThumbnailRequest(sceneStream: { .stream(stream) }), for: scene)
+        XCTAssertNil(store.pick(for: scene), "通信の失敗は、あとでもう一度試す")
+        XCTAssertEqual(try Data(contentsOf: store.coverFile(scene)), old)
+        StubProtocol.install { Self.part(of: dash, for: $0) }
+        await store.choose(ArtworkStore.ThumbnailRequest(sceneStream: { .stream(stream) }), for: scene)
+        XCTAssertEqual(store.pick(for: scene), ArtworkStore.Pick(scanned: true, view: view))
+        XCTAssertEqual(width(scene), 640)
+
+        // 画像がまだない曲：今は取得できなければ、自分で決めておき、あとで同じ場面にする
+        let new = "bili:BV1ddddddddd:p1"
+        try receive(shared, new, view, cursor: 4)
+        await store.choose(ArtworkStore.ThumbnailRequest(official: published), for: new)
+        XCTAssertEqual(store.pick(for: new)?.view, .cover)
+        XCTAssertNil(store.pick(for: new)?.declined)
+        XCTAssertNotNil(store.pendingShared(new, hasVideo: false))
+    }
+
+    /// 送る行と保存：決め終えた曲だけを、数字だけで送る。起動し直しても、受け取った決定と続きの位置が残る。
+    func testSharedRowsAndTheirStorage() throws {
+        let covers = directory.appendingPathComponent("covers", isDirectory: true)
+        try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
+        let picture = try XCTUnwrap(pattern(320, 180).jpegData(compressionQuality: 0.85))
+        let store = ArtworkStore(directory: covers), aliases = [["aid": "123", "bvid": "BV1ggggggggg"]]
+        let shared = SharedCoverStore(directory: directory) { aliases }
+        store.sharedCovers = shared
+        let picks: [String: ArtworkStore.Pick] = [
+            "bili:BV1aaaaaaaaa:p1": ArtworkStore.Pick(scanned: true, view: SharedCover.View(at: 1500, crop: [100, 0, 800, 1000])),
+            "bili:BV1bbbbbbbbb:p1": ArtworkStore.Pick(published: true),                                             // どの場面かを残していなかった版の記録
+            "bili:BV1ccccccccc:p1": ArtworkStore.Pick(scanned: true, wait: true, view: SharedCover.View(at: 1)),   // 公開されているサムネイルを、まだ確かめていない
+            "bili:BV1ddddddddd:p1": ArtworkStore.Pick(scanned: true),                                               // どの場面か分からない
+            "bili:BV1eeeeeeeee:p2": ArtworkStore.Pick(published: true, view: .cover),                               // 複数パートの表紙は、曲を見分けられない
+            "bili:BV1fffffffff:p1": ArtworkStore.Pick(rule: 2, scanned: true, view: SharedCover.View(at: 1)),      // 前の規則
+            "local:a.mp4": ArtworkStore.Pick(scanned: true, view: SharedCover.View(at: 1)),
+            "bili:BV1ggggggggg:p1": ArtworkStore.Pick(scanned: true, view: SharedCover.View(at: 7000))
+        ]
+        for (key, pick) in picks { try picture.write(to: store.coverFile(key)); store.remember(pick, for: key) }
+        shared.rows = { store.sharedRows(songs: Set(picks.keys), multiPart: ["bili:BV1eeeeeeeee:p2"]) }
+        XCTAssertEqual(shared.rows().map(\.key), ["bili:BV1aaaaaaaaa:p1", "bili:BV1bbbbbbbbb:p1", "bili:BV1ggggggggg:p1"])
+        let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(XCTUnwrap(shared.syncRows()).utf8)) as? [[String: Any]])
+        XCTAssertEqual(Set(sent[0].keys), ["key", "rule", "grade", "view"])
+        for row in sent { XCTAssertEqual(Set((row["view"] as? [String: Any] ?? [:]).keys), ["at", "crop"], "値がなくても null として送る") }
+
+        // 相手の端末が BV を知らず、av の形で届いた決定も、同じ曲として扱う
+        var arrived: Set<String> = []
+        shared.onArrived = { arrived = $0 }
+        try receive(shared, "bili-av:123:p1", SharedCover.View(at: 9000), cursor: 41)
+        XCTAssertEqual(arrived, ["bili-av:123:p1", "bili:BV1ggggggggg:p1"])
+        XCTAssertEqual(store.pendingShared("bili:BV1ggggggggg:p1", hasVideo: true)?.view, SharedCover.View(at: 9000))
+        XCTAssertEqual(shared.rows().map(\.key), ["bili:BV1aaaaaaaaa:p1", "bili:BV1bbbbbbbbb:p1"], "先に届いたほうを残すので、送らない")
+
+        // 読めない・正しくない行は使わない
+        try receive(shared, "local:a.mp4", SharedCover.View(at: 1), cursor: 42)
+        try receive(shared, "bili:BV1hhhhhhhhh:p1", SharedCover.View(at: 1, crop: [0, 0, 0, 0]), cursor: 43)
+        shared.syncApply("{")
+        XCTAssertNil(shared.decision(for: "local:a.mp4"))
+        XCTAssertNil(shared.decision(for: "bili:BV1hhhhhhhhh:p1"))
+
+        let again = SharedCoverStore(directory: directory) { aliases }
+        XCTAssertEqual(again.decision(for: "bili:BV1ggggggggg:p1")?.view, SharedCover.View(at: 9000))
+        let state = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(XCTUnwrap(again.syncRead(deviceId: "ios-test")).utf8)) as? [String: Any])
+        XCTAssertEqual(state["cursor"] as? Int, 43)
+        XCTAssertEqual(state["deviceId"] as? String, "ios-test")
+        again.resetSync()
+        XCTAssertNil(SharedCoverStore(directory: directory).decision(for: "bili-av:123:p1"))
+    }
+
+    /// 決め終えた曲は、まとめて1回で送る。
+    func testDecidedSongsAreSentTogether() async throws {
+        var sent = 0
+        let batch = CoverBatch(limit: 3, seconds: 0.05) { sent += 1 }
+        batch.flush()
+        XCTAssertEqual(sent, 0)
+        for _ in 0..<3 { batch.add() }
+        XCTAssertEqual(sent, 1)
+        batch.add()
+        XCTAssertEqual(sent, 1)
+        batch.flush()
+        XCTAssertEqual(sent, 2)
+        batch.add()
+        let end = Date().addingTimeInterval(5)
+        while sent < 3, Date() < end { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(sent, 3)
+    }
+
+    /// 裏の選び直し：最初の同期が終わるのを待ってから始め、決め終えた曲に決定が届いたら、その曲だけをもう一度行う。
+    func testBackgroundReselectionFollowsDecisionsThatArrive() async throws {
+        let covers = directory.appendingPathComponent("thumbnails", isDirectory: true), mediaDir = directory.appendingPathComponent("downloads", isDirectory: true)
+        for folder in [covers, mediaDir] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let published = try XCTUnwrap(pattern(1280, 720).jpegData(compressionQuality: 0.85)), old = try XCTUnwrap(pattern(320, 180).jpegData(compressionQuality: 0.85))
+        StubProtocol.install { request in
+            switch (request.url?.host, request.url?.path ?? "") {
+            case ("api.bilibili.com", "/x/web-interface/view"):
+                let id = request.url?.query?.contains("BV1aaaaaaaaa") == true ? "BV1aaaaaaaaa" : "BV1bbbbbbbbb"
+                return (200, try! JSONSerialization.data(withJSONObject: ["code": 0, "data": ["bvid": id, "aid": 1, "title": "t", "duration": 4, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 4]]]]))
+            case ("i0.hdslb.com", "/pic.jpg"): return (200, published)
+            default: return (404, Data())
+            }
+        }
+        let artwork = ArtworkStore(directory: covers, configuration: StubProtocol.session().configuration), shared = SharedCoverStore(directory: directory)
+        artwork.sharedCovers = shared
+        let service = try await makeService(artwork: artwork, mediaDirectory: mediaDir)
+        shared.onArrived = { service.sharedCoversArrived($0) }
+        let entries = ["BV1aaaaaaaaa", "BV1bbbbbbbbb"].map { EntryItem(id: $0, title: $0, type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/\($0)/") }
+        let keys = await service.refreshKeys(entries: entries), a = try XCTUnwrap(keys["BV1aaaaaaaaa"]), b = try XCTUnwrap(keys["BV1bbbbbbbbb"])
+        for key in [a, b] { try old.write(to: artwork.coverFile(key)) }
+        artwork.remember(ArtworkStore.Pick(view: SharedCover.View(at: 1000)), for: b) // 決め終えている
+        var waited = 0, finished = 0
+        service.thumbnailsSynced = { waited += 1; try? self.receive(shared, a, .cover) }
+        service.thumbnailsDecided = { finished += 1 }
+        service.refreshThumbnails(entries: entries, mediaDirectory: directory.appendingPathComponent("media"))
+        try await wait { service.thumbnailRefresh.task == nil }
+        XCTAssertEqual(waited, 1)
+        XCTAssertGreaterThanOrEqual(finished, 1)
+        XCTAssertEqual(artwork.pick(for: a), ArtworkStore.Pick(scanned: true, published: true, view: .cover))
+        XCTAssertEqual(try Data(contentsOf: artwork.coverFile(b)), old)
+
+        try receive(shared, b, .cover, cursor: 2)
+        try await wait { service.thumbnailRefresh.task == nil }
+        XCTAssertEqual(artwork.pick(for: b), ArtworkStore.Pick(scanned: true, published: true, view: .cover))
+        XCTAssertEqual(Int(artwork.image(for: b)?.size.width ?? 0), 1280)
+        XCTAssertEqual(waited, 1, "待つのは、最初の1回だけ")
     }
 
     /// 高画質の場面の取得だけが残っている曲：次の起動で配信を問い合わせて、画像だけを替える。失敗した曲は印を残し、同じ起動の間は二度問い合わせない。

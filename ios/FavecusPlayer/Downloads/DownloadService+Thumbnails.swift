@@ -8,12 +8,14 @@ import UIKit
 ///   確かめられなかった曲（Pick.wait）は、次の起動でもう一度確かめる。
 /// ・動画の中の場面を選んだ曲は、その1場面だけを、保存した画質より高画質な配信（1080pまで）から取り出す（Wi-Fiのときだけ）。
 ///   取得できなければ保存したファイルから作っておき（Pick.rough）、次の起動で高画質の画像に替える。
+/// ・ほかの端末が先に選んだ曲（SharedCover）は、調べずに同じ場面を取り出す。そのため、最初の同期が終わるのを待ってから始める。
 extension DownloadService {
     @MainActor
     final class ThumbnailRefreshState {
         var entries: [EntryItem] = []
         var mediaDirectory: URL?
         var changed = false
+        var synced = false // 最初の同期が終わるのを待った
         var handled: Set<String> = []
         var retries: [String: Int] = [:]
         var networkOff = false
@@ -29,7 +31,10 @@ extension DownloadService {
         var file: URL?         // 保存した動画・動画ファイル
         var urgent = false     // 画像がまだない動画ファイルの曲（取り込んだ直後）
         var checksCover = false
+        var coverLater = false // 公開されているサムネイルをまだ確かめていないが、ほかの端末が選んだ場面を使うので、今は確かめない
+        var coverGone = false  // 公開されているサムネイルは使えない（複数パートの曲）
         var sharpens = false   // 決め終えた場面の、高画質の画像の取得だけが残っている
+        var shared = false     // ほかの端末が選んだ決定を、まだ反映していない
     }
 
     enum OfficialCover {
@@ -56,9 +61,19 @@ extension DownloadService {
         }
     }
 
+    /// ほかの端末の決定が届いたとき：その曲を、もう一度対象にする。
+    func sharedCoversArrived(_ keys: Set<String>) {
+        let state = thumbnailRefresh
+        state.handled.subtract(keys)
+        for key in keys { state.retries.removeValue(forKey: key) }
+        guard let folder = state.mediaDirectory else { return }
+        refreshThumbnails(entries: state.entries, mediaDirectory: folder)
+    }
+
     private func runThumbnailRefresh() async {
         let state = thumbnailRefresh
         guard let artwork else { state.changed = false; return }
+        defer { thumbnailsDecided?() }
         let start = Date().addingTimeInterval(thumbnailStartDelay)
         var queue: [ThumbnailItem] = []
         while !Task.isCancelled {
@@ -69,12 +84,18 @@ extension DownloadService {
                 while !Task.isCancelled, !state.changed, Date() < start || !canRefreshThumbnails { try? await Task.sleep(nanoseconds: 1_000_000_000) }
                 if Task.isCancelled { return }
                 if state.changed { continue }
+                if !state.synced {
+                    state.synced = true
+                    await thumbnailsSynced?()
+                    if Task.isCancelled { return }
+                    if state.changed { continue } // 届いた決定を使う
+                }
             }
             queue.removeFirst()
             state.handled.insert(item.key)
             let completed = await refreshThumbnail(item, artwork: artwork)
             // 画面を閉じて中断された曲や、一時的にデコーダが中断された曲は、あとで調べ直す
-            if item.file != nil, !completed, !artwork.isJudged(item.key, hasVideo: true) {
+            if item.file != nil, !completed, item.shared || !artwork.isJudged(item.key, hasVideo: true) {
                 if UIApplication.shared.applicationState != .active {
                     if state.handled.remove(item.key) != nil { state.changed = true }
                     while !Task.isCancelled, UIApplication.shared.applicationState != .active { try? await Task.sleep(nanoseconds: 1_000_000_000) }
@@ -97,7 +118,7 @@ extension DownloadService {
 
     /// 選び直しが必要な曲。画像のない動画ファイル → 動画を保存した曲 → 画像だけがある曲の順。
     private func thumbnailItems(_ artwork: ArtworkStore) -> [ThumbnailItem] {
-        let shared = multiPartKeys()
+        let multiPart = multiPartKeys()
         var seen = thumbnailRefresh.handled
         var missing: [ThumbnailItem] = [], videos: [ThumbnailItem] = [], covers: [ThumbnailItem] = []
         for entry in thumbnailRefresh.entries {
@@ -111,10 +132,17 @@ extension DownloadService {
                 let file = savedFile(key: key, kind: "video")
                 // 保存も画像もない曲は、自動では取得しない
                 guard file != nil || artwork.hasKnownImage(for: key) else { continue }
-                let checksCover = !artwork.hasCheckedCover(key) && !shared.contains(key)
-                let judged = artwork.isJudged(key, hasVideo: file != nil), sharpens = judged && artwork.pick(for: key)?.rough != nil
-                if judged, !checksCover, !sharpens { continue }
-                let item = ThumbnailItem(key: key, url: url, file: file, checksCover: checksCover, sharpens: sharpens)
+                let unchecked = !artwork.hasCheckedCover(key) && !multiPart.contains(key)
+                var item = ThumbnailItem(key: key, url: url, file: file, checksCover: unchecked, coverGone: multiPart.contains(key))
+                if let decision = artwork.pendingShared(key, hasVideo: file != nil) {
+                    item.shared = true
+                    item.checksCover = decision.view == .cover && !item.coverGone && artwork.pick(for: key)?.published != true
+                    item.coverLater = unchecked && !item.checksCover
+                } else {
+                    let judged = artwork.isJudged(key, hasVideo: file != nil)
+                    item.sharpens = judged && artwork.pick(for: key)?.rough != nil
+                    if judged, !unchecked, !item.sharpens { continue }
+                }
                 if file == nil { covers.append(item) } else { videos.append(item) }
             }
         }
@@ -138,21 +166,21 @@ extension DownloadService {
             guard let file = item.file else { return true }
             return await artwork.makeFrame(fromFile: file, key: item.key)
         }
-        var official: UIImage?, wait = false
+        var official: UIImage?, wait = item.coverLater, gone = item.coverGone
         if item.checksCover {
             var cover = OfficialCover.failed
             if thumbnailNetworkAllowed { cover = await spacedOfficialCover(url: url, interval: thumbnailCoverInterval) }
             switch cover {
             case .image(let image): official = image
-            case .unavailable: break
+            case .unavailable: gone = true
             case .failed, .refused: wait = true
             }
         }
         if Task.isCancelled { return false }
         // 表紙の確認か、高画質の場面の取得だけが残っていた曲：今も取得できなければ、前回の結果のまま
-        if official == nil, artwork.isJudged(item.key, hasVideo: item.file != nil) {
+        if !item.shared, official == nil, artwork.isJudged(item.key, hasVideo: item.file != nil) {
             guard var pick = artwork.pick(for: item.key) else { return true }
-            if !wait { pick.wait = nil; artwork.remember(pick, for: item.key) }
+            if !wait { pick.wait = nil; artwork.remember(pick, for: item.key); artwork.onDecided?() }
             if item.sharpens { await sharpen(item.key, url: url, pick: pick, coverAsked: item.checksCover, artwork: artwork) }
             return true
         }
@@ -160,7 +188,8 @@ extension DownloadService {
         let file = savedFile(key: item.key, kind: "video")
         guard file != nil || artwork.hasImage(for: item.key) else { return true }
         let ask = sceneStreamSource(url: url, interval: thumbnailCoverInterval, coverAsked: item.checksCover)
-        return await artwork.choose(ArtworkStore.ThumbnailRequest(official: official, file: file, height: savedHeight(item.key), referer: url, wait: wait, sceneStream: ask, sceneFetched: sceneFetched()), for: item.key)
+        let lastTry = thumbnailRefresh.retries[item.key, default: 0] > 0
+        return await artwork.choose(ArtworkStore.ThumbnailRequest(official: official, coverGone: gone, file: file, height: savedHeight(item.key), referer: url, wait: wait, sceneStream: ask, sceneFetched: sceneFetched(), lastTry: lastTry), for: item.key)
     }
 
     private var thumbnailNetworkAllowed: Bool { thumbnailNetworkReady?() ?? wifiMonitor.isOnWiFi }

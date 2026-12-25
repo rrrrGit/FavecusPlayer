@@ -11,6 +11,7 @@ const { ParseBilibili } = require('../../src/core/bilibili/urls.cjs');
 const png = fs.readFileSync(path.join(__dirname, '../../build/music.png'));
 const Jpeg = mark => `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, mark, 0xff, 0xd9]).toString('base64')}`;
 const FIRST = 'https://i0.hdslb.com/bfs/storyff/a.jpg', PUBLIC = 'https://i0.hdslb.com/bfs/archive/public.jpg';
+const COVER = { at: null, crop: null }, At = (seconds, crop = null) => ({ at: seconds * 1000, crop });
 const keep = (found = null, flat = false) => ({ use: 'cover', seconds: null, crop: null, found, flat }), scene = (seconds, found = 'person', crop = null) => ({ use: 'scene', seconds, crop, found, flat: false });
 
 function Fixture(t, options = {}) {
@@ -49,7 +50,7 @@ test('a clear scene replaces the old picture for the video and its audio, and on
   await h.open().Run();
   assert.deepEqual(h.asked.map(request => path.basename(request.file)), ['video.mp4'], '画像を共有する音声は、もう一度調べない'); assert.deepEqual(h.extracted, [42]); assert.deepEqual(h.details, []);
   assert.equal(cover(h, video), Jpeg(1)); assert.equal(cover(h, audio), Jpeg(1)); assert.equal(h.get(video).thumbnail.file, h.get(audio).thumbnail.file);
-  for (const record of [video, audio]) assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'person', scanned: true, scene: true });
+  for (const record of [video, audio]) assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'person', scanned: true, view: At(42), scene: true });
   assert.deepEqual(h.changed, [video.token]); h.library.FlushCleanup();
   assert.equal(h.images(video).length, 1); assert.ok(h.library.File(video.token)); assert.ok(h.library.File(audio.token));
   // 起動し直しても、もう一度は調べない
@@ -66,7 +67,7 @@ test('a chosen scene is taken from the high quality stream, reusing the video de
   await h.open().Run();
   assert.deepEqual(h.sharp, [['av210', 42, null], ['av211', 42, null]], '1080pで保存した曲は、通信しない'); assert.deepEqual(h.details, ['av210', 'av211'], '同じ動画の情報を、続けて2度は問い合わせない'); assert.deepEqual(seen, [1, 1]);
   assert.equal(cover(h, single), Jpeg(9)); assert.equal(cover(h, known), Jpeg(9)); assert.equal(cover(h, sharpEnough), Jpeg(1)); assert.deepEqual(h.extracted, [42, 42, 42]);
-  for (const record of [single, known, sharpEnough]) assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'person', scanned: true, scene: true });
+  for (const record of [single, known, sharpEnough]) assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'person', scanned: true, view: At(42), scene: true });
   await h.open().Run(); assert.equal(h.sharp.length, 2);
 });
 
@@ -75,10 +76,10 @@ test('when the high quality stream cannot be reached the saved video is used for
   const CROP = [0.2, 0.2, 0.6, 0.6], h = Fixture(t, { pick: () => scene(42, 'person', CROP), sharp: () => answer() }), songs = [h.seed('av220', { height: 360 }), h.seed('av221', { height: 360 })], audio = h.seed('av220', { kind: 'audio', cover: songs[0].thumbnail.file });
   await h.open().Run();
   assert.equal(h.sharp.length, 1, '制限の応答のあとは、問い合わせない');
-  for (const record of [...songs, audio]) { assert.equal(cover(h, record), Jpeg(1)); assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'person', scanned: true, scene: true, rough: 42, crop: CROP }); }
+  for (const record of [...songs, audio]) { assert.equal(cover(h, record), Jpeg(1)); assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'person', scanned: true, view: At(42, [200, 200, 600, 600]), scene: true, rough: 42, crop: CROP }); }
   const asked = h.asked.length; answer = () => Jpeg(9); h.sharp.length = 0; await h.open().Run();
   assert.equal(h.asked.length, asked, '場面は選び直さない'); assert.deepEqual(h.sharp, [['av220', 42, CROP], ['av221', 42, CROP]]); assert.deepEqual(h.extracted, Array(4).fill([42, CROP]), '切り抜く範囲も覚えておく');
-  for (const record of [...songs, audio]) { assert.equal(cover(h, record), Jpeg(9)); assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'person', scanned: true, scene: true }); }
+  for (const record of [...songs, audio]) { assert.equal(cover(h, record), Jpeg(9)); assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'person', scanned: true, view: At(42, [200, 200, 600, 600]), scene: true }); }
   h.library.FlushCleanup(); assert.equal(h.images(songs[0]).length, 1); await h.open().Run(); assert.equal(h.sharp.length, 2);
 });
 
@@ -92,7 +93,7 @@ test('a video without a better stream keeps the saved scene for good, and one re
   for (const [error, waits] of [[Object.assign(new Error('gone'), { apiCode: -404 }), false], [new Error('timeout'), true]]) {
     const h = Fixture(t, { pick: () => scene(7), details: () => { throw error; }, sharp: () => Jpeg(9) }), song = h.seed('av233', { thumbnailURL: FIRST, height: 360 }); await h.open().Run();
     assert.equal(h.details.length, 1); assert.equal(h.sharp.length, 0); assert.equal(cover(h, song), Jpeg(1));
-    assert.deepEqual(h.get(song).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'person', scanned: true, scene: true, ...(waits ? { wait: true, rough: 7 } : {}) });
+    assert.deepEqual(h.get(song).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'person', scanned: true, view: At(7), scene: true, ...(waits ? { wait: true, rough: 7 } : {}) });
   }
 });
 
@@ -101,7 +102,7 @@ test('scene failures are counted apart from covers, and a refusal while saving a
   for (let i = 0; i < 5; i++) h.seed(`av24${i}`, { thumbnailURL: FIRST, height: 360 });
   const reasons = []; await h.open({ report: error => reasons.push(error.message) }).Run(); assert.deepEqual(reasons, Array(3).fill('通信に失敗しました。')); assert.equal(h.sharp.length, 3, '表紙を取得できていても、場面の失敗が続けば止める'); assert.equal(h.details.length, 3);
   const off = Fixture(t, { pick: () => scene(5), sharp: () => Jpeg(9) }), song = off.seed('av250', { thumbnailURL: FIRST, height: 360 }); off.library.Limited(); off.library.scenesOff = false; /* 次の保存が始まっても、裏の選び直しでは問い合わせない */ await off.open().Run();
-  assert.equal(off.details.length + off.sharp.length, 0); assert.equal(cover(off, song), Jpeg(1)); assert.deepEqual(off.get(song).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'person', scanned: true, scene: true, wait: true, rough: 5 });
+  assert.equal(off.details.length + off.sharp.length, 0); assert.equal(cover(off, song), Jpeg(1)); assert.deepEqual(off.get(song).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'person', scanned: true, view: At(5), scene: true, wait: true, rough: 5 });
 });
 
 test('a rough scene is made again from the saved file when there is no better stream', async t => {
@@ -112,7 +113,7 @@ test('a rough scene is made again from the saved file when there is no better st
 test('a picture chosen by the previous rule may be a scene, so the published thumbnail is asked for again before judging', async t => {
   const old = { rule: THUMBNAIL_RULE - 1, face: 'anime', scanned: true, rough: 8 }, h = Fixture(t, { pick: request => request.official ? keep('title') : keep('person') });
   const song = h.seed('av261', { height: 360, thumbnailPick: old }), never = h.seed('av262', { height: 360 }); await h.open().Run();
-  assert.deepEqual(h.details, ['av261']); assert.equal(cover(h, song), Jpeg(2)); for (const record of [song, never]) assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'title', scanned: true });
+  assert.deepEqual(h.details, ['av261']); assert.equal(cover(h, song), Jpeg(2)); for (const record of [song, never]) assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'title', scanned: true, view: COVER });
   // 今は確かめられないとき：今の画像は、公開されているものとはみなさずに調べる。画像が前のままなら、取得待ちの印も残す
   const off = Fixture(t, { pick: request => { assert.equal(request.official, false); return keep('person'); }, details: () => { throw Object.assign(new Error('412'), { stopBatch: true }); } }), kept = off.seed('av263', { height: 360, thumbnailPick: old }); await off.open().Run();
   assert.equal(off.get(kept).thumbnail.file, kept.thumbnail.file); assert.deepEqual(off.get(kept).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'person', scanned: true, wait: true, rough: 8 });
@@ -132,7 +133,7 @@ test('a saved frame that an older version enlarged to 1920px is not kept as a co
   let down = true; const later = Fixture(t, { pick: request => request.image === Jpeg(2) ? keep('person') : scene(42), details: () => { if (down) throw new Error('通信に失敗しました。'); return { pic: PUBLIC, pages: [{ page: 1, first_frame: FIRST }] }; } });
   const song = later.seed('av276', { height: 360, thumbnailImproved: true, cover: 'media/av276-p1/old.jpeg' }); fs.writeFileSync(later.library.ResolvePath(song.thumbnail.file), Frame(1920, 1080)); song.thumbnail.bytes = Frame(1920, 1080).length;
   await later.open().Run(); assert.equal(later.asked[0].image, null); assert.equal(cover(later, song), Jpeg(1)); assert.equal(later.get(song).thumbnailPick.wait, true);
-  down = false; await later.open().Run(); assert.equal(cover(later, song), Jpeg(2)); assert.deepEqual(later.get(song).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'person', scanned: true });
+  down = false; await later.open().Run(); assert.equal(cover(later, song), Jpeg(2)); assert.deepEqual(later.get(song).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'person', scanned: true, view: COVER });
   const count = later.details.length; await later.open().Run(); assert.equal(later.details.length, count, '確かめ終えた曲は、もう一度問い合わせない');
 });
 
@@ -203,7 +204,7 @@ test('a refused request stops every further request, songs are still judged, and
   await h.open().Run();
   assert.equal(h.details.length, 1); for (const record of songs) { assert.equal(cover(h, record), Jpeg(1)); assert.equal(h.get(record).thumbnailPick.wait, true); }
   refuse = false; h.asked.length = 0; await h.open().Run();
-  assert.equal(h.details.length, 4); for (const record of songs) { assert.equal(cover(h, record), Jpeg(2)); assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'person', scanned: true }); }
+  assert.equal(h.details.length, 4); for (const record of songs) { assert.equal(cover(h, record), Jpeg(2)); assert.deepEqual(h.get(record).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'person', scanned: true, view: COVER }); }
   await h.open().Run(); assert.equal(h.details.length, 4);
 });
 

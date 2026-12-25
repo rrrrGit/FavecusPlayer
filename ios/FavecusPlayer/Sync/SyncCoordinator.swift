@@ -346,6 +346,9 @@ final class SyncCoordinator: ObservableObject {
         Task { _ = await syncNow() }
     }
 
+    /// 今の同期が終わるまで待つ（動いていなければ、すぐに戻る）。
+    func idle() async { await chain?.value }
+
     /// 同時に1つだけ実行する。戻り値：成功したか。
     @discardableResult
     func syncNow() async -> Bool {

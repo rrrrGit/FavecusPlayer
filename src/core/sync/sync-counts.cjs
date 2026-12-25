@@ -5,6 +5,7 @@
 //   Read / Apply / Pushed（再生回数：既存形。counts.* がなくてもそのまま動作）
 //   favorites?: { Read() → { deviceId, cursor, rows }, Apply({ rows, cursor }), Pushed() }
 //   history?:   { Read() → { deviceId, cursor, clearedAt, rows }, Apply({ rows, clearedAt, cursor }), Pushed() }
+//   thumbnails?: { Read() → { deviceId, cursor }, Apply({ rows, cursor }), Rows() → 送る行 }
 // repository：sync-supabase.cjs の PushCounts / PullCounts / GetPrefs / PutPrefs / PushFavorites / PullFavorites / PushHistory / PullHistory / GetHistoryState / PutHistoryState。
 const FavCore = require('../library/favorites-core.cjs');
 
@@ -138,6 +139,22 @@ async function SyncTitleWordsBlock(wordsAdapter, repository, isAborted) {
   return result;
 }
 
+// サムネイルに選んだ場面。先に受け取ってから、サーバーにまだない（または、より優先される）この端末の決定だけを送る。
+// 送る行は毎回、手元の決定と受け取り済みの決定の差から求める（送った印は持たない。送った行も次に受け取り、そこで差がなくなる）。
+async function SyncThumbnailsBlock(adapter, repository, isAborted) {
+  if (isAborted?.()) return null;
+  const local = await adapter.Read();
+  if (!local || isAborted?.()) return null;
+  const pulled = await repository.PullThumbnails(local.cursor);
+  if (isAborted?.()) return null;
+  if (pulled.cursor !== local.cursor) await adapter.Apply({ rows: pulled.rows, cursor: pulled.cursor });
+  if (isAborted?.()) return null;
+  const rows = await adapter.Rows() || [];
+  if (isAborted?.()) return null;
+  if (rows.length) await repository.PushThumbnails(local.deviceId, rows);
+  return { pushed: rows.length, pulled: pulled.rows.length };
+}
+
 async function SyncExtras(adapter, repository, options = {}) {
   const isAborted = typeof options.isAborted === 'function' ? options.isAborted : null;
   const summary = {};
@@ -171,6 +188,10 @@ async function SyncExtras(adapter, repository, options = {}) {
   }
   if (adapter && adapter.titleWords) {
     const failed = await run('titleWords', () => SyncTitleWordsBlock(adapter.titleWords, repository, isAborted));
+    if (failed) return { ok: false, missing: false, ...summary, error: String(failed.fatal && failed.fatal.message || failed.fatal) };
+  }
+  if (adapter && adapter.thumbnails) {
+    const failed = await run('thumbnails', () => SyncThumbnailsBlock(adapter.thumbnails, repository, isAborted));
     if (failed) return { ok: false, missing: false, ...summary, error: String(failed.fatal && failed.fatal.message || failed.fatal) };
   }
   if (isAborted?.()) return { ok: false, aborted: true, missing, ...summary, error: '同期は中断されました。' };

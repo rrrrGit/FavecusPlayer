@@ -347,3 +347,53 @@ create policy sync_title_words_update on public.sync_title_words for update to a
 revoke all on public.sync_title_words from anon, authenticated;
 grant select, insert, update on public.sync_title_words to authenticated;
 revoke execute on function public.sync_title_words_before() from public, anon, authenticated;
+
+-- ===== サムネイルに選んだ場面の同期 =====
+-- 1曲1行。送るのは数字だけ（画像・曲名は送らない）。規則は src/core/media/shared-cover.cjs。
+-- at_ms：動画の何ミリ秒の場面か（null は、公開されている動画のサムネイル）。crop：切り抜く範囲 [左, 上, 幅, 高さ]（1000分の1単位。null は全体）。
+-- rule：選び方の規則の版。grade：1＝動画を最後まで調べて決めた、0＝それ以外。
+create table if not exists public.sync_thumbnails (
+  user_id   uuid     not null default auth.uid() references auth.users(id) on delete cascade,
+  media_key text     not null check (media_key ~ '^(bili:BV[A-Za-z0-9]{10}:p[1-9][0-9]{0,5}|bili-av:[1-9][0-9]{0,17}:p[1-9][0-9]{0,5})$'),
+  rule      int      not null check (rule between 1 and 1000000),
+  grade     smallint not null check (grade in (0, 1)),
+  at_ms     int      check (at_ms between 0 and 1000000000),
+  crop      smallint[] check (crop is null or (at_ms is not null and array_ndims(crop) = 1 and cardinality(crop) = 4 and array_position(crop, null) is null and 0 <= all (crop) and 1000 >= all (crop))),
+  device_id text     not null check (device_id ~ '^[A-Za-z0-9_-]{1,64}$'),
+  seq       bigint   not null default 0,
+  primary key (user_id, media_key)
+);
+create index if not exists sync_thumbnails_seq on public.sync_thumbnails (user_id, seq);
+create table if not exists public.sync_thumbnails_meta (
+  user_id  uuid primary key default auth.uid() references auth.users(id) on delete cascade,
+  last_seq bigint not null default 0
+);
+create or replace function public.sync_thumbnails_before() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform pg_advisory_xact_lock(hashtextextended(new.user_id::text, 19));
+  -- 規則が新しいか、同じ規則で動画を最後まで調べた結果だけが、前の決定を置き換える。同格なら、先に届いたほうを残す（端末の時計には頼らない）。
+  if tg_op = 'UPDATE' and (new.rule, new.grade) <= (old.rule, old.grade) then return null; end if;
+  insert into public.sync_thumbnails_meta (user_id, last_seq) values (new.user_id, 1)
+    on conflict (user_id) do update set last_seq = public.sync_thumbnails_meta.last_seq + 1
+    returning last_seq into new.seq;
+  return new;
+end $$;
+drop trigger if exists sync_thumbnails_seq_trigger on public.sync_thumbnails;
+create trigger sync_thumbnails_seq_trigger before insert or update on public.sync_thumbnails for each row execute function public.sync_thumbnails_before();
+
+alter table public.sync_thumbnails enable row level security;
+alter table public.sync_thumbnails_meta enable row level security;
+drop policy if exists sync_thumbnails_select on public.sync_thumbnails;
+drop policy if exists sync_thumbnails_insert on public.sync_thumbnails;
+drop policy if exists sync_thumbnails_update on public.sync_thumbnails;
+create policy sync_thumbnails_select on public.sync_thumbnails for select to authenticated using (user_id = auth.uid());
+create policy sync_thumbnails_insert on public.sync_thumbnails for insert to authenticated with check (user_id = auth.uid());
+create policy sync_thumbnails_update on public.sync_thumbnails for update to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+drop policy if exists sync_thumbnails_meta_select on public.sync_thumbnails_meta;
+create policy sync_thumbnails_meta_select on public.sync_thumbnails_meta for select to authenticated using (user_id = auth.uid());
+
+revoke all on public.sync_thumbnails, public.sync_thumbnails_meta from anon, authenticated;
+grant select, insert, update on public.sync_thumbnails to authenticated;
+grant select on public.sync_thumbnails_meta to authenticated;
+revoke execute on function public.sync_thumbnails_before() from public, anon, authenticated;

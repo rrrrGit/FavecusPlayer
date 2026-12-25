@@ -68,6 +68,13 @@ function TitleWordsAdapter(host) {
     Apply: async value => { await host.titleWordsApply(JSON.stringify(value)); }
   };
 }
+function ThumbnailsAdapter(host) {
+  return {
+    Read: async () => { const text = await host.thumbnailsRead(); return text ? JSON.parse(text) : null; },
+    Apply: async value => { await host.thumbnailsApply(JSON.stringify(value)); },
+    Rows: async () => { const text = await host.thumbnailsRows(); return text ? JSON.parse(text) : []; }
+  };
+}
 const Status = () => runtime && runtime.session.device ? { pending: runtime.session.device.outbox.length, conflicts: runtime.session.device.conflicts.length, lastSyncAt: runtime.session.lastSyncAt, origin: runtime.session.origin, blocked: runtime.session.blocked, deviceId: runtime.session.device.id } : { pending: 0, conflicts: 0, lastSyncAt: 0, origin: { url: '', userId: '' }, blocked: '', deviceId: '' };
 
 // 開く。options：{ stateText（保存された同期状態。なければnull）, config: { url, anonKey }, session（サインイン情報またはnull）, deviceId }
@@ -111,11 +118,13 @@ async function Cycle(options) {
     const hasFavorites = typeof host.favoritesRead === 'function';
     const hasHistory = typeof host.historyRead === 'function';
     const hasTitleWords = typeof host.titleWordsRead === 'function';
-    if (result.ok && !isAborted?.() && (hasCounts || hasFavorites || hasHistory || hasTitleWords)) {
+    const hasThumbnails = typeof host.thumbnailsRead === 'function';
+    if (result.ok && !isAborted?.() && (hasCounts || hasFavorites || hasHistory || hasTitleWords || hasThumbnails)) {
       const adapter = hasCounts ? CountsAdapter(host) : {};
       if (hasFavorites) adapter.favorites = FavoritesAdapter(host);
       if (hasHistory) adapter.history = HistoryAdapter(host);
       if (hasTitleWords) adapter.titleWords = TitleWordsAdapter(host);
+      if (hasThumbnails) adapter.thumbnails = ThumbnailsAdapter(host);
       extras = await SyncExtras(adapter, runtime.session.makeRepository(), isAborted ? { isAborted } : {});
     }
     return { ...result, ...(extras ? { extras } : {}), ...Status() };

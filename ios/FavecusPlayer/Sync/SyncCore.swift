@@ -25,6 +25,9 @@ protocol SyncHost: AnyObject, Sendable {
     func historyPushed() async
     func titleWordsRead() async -> String?
     func titleWordsApply(_ json: String) async
+    func thumbnailsRead() async -> String?
+    func thumbnailsApply(_ json: String) async
+    func thumbnailsRows() async -> String?
 }
 
 extension SyncHost {
@@ -40,6 +43,9 @@ extension SyncHost {
     func historyPushed() async {}
     func titleWordsRead() async -> String? { nil }
     func titleWordsApply(_ json: String) async {}
+    func thumbnailsRead() async -> String? { nil }
+    func thumbnailsApply(_ json: String) async {}
+    func thumbnailsRows() async -> String? { nil }
 }
 
 final class SyncCore: @unchecked Sendable {
@@ -108,7 +114,10 @@ final class SyncCore: @unchecked Sendable {
             ("historyApply", block1 { await host.historyApply($0); return nil }),
             ("historyPushed", block0 { await host.historyPushed(); return nil }),
             ("titleWordsRead", block0 { await host.titleWordsRead() }),
-            ("titleWordsApply", block1 { await host.titleWordsApply($0); return nil })
+            ("titleWordsApply", block1 { await host.titleWordsApply($0); return nil }),
+            ("thumbnailsRead", block0 { await host.thumbnailsRead() }),
+            ("thumbnailsApply", block1 { await host.thumbnailsApply($0); return nil }),
+            ("thumbnailsRows", block0 { await host.thumbnailsRows() })
         ]
         for (name, block) in entries {
             object?.setObject(block, forKeyedSubscript: name as NSString)

@@ -8,6 +8,7 @@ const data = require('../core/library/library-data.cjs');
 const libraryIdentity = require('../core/library/library-identity.cjs');
 const deviceMedia = require('../core/media/device-media.cjs');
 const thumbnailRule = require('../core/media/thumbnail-rule.cjs');
+const sharedCover = require('../core/media/shared-cover.cjs');
 const syncClock = require('../core/sync/sync-clock.cjs');
 const syncOrder = require('../core/sync/sync-order.cjs');
 const syncState = require('../core/sync/sync-state.cjs');
@@ -97,6 +98,10 @@ const CALLS = {
   ThumbnailTimes: duration => thumbnailRule.ProbeTimes(duration),
   ThumbnailRealFace: (width, centerX) => thumbnailRule.RealFaceBonus(width, centerX),
   ThumbnailSamePrint: (a, b) => thumbnailRule.SamePrint(...[a, b].map(hex => (hex.match(/../g) || []).map(value => parseInt(value, 16)))),
+  // 端末間で共有するサムネイルの決定。iPhone版は同じ規則をSwiftで持ち（SharedCover.swift）、ArtworkTests が同じ例で照合する。
+  SharedCoverClean: raw => sharedCover.CleanDecision(raw),
+  SharedCoverView: (seconds, crop) => { const view = sharedCover.SceneView(seconds, crop); return { view, scene: sharedCover.ViewScene(view) }; },
+  SharedCoverUse: (shared, own, device) => [sharedCover.Stronger(shared, own), sharedCover.Adopts(shared, own, device), sharedCover.Pending(shared, own, device)],
   // 通信の順番：決まった応答を順に渡し、要求（endpoint・query）と最終結果を返す。
   BiliResolve: spec => {
     const steps = bilibili.ResolveSteps(urls.ParseBilibili(spec.url), spec.kind, spec.height || 720, spec.now || 1700000000000, { preferHevc: spec.preferHevc === true }), requests = [];

@@ -88,6 +88,32 @@ final class ArtworkStore: ObservableObject {
 
     func pick(for key: String) -> Pick? { picks[key] }
 
+    // MARK: ほかの端末が選んだ場面（SharedCover）
+
+    /// 受け取った決定。なければ（同期を使わなければ）、この端末だけで選ぶ。
+    var sharedCovers: SharedCoverStore?
+    /// この端末で1曲を決め終えた知らせ（まとめて送る合図）。
+    var onDecided: (() -> Void)?
+
+    /// ほかの端末が選んだ、まだこの曲に反映していない決定（なければ nil）。hasVideo：動画を保存しているか。
+    func pendingShared(_ key: String, hasVideo: Bool) -> SharedCover.Decision? {
+        guard let shared = sharedCovers?.decision(for: key) else { return nil }
+        let own = picks[key].map { SharedCover.Own(rule: $0.rule, grade: $0.scanned ? 1 : 0, view: $0.currentView, declined: $0.declined) }
+        return SharedCover.pending(shared, own: own, rule: ThumbnailRule.version, hasVideo: hasVideo) ? shared : nil
+    }
+
+    /// 送る行：この端末で決め終えていて、受け取った決定より優先されるもの。
+    /// 公開されているサムネイルをまだ確かめられていない曲（wait）と、今の画像がどの場面か分からない曲は送らない。multiPart：公開されているサムネイルでは見分けられない曲。
+    func sharedRows(songs: Set<String>, multiPart: Set<String>) -> [SharedCover.Row] {
+        songs.sorted().compactMap { key in
+            guard FavoritesStore.isSyncKey(key), let pick = picks[key], hasCheckedCover(key), let view = pick.currentView,
+                  view != .cover || !multiPart.contains(key) else { return nil }
+            let row = SharedCover.Row(key: key, rule: pick.rule, grade: pick.scanned ? 1 : 0, view: view), known = sharedCovers?.decision(for: key)
+            guard row.decision.isValid, SharedCover.stronger(row, than: known) else { return nil }
+            return row
+        }
+    }
+
     func remember(_ pick: Pick, for key: String) {
         guard picks[key] != pick else { return }
         picks[key] = pick
@@ -97,10 +123,10 @@ final class ArtworkStore: ObservableObject {
     /// 決めた結果を忘れ、次の機会に選び直す（画像は残す）。
     func forgetPicks(for keys: [String]) {
         let before = picks
-        // 高画質の場面の取得待ち（rough・crop）と、公開されているサムネイルの印（published）は、今の画像の印なので、画像を替えるまで残す
+        // 高画質の場面の取得待ち（rough・crop）と、どの場面か（published・view）は、今の画像の印なので、画像を替えるまで残す
         for key in keys {
             guard let old = picks[key] else { continue }
-            picks[key] = old.rough == nil && old.published == nil ? nil : Pick(rule: 0, published: old.published, rough: old.rough, crop: old.crop)
+            picks[key] = old.rough == nil && old.published == nil && old.view == nil ? nil : Pick(rule: 0, published: old.published, rough: old.rough, crop: old.crop, view: old.view)
         }
         if picks != before { savePicks() }
     }
@@ -429,7 +455,8 @@ final class ArtworkStore: ObservableObject {
         guard !Task.isCancelled, canSharpen(request.sharpens, key: key) else { return false }
         let files = [videoFrameFile(key), coverFile(key), frameFile(key)], config = configuration
         var request = request
-        request.keepsPublished = picks[key]?.published == true
+        request.old = picks[key]
+        if request.sharpens == nil { request.shared = pendingShared(key, hasVideo: request.file != nil) }
         if scenesOff {
             request.scenesOff = request.thumbnailVideo != nil || request.sceneStream != nil
             request.probeVideo = nil; request.thumbnailVideo = nil; request.sceneStream = nil
@@ -447,8 +474,10 @@ final class ArtworkStore: ObservableObject {
                 guard await self.storeCanonicalImage(image, key: key) else { return false }
             }
             guard self.hasImage(for: key) else { return false }
-            if decision.image == nil, material.sharpens == nil, let old = self.pick(for: key) { pick.published = old.published; pick.rough = old.rough; pick.crop = old.crop } // 今の画像のまま
+            if decision.postponed { return true }
+            if decision.image == nil, material.sharpens == nil, let old = self.pick(for: key) { pick.published = old.published; pick.rough = old.rough; pick.crop = old.crop; pick.view = old.currentView } // 今の画像のまま
             self.remember(pick, for: key)
+            if !decision.adopted, material.sharpens == nil, pick.wait != true { self.onDecided?() }
             return true
         }
         inFlight[key] = task
@@ -488,7 +517,7 @@ final class ArtworkStore: ObservableObject {
     ) async {
         await waitForWork(on: key)
         if isJudged(key, hasVideo: true) { return }
-        let checked = hasCheckedCover(key)
+        let checked = hasCheckedCover(key) && pendingShared(key, hasVideo: true)?.view != .cover
         await choose(ThumbnailRequest(coverURL: checked ? nil : coverURL, file: file, duration: duration, height: videoHeight, thumbnailVideo: thumbnailVideo, referer: referer, wait: !checked && coverURL == nil), for: key)
     }
 

@@ -165,14 +165,17 @@ extension DownloadService {
                             self.artworkRefresh = ArtworkRefreshState(isRunning: true, done: cursor.done, total: total, updated: cursor.updated, failed: cursor.failed, currentTitle: title, statusMessage: nil)
                         } else if let url = item.entry.url {
                             let savedVideo = self.savedFile(key: item.key, kind: "video")
-                            var official: UIImage?
-                            let requestedAPI = !artwork.hasCover(for: item.key) || (reselect && !multiPart.contains(item.key))
+                            var official: UIImage?, gone = multiPart.contains(item.key)
+                            // ほかの端末が選んだ場面を使う曲は、公開されているサムネイルが要るときだけ問い合わせる
+                            let shared = artwork.pendingShared(item.key, hasVideo: savedVideo != nil)
+                            let needsCover = shared.map { $0.view == .cover && artwork.pick(for: item.key)?.published != true } ?? reselect
+                            let requestedAPI = !artwork.hasCover(for: item.key) || (needsCover && !gone)
                             // 公開されているサムネイルを確かめずに決めた曲は、あとで裏で確かめる
                             var wait = !requestedAPI && !multiPart.contains(item.key) && !artwork.hasCheckedCover(item.key), failed = false
                             if requestedAPI {
                                 switch await self.spacedOfficialCover(url: url, interval: self.artworkRefreshInterval) {
                                 case .image(let image): official = image
-                                case .unavailable: break
+                                case .unavailable: gone = true
                                 case .failed: wait = true; failed = true
                                 case .refused: cursor.stoppedByLimit = true
                                 }
@@ -181,7 +184,7 @@ extension DownloadService {
                             if official != nil || savedVideo != nil || artwork.hasImage(for: item.key) {
                                 // 場面を選んだ曲は、その1場面だけを高画質の配信から取り出す
                                 let ask = self.sceneStreamSource(url: url, interval: self.artworkRefreshInterval, coverAsked: requestedAPI)
-                                await artwork.choose(ArtworkStore.ThumbnailRequest(official: official, file: savedVideo, height: self.savedHeight(item.key), referer: url, wait: wait, sceneStream: ask, sceneFetched: self.sceneFetched()), for: item.key)
+                                await artwork.choose(ArtworkStore.ThumbnailRequest(official: official, coverGone: gone, file: savedVideo, height: self.savedHeight(item.key), referer: url, wait: wait, sceneStream: ask, sceneFetched: self.sceneFetched()), for: item.key)
                             }
                             if self.thumbnailRefresh.refused { cursor.stoppedByLimit = true } // この曲は手元の画像で決め、残りの曲は始めない
                             if !failed, artwork.isJudged(item.key, hasVideo: savedVideo != nil) {

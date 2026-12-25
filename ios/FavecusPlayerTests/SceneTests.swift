@@ -168,14 +168,17 @@ final class SceneTests: XCTestCase {
 
         let plain = UIImage(cgImage: try image(draw(shared.frames[5]))), title = UIImage(cgImage: try image(draw(shared.frames[10])))
         await store.choose(ArtworkStore.ThumbnailRequest(official: plain, file: file, duration: 4, height: 1080), for: key)
-        XCTAssertEqual(store.pick(for: key), ArtworkStore.Pick(found: .title, scanned: true))
+        let time = try XCTUnwrap(store.pick(for: key)?.view?.at)
+        XCTAssertNotNil(store.pick(for: key)?.view?.crop)
+        XCTAssertEqual(store.pick(for: key), ArtworkStore.Pick(found: .title, scanned: true, view: store.pick(for: key)?.view))
+        XCTAssertLessThanOrEqual(time, 4000, "どの場面かを、ミリ秒で残す")
         XCTAssertEqual(Double(store.image(for: key)?.size.width ?? 0), 640 * 0.797, accuracy: 12, "題名へ寄せた切り抜き")
 
         await store.choose(ArtworkStore.ThumbnailRequest(official: title, file: file, duration: 4, height: 1080), for: key)
-        XCTAssertEqual(store.pick(for: key), ArtworkStore.Pick(found: .title, scanned: true, published: true))
+        XCTAssertEqual(store.pick(for: key), ArtworkStore.Pick(found: .title, scanned: true, published: true, view: .cover))
         XCTAssertEqual(store.image(for: key)?.size.width, 320)
         store.forgetPicks(for: [key])
-        XCTAssertEqual(store.pick(for: key), ArtworkStore.Pick(rule: 0, published: true), "公開されているサムネイルだという印は、画像を替えるまで残す")
+        XCTAssertEqual(store.pick(for: key), ArtworkStore.Pick(rule: 0, published: true, view: .cover), "公開されているサムネイルだという印は、画像を替えるまで残す")
         XCTAssertFalse(store.isJudged(key, hasVideo: false))
     }
 }

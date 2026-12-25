@@ -192,6 +192,8 @@ class SyncService {
   ScheduleExtras() { if (!this.config.enabled || this.blocked || !this.device || this.disposed) return; this.Schedule(1500); }
   Schedule(ms) { if (this.disposed) return; if (this.debounce) this.timers.clear(this.debounce); this.debounce = this.timers.set(() => { this.debounce = null; this.Request().catch(() => {}); }, ms); this.debounce.unref?.(); }
   Request() { return this.SyncNow(); }
+  // いま行っている同期が終わるまで待つ（失敗しても終わる）。
+  Idle() { return this.chain; }
   // 直列化：同時に1つだけ実行する。
   SyncNow() { const run = this.chain.then(() => this.Cycle(), () => this.Cycle()); this.chain = run.catch(() => {}); return run; }
   async Cycle() {
