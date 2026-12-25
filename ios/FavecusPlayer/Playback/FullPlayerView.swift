@@ -1,7 +1,7 @@
 import AVFoundation
 import SwiftUI
 
-// 再生画面・曲のメニュー・再生キュー。MiniPlayerView.swift から分けたもの（動作は同じ）。
+// 再生画面と、次に再生する曲の一覧。
 
 /// 再生画面：サムネイルと動画を切り替えられる黒い枠（動画は上下に黒い余白が出る）、曲名、再生位置、操作（シャッフル・前へ・再生/一時停止・次へ・リピート）。
 /// 動画に切り替えられるのは、保存済みのBilibili動画、または映像のあるローカルファイル。
@@ -9,7 +9,9 @@ struct FullPlayerView: View {
     @ObservedObject var player: PlaybackEngine
     @ObservedObject private var artwork: ArtworkStore
     let services: Services
+    let store: LibraryStore
     @Binding var isPresented: Bool
+    @State private var sheet: LibrarySheet?
     @State private var hint: String?
     @State private var location: [PlaybackEngine.LocationItem] = []
     @State private var maximized = false
@@ -26,9 +28,10 @@ struct FullPlayerView: View {
     /// 所在の名前・曲名を押したとき：プレイリストの階層（ホームから）と、曲のID（曲の位置まで移動するとき）。再生画面を閉じて、ライブラリで表示する。
     let reveal: (_ chain: [String], _ entryId: String?) -> Void
 
-    init(player: PlaybackEngine, services: Services, isPresented: Binding<Bool>, reveal: @escaping (_ chain: [String], _ entryId: String?) -> Void = { _, _ in }) {
+    init(player: PlaybackEngine, services: Services, store: LibraryStore, isPresented: Binding<Bool>, reveal: @escaping (_ chain: [String], _ entryId: String?) -> Void) {
         self.player = player
         self.services = services
+        self.store = store
         self.reveal = reveal
         _isPresented = isPresented
         _artwork = ObservedObject(wrappedValue: services.artwork)
@@ -126,7 +129,10 @@ struct FullPlayerView: View {
             fullscreenDragOffset = 0
             exitFullscreen()
         }
-        .saveNotice(services.downloads)
+        .notices(services.downloads)
+        .overlay(alignment: .bottom) { if !maximized { UndoBannerView(store: store, hasMiniPlayer: false, avoidFloatingButton: false) } }
+        .background { NoticeAlert(store: store, player: player, enabled: isPresented) }
+        .sheet(item: $sheet) { LibrarySheetView(sheet: $0, store: store, services: services) }
         .statusBarHidden(maximized)
         .persistentSystemOverlays(maximized ? .hidden : .automatic)
         .onChange(of: player.videoMode) { on in
@@ -146,12 +152,6 @@ struct FullPlayerView: View {
             if maximized || transitionBackdrop { OrientationLock.set(.portrait) }
         }
         .task(id: (player.current?.entryId ?? "") + "/" + (player.current?.playlistId ?? "")) { location = await player.location() }
-        .alert("お知らせ", isPresented: Binding(get: { isPresented && player.message != nil }, set: { if !$0 && isPresented { player.message = nil } })) {
-            Button("コピー") { Clipboard.copy(player.message ?? ""); player.message = nil }
-            Button("閉じる", role: .cancel) { player.message = nil }
-        } message: {
-            Text(player.message ?? "")
-        }
     }
 
     /// 通常表示枠と横全画面（画面100%）の間を1つの VideoSurface で滑らかに往復する。
@@ -284,7 +284,7 @@ struct FullPlayerView: View {
         }
     }
 
-    /// 再生キューを開いている間の、上の小さな曲の表示（画像・曲名・所在）。
+    /// 次に再生する曲の一覧を開いている間の、上の小さな曲の表示（画像・曲名・所在）。
     /// 映像レイヤーは sharedVideoLayer の単一 VideoSurface を維持し、二重マウントによる PiP 阻害を防ぐ。
     private var compactHeader: some View {
         let thumb = player.current.flatMap { artwork.thumbnailImage(for: services.downloads?.entryKeys[$0.entryId]) } ?? image
@@ -319,21 +319,21 @@ struct FullPlayerView: View {
         .transition(.opacity)
     }
 
-    /// 下の「再生キュー」の取っ手：押す、または上へ引くと、キューが開く。次の曲の名前も、ここに出す。
+    /// 次に再生する曲の一覧の取っ手：押す、または上へ引くと、一覧が開く。次の曲の名前も、ここに出す。
     private var queueHandle: some View {
         Button { withAnimation(.easeInOut(duration: 0.3)) { queueOpen = true } } label: {
             VStack(spacing: 6) {
                 Capsule().fill(Theme.faint).frame(width: 36, height: 4)
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.up").font(.system(size: 11, weight: .bold))
-                    Text(player.upcoming.first.map { "次：" + ($0.title.isEmpty ? "（無題）" : $0.title) } ?? "再生キュー").font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    Text(player.upcoming.first.map { "次：" + ($0.title.isEmpty ? "（無題）" : $0.title) } ?? "次の曲はありません").font(.system(size: 13, weight: .semibold)).lineLimit(1)
                 }
                 .foregroundStyle(Theme.muted)
             }
             .frame(maxWidth: .infinity).padding(.top, 14).padding(.bottom, 10).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("再生キューを開く")
+        .accessibilityHint("次に再生する曲の一覧を開きます")
         .gesture(DragGesture(minimumDistance: 20).onEnded { value in
             if value.translation.height < -30 { withAnimation(.easeInOut(duration: 0.3)) { queueOpen = true } }
         })
@@ -348,8 +348,8 @@ struct FullPlayerView: View {
             modeSwitch
             Spacer()
             // 三点リーダーは、サムネイル／動画の切り替えと同じ高さ（同じ行の中央）の右端
-            if let entry = player.currentEntry, let downloads = services.downloads {
-                CurrentSongMenu(entry: entry, downloads: downloads, image: image, canReveal: !location.isEmpty) { reveal(location.map(\.id), entry.id) }
+            if let entry = player.currentEntry {
+                CurrentSongMenu(entry: entry, listId: ownerId(of: entry), library: LibraryActions(store: store, services: services, open: { sheet = $0 }, reveal: reveal))
             } else {
                 Color.clear.frame(width: 44, height: 44)
             }
@@ -358,12 +358,18 @@ struct FullPlayerView: View {
         .padding(.horizontal, 8)
     }
 
+    /// 曲を持つリスト（自動リストから再生しているときも、実際のリスト）。
+    private func ownerId(of entry: EntryItem) -> String {
+        let lists = store.document?.playlists.filter { $0.entries.contains { $0.id == entry.id } } ?? []
+        return (lists.first { $0.id == player.current?.playlistId } ?? lists.first)?.id ?? ""
+    }
+
     /// サムネイル／動画の切り替え（PC版と同じ）。動画がない曲では、動画の側を薄くして、理由を出す。
     private var modeSwitch: some View {
         HStack(spacing: 0) {
             segment(icon: "photo", label: "サムネイル", selected: !player.videoMode, enabled: true) { player.setVideoMode(false); hint = nil }
             segment(icon: "play.rectangle.fill", label: "動画", selected: player.videoMode, enabled: player.videoAvailable) {
-                if player.videoAvailable { player.setVideoMode(true); hint = nil } else { hint = "この曲は動画を保存していません。曲の「…」から「動画を保存」すると、動画を表示できます。" }
+                if player.videoAvailable { player.setVideoMode(true); hint = nil } else { hint = "この曲の動画は、まだ保存していません。右上の「…」の「保存」から保存できます。" }
             }
         }
         .padding(3)
@@ -474,82 +480,35 @@ struct FullPlayerView: View {
     }
 }
 
-/// 再生画面の右上の「…」：曲の行の「…」と同じ操作の画面で、保存・削除と、ライブラリでの位置の表示を選ぶ。
-struct CurrentSongMenu: View {
+/// 再生画面の右上の「…」：曲の行の「…」と同じポップアップ。保存中は、その印も出す。
+private struct CurrentSongMenu: View {
+    @EnvironmentObject private var observer: ServicesObserver
     let entry: EntryItem
-    @ObservedObject var downloads: DownloadService
-    let image: UIImage?
-    let canReveal: Bool
-    let reveal: () -> Void
-    @State private var showActions = false
-    @State private var pendingAction: RowAction?
-    @State private var confirmingAction: RowAction?
+    let listId: String
+    let library: LibraryActions
 
-    private var key: String? { downloads.entryKeys[entry.id] }
-
-    private var status: String? {
-        guard entry.type == "bilibili", let key else { return nil }
-        let kinds = ["video", "audio"]
-        if kinds.contains(where: { downloads.record(key: key, kind: $0)?.state.inProgress == true }) { return "保存中" }
-        return kinds.contains { downloads.isWaiting(key: key, kind: $0) } ? "保存待ち" : nil
-    }
-
-    private var actions: [RowAction] {
-        var result: [RowAction] = []
-        if entry.type == "bilibili", let key { result.append(contentsOf: saveActions(entry: entry, key: key, downloads: downloads)) }
-        if canReveal { result.append(RowAction(icon: "scope", title: "ライブラリで位置を表示", run: reveal)) }
-        return result
+    private var saving: Bool {
+        guard let downloads = library.services.downloads, let key = downloads.entryKeys[entry.id] else { return false }
+        return ["video", "audio"].contains { downloads.record(key: key, kind: $0)?.state.inProgress == true || downloads.isWaiting(key: key, kind: $0) }
     }
 
     var body: some View {
-        Button { showActions = true } label: {
-            HStack(spacing: 4) {
-                if let status {
-                    if status == "保存中" { ProgressView().controlSize(.small) }
-                    Text(status).font(.caption2)
-                }
-                Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 44, height: 44)
-            }.foregroundStyle(Theme.text).contentShape(Rectangle())
+        let _ = observer
+        PopupButton { anchor in SongMenu.show(from: anchor, entry: entry, listId: listId, library: library) } label: {
+            Image(systemName: "ellipsis").font(.title3.weight(.semibold)).foregroundStyle(Theme.text).frame(width: 44, height: 44).contentShape(Rectangle())
         }
+        .overlay(alignment: .leading) { if saving { ProgressView().controlSize(.small).offset(x: -18).accessibilityLabel("保存中") } }
         .accessibilityLabel("曲のメニュー")
-        .sheet(isPresented: $showActions, onDismiss: {
-            let selected = pendingAction
-            pendingAction = nil
-            guard let selected else { return }
-            if selected.confirmMessage != nil { confirmingAction = selected } else { selected.run() }
-        }) {
-            SongActionSheet(title: entry.title, subtitle: status ?? "再生中の曲", image: image, actions: actions) { pendingAction = $0 }
-        }
-        .confirmationDialog(
-            confirmingAction?.confirmMessage ?? "",
-            isPresented: Binding(get: { confirmingAction != nil }, set: { if !$0 { confirmingAction = nil } }),
-            titleVisibility: .visible
-        ) {
-            if let target = confirmingAction {
-                Button("削除する", role: .destructive) {
-                    target.run()
-                    confirmingAction = nil
-                }
-            }
-            Button("キャンセル", role: .cancel) { confirmingAction = nil }
-        }
     }
 }
 
-/// 再生キュー：再生中の曲と、これから再生する曲。右端の「≡」をドラッグして並べ替え、曲を押すとその曲へ移る。下へ引く（または見出しを押す）と閉じる。
+/// 次に再生する曲。右端のつまみで並べ替え、曲を押すとその曲へ移り、×で外す。下へ引くか「閉じる」で閉じる。
 struct QueuePanel: View {
     @ObservedObject var player: PlaybackEngine
     let services: Services
     let close: () -> Void
-    @State private var sorting = false
-    @State private var confirmClear = false
+    @State private var showsPlayed = false
     @State private var queueOpTask: Task<Void, Never>?
-
-    init(player: PlaybackEngine, services: Services, close: @escaping () -> Void) {
-        self.player = player
-        self.services = services
-        self.close = close
-    }
 
     private func enqueueOp(_ op: @escaping @MainActor () async -> Void) {
         let previous = queueOpTask
@@ -559,173 +518,98 @@ struct QueuePanel: View {
         }
     }
 
-    /// 先読みするサムネイル（これから再生する曲の先頭から）。
+    /// 先読みするサムネイル（次に再生する曲の先頭から）。
     private var thumbnailKeys: [String] {
         player.upcoming.prefix(RowThumbnailLoader.maxPrefetch).compactMap { services.downloads?.entryKeys[$0.id] }
     }
 
-    private func thumbnail(_ id: String) -> some View {
-        SongArtworkTile(loader: services.artwork.rows, key: services.downloads?.entryKeys[id], side: 50)
-    }
-
-    private var remainingSummary: String? {
-        guard !player.upcoming.isEmpty else { return nil }
-        var knownSeconds = 0.0
-        var unknownCount = 0
-        for entry in player.upcoming {
-            if let d = entry.duration, d.isFinite, d > 0 { knownSeconds += d }
-            else { unknownCount += 1 }
-        }
-        guard knownSeconds > 0 else { return "残り \(player.upcoming.count)曲" }
-        let total = Int(knownSeconds.rounded())
-        let h = total / 3600
-        let m = (total % 3600) / 60
-        let s = total % 60
-        let formatted = h > 0 ? "\(h)時間\(m)分" : m > 0 ? String(format: "%d分%02d秒", m, s) : "\(s)秒"
-        return "残り \(player.upcoming.count)曲 · \(unknownCount > 0 ? "約" : "")\(formatted)"
-    }
-
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 6) {
-                Button(action: close) {
-                    Capsule().fill(Theme.faint).frame(width: 36, height: 4)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 10)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("再生キューを閉じる")
-                HStack(spacing: 12) {
-                    Button(action: close) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("再生キュー").font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.text)
-                            if let summary = remainingSummary {
-                                Text(summary).font(.system(size: 11)).foregroundStyle(Theme.muted).monospacedDigit()
+            HStack(spacing: 8) {
+                Text("次に再生").font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.text)
+                Text("\(player.upcoming.count)曲").font(.system(size: 13)).monospacedDigit().foregroundStyle(Theme.muted)
+                Spacer(minLength: 0)
+                if !player.upcoming.isEmpty {
+                    PopupButton { anchor in
+                        Popup.show(from: anchor, width: 280) {
+                            PopupConfirm(title: "次に再生する曲をすべて外す", message: "再生中の曲は、そのまま続きます。", button: "すべて外す", cancel: { Popup.close() }) {
+                                player.upcoming = []
+                                enqueueOp { await player.clearQueue() }
                             }
                         }
-                    }
-                    .buttonStyle(.plain)
-                    Spacer()
-                if !player.upcoming.isEmpty {
-                    Button(sorting ? "完了" : "並べ替え") { sorting.toggle() }
-                        .font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.accent)
-                        Button {
-                            confirmClear = true
-                        } label: {
-                            Text("クリア")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(Theme.warning)
-                                .padding(.horizontal, 10).padding(.vertical, 5)
-                                .background(Capsule().fill(Theme.control))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("再生キューをすべてクリア")
-                    }
-                    Button(action: close) {
-                        Image(systemName: "chevron.down").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.muted)
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("再生キューを閉じる")
+                    } label: { Text("すべて外す").frame(minHeight: 44).contentShape(Rectangle()) }
+                        .padding(.trailing, 12)
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 8)
+                Button(action: close) { Text("閉じる").frame(minHeight: 44).contentShape(Rectangle()) }
             }
+            .font(.system(size: 14)).foregroundStyle(Theme.accent)
+            .buttonStyle(.plain)
+            .padding(.horizontal, 20).padding(.top, 8)
+            .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 20).onEnded { value in
                 if value.translation.height > 30 { close() }
             })
-            ScrollViewReader { proxy in
-                List {
-                    ForEach(Array(player.queueHistory.enumerated()), id: \.offset) { _, entry in
-                        Button { Task { await player.playQueuedHistory(entry.id) } } label: {
-                            HStack(spacing: 8) {
-                                thumbnail(entry.id)
-                                Text(entry.title.isEmpty ? "（無題）" : entry.title)
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(Theme.muted)
-                                    .lineLimit(2)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Text("再生済み")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(Theme.faint)
-                            }
+            List {
+                if !player.queueHistory.isEmpty {
+                    if showsPlayed {
+                        ForEach(Array(player.queueHistory.enumerated()), id: \.offset) { _, entry in
+                            row(entry, played: true) { await player.playQueuedHistory(entry.id) }.moveDisabled(true)
                         }
-                        .buttonStyle(.plain)
-                        .listRowBackground(Color.clear)
-                        .moveDisabled(true)
-                        .deleteDisabled(true)
-                    }
-                    if let current = player.current {
-                    HStack(spacing: 8) {
-                        thumbnail(current.entryId)
-                            Image(systemName: player.isPlaying ? "speaker.wave.2.fill" : "speaker.fill").foregroundStyle(Theme.accent)
-                            Text(current.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.accent).lineLimit(1)
-                            Spacer()
-                            Text("再生中").font(.system(size: 11)).foregroundStyle(Theme.muted)
-                        }
-                        .id("queue-current")
-                        .listRowBackground(Color.clear)
-                        .moveDisabled(true)
-                        .deleteDisabled(true)
-                    }
-                    ForEach(player.upcoming) { entry in
-                        Button { Task { await player.playQueued(entry.id) } } label: {
-                            HStack(spacing: 8) {
-                                thumbnail(entry.id)
-                                Text(entry.title.isEmpty ? "（無題）" : entry.title).font(.system(size: 14)).foregroundStyle(Theme.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .listRowBackground(Color.clear)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button("キューから外す", role: .destructive) {
-                                guard let index = player.upcoming.firstIndex(where: { $0.id == entry.id }) else { return }
-                                player.upcoming.remove(at: index)
-                                enqueueOp { await player.removeQueued(at: index) }
-                            }
-                        }
-                    }
-                    .onMove { source, destination in
-                        guard let from = source.first else { return }
-                        let to = destination > from ? destination - 1 : destination
-                        guard from != to, player.upcoming.indices.contains(from), player.upcoming.indices.contains(to) else { return }
-                        player.upcoming.move(fromOffsets: source, toOffset: destination)
-                        enqueueOp { await player.moveQueued(from: from, to: to) }
-                    }
-                    if player.upcoming.isEmpty {
-                        Text(player.repeatMode == .off ? "このあとの曲はありません" : "この周の最後です。このあと、最初から続きます").font(.system(size: 12)).foregroundStyle(Theme.muted)
-                            .listRowBackground(Color.clear)
-                            .moveDisabled(true)
-                            .deleteDisabled(true)
+                    } else {
+                        Button("再生した曲を見る") { showsPlayed = true }
+                            .buttonStyle(SmallButtonStyle(fills: true))
+                            .listRowSeparator(.hidden).listRowBackground(Color.clear).moveDisabled(true)
                     }
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .environment(\.editMode, .constant(sorting ? .active : .inactive))
-                .task(id: thumbnailKeys) { services.artwork.rows.prefetch(thumbnailKeys) }
-                .onChange(of: player.upcoming.isEmpty) { if $0 { sorting = false } }
-                .task {
-                    await player.refreshQueue()
-                    if player.current != nil {
-                        proxy.scrollTo("queue-current", anchor: .top)
-                    }
-                }
-                .onChange(of: player.current?.entryId) { id in
-                    guard id != nil else { return }
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        proxy.scrollTo("queue-current", anchor: .top)
-                    }
+                ForEach(player.upcoming) { entry in row(entry, played: false) { await player.playQueued(entry.id) } }
+                    .onMove(perform: move)
+                if player.upcoming.isEmpty {
+                    EmptyNote(player.repeatMode == .off ? "次に再生する曲はありません。" : "このあとは、最初の曲から続きます。")
+                        .listRowSeparator(.hidden).listRowBackground(Color.clear).moveDisabled(true)
                 }
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .environment(\.editMode, .constant(.active)) // いつでも、つまみで並べ替えられるようにする
+            .task(id: thumbnailKeys) { services.artwork.rows.prefetch(thumbnailKeys) }
+            .task { await player.refreshQueue() }
         }
-        .confirmationDialog("これからの再生キュー（\(player.upcoming.count)曲）をすべてクリアしますか？", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("クリアする", role: .destructive) {
-                player.upcoming = []
-                enqueueOp { await player.clearQueue() }
+    }
+
+    private func row(_ entry: EntryItem, played: Bool, play: @escaping @MainActor () async -> Void) -> some View {
+        HStack(spacing: 10) {
+            Button { Task { await play() } } label: {
+                HStack(spacing: 10) {
+                    SongArtworkTile(loader: services.artwork.rows, key: services.downloads?.entryKeys[entry.id], side: 64, corner: 6)
+                    Text(entry.title.isEmpty ? "（無題）" : entry.title).font(.system(size: 14)).foregroundStyle(played ? Theme.muted : Theme.text).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
             }
-            Button("キャンセル", role: .cancel) {}
+            .buttonStyle(.plain)
+            if !played {
+                Button { remove(entry) } label: { Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.muted).frame(width: 40, height: 44).contentShape(Rectangle()) }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("\(entry.title)を外す")
+            }
         }
+        .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 12))
+        .listRowSeparatorTint(Theme.rowLine)
+        .listRowBackground(Color.clear)
+    }
+
+    private func remove(_ entry: EntryItem) {
+        guard let index = player.upcoming.firstIndex(where: { $0.id == entry.id }) else { return }
+        player.upcoming.remove(at: index)
+        enqueueOp { await player.removeQueued(at: index) }
+    }
+
+    private func move(_ source: IndexSet, _ destination: Int) {
+        guard let from = source.first else { return }
+        let to = destination > from ? destination - 1 : destination
+        guard from != to, player.upcoming.indices.contains(from), player.upcoming.indices.contains(to) else { return }
+        player.upcoming.move(fromOffsets: source, toOffset: destination)
+        enqueueOp { await player.moveQueued(from: from, to: to) }
     }
 }
 

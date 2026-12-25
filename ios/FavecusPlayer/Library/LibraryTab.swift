@@ -1,51 +1,164 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-// ライブラリのタブ（ホームのカード・検索・自動リスト）。LibraryViews.swift から分けたもの（動作は同じ）。
-
+/// ライブラリのタブ：ホームのカード・自動リスト・全体の検索。
 struct LibraryTab: View {
     @EnvironmentObject private var observer: ServicesObserver // 保存の状態・サムネイルが変わったら描き直す
     @ObservedObject var store: LibraryStore
-    let services: Services
+    let library: LibraryActions
     @Binding var path: NavigationPath
     @Binding var showPlayer: Bool
     @Binding var reveal: RevealTarget?
     @State private var editing = false
-    @State private var creating = false
-    @State private var newName = ""
-    @State private var renaming: PlaylistItem?
-    @State private var renameText = ""
-    @State private var pendingDelete: PlaylistItem?
     @State private var dragging: String?
+    @State private var newAnchor = PopupAnchor()
     @State private var query = ""
     @State private var hits: [LibrarySearchHit] = []
     @State private var hitTotal = 0
     @State private var hitPage = 0
     @State private var hitPages = 1
     @State private var searchGeneration = 0
-    @State private var isSearching = false
+    @State private var searchedQuery = ""
     @State private var loadMoreTask: Task<Void, Never>?
 
+    private struct SongResult: Identifiable {
+        let id: String
+        let entry: EntryItem
+        let list: PlaylistItem
+        let path: String
+    }
+
+    private var services: Services { library.services }
     private var document: LibraryDocument? { store.document }
-    private var roots: [PlaylistItem] { document?.children(of: nil) ?? [] }
     private var songCount: Int {
         var seen = Set<String>()
         for list in document?.playlists ?? [] { for entry in list.entries { seen.insert(entry.id) } }
         return seen.count
     }
     private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
-
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    /// 検索の結果（所属ごとに1行）。規則は共通の処理（50件ごと）。再生は、その行のリストの範囲で行う。
-    private var results: [(entry: EntryItem, list: PlaylistItem, key: String, path: String)] {
-        guard !trimmedQuery.isEmpty else { return [] }
+    var body: some View {
+        NavigationStack(path: $path) {
+            // 検索欄と「新規プレイリスト」は固定（入力中に、下の表示が切り替わっても、入力が途切れないように）。
+            // ホームのカードは、Listの1行にまとめず、ScrollViewへ置く（Listだと、横並びのカードが1つの行として、まとめて持ち上がってしまう）
+            VStack(spacing: 0) {
+                SearchField(prompt: "曲名・リスト名・URLで検索", text: $query)
+                    .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 8)
+                if trimmedQuery.isEmpty { homeContent } else { searchResults }
+            }
+            .background(Theme.background)
+            .navigationTitle("マイライブラリ")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .navigationBarTrailing) { EditToggle(editing: $editing) } }
+            .navigationDestination(for: String.self) { id in
+                PlaylistDetail(store: store, library: actions(for: id), parentId: id, reveal: $reveal, openBelow: { ids in
+                    var next = path
+                    for child in ids { next.append(child) }
+                    path = next
+                })
+                .id(id) // 移動で同じ深さの画面が別のリストになるとき、検索語や編集の状態を引き継がない
+            }
+            .navigationDestination(for: AutoListKind.self) { kind in AutoListDetail(kind: kind, store: store, library: library) }
+        }
+        .miniPlayer(services, showPlayer: $showPlayer)
+        .onAppear {
+            #if DEBUG
+            let defaults = UserDefaults.standard
+            if defaults.bool(forKey: "FavecusDemoHomeEdit") { editing = true }
+            if let text = defaults.string(forKey: "FavecusDemoSearch") { query = text }
+            if DemoOnce.take("FavecusDemoPopup", "new") { DemoOnce.after { newPlaylist(newAnchor) } }
+            #endif
+        }
+    }
+
+    /// リストの画面では、同じリストの曲を示すときに、画面を開き直さない。
+    private func actions(for id: String) -> LibraryActions {
+        var actions = library
+        actions.reveal = { chain, entryId in
+            guard let last = chain.last else { return }
+            if last != id { path = NavigationPath(chain) }
+            reveal = RevealTarget(chain: chain, listId: last, entryId: entryId)
+        }
+        return actions
+    }
+
+    private func newPlaylist(_ anchor: PopupAnchor) {
+        Popup.show(from: anchor, width: 300) { NewPlaylistForm(store: store, parentId: nil) }
+    }
+
+    // MARK: ホーム
+
+    private var homeContent: some View {
+        let _ = observer
+        let roots = document?.children(of: nil) ?? []
+        let rootIds = roots.map(\.id)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                PopupButton(anchor: newAnchor, action: newPlaylist) {
+                    Label("新規プレイリスト", systemImage: "plus").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                HStack(spacing: 8) {
+                    SectionLabel(text: "ホーム")
+                    Text("\(songCount)曲").font(.system(size: 13)).foregroundStyle(Theme.muted)
+                }
+                .padding(.top, 14).padding(.bottom, 8)
+                if roots.isEmpty { EmptyNote("プレイリストはまだありません。") }
+                LazyVGrid(columns: columns, spacing: 10) {
+                    ForEach(roots) { list in
+                        HomeCard(list: list, store: store, library: library, editing: editing) { path.append(list.id) }
+                            .opacity(dragging == list.id ? 0.4 : 1)
+                            .contentShape(.dragPreview, RoundedRectangle(cornerRadius: 12)) // つかんだときに浮かぶ像は、このカード1枚だけ
+                            .onDrag {
+                                dragging = list.id
+                                return NSItemProvider(object: list.id as NSString)
+                            }
+                            .onDrop(of: [.text], delegate: PlaylistReorderDrop(target: list.id, siblings: rootIds, dragging: $dragging) { id, target, after in
+                                store.perform(["type": "playlist-reorder", "playlistId": id, "targetId": target, "after": after])
+                            })
+                    }
+                }
+                if !editing { AutoListsSection(store: store, services: services).padding(.top, 20) }
+            }
+            .padding(.horizontal, 16).padding(.top, 2).padding(.bottom, 40)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .onDrop(of: [.text], delegate: ClearDrag(dragging: $dragging))
+    }
+
+    // MARK: 検索
+
+    /// 名前が一致するプレイリスト（5つまで）。
+    private var foundLists: [PlaylistItem] {
+        let words = PlaylistEntryFilter.normalize(trimmedQuery).split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else { return [] }
+        return Array((document?.playlists ?? []).lazy.filter { list in
+            let name = PlaylistEntryFilter.normalize(list.name)
+            return words.allSatisfy { name.contains($0) }
+        }.prefix(5))
+    }
+
+    /// 見つかった曲（所属ごとに1行）。規則は共通の処理（50件ごと）。再生は、その行のリストの範囲で行う。
+    private var foundSongs: [SongResult] {
         guard services.player != nil else { return fallbackResults }
         guard let document else { return [] }
         return hits.compactMap { hit in
             guard let list = document.playlist(hit.playlistId), let entry = list.entries.first(where: { $0.id == hit.entryId }) else { return nil }
-            return (entry, list, hit.playlistId + "/" + hit.entryId, shortPlacePath(hit.path))
+            return SongResult(id: hit.playlistId + "/" + hit.entryId, entry: entry, list: list, path: shortPlacePath(hit.path))
         }
+    }
+
+    /// 曲の再生の準備がない画面確認用の、簡易な検索。
+    private var fallbackResults: [SongResult] {
+        var found: [SongResult] = []
+        for list in document?.playlists ?? [] {
+            for entry in PlaylistEntryFilter.filter(list.entries, query: trimmedQuery) {
+                found.append(SongResult(id: list.id + "/" + entry.id, entry: entry, list: list, path: list.name))
+                if found.count >= 100 { return found }
+            }
+        }
+        return found
     }
 
     /// 検索の入力・ライブラリの変化で、先頭の50件を取り直す（入力が続く間は待つ）。
@@ -55,267 +168,102 @@ struct LibraryTab: View {
             loadMoreTask = nil
             searchGeneration += 1
         }
-        let mine = searchGeneration
-        let targetQuery = trimmedQuery
-        guard !targetQuery.isEmpty, let player = services.player else {
-            hits = []; hitTotal = 0; hitPage = 0; hitPages = 1; isSearching = false
-            return
-        }
+        let mine = searchGeneration, target = trimmedQuery
+        guard !target.isEmpty, let player = services.player else { searchedQuery = target; return }
         if page == 0 {
-            isSearching = true
             try? await Task.sleep(nanoseconds: 200_000_000)
-            if Task.isCancelled || mine != searchGeneration || targetQuery != trimmedQuery { return }
+            if Task.isCancelled || mine != searchGeneration || target != trimmedQuery { return }
         }
-        guard let result = await player.search(query: targetQuery, page: page), !Task.isCancelled, mine == searchGeneration, targetQuery == trimmedQuery else {
-            if mine == searchGeneration { isSearching = false }
-            return
-        }
+        let result = await player.search(query: target, page: page)
+        guard !Task.isCancelled, mine == searchGeneration, target == trimmedQuery else { return }
+        searchedQuery = target
+        guard let result else { return }
         hits = page == 0 ? result.items : hits + result.items
         hitTotal = result.total; hitPage = result.page; hitPages = result.pages
-        isSearching = false
-    }
-
-    /// 曲の再生の準備がない画面確認用の、簡易な検索。
-    private var fallbackResults: [(entry: EntryItem, list: PlaylistItem, key: String, path: String)] {
-        var found: [(EntryItem, PlaylistItem, String, String)] = []
-        for list in document?.playlists ?? [] {
-            let listMatches = list.name.localizedStandardContains(trimmedQuery)
-            for entry in list.entries where listMatches || entry.title.localizedStandardContains(trimmedQuery) || (entry.videoId ?? "").localizedCaseInsensitiveContains(trimmedQuery) || (entry.url ?? "").localizedCaseInsensitiveContains(trimmedQuery) {
-                found.append((entry, list, list.id + "/" + entry.id, list.name))
-                if found.count >= 100 { return found }
-            }
-        }
-        return found
-    }
-
-    /// HOME：プレイリストのカード（2列・16:10横長）。1枚ずつ長押しでつかめる。
-    private var homeContent: some View {
-        let rootLists = roots
-        let rootIds = rootLists.map(\.id)
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
-                    SectionLabel(text: "ホーム")
-                    Text("\(songCount)曲").font(.system(size: 12)).foregroundStyle(Theme.mint)
-                }
-                .padding(.horizontal, 16).padding(.top, 4)
-                if editing {
-                    EditNotice(text: "編集中です。各カードの ✎ で名前を変更、ごみ箱で削除します。並べ替えは、編集中でなくても、カードを長押ししてつかみ、動かしたい場所のカードの上で離します。終わったら、右上のチェックを押します。")
-                        .padding(.horizontal, 16).padding(.vertical, 4)
-                }
-                if rootLists.isEmpty {
-                    Text("プレイリストはありません。上の「新規プレイリスト」から作れます。").font(.system(size: 13)).foregroundStyle(Theme.muted)
-                        .padding(.horizontal, 16).padding(.vertical, 8)
-                }
-                LazyVGrid(columns: columns, spacing: 10) {
-                    ForEach(rootLists) { list in
-                        card(list, siblingIds: rootIds)
-                    }
-                }
-                .padding(.horizontal, 16).padding(.top, 8)
-                // 自分のプレイリストの下：自動リスト（保存せず、その都度作る。曲の選び方は共通JS）
-                AutoListsSection(store: store, services: services)
-                    .padding(.horizontal, 16).padding(.top, 20).padding(.bottom, 90)
-            }
-        }
-        .scrollDismissesKeyboard(.interactively)
-        .background(Theme.background)
-        .onDrop(of: [.text], delegate: ClearDrag(dragging: $dragging))
     }
 
     private var searchResults: some View {
-        let currentResults = results
+        let lists = foundLists, songs = foundSongs, waiting = searchedQuery != trimmedQuery
         return List {
-            HStack(spacing: 8) {
-                SectionLabel(text: "検索結果")
-                Text("\(services.player == nil ? currentResults.count : hitTotal)件").font(.system(size: 12)).foregroundStyle(Theme.mint)
-            }
-            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 0, trailing: 16))
-            .listRowSeparator(.hidden)
-            .listRowBackground(Theme.background)
-            if isSearching && currentResults.isEmpty {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("検索しています…").font(.system(size: 13)).foregroundStyle(Theme.muted)
+            Group {
+                if lists.isEmpty && songs.isEmpty {
+                    if waiting { ProgressView().frame(maxWidth: .infinity) } else { EmptyNote("見つかりませんでした。") }
                 }
-                .listRowBackground(Theme.background)
-            } else if currentResults.isEmpty {
-                Text("見つかりませんでした").font(.system(size: 13)).foregroundStyle(Theme.muted).listRowBackground(Theme.background)
+                if !lists.isEmpty { SectionLabel(text: "プレイリスト") }
             }
-            ForEach(currentResults, id: \.key) { item in
-                SongRow(
-                    entry: item.entry,
-                    scope: item.list.id,
-                    services: services,
-                    context: item.path,
-                    extra: {
-                        guard let chain = document?.path(to: item.list.id) else { return [] }
-                        return [RowAction(icon: "folder", title: "所属リストを開く") {
-                            path = NavigationPath(chain)
-                            reveal = RevealTarget(chain: chain, listId: item.list.id, entryId: item.entry.id)
-                        }]
-                    },
-                    onOpenContext: {
-                        guard let chain = document?.path(to: item.list.id) else { return }
-                        path = NavigationPath(chain)
-                        reveal = RevealTarget(chain: chain, listId: item.list.id, entryId: item.entry.id)
-                    }
-                )
+            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+            .listRowSeparator(.hidden).listRowBackground(Theme.background)
+            ForEach(lists) { list in
+                ListCard(list: list, document: document, services: services) { if let chain = document?.path(to: list.id) { library.reveal(chain, nil) } }
+                    .listRowInsets(EdgeInsets(top: 3.5, leading: 16, bottom: 3.5, trailing: 16))
+            }
+            if !songs.isEmpty {
+                HStack(spacing: 8) {
+                    SectionLabel(text: "曲")
+                    Text("\(services.player == nil ? songs.count : hitTotal)曲").font(.system(size: 13)).foregroundStyle(Theme.muted)
+                }
+                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 2, trailing: 16))
+                .listRowSeparator(.hidden).listRowBackground(Theme.background)
+            }
+            ForEach(songs) { item in
+                SongRow(entry: item.entry, scope: item.list.id, listId: item.list.id, library: library, detail: item.path)
             }
             if services.player != nil, hitPage + 1 < hitPages {
                 Button("さらに表示") {
                     loadMoreTask?.cancel()
                     loadMoreTask = Task { await runSearch(page: hitPage + 1) }
                 }
-                .listRowBackground(Theme.background)
+                .buttonStyle(SmallButtonStyle(fills: true))
+                .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 24, trailing: 16))
+                .listRowSeparator(.hidden).listRowBackground(Theme.background)
             }
-            Color.clear.frame(height: 80).listRowBackground(Theme.background).listRowSeparator(.hidden)
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .task(id: SearchTrigger(query: trimmedQuery, document: document)) { await runSearch(page: 0) }
         .scrollDismissesKeyboard(.interactively)
-        .background(Theme.background)
-    }
-
-    var body: some View {
-        NavigationStack(path: $path) {
-            // 検索欄と「新規プレイリスト」は固定（入力中に、下の表示が切り替わっても、入力が途切れないように）。
-            // HOMEのカードは、Listの1行にまとめず、ScrollViewへ置く（Listだと、横並びの3枚が1つの行として、まとめて持ち上がってしまう）。検索結果は、行ごとの操作があるためListのまま。
-            VStack(spacing: 0) {
-                SearchField(text: $query)
-                    .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 4)
-                Button { newName = ""; creating = true } label: {
-                    Label("新規プレイリスト", systemImage: "plus").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(SecondaryButtonStyle())
-                .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 8)
-                if trimmedQuery.isEmpty { homeContent } else { searchResults }
-            }
-            .background(Theme.background)
-            .navigationTitle("マイライブラリ")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .navigationBarTrailing) { EditToggle(editing: $editing) } }
-            .navigationDestination(for: String.self) { id in
-                PlaylistDetail(store: store, services: services, parentId: id, reveal: $reveal, openBelow: { ids in
-                    var next = path
-                    for child in ids { next.append(child) }
-                    path = next
-                }) { target in
-                    if target.listId != id { path = NavigationPath(target.chain) }
-                    reveal = target
-                }
-                .id(id) // 移動で同じ深さの画面が別のリストになるとき、検索語や編集の状態を引き継がない
-            }
-            .navigationDestination(for: AutoListKind.self) { kind in
-                AutoListDetail(kind: kind, store: store, services: services) { chain, entryId in
-                    guard let last = chain.last else { return }
-                    path = NavigationPath(chain)
-                    reveal = RevealTarget(chain: chain, listId: last, entryId: entryId)
-                }
-            }
-            .alert("新しいプレイリスト", isPresented: $creating) {
-                TextField("名前", text: $newName)
-                Button("作成") { store.perform(["type": "create", "name": newName, "select": false]) }
-                Button("キャンセル", role: .cancel) {}
-            }
-            .alert("名前を変更", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { item in
-                TextField("名前", text: $renameText)
-                Button("変更") { store.perform(["type": "rename", "playlistId": item.id, "name": renameText]) }
-                Button("キャンセル", role: .cancel) {}
-            }
-            .confirmationDialog("プレイリストを削除", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible, presenting: pendingDelete) { item in
-            Button("このリストだけ削除", role: .destructive) { store.perform(["type": "delete", "playlistId": item.id]) }
-            if !item.childIds.isEmpty {
-                Button("子孫もまとめて削除", role: .destructive) { store.perform(["type": "delete", "playlistId": item.id, "includeChildren": true]) }
-            }
-                Button("キャンセル", role: .cancel) {}
-            } message: { item in
-            Text("このリストだけ削除すると子は1つ上へ移ります。まとめて削除しても、ほかの親に属する子は残ります。")
-            }
-        }
-        .miniPlayer(services, showPlayer: $showPlayer)
-        .onAppear {
-            #if DEBUG
-            let defaults = UserDefaults.standard
-            if defaults.bool(forKey: "FavecusDemoHomeEdit") { editing = true }
-            if let text = defaults.string(forKey: "FavecusDemoSearch") { query = text }
-            #endif
-        }
-    }
-
-    @ViewBuilder
-    private func card(_ list: PlaylistItem, siblingIds: [String]) -> some View {
-        let cover = firstCover(of: list, document: document, services: services)
-        let face = ZStack(alignment: .bottom) {
-            PlaylistCover(image: cover, aspectRatio: 16 / 10, alwaysFills: true)
-            LinearGradient(colors: [.clear, .black.opacity(0.78)], startPoint: .center, endPoint: .bottom)
-                .allowsHitTesting(false)
-            HStack(alignment: .bottom, spacing: 4) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(list.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(2).multilineTextAlignment(.leading)
-                        PlaylistCount(list: list, document: document)
-                    }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold)).foregroundStyle(.white.opacity(0.85))
-            }
-            .padding(8)
-            .allowsHitTesting(false)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.coverLine, lineWidth: 1))
-        .contentShape(RoundedRectangle(cornerRadius: 10))
-        Group {
-            if editing {
-                face.overlay(alignment: .top) { editControls(list) }
-            } else {
-                Button { path.append(list.id) } label: { face }
-                    .buttonStyle(.plain)
-                    .contentShape(RoundedRectangle(cornerRadius: 10))
-            }
-        }
-        .opacity(dragging == list.id ? 0.4 : 1)
-        .contentShape(RoundedRectangle(cornerRadius: 10))
-        .contentShape(.dragPreview, RoundedRectangle(cornerRadius: 10)) // つかんだときに浮かぶ像は、このカード1枚だけ
-        .onDrag {
-            dragging = list.id
-            return NSItemProvider(object: list.id as NSString)
-        }
-        .onDrop(of: [.text], delegate: PlaylistReorderDrop(target: list.id, siblings: siblingIds, dragging: $dragging) { id, target, after in
-            store.perform(["type": "playlist-reorder", "playlistId": id, "targetId": target, "after": after])
-        })
-    }
-
-    private func editControls(_ list: PlaylistItem) -> some View {
-        HStack(spacing: 4) {
-            round("pencil", label: "名前を変更") { renaming = list; renameText = list.name }
-            if list.locked != true && store.document?.inheritedLocks.contains(list.id) != true { round("trash", label: "削除") { pendingDelete = list } }
-            Spacer(minLength: 0)
-        }
-        .padding(6)
-    }
-
-    private func round(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).font(.system(size: 12, weight: .bold)).foregroundStyle(.white)
-                .frame(width: 32, height: 32).background(Circle().fill(Color.black.opacity(0.65)))
-                .frame(width: 44, height: 44).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 }
 
-struct PlaylistCount: View {
+/// ホームのカード。編集中は、押すと操作のポップアップを出す。
+private struct HomeCard: View {
     let list: PlaylistItem
-    let document: LibraryDocument?
+    @ObservedObject var store: LibraryStore
+    let library: LibraryActions
+    let editing: Bool
+    let open: () -> Void
+    @State private var anchor = PopupAnchor()
+
+    private func showMenu() { ListMenu.show(from: anchor, listId: list.id, library: library) }
+
     var body: some View {
-        let total = document?.totalSongCount(list.id) ?? list.entries.count
-        HStack(spacing: 5) {
-            if list.locked == true || document?.inheritedLocks.contains(list.id) == true {
-                Image(systemName: "lock.fill").foregroundStyle(Theme.accent).accessibilityLabel("削除ロック中")
+        Button { if editing { showMenu() } else { open() } } label: {
+            ZStack(alignment: .bottom) {
+                PlaylistCover(image: firstCover(of: list, document: store.document, services: library.services), aspectRatio: 16 / 10, alwaysFills: true)
+                LinearGradient(colors: [.clear, .black.opacity(0.78)], startPoint: .center, endPoint: .bottom)
+                HStack(alignment: .bottom, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(list.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                        PlaylistCount(list: list, document: store.document).foregroundStyle(Color(hex: 0xC0C4D4))
+                    }
+                    Spacer(minLength: 0)
+                    if !editing { Image(systemName: "chevron.right").font(.system(size: 12, weight: .bold)).foregroundStyle(.white.opacity(0.85)) }
+                }
+                .padding(8)
             }
-            Text("\(total)曲").foregroundStyle(Theme.muted)
-        }.font(.system(size: 12, weight: .semibold)).monospacedDigit()
+            .overlay(alignment: .topLeading) { if editing { cornerIcon("line.3.horizontal") } }
+            .overlay(alignment: .topTrailing) { if editing { cornerIcon("ellipsis").popupAnchor(anchor) } }
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(hex: 0x34394B), lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(editing ? "プレイリストを編集します" : "")
+        .task(id: editing) { if editing, DemoOnce.take("FavecusDemoPopup", "list") { DemoOnce.after(showMenu) } }
+    }
+
+    private func cornerIcon(_ icon: String) -> some View {
+        Image(systemName: icon).font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
+            .frame(width: 40, height: 40).background(Circle().fill(.black.opacity(0.65))).padding(6)
     }
 }

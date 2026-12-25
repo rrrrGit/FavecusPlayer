@@ -241,16 +241,21 @@ jobs:
           shot 6-player -FavecusDemoPlayer YES
           shot 7-menu -FavecusDemoPath $P1 -FavecusDemoMenu YES
           shot 8-edit -FavecusDemoPath $P1 -FavecusDemoEdit YES
-          shot 9-add -FavecusDemoPath $P1 -FavecusDemoAdd YES
-          shot 12-save -FavecusDemoPath $P1 -FavecusDemoSave YES
+          shot 9-add -FavecusDemoPath $P1 -FavecusDemoPopup add
+          shot 12-save -FavecusDemoPath $P1 -FavecusDemoSheet save
           shot 13-playing -FavecusDemoPath $P1 -FavecusDemoMini YES
           shot 14-search -FavecusDemoSearch Lo-fi
           shot 27-list-search -FavecusDemoPath $P1 -FavecusDemoListSearch ノイズ
           shot 10-home-edit -FavecusDemoHomeEdit YES
           shot 11-sync -FavecusDemoSync YES
           shot 20-select -FavecusDemoPath $P1 -FavecusDemoSelect YES
-          shot 21-sort-sheet -FavecusDemoPath $P1 -FavecusDemoView YES
-          shot 23-bulk-add -FavecusDemoPath $P1 -FavecusDemoBulkAdd YES
+          shot 21-sort -FavecusDemoPath $P1 -FavecusDemoPopup sort
+          shot 22-where -FavecusDemoPath $P1,$P2 -FavecusDemoPopup where
+          shot 23-list-menu -FavecusDemoPath $P1 -FavecusDemoPopup menu
+          shot 28-new-list -FavecusDemoPopup new
+          shot 29-pick -FavecusDemoPath $P1 -FavecusDemoSheet pick
+          shot 30-move -FavecusDemoPath $P1,$P2 -FavecusDemoSheet move
+          shot 31-transfer -FavecusDemoPath $P1 -FavecusDemoSheet transfer
           shot 24-stats -FavecusDemoInsights stats
           shot 25-auto-settings -FavecusDemoInsights auto
           shot 26-audit -FavecusDemoInsights audit

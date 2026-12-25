@@ -1,5 +1,4 @@
 import Foundation
-import UIKit
 
 /// Bilibiliアプリの「リンクをコピー」で得たテキスト（「【題名】 https://b23.tv/…」のような形）から、動画のURLを取り出す。
 /// 曲の追加の規則（URLの解釈・重複・保存）は共通JS。ここは、貼り付けたテキストを整える入口だけ（短縮リンクは、1回だけ転送先を確かめる。Cookieは送らない）。
@@ -57,16 +56,6 @@ enum ClipboardLink {
         guard let link = firstURL(in: trimmed) else { return trimmed }
         if isShortLink(link) { return await resolve(link, session: session)?.absoluteString ?? link.absoluteString }
         return link.absoluteString
-    }
-
-    /// クリップボードに、Webのリンクらしいものがあるか。内容を読まないため、「他のAppからペースト」の許可を求められない。
-    @MainActor
-    static func pasteboardHasLink() async -> Bool {
-        await withCheckedContinuation { continuation in
-            UIPasteboard.general.detectPatterns(for: [.probableWebURL]) { result in
-                if case .success(let patterns) = result { continuation.resume(returning: patterns.contains(.probableWebURL)) } else { continuation.resume(returning: false) }
-            }
-        }
     }
 }
 

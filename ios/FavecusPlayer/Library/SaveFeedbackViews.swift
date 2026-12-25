@@ -1,58 +1,75 @@
 import SwiftUI
 
-// 保存の受付の知らせ・保存の操作・参照のない保存データの整理。
+// 画面の上に短く出す知らせと、参照のない保存データの整理。
 
-/// 保存を受け付けたことを、画面の上に短く知らせる。シートや再生画面の上には親の表示が出ないため、それぞれの画面に付ける。
-private struct SaveNoticeBanner: View {
-    @ObservedObject var downloads: DownloadService
+/// 操作が終わったことの、短い知らせ（2.6秒で消える）。取り消せる操作は、下に「元に戻す」付きの知らせ（UndoBanner）が出る。
+@MainActor
+final class Toast: ObservableObject {
+    static let shared = Toast()
+    @Published private(set) var text: String?
+    private var hideTask: Task<Void, Never>?
+
+    static func show(_ text: String) { shared.show(text) }
+
+    private func show(_ next: String) {
+        text = next
+        UIAccessibility.post(notification: .announcement, argument: next)
+        hideTask?.cancel()
+        hideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            if !Task.isCancelled { self?.text = nil }
+        }
+    }
+}
+
+/// 短い知らせの表示。シートや再生画面の上には親の表示が出ないため、それぞれの画面に付ける。
+private struct NoticeBanner: View {
+    @StateObject private var toast = Toast.shared
+    let downloads: DownloadService?
 
     var body: some View {
-        ZStack {
-            if let notice = downloads.saveNotice {
-                Label(notice.text, systemImage: notice.symbol)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Theme.text)
-                    .padding(.horizontal, 16).padding(.vertical, 12)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(Theme.control))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.controlLine, lineWidth: 1))
-                    .padding(.horizontal, 16).padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+        ZStack(alignment: .top) {
+            if let text = toast.text {
+                NoticeText(text: text)
+            } else if let downloads {
+                SaveNotice(downloads: downloads)
             }
         }
-        .animation(.easeOut(duration: 0.2), value: downloads.saveNotice)
+        .animation(.easeOut(duration: 0.2), value: toast.text)
         .allowsHitTesting(false)
     }
 }
 
-extension View {
-    func saveNotice(_ downloads: DownloadService?) -> some View {
-        overlay(alignment: .top) { if let downloads { SaveNoticeBanner(downloads: downloads) } }
+/// 保存を受け付けたことの知らせ。
+private struct SaveNotice: View {
+    @ObservedObject var downloads: DownloadService
+
+    var body: some View {
+        ZStack { if let notice = downloads.saveNotice { NoticeText(text: notice.text) } }
+            .animation(.easeOut(duration: 0.2), value: downloads.saveNotice)
     }
 }
 
-/// 曲の保存・取り消し・保存データの削除の操作（曲の行と再生画面で共通）。
-@MainActor
-func saveActions(entry: EntryItem, key: String, downloads: DownloadService) -> [RowAction] {
-    var result: [RowAction] = []
-    for (kind, label) in [("audio", "音声"), ("video", "動画")] {
-        let state = downloads.record(key: key, kind: kind)?.state
-        if state?.inProgress == true {
-            result.append(RowAction(icon: "xmark.circle", title: "\(label)の保存を取り消す", destructive: true) { downloads.cancel(key: key, kind: kind) })
-        } else if downloads.isWaiting(key: key, kind: kind) {
-            result.append(RowAction(icon: "xmark.circle", title: "\(label)の保存待ちを取り消す", destructive: true) { downloads.cancel(key: key, kind: kind) })
-        } else if state == .completed {
-            result.append(RowAction(
-                icon: "trash",
-                title: "\(label)の保存を削除",
-                destructive: true,
-                confirmMessage: "この端末に保存した\(label)データを削除しますか？曲やプレイリストは消えません。"
-            ) { Task { await downloads.remove(key: key, kind: kind) } })
-        } else if !downloads.covered(key: key, kind: kind) {
-            let title = kind == "video" ? "動画を保存（\(DownloadService.preferredHeight)p）" : "音声を保存"
-            result.append(RowAction(icon: kind == "video" ? "film" : "arrow.down.circle", title: title) { downloads.save(entry: entry, kind: kind) })
-        }
+private struct NoticeText: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(Theme.text)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Theme.control))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.controlLine, lineWidth: 1))
+            .padding(.horizontal, 16).padding(.top, 8)
+            .transition(.move(edge: .top).combined(with: .opacity))
     }
-    return result
+}
+
+extension View {
+    func notices(_ downloads: DownloadService?) -> some View {
+        overlay(alignment: .top) { NoticeBanner(downloads: downloads) }
+    }
 }
 
 /// 保存タブの「どのリストにもない保存データを整理」。調べてから件数と容量を示し、確認のうえで削除する。

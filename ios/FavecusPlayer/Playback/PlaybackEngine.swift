@@ -520,7 +520,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     @discardableResult
     func setFavorite(key: String?, _ value: Bool) -> Bool {
         guard favorites.set(key, value) else {
-            message = "この曲は、まだ識別できないため、お気に入りにできません。"
+            message = "この曲は、まだお気に入りに追加できません。少し待ってから、もう一度お試しください。"
             return false
         }
         return true
@@ -546,12 +546,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
             _ = self.setFavorite(key: key, !self.isFavorite(key: key))
             self.refresh()
         }
-    }
-
-    func favoriteAction(key: String?) -> RowAction? {
-        guard let key else { return nil }
-        let on = isFavorite(key: key)
-        return RowAction(icon: on ? "heart.slash" : "heart", title: on ? "お気に入りから外す" : "お気に入りにする") { [weak self] in self?.setFavorite(key: key, !on) }
     }
 
     /// 曲の再生回数のキー：Bilibiliは同期用メディアキー、ローカルは「local:ファイル名」。計算済みキャッシュがある曲は JSC 呼び出しを省く。

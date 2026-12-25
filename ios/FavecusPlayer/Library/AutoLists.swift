@@ -15,28 +15,11 @@ enum AutoListKind: String, CaseIterable, Hashable, Identifiable {
         case .history: return "最近聴いた曲"
         }
     }
-    func note(using settings: AutoListSettings) -> String {
-        let limit = settings.limits[rawValue] ?? AutoListSettings.defaultLimits[rawValue] ?? 50
-        switch self {
-        case .frequent:
-            let cond = settings.frequentMin > 1 ? "・\(settings.frequentMin)回以上" : ""
-            return "再生回数の多い順（上位\(limit)曲\(cond)）"
-        case .recent:
-            let period = settings.recentDays > 0 ? "・\(settings.recentDays)日以内" : ""
-            return "登録の新しい順（\(limit)曲\(period)）"
-        case .unplayed:
-            return "まだ聴いていない曲（上限\(limit)曲・登録の新しい順）"
-        case .favorites:
-            return "お気に入りにした曲（上限\(limit)曲・登録の新しい順）"
-        case .history:
-            return "最近再生した曲（上限\(limit)曲・新しい順）"
-        }
-    }
     var icon: String {
         switch self {
         case .frequent: return "chart.bar"
         case .recent: return "clock"
-        case .unplayed: return "sparkles"
+        case .unplayed: return "play.slash"
         case .favorites: return "heart"
         case .history: return "clock.arrow.circlepath"
         }
@@ -83,42 +66,41 @@ private struct AutoReloadKey: Equatable {
     let revision: Int
 }
 
-/// ホームの、自分のプレイリストの下に置く3つのカード。
+/// ホームの、自分のプレイリストの下に置く、自動リストの入口。
 struct AutoListsSection: View {
     @ObservedObject var store: LibraryStore
     let services: Services
     @StateObject private var model = AutoListsModel()
     @State private var extrasRevision = 0
 
-    private var extrasChanges: AnyPublisher<Int, Never> {
-        guard let player = services.player else { return Empty(completeImmediately: false).eraseToAnyPublisher() }
-        return player.$extrasRevision.eraseToAnyPublisher()
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             SectionLabel(text: "自動リスト")
             ForEach(AutoListKind.allCases) { kind in
                 NavigationLink(value: kind) {
                     HStack(spacing: 12) {
-                        Image(systemName: kind.icon).frame(width: 24).foregroundStyle(Theme.accent)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(kind.title).font(.system(size: 15, weight: .medium)).foregroundStyle(Theme.text)
-                            Text(kind.note(using: services.player?.autoSettings.settings ?? AutoListSettings())).font(.system(size: 12)).foregroundStyle(Theme.muted)
-                        }
-                        Spacer()
-                        Text("\(model.result.items(kind).count)曲").font(.system(size: 12)).foregroundStyle(Theme.faint)
-                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.faint)
+                        Image(systemName: kind.icon).foregroundStyle(Theme.popupIcon).frame(width: 22)
+                        Text(kind.title).font(.system(size: 15)).foregroundStyle(Theme.text)
+                        Spacer(minLength: 8)
+                        Text("\(model.result.items(kind).count)曲").font(.system(size: 13)).monospacedDigit().foregroundStyle(Theme.muted)
+                        Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.muted)
                     }
-                    .padding(.horizontal, 14).padding(.vertical, 12)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(Theme.panel))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.line))
+                    .rowCard()
                 }
                 .buttonStyle(.plain)
             }
         }
         .task(id: AutoReloadKey(document: store.document, revision: extrasRevision)) { await model.reload(services.player) } // 表示のたびにも走るため、onAppearでの二重の読み込みはしない
-        .onReceive(extrasChanges) { extrasRevision = $0 }
+        .onReceive(services.extrasChanges) { extrasRevision = $0 }
+    }
+}
+
+extension Services {
+    /// 再生回数・お気に入り・履歴が変わった合図。
+    @MainActor
+    var extrasChanges: AnyPublisher<Int, Never> {
+        guard let player else { return Empty(completeImmediately: false).eraseToAnyPublisher() }
+        return player.$extrasRevision.eraseToAnyPublisher()
     }
 }
 
@@ -126,108 +108,45 @@ struct AutoListsSection: View {
 struct AutoListDetail: View {
     let kind: AutoListKind
     @ObservedObject var store: LibraryStore
-    let services: Services
-    var onOpenPlaylist: (([String], String) -> Void)? = nil
+    let library: LibraryActions
     @StateObject private var model = AutoListsModel()
     @State private var loaded = false
     @State private var extrasRevision = 0
 
-    private var extrasChanges: AnyPublisher<Int, Never> {
-        guard let player = services.player else { return Empty(completeImmediately: false).eraseToAnyPublisher() }
-        return player.$extrasRevision.eraseToAnyPublisher()
-    }
-
+    private var player: PlaybackEngine? { library.services.player }
     private var items: [AutoListItem] { model.result.items(kind) }
-    private var entriesById: [String: EntryItem] {
-        var map: [String: EntryItem] = [:]
-        for list in store.document?.playlists ?? [] {
-            for entry in list.entries where map[entry.id] == nil { map[entry.id] = entry }
+    private var firstPlayable: String? {
+        let first = items.first { item in
+            guard let player, let entry = player.entry(item.id) else { return false }
+            return player.canPlay(entry)
         }
-        return map
-    }
-
-    private func play(_ entryId: String?) {
-        guard let player = services.player, !items.isEmpty else { return }
-        let ids = items.map(\.id)
-        let beforeSession = player.playSession
-        Task {
-            await player.play(entryId: entryId, scope: kind.scope, entryIds: ids)
-            if player.playSession != beforeSession && player.current != nil {
-                OpenPlayer.request(after: 0.2)
-            }
-        }
+        return (first ?? items.first)?.id
     }
 
     var body: some View {
+        let entries = Dictionary((store.document?.playlists.flatMap(\.entries) ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         List {
-            Text(kind.note(using: services.player?.autoSettings.settings ?? AutoListSettings())).font(.system(size: 12)).foregroundStyle(Theme.muted)
-                .listRowBackground(Theme.background).listRowSeparator(.hidden)
             HStack(spacing: 10) {
-                Button { playOrdered() } label: { Label("再生", systemImage: "play.fill").frame(maxWidth: .infinity) }
-                    .buttonStyle(PrimaryButtonStyle())
-                Button { shuffled() } label: { Label("シャッフル", systemImage: "shuffle").frame(maxWidth: .infinity) }
-                    .buttonStyle(SecondaryButtonStyle())
+                Text(loaded ? "\(items.count)曲" : "").font(.system(size: 14)).monospacedDigit().foregroundStyle(Theme.muted)
+                Spacer(minLength: 0)
+                Button { play(nil, shuffled: true) } label: { CircleIcon(icon: "shuffle", kind: .shuffle) }.accessibilityLabel("シャッフル再生")
+                Button { play(firstPlayable, shuffled: false) } label: { CircleIcon(icon: "play.fill", kind: .play) }.accessibilityLabel("再生")
             }
+            .buttonStyle(.plain)
             .disabled(items.isEmpty)
+            .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 8, trailing: 16))
             .listRowBackground(Theme.background).listRowSeparator(.hidden)
             if !loaded {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("読み込んでいます…").font(.system(size: 13)).foregroundStyle(Theme.muted)
-                }
-                .listRowBackground(Theme.background)
+                ProgressView().frame(maxWidth: .infinity).listRowBackground(Theme.background).listRowSeparator(.hidden)
             } else if items.isEmpty {
-                Text("まだ曲がありません").font(.system(size: 13)).foregroundStyle(Theme.muted).listRowBackground(Theme.background)
+                EmptyNote(kind == .favorites ? "お気に入りの曲はまだありません。" : "曲はまだありません。").listRowBackground(Theme.background).listRowSeparator(.hidden)
             }
-            let entryMap = entriesById
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                let entry = entryMap[item.id]
-                let title = (entry?.title.isEmpty == false ? entry?.title : nil) ?? "（無題）"
-                HStack(spacing: 8) {
-                    Button { play(item.id) } label: {
-                        HStack(spacing: 10) {
-                            Text(String(format: "%02d", index + 1)).font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.faint).frame(width: 26, alignment: .leading)
-                            Text(title).font(.system(size: 15)).foregroundStyle(Theme.text).lineLimit(1)
-                            Spacer()
-                            if kind == .frequent { Text("\(item.count)回").font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.accent) }
-                        }
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    Menu {
-                        Button { play(item.id) } label: { Label("再生", systemImage: "play.fill") }
-                        if let entry, let player = services.player, player.canPlay(entry) {
-                            Button { Task { await player.enqueue(entry, listId: item.playlistId, where: "next") } } label: {
-                                Label("次に再生", systemImage: "text.insert")
-                            }
-                            Button { Task { await player.enqueue(entry, listId: item.playlistId, where: "end") } } label: {
-                                Label("キューの最後に追加", systemImage: "text.append")
-                            }
-                        }
-                        if let player = services.player,
-                           let key = services.downloads?.entryKeys[item.id],
-                           let favAction = player.favoriteAction(key: key) {
-                            Button { favAction.run() } label: { Label(favAction.title, systemImage: favAction.icon) }
-                        }
-                        if let onOpenPlaylist, let chain = store.document?.path(to: item.playlistId) {
-                            Button { onOpenPlaylist(chain, item.id) } label: {
-                                Label("所属リストを開く", systemImage: "folder")
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .foregroundStyle(Theme.muted)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("曲のメニュー")
+                if let entry = entries[item.id] {
+                    SongRow(entry: entry, scope: kind.scope, listId: item.playlistId, library: library, number: index + 1,
+                            detail: kind == .frequent ? "\(item.count)回" : nil, play: { play(item.id, shuffled: nil) })
                 }
-                .listRowBackground(Theme.background)
             }
-            Color.clear.frame(height: 80).listRowBackground(Theme.background).listRowSeparator(.hidden)
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
@@ -235,34 +154,19 @@ struct AutoListDetail: View {
         .navigationTitle(kind.title)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: AutoReloadKey(document: store.document, revision: extrasRevision)) {
-            await model.reload(services.player)
+            await model.reload(player)
             loaded = true
         }
-        .onReceive(extrasChanges) { extrasRevision = $0 }
+        .onReceive(library.services.extrasChanges) { extrasRevision = $0 }
     }
 
-    private func playOrdered() {
-        guard let player = services.player, !items.isEmpty else { return }
-        let ids = items.map(\.id)
-        let first = items.first { item in player.entry(item.id).map { player.canPlay($0) } == true }?.id ?? items[0].id
-        let beforeSession = player.playSession
+    /// shuffled：上のボタンから再生するときの、シャッフルの有無。曲の行を押したときは nil（今の設定のまま）。
+    private func play(_ entryId: String?, shuffled: Bool?) {
+        guard let player, !items.isEmpty else { return }
+        let ids = items.map(\.id), before = player.playSession
         Task {
-            await player.play(entryId: first, scope: kind.scope, entryIds: ids, setShuffle: false)
-            if player.playSession != beforeSession && player.current != nil {
-                OpenPlayer.request(after: 0.2)
-            }
-        }
-    }
-
-    private func shuffled() {
-        guard let player = services.player, !items.isEmpty else { return }
-        let ids = items.map(\.id)
-        let beforeSession = player.playSession
-        Task {
-            await player.play(entryId: nil, scope: kind.scope, entryIds: ids)
-            if player.playSession != beforeSession && player.current != nil {
-                OpenPlayer.request(after: 0.2)
-            }
+            await player.play(entryId: entryId, scope: kind.scope, entryIds: ids, setShuffle: shuffled == false ? false : nil)
+            if shuffled != nil, player.playSession != before, player.current != nil { OpenPlayer.request() }
         }
     }
 }

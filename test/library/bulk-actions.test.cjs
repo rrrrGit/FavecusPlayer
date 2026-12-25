@@ -109,9 +109,8 @@ test('iPhone bulk action wiring allocates sufficient IDs, stores all trash items
   assert.match(librarySwift, /ids\.count\s*\*\s*destinations\.count\s*\+\s*4/);
   assert.match(librarySwift, /trashItems[\s\S]{0,160}trash\.add\s*\(\s*json:/);
   for (const type of ['entries-transfer', 'remove-many', '"title"']) assert.ok(librarySwift.includes(type), `iOS Library wiring missing ${type}`);
-  assert.match(librarySwift, /\bstruct\s+TransferRequest\b/);
-  assert.match(librarySwift, /\bsongActions\s*\(/);
-  assert.match(librarySwift, /\bstruct\s+PlaylistPickerSheet\b/);
+  assert.match(librarySwift, /\bstruct\s+LibrarySheet\b/);
+  assert.match(librarySwift, /\.transfer\(listId:/);
   assert.match(librarySwift, /\bmaxLinks\s*=\s*100\b/);
   assert.match(librarySwift, /isRefusal\s*==\s*true\s*\|\|\s*error\s+is\s+URLError/);
 

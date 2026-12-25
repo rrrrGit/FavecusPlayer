@@ -1,6 +1,6 @@
+import Combine
 import Foundation
 import Network
-import SwiftUI
 
 /// プレイリスト単位の自動オフライン保存設定（端末内専用・同期しない）。
 struct AutoDownloadRule: Codable, Equatable {
@@ -161,69 +161,5 @@ final class WiFiStatusMonitor {
 
     deinit {
         monitor.cancel()
-    }
-}
-
-/// プレイリスト単位の自動オフライン保存設定シート。
-struct PlaylistAutoDownloadSheet: View {
-    let playlistId: String
-    let playlistName: String
-    @ObservedObject var store: AutoDownloadStore
-    let onSaved: (AutoDownloadRule?) -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var mode: String
-    @State private var includeChildren: Bool
-    @State private var audioForStillVideo: Bool
-
-    init(playlistId: String, playlistName: String, store: AutoDownloadStore, onSaved: @escaping (AutoDownloadRule?) -> Void) {
-        self.playlistId = playlistId
-        self.playlistName = playlistName
-        self.store = store
-        self.onSaved = onSaved
-        let current = store.rule(for: playlistId)
-        _mode = State(initialValue: current?.kind ?? "off")
-        _includeChildren = State(initialValue: current?.includeChildren ?? false)
-        _audioForStillVideo = State(initialValue: current?.kind == "video" ? (current?.audioForStillVideo == true) : DownloadService.defaultAudioForStillVideo)
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Picker("自動保存", selection: $mode) {
-                        Text("オフ").tag("off")
-                        Text("音声を自動保存（m4a）").tag("audio")
-                        Text("動画を自動保存（\(DownloadService.preferredHeight)p）").tag("video")
-                    }
-                    if mode == "video" {
-                        Toggle("1枚絵のみの動画は音声のみで保存", isOn: $audioForStillVideo)
-                    }
-                    Toggle("子のプレイリストも含める", isOn: $includeChildren)
-                        .disabled(mode == "off")
-                } header: {
-                    Text(playlistName.isEmpty ? "プレイリスト" : playlistName)
-                } footer: {
-                    Text("この端末だけの設定です。アプリ起動時・曲追加時・同期反映時に、未保存のBilibili曲だけを自動で保存します。設定タブの「Wi-Fi接続時のみ保存」と「動画の画質」に従い、オフにしても保存済みのファイルは消えません。")
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .background(Theme.background)
-            .tint(Theme.accent)
-            .navigationTitle("自動オフライン保存")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        let next: AutoDownloadRule? = mode == "off" ? nil : AutoDownloadRule(kind: mode, includeChildren: includeChildren, audioForStillVideo: mode == "video" && audioForStillVideo ? true : nil)
-                        store.setRule(next, for: playlistId)
-                        onSaved(next)
-                        dismiss()
-                    }
-                }
-            }
-        }
-        .presentationDetents([.medium])
     }
 }

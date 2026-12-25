@@ -88,7 +88,7 @@ extension PlaybackEngine {
     /// 「次に再生」（where: "next"）・「キューの最後に追加」（where: "end"）。再生していないときは、何もしない。
     @discardableResult
     func enqueue(_ item: EntryItem, listId: String, where position: String) async -> Bool {
-        guard current != nil, canPlay(item) else { message = "再生中の曲があるときに使えます"; return false }
+        guard current != nil, canPlay(item) else { message = "曲を再生しているときに使えます。"; return false }
         if restoredPending { await prepareRestoredQueue() }
         let entry: [String: Any] = ["id": item.id, "playlistId": ownerListId(of: item) ?? listId, "title": item.title, "type": item.type]
         let request: [String: Any] = ["entry": entry, "where": position]
@@ -97,7 +97,7 @@ extension PlaybackEngine {
               let object = (try? JSONSerialization.jsonObject(with: Data(reply.utf8))) as? [String: Any], object["error"] == nil else { return false }
         await refreshQueue()
         let ok = object["ok"] as? Bool ?? false
-        message = ok ? (position == "end" ? "キューの最後に追加しました" : "次に再生します") : "追加できませんでした"
+        if !ok { message = "追加できませんでした。" }
         return ok
     }
 
@@ -214,15 +214,5 @@ extension PlaybackEngine {
               let reply = try? await core.callAsync("SongPlaces", String(decoding: data, as: UTF8.self)),
               let result = try? JSONDecoder().decode(SongPlacesReply.self, from: Data(reply.utf8)) else { return [:] }
         return result.entries
-    }
-
-    /// リストの親の名前（最上位から順）。最上位のリストは空。共有の子は、最初の親の経路。
-    func parentNames(playlistId: String) async -> [String] {
-        struct Reply: Decodable { struct Item: Decodable { let name: String }; var path: [Item]? }
-        let request = ["text": store.currentText, "playlistId": playlistId]
-        guard let data = try? JSONSerialization.data(withJSONObject: request),
-              let reply = try? await core.callAsync("PlaylistPath", String(decoding: data, as: UTF8.self)),
-              let result = try? JSONDecoder().decode(Reply.self, from: Data(reply.utf8)) else { return [] }
-        return (result.path ?? []).dropLast().map(\.name)
     }
 }

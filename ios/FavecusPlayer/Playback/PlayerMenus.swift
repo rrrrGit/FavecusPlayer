@@ -1,29 +1,40 @@
 import AVFoundation
 import SwiftUI
 
-// 再生画面のメニュー（再生速度・おやすみタイマー）と、動画の画質の表示。MiniPlayerView.swift から分けたもの（動作は同じ）。
+// 再生画面の操作の下に並ぶ、小さなボタン（おやすみタイマー・再生速度）と、動画の画質の表示。
+
+/// アイコンと文字の、小さな表示。
+private struct PlayerOption: View {
+    let icon: String
+    let text: String
+    var on = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+            Text(text).monospacedDigit()
+        }
+        .font(.system(size: 13))
+        .foregroundStyle(on ? Theme.accent : Theme.muted)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+}
 
 /// 再生速度の選択（0.5〜2.0倍）。
 struct SpeedMenu: View {
     @ObservedObject var player: PlaybackEngine
 
     var body: some View {
-        Menu {
-            ForEach(PlaybackSpeed.options, id: \.self) { value in
-                Button { player.setSpeed(value) } label: {
-                    if abs(player.speed - value) < 0.001 { Label(PlaybackSpeed.text(value), systemImage: "checkmark") } else { Text(PlaybackSpeed.text(value)) }
+        PopupButton { anchor in
+            Popup.show(from: anchor, width: 170) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(PlaybackSpeed.options, id: \.self) { value in
+                        PopupItem(PlaybackSpeed.text(value), selected: abs(player.speed - value) < 0.001) { player.setSpeed(value) }
+                    }
                 }
             }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "speedometer")
-                Text(PlaybackSpeed.text(player.speed))
-            }
-            .font(.system(size: 13))
-            .foregroundStyle(abs(player.speed - 1) < 0.001 ? Theme.muted : Theme.accent)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
+        } label: { PlayerOption(icon: "speedometer", text: PlaybackSpeed.text(player.speed), on: abs(player.speed - 1) >= 0.001) }
         .accessibilityLabel("再生速度")
         .accessibilityValue(PlaybackSpeed.text(player.speed))
     }
@@ -71,13 +82,7 @@ struct VideoQualityLabel: View {
         let file = player.videoAvailable ? player.videoFile : nil
         Group {
             if let file, let loaded, loaded.file == file { // 曲が変わった直後に、前の曲の画質を出さない
-                HStack(spacing: 6) {
-                    Image(systemName: "film")
-                    Text(loaded.quality.text)
-                }
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.muted)
-                .frame(minHeight: 44)
+                PlayerOption(icon: "film", text: loaded.quality.text)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("動画の画質")
                 .accessibilityValue(loaded.quality.text)
@@ -92,41 +97,34 @@ struct VideoQualityLabel: View {
     }
 }
 
-/// おやすみタイマーの入口（再生画面の操作の下）。時間か「この曲の終わりまで」を選ぶ。設定中は、残り時間を表示する。
+/// おやすみタイマー。時間か「この曲が終わったら」を選ぶ。使っている間は、残りを表示する。
 struct SleepTimerMenu: View {
     @ObservedObject var timer: SleepTimer
 
     var body: some View {
-        Menu {
-            ForEach(SleepTimerRules.minutes, id: \.self) { minutes in
-                Button("\(minutes)分") { timer.start(minutes: minutes) }
+        PopupButton { anchor in
+            Popup.show(from: anchor, width: 220) {
+                VStack(alignment: .leading, spacing: 0) {
+                    if timer.isOn {
+                        PopupItem("オフにする", icon: "xmark") { timer.cancel() }
+                        PopupDivider()
+                    }
+                    ForEach(SleepTimerRules.minutes, id: \.self) { minutes in
+                        PopupItem("\(minutes)分後") { timer.start(minutes: minutes) }
+                    }
+                    PopupItem("この曲が終わったら", selected: timer.mode == .endOfSong) { timer.startEndOfSong() }
+                }
             }
-            Button("この曲の終わりまで") { timer.startEndOfSong() }
-            if timer.isOn {
-                Divider()
-                Button("解除", role: .destructive) { timer.cancel() }
-            }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: timer.isOn ? "moon.zzz.fill" : "moon.zzz")
-                Text(label)
-            }
-            .font(.system(size: 13))
-            .foregroundStyle(timer.isOn ? Theme.accent : Theme.muted)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
+        } label: { PlayerOption(icon: timer.isOn ? "moon.zzz.fill" : "moon.zzz", text: label, on: timer.isOn) }
         .accessibilityLabel("おやすみタイマー")
-        .accessibilityValue(label)
+        .accessibilityValue(timer.isOn ? label : "オフ")
     }
 
     private var label: String {
         switch timer.mode {
         case .off: return "おやすみタイマー"
-        case .endOfSong: return "この曲の終わりまで"
-        case .minutes:
-            let total = Int(timer.remaining.rounded(.up))
-            return String(format: "残り %d:%02d", total / 60, total % 60)
+        case .endOfSong: return "この曲まで"
+        case .minutes: return "あと\(max(1, Int((timer.remaining / 60).rounded(.up))))分"
         }
     }
 }
