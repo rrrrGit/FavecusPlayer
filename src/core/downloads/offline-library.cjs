@@ -624,9 +624,9 @@ class OfflineLibrary {
             try { coverData = ImageData(await fs.promises.readFile(this.ResolvePath(record.thumbnail.file))); } catch {}
           }
           // 場面の部分取得が制限の応答を受けたら、この一括保存の残りでは取得せず、手元の表紙と動画だけで選ぶ。
-          const improve = () => this.improveCover({ entry, plan: this.scenesOff ? { ...plan, thumbnailVideo: null, probeVideo: null, scenesOff: true } : plan, record, file: finalFile, coverData, signal });
-          let upgraded;
-          try { upgraded = await improve(); } catch (error) { if (signal.aborted || this.scenesOff || !error?.stopBatch) throw error; this.Limited(); upgraded = error.fallback || await improve(); }
+          const improve = (off = this.scenesOff) => this.improveCover({ entry, plan: off ? { ...plan, thumbnailVideo: null, probeVideo: null, scenesOff: true } : plan, record, file: finalFile, coverData, signal });
+          let upgraded; const wasScenesOff = this.scenesOff;
+          try { upgraded = await improve(wasScenesOff); } catch (error) { if (signal.aborted || wasScenesOff || !error?.stopBatch) throw error; this.Limited(); upgraded = error.fallback || await improve(true); }
           signal.throwIfAborted();
           if (upgraded?.image && upgraded.image !== coverData) {
             const oldCreated = createdCoverFile;

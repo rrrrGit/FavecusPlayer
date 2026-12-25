@@ -52,6 +52,6 @@ class WindowsFaces {
     this.tail = run.catch(() => null);
     return run;
   }
-  Close() { const child = this.child; this.child = null; this.Settle(null); if (child) { try { child.stdin.end(); } catch {} try { child.kill(); } catch {} } }
+  Close() { const child = this.child; this.child = null; this.unavailable = true; this.Settle(null); if (child) { try { child.stdin.end(); } catch {} try { child.kill(); } catch {} } }
 }
 module.exports = { WindowsFaces };

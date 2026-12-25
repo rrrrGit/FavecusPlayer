@@ -184,7 +184,8 @@ async function ChooseThumbnail({ ffmpeg, image = null, official = false, file = 
   if (Math.max(cover?.total || 0, ...scenes.map(scene => scene.total)) < FOUND) {
     scenes.forEach((scene, i) => Object.assign(scene, Looks(shots[i].frame)));
     const Real = async source => {
-      const { rgb, width, height } = await ReadOne({ ffmpeg, fit: Fit(REAL_FACE_SIDE), signal, read, ...source }), boxes = await faces.Detect(Gray(rgb, width, height), width, height);
+      const { rgb, width, height } = await ReadOne({ ffmpeg, fit: Fit(REAL_FACE_SIDE), signal, read, ...source }); signal?.throwIfAborted?.();
+      const boxes = await faces.Detect(Gray(rgb, width, height), width, height);
       return boxes && Math.max(0, ...boxes.map(box => RealFaceBonus(box.w, box.x + box.w / 2)));
     };
     try {

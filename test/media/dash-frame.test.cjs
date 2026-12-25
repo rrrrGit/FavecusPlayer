@@ -281,22 +281,27 @@ test('after a refused request the rest of the job saves songs without fetching s
   refuseCover = true; coverURL = 'https://i0.hdslb.com/bfs/archive/public.png'; calls.length = 0; await save([entry], 'video');
   const video = lib.Find(entry, 'video', true); assert.equal(video.thumbnail.file, audio.thumbnail.file); lib.FlushCleanup(); assert.equal(lib.Cover(video.token), PNG_DATA_URL); assert.deepEqual(calls, [false]);
 
-  // 動画保存の1080p取得で制限応答を受けたとき、error.fallback があれば動画全体を再走査しない
-  let videoImproveCalls = 0;
+  // 動画保存の1080p取得で制限応答を受けたとき、error.fallback があれば動画全体を再走査せず、並列保存中の全ワーカーで fallback を保持する
+  let videoImproveCalls = 0, gateResolve;
+  const bothEntered = new Promise(resolve => { gateResolve = resolve; });
   const fallbackImg = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0, 9, 8, 7]).toString('base64')}`;
+  const parallelEntries = [entries[0], { id: 'e2', playlistId: 'p1', type: 'bilibili', title: 'Song 2', url: 'https://www.bilibili.com/video/BV1yy411c7mE/' }];
   const lib2 = new OfflineLibrary({
-    directory: path.join(dir, 'dl2'), settingsFile: path.join(dir, 'settings2.json'), ffmpeg, concurrency: 1, fetch: async () => new Response(PNG_1X1),
+    directory: path.join(dir, 'dl2'), settingsFile: path.join(dir, 'settings2.json'), ffmpeg, concurrency: 2, fetch: async () => new Response(PNG_1X1),
     libraryData: () => ({ settings: {}, playlists: [{ id: 'p1', name: 'List', entries: [] }], videoAliases: [] }),
     resolve: async (e, kind) => ({ layout: 'dash', kind, height: 360, duration: 120, url: e.url, aliases: [e.url], thumbnailURL: coverURL, thumbnailVideo: { height: 1080 }, probeVideo: { height: 360 }, streams: Array(2).fill({ urls: ['https://upos.bilivideo.com/a.m4s'], size: 50 }) }),
     transfer: async (_fetch, _stream, file) => { fs.writeFileSync(file, 'media'); return 5; }, assemble: async (_ffmpeg, _plan, _files, output) => { fs.writeFileSync(output, 'assembled'); return 120; },
     thumbnail: async () => PNG_DATA_URL,
-    improveCover: async () => { videoImproveCalls++; throw Object.assign(new Error('412'), { stopBatch: true, fallback: { image: fallbackImg, improved: true, source: 'local-video', pick: { found: 'title', scanned: true, scene: true, rough: 12 } } }); }
+    improveCover: async () => { if (++videoImproveCalls >= 2) gateResolve(); await bothEntered; throw Object.assign(new Error('412'), { stopBatch: true, fallback: { image: fallbackImg, improved: true, source: 'local-video', pick: { found: 'title', scanned: true, scene: true, rough: 12 } } }); }
   });
   t.after(() => lib2.cleanup.Dispose());
-  lib2.Start([entries[0]], { kind: 'video', height: 360, playlistId: 'p1', playlistName: 'List' }); await lib2.done;
-  assert.equal(videoImproveCalls, 1, '作成済みの手元結果を使って再走査しない');
-  assert.equal(lib2.limited, true); assert.equal(lib2.Cover(lib2.Find(entries[0], 'video', true).token), fallbackImg);
-  assert.deepEqual(lib2.Find(entries[0], 'video', true).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'title', scanned: true, scene: true, rough: 12 });
+  lib2.Start(parallelEntries, { kind: 'video', height: 360, playlistId: 'p1', playlistName: 'List' }); await lib2.done;
+  assert.equal(videoImproveCalls, 2, '作成済みの手元結果を使って再走査しない');
+  assert.equal(lib2.limited, true);
+  for (const item of parallelEntries) {
+    assert.equal(lib2.Cover(lib2.Find(item, 'video', true).token), fallbackImg);
+    assert.deepEqual(lib2.Find(item, 'video', true).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'title', scanned: true, scene: true, rough: 12 });
+  }
 });
 
 test('OfflineLibrary SaveEntry stores upgraded 1080p thumbnail and marks thumbnailImproved', async t => {

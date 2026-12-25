@@ -214,6 +214,24 @@ test('PlayNext and AddToEnd arrange upcoming songs, move played songs, survive c
   copy.PlayNext(E('c'));
   assert.deepEqual(orig.Upcoming(), ['b', 'c', 'd']);
   assert.deepEqual(copy.Upcoming(), ['c', 'b', 'd']);
+
+  // シャッフル＋全曲リピートで次サイクルを先取り確定した後、Reorder / Insert で末尾曲が変わったら次サイクルを引き直して連続再生を防ぐ
+  const shuf = new Queue(null, null, () => 0);
+  shuf.Start('p', ['a', 'b', 'c'].map(E), 'a', true);
+  while (shuf.Upcoming().length) shuf.Move(1, 'all');
+  const firstNext = shuf.Peek('all');
+  assert.ok(firstNext && firstNext !== shuf.ids.at(-1));
+  shuf.Start('p', ['a', 'b', 'c'].map(E), 'a', true);
+  shuf.PrepareNextCycle();
+  const oldTail = shuf.ids.at(-1);
+  shuf.cycles[shuf.cycleIndex + 1] = { ids: [shuf.ids[1], oldTail], seen: new Set([oldTail]), anchor: oldTail };
+  assert.equal(shuf.Reorder(0, 1), true);
+  assert.equal(shuf.cycles.length, 1, 'Reorder で末尾曲が変わったら先取り次サイクルを破棄する');
+  shuf.PrepareNextCycle();
+  const tail2 = shuf.ids.at(-1);
+  shuf.cycles[shuf.cycleIndex + 1] = { ids: ['x', tail2], seen: new Set([tail2]), anchor: tail2 };
+  assert.equal(shuf.AddToEnd(E('x')), true);
+  assert.equal(shuf.cycles.length, 1, 'AddToEnd で末尾曲が変わったら先取り次サイクルを破棄する');
 });
 
 test('queue controls (reorder, jump, insert) are wired from UI through preload and IPC to shared Queue', () => {

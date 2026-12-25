@@ -205,7 +205,9 @@ test('Windows face boxes become ratios, and any trouble turns the detector off w
   const slow = start({ startTimeout: 20 }); assert.equal(await slow.faces.Detect(gray, 200, 100), null); assert.equal(slow.children[0].killed, 1);
   const silent = start({ detectTimeout: 20 }), waiting = silent.faces.Detect(gray, 200, 100); await new Promise(setImmediate); silent.children[0].stdout.write('ready\n'); assert.equal(await waiting, null);
   const odd = start(), wrong = odd.faces.Detect(gray, 200, 100); await new Promise(setImmediate); odd.children[0].stdout.write('ready\n'); await new Promise(setImmediate); odd.children[0].stdout.write('faces a,b\n'); assert.equal(await wrong, null);
-  const closed = start(), last = closed.faces.Detect(gray, 200, 100); await new Promise(setImmediate); closed.faces.Close(); assert.equal(await last, null); assert.equal(closed.children[0].killed, 1);
+  const closed = start(), last = closed.faces.Detect(gray, 200, 100), queued = closed.faces.Detect(gray, 200, 100); await new Promise(setImmediate); closed.faces.Close();
+  assert.equal(await last, null); assert.equal(await queued, null); assert.equal(await closed.faces.Detect(gray, 200, 100), null);
+  assert.equal(closed.children.length, 1, 'Close 後に補助プロセスを再起動しない'); assert.equal(closed.children[0].killed, 1);
 });
 
 class FakeWorker extends EventEmitter { constructor() { super(); this.sent = []; this.kept = 0; } postMessage(message) { this.sent.push(message); } ref() { this.kept++; } unref() { this.kept--; } }

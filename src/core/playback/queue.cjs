@@ -90,9 +90,12 @@ class Queue {
     if (!activeIds.includes(id)) activeIds.unshift(id);
     this.extra = new Set(extras);
     this.available = available; this.shuffle = !!shuffle; this.index = this.ids.indexOf(id);
+    this.DropStaleFuture();
+    return id;
+  }
+  DropStaleFuture() {
     const future = this.cycles[this.cycleIndex + 1];
     if (future && future.seen.size <= 1 && future.anchor !== this.ids.at(-1)) this.cycles.splice(this.cycleIndex + 1);
-    return id;
   }
   PrepareNextCycle(at = this.cycleIndex) {
     if (at < this.cycles.length - 1) return;
@@ -140,6 +143,7 @@ class Queue {
     const [moved] = rest.splice(from, 1); rest.splice(to, 0, moved);
     const cycle = this.cycles[this.cycleIndex];
     cycle.ids = [...cycle.ids.slice(0, this.index + 1), ...rest]; cycle.custom = true;
+    this.DropStaleFuture();
     return true;
   }
   // これから再生する曲のうち、idの曲へ移る（その手前の曲は、再生済みの扱いにしない）。なければ null。
@@ -198,6 +202,7 @@ class Queue {
     this.dismissed.delete(id);
     if (where === 'next') cycle.ids.splice(this.index + 1, 0, id); else cycle.ids.push(id);
     cycle.custom = true;
+    this.DropStaleFuture();
     return true;
   }
   // これから再生する曲から、at番目（0始まり）の1曲を外す（再生中の曲・再生済みの曲は外さない）。
@@ -209,8 +214,7 @@ class Queue {
     cycle.custom = true;
     this.dismissed.add(removed);
     if (!cycle.ids.includes(removed)) this.extra.delete(removed);
-    const future = this.cycles[this.cycleIndex + 1];
-    if (future && future.seen.size <= 1 && future.anchor !== this.ids.at(-1)) this.cycles.splice(this.cycleIndex + 1);
+    this.DropStaleFuture();
     return true;
   }
   // 再生中の曲はそのままに、これから再生する予定の曲をすべて空にする。
