@@ -131,5 +131,5 @@ test('PC IPC, preload, and ListMenu wire auto-downloads', () => {
   assert.match(read('src/main/ipc-downloads.cjs'), /Handle\('downloads:auto-set'/);
   assert.match(read('src/preloads/ui.cjs'), /autoDownloadsGet: invoke\('downloads:auto-get'\)/);
   assert.match(read('src/preloads/ui.cjs'), /autoDownloadsSet: invoke\('downloads:auto-set'\)/);
-  assert.match(read('src/ui/app/02-add.js'), /auto-dl-mode/);
+  assert.match(read('src/ui/app/02-add.js'), /api\.autoDownloadsSet\(id, next\)/);
 });

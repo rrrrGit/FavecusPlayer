@@ -5,29 +5,19 @@
 const AUTO_LIMIT_CHOICES = [10, 20, 50, 100, 200, 500], AUTO_MIN_CHOICES = [1, 2, 3, 5, 10], AUTO_DAYS_CHOICES = [0, 7, 30, 90, 365];
 
 function AutoListSettings() {
-  const lists = [['frequent', 'よく聴く曲'], ['recent', '最近追加した曲'], ['unplayed', '未再生'], ['favorites', 'お気に入り'], ['history', '最近聴いた曲']];
-  const options = (choices, current, label) => choices.map(value => `<option value="${value}"${value === current ? ' selected' : ''}>${label(value)}</option>`).join('');
   Run(async () => {
-    const epoch = modalEpoch;
-    const settings = await api.autoListSettings();
-    if (epoch !== modalEpoch) return;
-    OpenModal('自動リスト', `<p class="form-note">ホームの「自動リスト」の、曲の数と条件です（このPCだけ。同期しません）。</p>
-      ${lists.map(([kind, name]) => `<label class="field">${name}の曲数（上限）<select data-limit="${kind}">${options(AUTO_LIMIT_CHOICES, settings.limits[kind], v => `${v}曲`)}</select></label>`).join('')}
-      <label class="field">「よく聴く曲」に入る最低の回数<select id="auto-min">${options(AUTO_MIN_CHOICES, settings.frequentMin, v => `${v}回以上`)}</select></label>
-      <label class="field">「最近追加した曲」の期間<select id="auto-days">${options(AUTO_DAYS_CHOICES, settings.recentDays, v => (v === 0 ? '期間を限らない' : `${v}日以内`))}</select></label>
-      <div class="form-actions"><button id="auto-reset" class="button secondary" type="button">既定に戻す</button><button id="history-clear" class="button secondary danger" type="button">再生履歴を消す</button></div>`, async () => {
-      const limits = {}; for (const select of $('modal-body').querySelectorAll('select[data-limit]')) limits[select.dataset.limit] = Number(select.value);
-      const saved = await api.autoListSettings({ limits, frequentMin: Number($('auto-min').value), recentDays: Number($('auto-days').value) });
-      if (typeof cachedAutoListSettings !== 'undefined' && saved) cachedAutoListSettings = saved;
-      if (openEpoch === modalEpoch) { Settings(); Toast('自動リストの設定を保存しました。'); RenderAutoLists?.(); return false; }
-    }, '保存する', Settings);
-    const openEpoch = modalEpoch;
-    $('auto-reset').onclick = () => { for (const select of $('modal-body').querySelectorAll('select[data-limit]')) select.value = { frequent: 50, recent: 50, unplayed: 200, favorites: 200, history: 100 }[select.dataset.limit]; $('auto-min').value = 1; $('auto-days').value = 0; };
-    $('history-clear').onclick = () => OpenModal('再生履歴を消す', '<p class="form-note">再生履歴（「最近聴いた曲」）を消します。再生回数は変わりません。</p>', async () => { await api.clearHistory(); Toast('再生履歴を消しました。'); RefreshAutoLists?.(); AutoListSettings(); return false; }, '消す', AutoListSettings);
+    const epoch = modalEpoch, settings = await api.autoListSettings(); if (epoch !== modalEpoch) return;
+    const save = async value => { await api.autoListSettings(value); RenderAutoLists(); };
+    const limits = AUTO_LIST_KINDS.map(({ kind, title }) => SettingsPick(title, AUTO_LIMIT_CHOICES.map(n => [String(n), `${n}曲まで`]), settings.limits[kind], value => save({ limits: { ...settings.limits, [kind]: Number(value) } }).then(() => { settings.limits[kind] = Number(value); })));
+    const clear = RowButton('履歴を消す', () => Confirm(clear, '「最近聴いた曲」が空になります。再生回数は変わりません。元に戻せません。', '履歴を消す', async () => { await api.clearHistory(); Toast('再生履歴を消しました。'); RenderAutoLists(); }));
+    SettingsPage('自動リスト', SettingsGroup('ホームに出す曲の数（このPCだけ）', ...limits),
+      SettingsGroup('条件', SettingsPick('「よく聴く曲」に入る回数', AUTO_MIN_CHOICES.map(n => [String(n), `${n}回以上`]), settings.frequentMin, value => save({ frequentMin: Number(value) })),
+        SettingsPick('「最近追加した曲」の期間', AUTO_DAYS_CHOICES.map(n => [String(n), n ? `${n}日以内` : 'すべて']), settings.recentDays, value => save({ recentDays: Number(value) }))),
+      SettingsGroup('', SettingsRow('再生履歴', '', clear), SettingsRow('最初の設定', '', RowButton('元に戻す', async () => { await save({ limits: { frequent: 50, recent: 50, unplayed: 50, favorites: 50, history: 50 }, frequentMin: 1, recentDays: 0 }); AutoListSettings(); }))));
   });
 }
 // 自動リストのカードを、設定の変更のあとに作り直す（ホームを開いているとき）。
-function RenderAutoLists() { if (typeof RenderHome === 'function' && !$('home')?.classList.contains('hidden')) RenderHome(); }
+function RenderAutoLists() { if (!$('home').classList.contains('hidden')) RenderHome(); }
 
 function FormatPlayDuration(totalSeconds) {
   const s = Math.max(0, Math.floor(Number.isFinite(totalSeconds) ? totalSeconds : 0));
@@ -40,104 +30,44 @@ function FormatPlayDuration(totalSeconds) {
 
 function StatsSettings() {
   Run(async () => {
-    const epoch = modalEpoch;
-    const stats = await api.stats();
-    if (epoch !== modalEpoch) return;
-    OpenModal('再生統計', '', null, '保存', Settings);
-    const body = $('modal-body');
-    const summary = Element('p', 'form-note');
-    summary.append(Element('span', '', 'この再生回数の記録（同期した他の端末の回数を含みます）の、合計は '), Element('strong', '', String(stats.total)), Element('span', '', ' 回です。'), document.createElement('br'), Element('span', '', 'このPCでの合計再生時間：'), Element('strong', '', FormatPlayDuration(stats.totalSeconds || 0)), Element('span', '', '（バックグラウンド再生を含みます）'));
-    body.append(summary);
-    const appendBars = (heading, items, valueOf, labelOf) => {
-      body.append(Element('h3', 'stat-heading', heading));
-      const peak = Math.max(1, ...items.map(valueOf));
-      for (const m of items) {
-        const val = valueOf(m), row = Element('div', 'stat-row'), bar = Element('span', 'stat-bar'), fill = document.createElement('i');
-        fill.style.width = `${Math.max(0, Math.min(100, Math.round((val / peak) * 100)))}%`;
-        bar.append(fill);
-        row.append(Element('span', 'stat-label', String(m.month || '')), bar, Element('span', 'stat-value', labelOf(val)));
-        body.append(row);
+    const epoch = modalEpoch, stats = await api.stats(); if (epoch !== modalEpoch) return;
+    const totals = Element('div', 'stat-totals');
+    for (const [value, label] of [[`${stats.total.toLocaleString('ja-JP')}回`, '再生した回数'], [FormatPlayDuration(stats.totalSeconds || 0), 'このPCで聴いた時間']]) { const item = Element('div'); item.append(Element('strong', '', value), Element('span', '', label)); totals.append(item); }
+    const chart = Element('div', 'stat-chart'), detail = Element('p', 'stat-detail');
+    const draw = key => {
+      chart.replaceChildren(); const text = m => key === 'plays' ? `${m.plays || 0}回` : FormatPlayDuration(m.seconds || 0), peak = Math.max(1, ...stats.months.map(m => m[key] || 0));
+      const say = m => { const [year, month] = String(m.month).split('-'); detail.textContent = `${year}年${Number(month)}月　${text(m)}`; };
+      for (const m of stats.months) {
+        const column = Element('button', 'stat-month'), bar = Element('i'); column.type = 'button'; bar.style.height = `${m[key] ? Math.max(3, Math.round(m[key] / peak * 100)) : 0}px`;
+        column.setAttribute('aria-label', `${m.month} ${text(m)}`); column.onpointerenter = column.onfocus = column.onclick = () => say(m); column.append(bar, Element('span', '', String(Number(String(m.month).split('-')[1])))); chart.append(column);
       }
+      if (stats.months.length) say(stats.months.at(-1));
     };
-    appendBars('月ごとの再生回数（最近12か月）', stats.months, m => m.plays || 0, v => String(v));
-    appendBars('月ごとの再生時間（最近12か月）', stats.months, m => m.seconds || 0, v => FormatPlayDuration(v));
-    const appendTop = (heading, id, items) => {
-      body.append(Element('h3', 'stat-heading', heading));
-      const wrap = Element('div'); wrap.id = id;
-      if (!items.length) wrap.append(Element('p', 'form-note', 'まだ記録がありません。'));
-      else {
-        const ol = Element('ol', 'stat-top');
-        items.forEach((item, index) => {
-          const li = Element('li');
-          li.append(Element('span', 'stat-title', `${index + 1}. ${item.title}`), Element('span', 'stat-value', `${item.count}回`));
-          ol.append(li);
-        });
-        wrap.append(ol);
-      }
-      body.append(wrap);
+    const songs = Element('ol', 'stat-top'), list = key => {
+      const items = key === 'month' ? stats.thisMonthTop : stats.top; songs.replaceChildren();
+      if (!items.length) songs.append(Element('li', 'set-note', 'まだ記録がありません。'));
+      items.forEach((item, index) => { const li = Element('li'); li.append(Element('span', 'stat-rank', String(index + 1)), Element('span', 'stat-title', item.title), Element('span', 'stat-value', `${item.count}回`)); songs.append(li); });
     };
-    appendTop('今月よく聴いた曲', 'stat-month', stats.thisMonthTop);
-    appendTop('これまでによく聴いた曲（上位20）', 'stat-all', stats.top);
+    const head = (title, chips) => { const row = Element('div', 'stat-head'); row.append(Element('h3', '', title), chips); return row; };
+    SettingsPage('再生の記録', totals, head('月ごと（最近12か月）', Chips('グラフの内容', [['plays', '回数'], ['seconds', '時間']], 'plays', draw)), detail, chart,
+      head('よく聴いた曲', Chips('期間', [['month', '今月'], ['all', 'すべて']], 'month', list)), songs);
+    draw('plays'); list('month');
   });
 }
 
 // ライブラリの点検（重複・リンク切れ）。報告だけで、何も自動では消さない。外すのは、選んで「リストから外す」（最近削除へ保管される）。
 function AuditSettings() {
-  OpenModal('ライブラリの点検', '', null, '保存', Settings);
-  const epoch = modalEpoch;
+  const page = SettingsPage('重複とリンク切れ', Element('p', 'set-note', '調べています…')), epoch = modalEpoch;
   const paint = async () => {
-    const report = await api.audit();
-    if (epoch !== modalEpoch || !$('modal').open) return;
-    const body = $('modal-body'); body.replaceChildren();
-    body.append(Element('p', 'form-note', `${report.checked}曲を点検しました。重複 ${report.duplicates.length}件・リンク切れ ${report.missing.length}件。自動では、何も消しません。`));
-    const section = (title, note, items, rowFor) => {
-      body.append(Element('h3', 'stat-heading', `${title}（${items.length}）`));
-      if (!items.length) { body.append(Element('p', 'form-note', '見つかりませんでした。')); return; }
-      body.append(Element('p', 'form-note', note));
-      for (const item of items) body.append(rowFor(item));
-    };
-    let removing = false;
-    const remove = (playlistId, entryId, btn) => Run(async () => {
-      if (removing) return;
-      removing = true;
-      if (btn) btn.disabled = true;
-      try {
-        await Action({ type: 'remove', playlistId, entryId });
-        await paint();
-      } finally {
-        removing = false;
-        if (btn?.isConnected) btn.disabled = false;
-      }
-    });
-    section('重複', '同じプレイリストに、同じ動画・同じファイルの曲が、2つ以上あります。いらないほうを、外せます。', report.duplicates, item => {
-      const box = Element('div', 'audit-group'); box.append(Element('strong', '', `${item.playlistName}：${item.title}`));
-      item.entries.forEach((entry, index) => { const row = Element('div', 'trash-row'); const btn = Button('このリストから外す', 'button secondary', () => remove(item.playlistId, entry.id, btn)); row.append(Element('span', 'auto-note', `${index + 1}つ目：${entry.title || '（無題）'}`), btn); box.append(row); });
-      return box;
-    });
-    section('リンク切れ', 'ローカルの曲で、メディアのファイルが、このPCにありません。「ファイル追加」で入れ直すか、リストから外せます。', report.missing, item => {
-      const row = Element('div', 'trash-row'); const text = Element('div', 'trash-text'); text.append(Element('strong', '', item.title), Element('span', 'auto-note', `${item.playlistName}（${item.fileName}）`));
-      const btn = Button('このリストから外す', 'button secondary', () => remove(item.playlistId, item.entryId, btn));
-      row.append(text, btn); return row;
-    });
+    const report = await api.audit(); if (epoch !== modalEpoch || !$('modal').open) return;
+    page.replaceChildren();
+    const remove = (playlistId, entryId) => { const button = RowButton('リストから外す', async () => { button.disabled = true; try { await Action({ type: 'remove', playlistId, entryId }); await paint(); } finally { button.disabled = false; } }); return button; };
+    const row = (title, detail, button) => { const line = Element('div', 'set-row'), text = Element('div', 'trash-text'); text.append(Element('strong', '', title), Element('span', 'auto-note', detail)); line.append(text, button); return line; };
+    const same = report.duplicates.flatMap(item => item.entries.map((entry, index) => row(entry.title || '（無題）', `${item.playlistName}の${index + 1}つ目`, remove(item.playlistId, entry.id))));
+    if (same.length) page.append(SettingsGroup('同じリストに2回以上ある曲', ...same));
+    if (report.missing.length) page.append(SettingsGroup('ファイルが見つからない曲', ...report.missing.map(item => row(item.title, `${item.playlistName}（${item.fileName}）`, remove(item.playlistId, item.entryId)))));
+    if (!same.length && !report.missing.length) page.append(Element('p', 'set-note', `${report.checked}曲を調べました。問題はありません。`));
   };
   Run(paint);
 }
 
-// 音声の出力デバイス（保存済み・ローカルの曲の再生だけ。Bilibiliのオンライン再生は、既定のデバイス）。デバイスの名前で選ぶ。
-function OutputSettings() {
-  Run(async () => {
-    const epoch = modalEpoch;
-    const current = await api.outputGet();
-    let names = [];
-    try { names = [...new Set((await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audiooutput' && d.label).map(d => d.label))]; } catch { names = []; }
-    if (epoch !== modalEpoch) return;
-    if (current && !names.includes(current)) names.unshift(current);
-    OpenModal('出力デバイス', '<p class="form-note">保存済み・ローカルの曲の再生で使う、音声の出力先です（Bilibiliのオンライン再生は、既定のデバイスのままです）。選んだデバイスが、いまつながっていないときは、既定のデバイスで鳴ります。</p><label class="field">出力先<select id="output-select"></select></label><p class="form-note" id="output-note"></p>', async () => {
-      await api.outputSet($('output-select').value); Toast('出力デバイスを保存しました。');
-    }, '保存する', Settings);
-    const select = $('output-select'); select.append(new Option('既定のデバイス', ''));
-    for (const name of names) select.append(new Option(name, name));
-    select.value = current || '';
-    if (!names.length) $('output-note').textContent = 'デバイスの名前を取得できませんでした。既定のデバイスで鳴ります。';
-  });
-}

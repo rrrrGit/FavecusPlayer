@@ -35,7 +35,7 @@ class BilibiliBrowser {
     try { this.profile = await this.options.profile(); }
     catch (error) { this.profile = { loggedIn: false }; this.Update(); throw error; }
     this.Update();
-    if (!this.profile.loggedIn) throw new Error('設定・連携からBilibiliにログインしてください。');
+    if (!this.profile.loggedIn) throw new Error('「設定」からBilibiliにログインしてください。');
   }
   Video() {
     const wc = this.view?.webContents;

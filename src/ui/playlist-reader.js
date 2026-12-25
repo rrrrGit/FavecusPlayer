@@ -79,7 +79,7 @@
     }
     Back() {
       if (!this.parents.length) return;
-      ++this.request; this.busy = false; this.current = this.parents.pop(); this.Notify('親のリストに戻りました。別の動画の「パートを開く」から中へ進めます。');
+      ++this.request; this.busy = false; this.current = this.parents.pop(); this.Notify('前の一覧に戻りました。');
     }
     Cancel() { ++this.request; this.busy = false; this.Notify('取得を中断しました。追加済みの再生リストは変更していません。'); }
     Close() { ++this.request; this.closed = true; }

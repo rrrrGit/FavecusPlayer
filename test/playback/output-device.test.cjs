@@ -54,5 +54,5 @@ test('output device wiring restricts sink selection to local player and denies g
   assert.match(media, /command\.type === 'sink'/);
   assert.match(media, /location\.protocol !== 'favecus:'/);
   assert.match(media, /d\.label === masterSink/);
-  assert.match(read('src/ui/app/04-settings.js'), /\['output',\s*'出力デバイス',\s*OutputSettings/);
+  assert.match(read('src/ui/app/04-settings.js'), /SettingsPick\('音の出力先',[\s\S]*?api\.outputSet\(value\)/);
 });

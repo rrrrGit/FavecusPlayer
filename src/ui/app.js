@@ -4,7 +4,7 @@ function HasView() { return HasPlayback(current); }
 function SendBounds() {
   if (!api?.bounds) return;
   const b = $('player-slot').getBoundingClientRect();
-  api.bounds({ x: b.x, y: b.y, width: b.width, height: b.height, modalOpen: !!$('modal').open, visible: !allListsView && HasView() && !state?.settings.thumbnailMode && !$('modal').open && !transportMenuOpen && !(typeof existingPopup !== 'undefined' && existingPopup) && !(typeof crumbPopup !== 'undefined' && crumbPopup) && !(typeof entryContextMenu !== 'undefined' && entryContextMenu) });
+  api.bounds({ x: b.x, y: b.y, width: b.width, height: b.height, modalOpen: !!$('modal').open, visible: !allListsView && HasView() && !state?.settings.thumbnailMode && !$('modal').open && !PopupCovers(b) });
 }
 async function SelectDisplayMode(mode) {
   if (!['song', 'video'].includes(mode) || !state) return;
@@ -24,13 +24,18 @@ function RenderPlayer() {
   const image = typeof rawImage === 'string' && rawImage.length <= 4 * 1024 * 1024 && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(rawImage) ? rawImage : 'music.png';
   if ($('thumbnail-image').getAttribute('src') !== image) $('thumbnail-image').src = image;
   $('thumbnail-title').textContent = current?.entry ? EntryTitle(current.entry) : '';
-  $('thumbnail-note').textContent = current?.offline ? '保存済みのファイルから再生しています' : thumbnail?.pending ? 'サムネイルを取得しています…' : thumbnail?.image ? '音声はそのまま再生できます' : 'サムネイルを取得できないため音楽アイコンを表示しています';
   $('view-actions').classList.toggle('hidden', !hasView);
   $('mode-video').disabled = current?.offline?.kind === 'audio';
-  $('page-mode').classList.toggle('hidden', current?.entry?.type !== 'bilibili');
-  $('page-mode').textContent = current?.offline ? 'オンラインで再生' : current?.pageMode ? 'プレイヤーだけ表示' : '公式ページ表示';
-  $('open-official').classList.toggle('hidden', current?.source === 'local');
   requestAnimationFrame(SendBounds); UpdateTransport();
+}
+// 再生画面の右上の「•••」
+function PlayerMenu() {
+  const online = current?.entry?.type === 'bilibili', command = name => () => Run(() => api.command(name));
+  OpenMenu($('player-more'), '再生画面の操作', [
+    ...(online ? [current.offline ? ['オンラインで再生', command('online'), { icon: 'online' }] : [current.pageMode ? '動画だけを表示' : '公式ページを表示', command('page-mode'), { icon: 'online' }]] : []),
+    ...(current?.source !== 'local' ? [['ブラウザーで開く', () => Run(() => api.openOfficial()), { icon: 'external' }]] : []),
+    ['再生画面を読み込み直す', command('reload'), { icon: 'reload' }]
+  ], { avoid: $('player-slot') });
 }
 function Time(seconds) {
   const n = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
@@ -61,7 +66,7 @@ function UpdateTransport() {
   $('now-title').textContent = data?.title || (current?.entry ? EntryTitle(current.entry) : canStart ? List().name : '再生していません');
   SetTitle($('now-title'), $('now-title').textContent);
   const path = internal ? PlayingPath() : '';
-  $('now-artist').textContent = internal ? `${path}${!data ? ' · 読み込み中' : data.paused ? ' · 一時停止' : ''}` : canStart ? '▶ で最初の動画から再生' : '動画を選んで再生';
+  $('now-artist').textContent = internal ? data ? path : '読み込んでいます…' : '';
   SetTitle($('now-artist'), internal ? `${path}${data?.artist ? `\nアーティスト：${data.artist}` : ''}` : $('now-artist').textContent);
   const canJump = !!(internal && current?.playlistId && current?.entryId);
   for (const id of ['now-title', 'now-artist', 'now-icon']) {
@@ -79,26 +84,25 @@ function UpdateTransport() {
   $('toggle').setAttribute('aria-label', data && !data.paused ? '一時停止' : '再生');
   if (!seeking) { $('position').textContent = Time(data?.position); $('progress').max = data?.duration || 1; $('progress').value = data?.position || 0; }
   $('duration').textContent = Time(data?.duration);
-  $('progress').disabled = !canSeek; $('toggle').disabled = !internal && !canStart; $('stop').disabled = !internal;
+  $('progress').disabled = !canSeek; $('toggle').disabled = !internal && !canStart;
   for (const id of ['previous', 'next']) $(id).disabled = !internal;
   for (const id of ['back-ten', 'forward-ten']) $(id).disabled = !canSeek;
 }
 function UpdateStatus() {
   const connected = statuses.discord?.code === 'connected';
   $('discord-status').classList.toggle('connected', connected);
-  $('discord-label').textContent = connected ? 'Discord 接続済み' : state?.settings.discordEnabled ? 'Discord 接続待ち' : 'Discord 未設定';
+  $('discord-label').textContent = connected ? 'Discord' : 'Discord 接続待ち'; $('discord-status').classList.toggle('hidden', !state?.settings.discordEnabled); SetTitle($('discord-status'), connected ? 'Discordに接続しています' : 'Discordへの接続を待っています');
   if ($('discord-detail')) $('discord-detail').textContent = statuses.discord?.text || '';
-  if ($('taskbar-detail')) $('taskbar-detail').textContent = statuses.taskbar?.text || '下向き矢印を押すと埋め込みを試します';
 }
 
-function EntryDuration(entry) { return entry.duration > 0 ? (entry.duration < 600 ? '0' : '') + Time(entry.duration) : '--:--'; }
+function EntryDuration(entry) { return entry.duration > 0 ? Time(entry.duration) : '--:--'; }
 function UpdateDuration(id, duration) {
   if (!(duration > 0)) return;
   // 全リストの曲を1回だけ走査して、同じIDの曲の長さを更新する（最後に見つかった曲で、表示を作り直す）
   let target = null;
   for (const p of state.playlists) for (const e of p.entries) if (e.id === id) { e.duration = duration; target = e; }
   if (!target) return;
-  const text = target.type === 'bilibili' ? `${EntryDuration(target)} · ${target.videoId} · P${target.part || 1}` : `${EntryDuration(target)} · このPCに保存したファイル`;
+  const text = EntryDuration(target);
   for (const info of $('entries').querySelectorAll('.entry-info')) if (info.dataset.durationEntry === id) {
     info.querySelector('small').textContent = text;
     const row = info.closest?.('.entry');
@@ -142,15 +146,10 @@ if (typeof IntersectionObserver !== 'undefined') durationObserver = new Intersec
   }
   PumpDurations();
 }, { root: $('entries'), rootMargin: '60px' });
-document.addEventListener('pointerdown', event => {
-  if (existingPopup && !existingPopup.contains(event.target) && event.target !== $('add-existing')) CloseExistingPopup();
-  if (typeof crumbPopup !== 'undefined' && crumbPopup && !crumbPopup.contains(event.target) && !crumbTrigger?.contains?.(event.target)) CloseCrumbPopup();
-  if (typeof entryContextMenu !== 'undefined' && entryContextMenu && !entryContextMenu.contains(event.target)) CloseEntryContextMenu();
-  if (transportMenuOpen && !$('transport-menu')?.contains(event.target) && !$('transport-more')?.contains(event.target)) CloseTransportMenu();
-});
-document.addEventListener('keydown', event => { if (event.key === 'Escape') { queueDrag?.Cancel(); CloseExistingPopup(true); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(true); if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu(true); CloseTransportMenu(true); } });
-window.addEventListener?.('blur', () => { CloseExistingPopup(); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(); if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu(); CloseTransportMenu(); window.FavecusHome?.CloseMenu?.($('home')); EndSeeking(); queueDrag?.Cancel(); queueFollower?.Release(); BackgroundInteractive(false); });
-window.addEventListener?.('resize', () => { CloseExistingPopup(); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(); if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu(); CloseTransportMenu(); window.FavecusHome?.CloseMenu?.($('home')); });
+document.addEventListener('pointerdown', event => { if (crumbPopup && !crumbPopup.contains(event.target) && !crumbTrigger?.contains?.(event.target)) CloseCrumbPopup(); });
+document.addEventListener('keydown', event => { if (event.key === 'Escape') { queueDrag?.Cancel(); CloseCrumbPopup(true); } });
+window.addEventListener?.('blur', () => { CloseMenus(); EndSeeking(); queueDrag?.Cancel(); queueFollower?.Release(); BackgroundInteractive(false); });
+window.addEventListener?.('resize', CloseMenus);
 window.addEventListener?.('focus', () => { if (!$('modal').open) BackgroundInteractive(true); });
 $('modal-form').addEventListener('submit', event => {
   event.preventDefault(); if (submitModal && !$('modal-submit').disabled) PerformModal(submitModal, true);
@@ -162,10 +161,10 @@ $('add-url').onclick = () => AddURL();
 $('add-existing').onclick = ExistingMenu;
 $('empty-add').onclick = () => PlaybackEntries().length ? PlaybackAction(() => api.play(ViewScope())) : AddURL();
 $('browse-bilibili').onclick = () => Run(() => api.browseBilibili());
-$('new-list').onclick = () => NewList(); $('list-menu').onclick = ListMenu;
+$('new-list').onclick = () => NewList(); $('list-menu').onclick = () => ListMenu();
 $('list-lock').onclick = () => PlaylistLockDialog(List());
-$('new-child-list').onclick = () => { const currentList = List(); if (currentList) NewList(currentList.id); };
-$('discord-status').onclick = Settings;
+$('new-child-list').onclick = () => { const currentList = List(); if (currentList) NewList(currentList.id, $('new-child-list')); };
+$('open-settings').onclick = Settings; $('discord-status').onclick = DiscordSettings;
 $('up-next-toggle').onclick = () => { timelineOpen = !timelineOpen; timelineManual = false; RenderNext(); if (timelineOpen) RenderTimeline(true); else timelineArtwork?.Reset(); };
 document.addEventListener('keydown', event => {
   const keys = window.FavecusKeys;
@@ -185,8 +184,7 @@ $('all-lists').onclick = () => { allListsView = true; homePath = []; homePage = 
 function SearchHome() { homeSearchPage = 0; RenderHome(); if (homeSearchActive) $('home').scrollTop = 0; }
 $('home-query').addEventListener('input', event => { if (!event.isComposing) SearchHome(); });
 $('home-query').addEventListener('compositionend', SearchHome);
-$('home-search-clear').onclick = () => { $('home-query').value = ''; SearchHome(); $('home-query').focus(); };
-$('sort-lists').onclick = SortLists;
+$('sort-lists').onclick = () => SortLists();
 $('downloads-status').onclick = () => DownloadsDialog();
 $('download-mini-cancel').onclick = () => Run(async () => UpdateDownloads(await api.cancelDownload()));
 $('playlist-up').onclick = () => Run(async () => {
@@ -221,14 +219,11 @@ for (const id of ['now-title', 'now-artist', 'now-icon']) {
 $('favorite').onclick = () => Run(() => current?.playlistId ? SetFavorite(current.playlistId, current.entryId, !IsFavorite(current.entryId)) : undefined);
 $('view-open').onclick = () => ViewSettings();
 $('select-mode').onclick = () => SetSelectionMode(!selectionMode);
-if ($('transport-more')) $('transport-more').onclick = () => SetTransportMenu(!transportMenuOpen);
-$('speed').onclick = () => Run(async () => { playbackSpeed = await api.speed(NextSpeed(playbackSpeed)); RenderSpeed(); });
-$('sleep').onclick = () => Run(async () => { sleepState = await api.sleepTimer(NextSleepCommand(sleepState)); RenderSleep(); });
+$('transport-more').onclick = TransportMenu;
 $('repeat').onclick = () => Run(() => Action({ type: 'settings', settings: { repeat: { off: 'all', all: 'one', one: 'off' }[state.settings.repeat] } }));
 for (const id of ['next', 'previous']) $(id).onclick = () => PlaybackAction(() => api.command(id));
-for (const id of ['reload', 'back-ten', 'forward-ten']) $(id).onclick = () => Run(() => api.command(id));
-$('stop').onclick = () => { CloseTransportMenu(); return Run(() => api.command('stop')); };
-$('page-mode').onclick = () => Run(() => api.command(current?.offline ? 'online' : 'page-mode'));
+for (const id of ['back-ten', 'forward-ten']) $(id).onclick = () => Run(() => api.command(id));
+$('player-more').onclick = PlayerMenu;
 $('toggle').onclick = () => Transport().canStart ? PlaybackAction(() => api.play(ViewScope())) : Run(() => api.command('toggle'));
 let seekReleaseTimer = null;
 function EndSeeking() {
@@ -241,13 +236,12 @@ $('progress').oninput = () => { clearTimeout(seekReleaseTimer); seeking = true; 
 $('progress').onchange = () => { clearTimeout(seekReleaseTimer); seeking = false; Run(() => api.command('seek', Number($('progress').value))); };
 for (const event of ['pointerup', 'blur']) $('progress').addEventListener(event, EndSeeking);
 $('progress').addEventListener('pointercancel', () => { clearTimeout(seekReleaseTimer); seeking = false; UpdateTransport(); });
-$('open-official').onclick = () => Run(() => api.openOfficial());
 $('mode-song').onclick = () => Run(() => SelectDisplayMode('song'));
 $('mode-video').onclick = () => Run(() => SelectDisplayMode('video'));
 if (api) {
   api.onEvent(event => {
     if (!state && event.type !== 'state' && event.type !== 'notice') return;
-    if (event.type === 'state') { state = event.value; ClearListViewStats(); Render(); if (downloadSingle && (!DownloadEntry(downloadSingle) || !downloadTargetCount)) void refreshDownloadEstimate?.(); }
+    if (event.type === 'state') { state = event.value; ClearListViewStats(); Render(); }
     else if (event.type === 'current') { current = event.value; loaded = false; playback = null; thumbnail = null; seeking = false; UpdateCurrentRows(); queueFollower?.Request(); RenderPlayer(); RenderNext(); }
     else if (event.type === 'current-update') { current = event.value; Render(); }
     else if (event.type === 'downloads') UpdateDownloads(event.value);

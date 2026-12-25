@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { readMain } = require('../support/source.cjs');
-const { SleepTimer, FADE_MS } = require('../../src/core/playback/sleep-timer.cjs');
+const { SleepTimer, MINUTES, FADE_MS } = require('../../src/core/playback/sleep-timer.cjs');
 
 function Make() {
   const clock = { t: 1_000_000 }, log = { fades: [], expired: 0, changes: [] };
@@ -65,18 +65,10 @@ test('cancel restores volume, restart replaces timer, and end-of-song stops once
   assert.equal(eos.timer.ConsumeEndOfSong(), false);
 });
 
-test('NextCommand cycles through off → 15..90 → song → off, and preload/main are wired', () => {
-  const order = [];
-  let state = { mode: 'off' };
-  for (let i = 0; i < 8; i++) {
-    const next = SleepTimer.NextCommand(state);
-    order.push(next.cancel ? 'off' : next.song ? 'song' : next.minutes);
-    state = next.cancel ? { mode: 'off' } : next.song ? { mode: 'song' } : { mode: 'minutes', minutes: next.minutes };
-  }
-  assert.deepEqual(order, [15, 30, 45, 60, 90, 'song', 'off', 15]);
-
+test('the transport menu offers exactly the minutes the timer accepts, and preload/main are wired', () => {
   const read = file => fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
-  assert.match(read('src/ui/index.html'), /id="sleep"/);
+  assert.deepEqual(JSON.parse(read('src/ui/app/01-core.js').match(/const SLEEP_MINUTES = (\[[^\]]+\])/)[1]), MINUTES);
+  assert.match(read('src/ui/app/01-core.js'), /api\.sleepTimer\(value === 'off' \? \{ cancel: true \} : value === 'song' \? \{ song: true \} : \{ minutes: value \}\)/);
   assert.match(read('src/preloads/ui.cjs'), /sleepTimer: invoke\('player:sleep'\)/);
   const main = readMain();
   assert.match(main, /Handle\('player:sleep'/);

@@ -74,8 +74,8 @@ test('PlayTimeStore persists across restarts, ignores corrupt files, and main/UI
   assert.match(main, /PlayTimeStore/);
   assert.match(main, /playTimeStore\?\.Observe\(data\)/);
   assert.match(main, /totalSeconds: time\.totalSeconds/);
-  assert.match(app, /月ごとの再生時間（最近12か月）/);
-  assert.match(app, /バックグラウンド再生を含みます/);
+  assert.match(app, /月ごと（最近12か月）/);
+  assert.match(app, /このPCで聴いた時間/);
 });
 
 test('PlayTimeStore.Flush keeps dirty = true when atomic write fails and clears it after recovery', t => {

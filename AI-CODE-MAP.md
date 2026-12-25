@@ -101,14 +101,15 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 `src/ui/index.html` で classic script として以下の順に読み込む（ビルド不要、グローバル共有）：
 1. **補助モジュール**: `preview.js` → `keybindings.js` → `transport-model.js` → `playlist-reader.js` → `queue-follow.js` → `queue-drag.js` → `list-artwork.js` → `entry-view.js` → `library-tree.js` → `home-view.js` → `library-search.js` → `tree-view.js` → `parent-picker.js`
 2. **メイン画面分割（`src/ui/app/`）**:
-   - `01-core.js`: 状態・`Action()`・おやすみタイマー・お気に入り・自動リスト・モーダル基本（**`Action()` の同期開始を維持**）
-   - `02-add.js`: 曲・リスト追加、既存の曲、リスト操作メニュー
-   - `03-downloads.js`: オフライン保存表示/操作、曲メニュー、移動
+   - `01-core.js`: 状態・`Action()`・おやすみタイマー・お気に入り・自動リスト・モーダル基本・通知（**`Action()` の同期開始を維持**）
+   - `01-popup.js`: 独自のポップアップの共通部品（`OpenPopup`・`OpenMenu`・`Chips`・`Switch`・`Confirm`・`TipButton`・`DressSelects`）。同時に開くのは1つだけ。動画に重なるときは `PopupCovers()` を見て `SendBounds()` が動画を隠す
+   - `02-add.js`: 曲・リスト追加、既存の曲、リストの編集（`ListMenu`）・作成（`NewList`）・並べ替え・鍵・移動
+   - `03-downloads.js`: オフライン保存表示/操作、1曲の保存（`SaveEntryPopup`）、曲のメニュー（`EntryMenu`。「•••」と右クリックで共通）、移動
    - `04-settings.js`: アカウント・設定・同期・各種設定画面
    - `05-bulk.js`: 複数選択・一括操作
-   - `05-insights.js`: 自動リスト設定・再生統計・再生履歴
+   - `05-insights.js`: 自動リスト設定・再生の記録・重複とリンク切れ
    - `05-transfer.js`: プレイリスト URL・取り込み・書き出し
-   - `06-navigation-menus.js`: 曲の所在・再生中ジャンプ・代表単一サムネイル・右クリックメニュー・パンくず遷移
+   - `06-navigation-menus.js`: 曲の所在・再生中ジャンプ・代表単一サムネイル・パンくず遷移
    - `07-list-view.js`: 再生キュー・曲一覧・ホーム・全体描画
 3. **終端**: `src/ui/app.js`（プレイヤー表示、`SendBounds()` による `WebContentsView` 退避制御、転送バー、イベント接続）
 - **その他画面・資産**: `style.css`, `icons.svg`（絵文字禁止・SVG 統一）, `mini.html/js/css`, `browse.html/js/css`, `local.html/js`
@@ -148,7 +149,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 
 - **Node テスト（`test/`）**: 機能別ディレクトリ構成（`npm test` または個別 `node --test <file>`）
   - `desktop/`・`downloads/`・`integration/`・`library/`・`media/`・`playback/`・`sync/`・`transfer/`・`ui/`・`updates/`
-  - テスト補助: `test/support/`（`env.cjs`, `fake-supabase.cjs`, `source.cjs`, `scenes.cjs`＝合成の絵と動画）
+  - テスト補助: `test/support/`（`env.cjs`, `fake-supabase.cjs`, `source.cjs`, `scenes.cjs`＝合成の絵と動画、`dom.cjs`＝簡易DOM、`ui-harness.cjs`＝画面全体を読み込む試験の土台）
   - C ネイティブテスト: `test/native/`（`launcher-native.c`, `native-startup.c`, `taskbar-native.c`）
 - **端末共通フィクスチャ**: `shared/fixtures/cases.json`（Node の `test/integration/shared-runtime.test.cjs` と iOS の `SharedCoreTests.swift` の両方で一致検証）、`shared/fixtures/scenes.json`（場面分け・判別器・顔検出の合成の絵と期待値。更新は `node scripts/update-shared-fixtures.cjs --write`。iOS は `SceneTests.swift`）
 - **iOS テスト**: `ios/FavecusPlayerTests/*Tests.swift`（GitHub Actions `.github/workflows/ios.yml` で実行）

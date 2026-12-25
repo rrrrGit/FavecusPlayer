@@ -95,7 +95,7 @@
           else open ? expanded.delete(path) : expanded.add(path);
           render(); arrows.get(path)?.focus?.({ preventScroll: true });
         });
-        arrow.disabled = !children.length; arrow.setAttribute('aria-label', `${p.name}の子プレイリストを${open ? '閉じる' : '開く'}`); arrow.setAttribute('aria-expanded', String(open)); row.append(arrow); arrows.set(path, arrow);
+        arrow.disabled = !children.length; arrow.setAttribute('aria-label', `${p.name}の中のリストを${open ? '閉じる' : '開く'}`); arrow.setAttribute('aria-expanded', String(open)); row.append(arrow); arrows.set(path, arrow);
         if (options.onDrop) {
           const zone = event => { const bounds = row.getBoundingClientRect(), ratio = (event.clientY - bounds.top) / bounds.height; return ratio < .25 ? 'before' : ratio > .75 ? 'after' : 'child'; };
           row.addEventListener('dragover', event => {

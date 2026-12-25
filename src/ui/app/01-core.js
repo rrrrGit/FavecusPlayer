@@ -18,68 +18,30 @@ function SetTitle(node, text) {
 let sleepState = { mode: 'off' };
 // 再生速度（0.5〜2.0倍。ボタンを押すたびに、次の段階へ。段階と保存は main 側＝core/playback/playback-speed.cjs）
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
-let playbackSpeed = 1, transportMenuOpen = false;
-function SetTransportMenu(open) {
-  const menu = $('transport-menu'), button = $('transport-more');
-  const next = !!(open && menu && button);
-  if (transportMenuOpen === next && (!menu || menu.classList.contains('hidden') === !next)) return;
-  if (next) {
-    if (typeof CloseExistingPopup === 'function') CloseExistingPopup();
-    if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup();
-    if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu();
-    window.FavecusHome?.CloseMenu?.($('home'));
-  }
-  transportMenuOpen = next;
-  menu?.classList.toggle('hidden', !next);
-  button?.setAttribute('aria-expanded', String(next));
-  if (typeof SendBounds === 'function') SendBounds();
-}
-function CloseTransportMenu(restoreFocus = false) {
-  const wasOpen = transportMenuOpen;
-  SetTransportMenu(false);
-  if (restoreFocus && wasOpen) $('transport-more')?.focus();
-}
+let playbackSpeed = 1;
 function UpdateTransportMoreIndicator() {
   const button = $('transport-more'); if (!button) return;
-  const sleepOn = sleepState?.mode === 'minutes' || sleepState?.mode === 'song', speedOn = playbackSpeed !== 1;
-  const parts = ['その他の再生操作'];
-  if (sleepOn) parts.push(SleepDescription(sleepState));
-  if (speedOn) parts.push(`再生速度 ${playbackSpeed}x`);
-  const label = parts.join('・');
-  button.classList.toggle('enabled', sleepOn || speedOn);
-  SetTitle(button, label); button.setAttribute('aria-label', label);
+  const parts = [SleepDescription(sleepState), playbackSpeed !== 1 ? `再生速度 ${playbackSpeed}倍` : ''].filter(Boolean), label = parts.length ? parts.join('、') : 'おやすみタイマーと再生速度';
+  button.classList.toggle('enabled', parts.length > 0); SetTitle(button, label); button.setAttribute('aria-label', label);
 }
-function NextSpeed(value) { const at = SPEED_OPTIONS.indexOf(value); return SPEED_OPTIONS[(at + 1) % SPEED_OPTIONS.length]; }
-function RenderSpeed() {
-  const button = $('speed'); if (!button) return;
-  const text = `${playbackSpeed}x`, label = `再生速度 ${text}（押すと${NextSpeed(playbackSpeed)}x）`;
-  button.textContent = `再生速度：${text}`; SetTitle(button, label); button.setAttribute('aria-label', label); button.classList.toggle('enabled', playbackSpeed !== 1);
-  UpdateTransportMoreIndicator();
-}
+function RenderSpeed() { UpdateTransportMoreIndicator(); }
 const SLEEP_MINUTES = [15, 30, 45, 60, 90];
-function NextSleepCommand(value) {
-  const index = value?.mode === 'minutes' ? SLEEP_MINUTES.indexOf(value.minutes) : value?.mode === 'song' ? SLEEP_MINUTES.length : SLEEP_MINUTES.length + 1;
-  const next = (index + 1) % (SLEEP_MINUTES.length + 2);
-  return next < SLEEP_MINUTES.length ? { minutes: SLEEP_MINUTES[next] } : next === SLEEP_MINUTES.length ? { song: true } : { cancel: true };
-}
-function SleepDescription(value) {
-  if (value?.mode === 'minutes') { const left = Math.max(0, Math.ceil((value.deadline - Date.now()) / 60000)); return `おやすみタイマー ${value.minutes}分（残り約${left}分）`; }
-  if (value?.mode === 'song') return 'おやすみタイマー この曲の終わりまで';
-  return 'おやすみタイマー オフ';
+const SleepLeft = value => Math.max(0, Math.ceil((value.deadline - Date.now()) / 60000));
+function SleepDescription(value) { return value?.mode === 'minutes' ? `おやすみタイマー 残り${SleepLeft(value)}分` : value?.mode === 'song' ? 'おやすみタイマー この曲の終わり' : ''; }
+// 下のバーの「…」：おやすみタイマーと再生速度を、直接えらぶ。
+function TransportMenu() {
+  OpenPopup($('transport-more'), 'その他の再生操作', box => {
+    const now = sleepState?.mode === 'minutes' ? sleepState.minutes : sleepState?.mode === 'song' ? 'song' : 'off';
+    PopupField(box, sleepState?.mode === 'minutes' ? `おやすみタイマー（残り${SleepLeft(sleepState)}分）` : 'おやすみタイマー', Chips('おやすみタイマー', [['off', 'オフ'], ...SLEEP_MINUTES.map(n => [n, `${n}分`]), ['song', 'この曲の終わり']], now, value => Run(async () => {
+      sleepState = await api.sleepTimer(value === 'off' ? { cancel: true } : value === 'song' ? { song: true } : { minutes: value }); RenderSleep(); popup?.repaint();
+    })));
+    PopupField(box, '再生速度', Chips('再生速度', SPEED_OPTIONS.map(n => [n, `${n}倍`]), playbackSpeed, value => Run(async () => { playbackSpeed = await api.speed(value); RenderSpeed(); })));
+    PopupItems(box, [null, ['再生を停止', () => Run(() => api.command('stop')), { icon: 'stop', disabled: !HasView() }]]);
+  }, { className: 'popup-transport' });
 }
 function RenderSleep() {
-  const button = $('sleep'); if (!button) return;
-  const on = sleepState?.mode === 'minutes' || sleepState?.mode === 'song', next = NextSleepCommand(sleepState);
-  const nextText = next.cancel ? 'オフ' : next.song ? 'この曲の終わりまで' : `${next.minutes}分`;
-  const label = `${SleepDescription(sleepState)}（押すと${nextText}）`;
-  button.textContent = sleepState?.mode === 'minutes' ? `☾ おやすみ：残り約${Math.max(0, Math.ceil((sleepState.deadline - Date.now()) / 60000))}分` : sleepState?.mode === 'song' ? '☾ おやすみ：この曲の終わりまで' : '☾ おやすみタイマー：オフ';
-  SetTitle(button, label); button.setAttribute('aria-label', label); button.setAttribute('aria-pressed', String(on)); button.classList.toggle('enabled', on);
-  UpdateTransportMoreIndicator();
-  clearTimeout(sleepRefresh);
-  if (sleepState?.mode === 'minutes' && foreground) {
-    const msToNextMinute = ((sleepState.deadline - Date.now()) % 60000 + 60000) % 60000;
-    sleepRefresh = setTimeout(RenderSleep, Math.max(1000, Math.min(30000, msToNextMinute || 30000)));
-  } else sleepRefresh = null;
+  UpdateTransportMoreIndicator(); clearTimeout(sleepRefresh); sleepRefresh = null;
+  if (sleepState?.mode === 'minutes' && foreground) { const rest = ((sleepState.deadline - Date.now()) % 60000 + 60000) % 60000; sleepRefresh = setTimeout(RenderSleep, Math.max(1000, Math.min(30000, rest || 30000))); }
 }
 // お気に入り：お気に入りの曲は、シャッフル再生で、少しだけ選ばれやすくなる。曲のメディア単位（同じ動画・パートは共通。ローカル曲はこの端末内のみ、Bilibili曲は同期）。
 let favoriteIds = new Set();
@@ -98,106 +60,65 @@ function RenderFavorite() {
 }
 // 最近削除（設定の中）。削除したプレイリスト・曲を30日間保管し、元に戻せる。規則は共通（core/library/trash.cjs）、ここは表示と操作だけ。
 function TrashSettings() {
-  OpenModal('最近削除', `<p class="form-note">削除したプレイリストと、「このリストから外す」で外した曲を、30日間、このPCに保管します（同期はしません）。元に戻すと、元の場所へ戻り、ほかの端末にも反映されます。保管中は、保存済みの動画・音声も残します。</p><div class="trash-list"></div><div class="settings-actions"><button type="button" class="button secondary trash-clear">すべて完全に削除</button></div>`, null, '保存', () => Settings());
-  const body = $('modal-body'), listElement = body.querySelector('.trash-list'), clear = body.querySelector('.trash-clear');
-  const epoch = modalEpoch;
+  const epoch = modalEpoch + 1, page = Element('div', 'set-page'), footer = RowButton('すべて完全に削除', () => Confirm(footer, 'ここにある項目をすべて完全に削除します。元に戻せません。', 'すべて削除', async () => paint(await api.trashClear() || [])), 'danger');
+  OpenModal('最近削除', page, null, '', Settings);
   const paint = items => {
     if (epoch !== modalEpoch || !$('modal').open) return;
-    listElement.replaceChildren(); clear.disabled = !items.length;
-    if (!items.length) listElement.append(Element('p', 'form-note', '削除した項目は、ありません。'));
-    for (const item of items) {
-      const row = Element('div', 'trash-row'), text = Element('div', 'trash-text');
-      text.append(Element('strong', '', item.label), Element('span', 'auto-note', `${new Date(item.deletedAt).toLocaleDateString('ja-JP')}に削除・残り${item.daysLeft}日`));
-      let busy = false;
-      const restoreBtn = Button('元に戻す', 'button primary', async () => {
-        if (busy) return; busy = true; restoreBtn.disabled = true; deleteBtn.disabled = true;
-        try { paint(await api.trashRestore(item.id)); Toast('元に戻しました。'); }
-        finally { busy = false; if (restoreBtn.isConnected) restoreBtn.disabled = false; if (deleteBtn.isConnected) deleteBtn.disabled = false; }
-      });
-      const deleteBtn = Button('完全に削除', 'button secondary', async () => {
-        if (busy) return; busy = true; restoreBtn.disabled = true; deleteBtn.disabled = true;
-        try { paint(await api.trashDelete(item.id)); }
-        finally { busy = false; if (restoreBtn.isConnected) restoreBtn.disabled = false; if (deleteBtn.isConnected) deleteBtn.disabled = false; }
-      });
-      row.append(text, restoreBtn, deleteBtn);
-      listElement.append(row);
-    }
+    page.replaceChildren(); if (!items.length) { page.append(Element('p', 'set-note', '削除した項目はありません。')); return; }
+    const rows = items.map(item => {
+      const row = Element('div', 'set-row'), text = Element('div', 'trash-text'); text.append(Element('strong', '', item.label), Element('span', 'auto-note', `あと${item.daysLeft}日で完全に削除`));
+      const more = Button('', 'icon-button', () => OpenMenu(more, item.label, [['完全に削除', async () => paint(await api.trashDelete(item.id) || []), { icon: 'trash', danger: true }]]), `${item.label}のその他の操作`); more.append(Icon('more'));
+      const restore = RowButton('元に戻す', async () => { restore.disabled = true; try { await api.trashRestore(item.id); Toast('元に戻しました。'); paint(await api.trashList()); } finally { restore.disabled = false; } });
+      row.append(text, restore, more); return row;
+    });
+    const end = Element('div', 'set-row end'); end.append(footer); page.append(SettingsGroup('', ...rows), end);
   };
-  clear.addEventListener('click', () => OpenModal('すべて完全に削除', '<p class="form-note">保管中の項目をすべて完全に削除します。元に戻せません。</p>', async () => { await api.trashClear(); Toast('最近削除をすべて削除しました。'); TrashSettings(); return false; }, 'すべて削除する', TrashSettings));
   Run(async () => paint(await api.trashList()));
 }
 // 自動リスト（ホームの、自分のプレイリストの下）。曲の選び方は main 側（共通の規則）。ここは表示と、押したときの操作だけ。
 const AUTO_LIST_KINDS = [
-  { kind: 'frequent', title: 'よく聴く曲', note: s => `再生回数の多い順（上限${s?.limits?.frequent ?? 50}曲${(s?.frequentMin ?? 1) > 1 ? `・${s.frequentMin}回以上` : ''}）` },
-  { kind: 'recent', title: '最近追加した曲', note: s => `登録の新しい順（上限${s?.limits?.recent ?? 50}曲${(s?.recentDays ?? 0) > 0 ? `・${s.recentDays}日以内` : ''}）` },
-  { kind: 'unplayed', title: '未再生', note: s => `まだ聴いていない曲（上限${s?.limits?.unplayed ?? 200}曲）` },
-  { kind: 'favorites', title: 'お気に入り', note: s => `お気に入りにした曲（上限${s?.limits?.favorites ?? 200}曲）` },
-  { kind: 'history', title: '最近聴いた曲', note: s => `最近再生した曲（上限${s?.limits?.history ?? 100}曲）` }
+  { kind: 'frequent', title: 'よく聴く曲' },
+  { kind: 'recent', title: '最近追加した曲' },
+  { kind: 'unplayed', title: '未再生' },
+  { kind: 'favorites', title: 'お気に入り' },
+  { kind: 'history', title: '最近聴いた曲' }
 ];
-let cachedAutoListSettings = null;
-function AutoListNote(meta) { return typeof meta.note === 'function' ? meta.note(cachedAutoListSettings) : String(meta.note || ''); }
-let autoListCounts = null, autoListNotes = null;
+let autoListCounts = null;
 function RefreshAutoLists() {
   if (!api?.autoList || !autoListCounts || $('home')?.classList.contains('hidden')) return;
-  const targets = autoListCounts, noteTargets = autoListNotes;
-  void api.autoList().then(result => {
-    if (targets !== autoListCounts) return;
-    for (const meta of AUTO_LIST_KINDS) { const el = targets.get(meta.kind); if (el) el.textContent = `${result?.[meta.kind] ?? 0}曲`; }
-  }).catch(() => {});
-  if (api?.autoListSettings) {
-    void api.autoListSettings().then(settings => {
-      if (!settings) return;
-      cachedAutoListSettings = settings;
-      if (noteTargets !== autoListNotes) return;
-      for (const meta of AUTO_LIST_KINDS) { const el = noteTargets?.get(meta.kind); if (el) el.textContent = AutoListNote(meta); }
-    }).catch(() => {});
-  }
+  const targets = autoListCounts;
+  void api.autoList().then(result => { if (targets === autoListCounts) for (const meta of AUTO_LIST_KINDS) { const node = targets.get(meta.kind); if (node) node.textContent = `${result?.[meta.kind] ?? 0}曲`; } }).catch(() => {});
 }
 function MakeAutoLists() {
   if (!api?.autoList || !api?.autoPlay) return null;
-  const section = Element('section', 'auto-lists'); section.setAttribute('aria-label', '自動リスト');
-  section.append(Element('h2', '', '自動リスト'));
-  const cards = Element('div', 'auto-cards'); section.append(cards);
-  const counts = new Map(), notes = new Map();
-  autoListCounts = counts; autoListNotes = notes;
+  const section = Element('section', 'auto-lists'), cards = Element('div', 'auto-cards'), counts = new Map(); section.setAttribute('aria-label', '自動リスト');
+  section.append(Element('h2', '', '自動リスト'), cards); autoListCounts = counts;
   for (const meta of AUTO_LIST_KINDS) {
-    const card = Element('button', 'auto-card'); card.type = 'button';
-    const name = Element('strong', '', meta.title), note = Element('span', 'auto-note', AutoListNote(meta)), count = Element('span', 'auto-count', '');
-    card.append(name, note, count); counts.set(meta.kind, count); notes.set(meta.kind, note);
-    card.addEventListener('click', () => Run(() => OpenAutoList(meta)));
-    cards.append(card);
+    const card = Element('button', 'auto-card'), count = Element('span', 'auto-count', ''); card.type = 'button'; card.append(Element('strong', '', meta.title), count); counts.set(meta.kind, count);
+    card.addEventListener('click', () => Run(() => OpenAutoList(meta))); cards.append(card);
   }
-  RefreshAutoLists();
-  return section;
+  RefreshAutoLists(); return section;
 }
 async function OpenAutoList(meta) {
-  const epoch = modalEpoch;
-  const rows = await api.autoList(meta.kind);
-  if (epoch !== modalEpoch) return;
-  OpenModal(meta.title, `<p class="form-note"></p><div class="auto-actions"></div><ol class="auto-rows"></ol>`, null);
-  const body = $('modal-body'); body.querySelector('.form-note').textContent = `${AutoListNote(meta)}。曲を押すと、この一覧の順で再生します。`;
-  const actions = body.querySelector('.auto-actions'), list = body.querySelector('.auto-rows');
-  actions.append(
-    Button('▶ 再生', 'button play-button', async () => { CloseModal(); await PlaybackAction(() => api.autoPlay(meta.kind, null, false)); }),
-    Button('⤨ シャッフル再生', 'button secondary', async () => { CloseModal(); await PlaybackAction(() => api.autoPlay(meta.kind, null, true)); })
-  );
-  actions.querySelectorAll('button').forEach(b => { b.disabled = !rows.length; });
-  if (!rows.length) list.append(Element('li', 'form-note', 'まだ曲がありません。'));
+  const epoch = modalEpoch, rows = await api.autoList(meta.kind); if (epoch !== modalEpoch) return;
+  const box = Element('div'), actions = Element('div', 'auto-actions'), list = Element('ol', 'auto-rows');
+  const play = (id, shuffle) => { CloseModal(); return PlaybackAction(() => api.autoPlay(meta.kind, id, shuffle)); };
+  actions.append(Button('⤨ シャッフル', 'button shuffle-play-button', () => play(null, true)), Button('▶ 再生', 'button play-button', () => play(null, false)));
+  for (const button of actions.children) button.disabled = !rows.length;
+  if (!rows.length) list.append(Element('li', 'set-note', '曲はまだありません。'));
   rows.forEach((row, index) => {
-    const item = Element('li', 'auto-row'), button = Element('button', 'auto-row-button'); button.type = 'button';
-    button.append(Element('span', 'auto-row-number', String(index + 1).padStart(2, '0')), Element('span', 'auto-row-title', row.title));
-    if (meta.kind === 'frequent') button.append(Element('span', 'auto-row-count', `${row.count}回`));
-    button.addEventListener('click', () => { CloseModal(); void PlaybackAction(() => api.autoPlay(meta.kind, row.id, false)); });
-    item.append(button); list.append(item);
+    const item = Element('li', 'auto-row'), button = Button('', 'auto-row-button', () => play(row.id, false), `${row.title}を再生`);
+    button.append(Element('span', 'auto-row-number', String(index + 1)), Element('span', 'auto-row-title', row.title));
+    if (meta.kind === 'frequent') button.append(Element('span', 'auto-row-count', `${row.count}回`)); item.append(button); list.append(item);
   });
+  box.append(actions, list); OpenModal(meta.title, box, null);
 }
 // 前回の続きから（保存した曲があり、再生中でないときだけ、再生バーに出す）
 let resumeOffer = null;
 function RenderResume() {
   const button = $('resume-last'); if (!button) return;
-  const show = !!resumeOffer && !current;
-  button.classList.toggle('hidden', !show);
-  if (show) { const text = `前回の続きから：${resumeOffer.title}（${Time(resumeOffer.position)}～）`; button.textContent = text; SetTitle(button, text); button.setAttribute('aria-label', text); }
+  const show = !!resumeOffer && !current; button.classList.toggle('hidden', !show); if (!show) return;
+  const text = `続きから再生：${resumeOffer.title}`; button.textContent = text; SetTitle(button, `${resumeOffer.title}（${Time(resumeOffer.position)}から）`); button.setAttribute('aria-label', text);
 }
 // sleepRefresh は先頭で宣言済み
 const tree = window.FavecusTree;
@@ -206,9 +127,9 @@ let allListsView = false, timelineManual = false, timelineOpen = false, playingL
 let homePath = [], homePage = 0;
 let homeSearchState = null, homeSearchIndex = null, homeSearchPage = 0, homeSearchActive = false, homeScrollTop = 0;
 const homeSearchBadges = new Map();
-let downloadInfo = {}, savedKinds = new Map(), downloadEstimate = null, downloadPicker = null, refreshDownloadEstimate = null, downloadPanelTimer, downloadTargetCount = 0, downloadStarting = false, downloadSingle = null;
+let downloadInfo = {}, savedKinds = new Map(), downloadEstimate = null, downloadPicker = null, refreshDownloadEstimate = null, downloadPanelTimer, downloadTargetCount = 0, downloadStarting = false;
 const ViewScope = () => allListsView ? '*' : List().id;
-// 親のリスト（このリスト以外の曲があるときだけ）。「親リスト全体で再生」に使う。
+// 上のリスト（このリスト以外の曲があるときだけ）。「〇〇全体」の再生に使う。
 function PlayableParent(playlistId) {
   const parentId = tree.Parent(state, playlistId);
   return parentId && tree.Entries(state, parentId).length > tree.Entries(state, playlistId).length ? state.playlists.find(p => p.id === parentId) : null;
@@ -232,28 +153,27 @@ const searchArtwork = window.FavecusListArtwork && api?.entryThumbnail && typeof
 const toastLog = [];
 function Toast(message, options = null) {
   const undo = options?.undo, isError = options?.error === true;
-  if (undo && typeof undo.run === 'function') {
+  if (undo) {
     toastLog.length = 0;
-    const toast = $('toast');
-    toast.replaceChildren();
-    toast.classList.add('has-undo'); toast.classList.remove('is-error');
-    toast.append(Element('span', 'toast-text', message));
-    let running = false;
-    const btn = Button(undo.label || '元に戻す', 'button secondary toast-undo', async () => {
-      if (running) return;
-      running = true; btn.disabled = true;
-      clearTimeout(toastTimer);
-      try {
-        await undo.run();
-        Toast('元に戻しました。');
-      } finally { running = false; }
-    });
-    toast.append(btn);
-    toast.classList.remove('hidden');
-    if ($('modal').open && $('modal-notice')) { $('modal-notice').textContent = message; $('modal-notice').classList.remove('hidden', 'is-error'); }
+    const toast = $('toast'), buttons = []; let running = false;
+    // 画面（モーダル）が開いている間は、下の通知を押せないため、画面の中の通知にも「元に戻す」を出す。
+    const show = notice => {
+      const button = Button(undo.label || '元に戻す', 'button secondary toast-undo', async () => {
+        if (running) return;
+        running = true; for (const b of buttons) b.disabled = true;
+        clearTimeout(toastTimer);
+        try {
+          await undo.run();
+          Toast('元に戻しました。');
+        } finally { running = false; }
+      });
+      buttons.push(button); notice.replaceChildren(Element('span', 'toast-text', message), button);
+      notice.classList.add('has-undo'); notice.classList.remove('is-error', 'hidden');
+    };
+    show(toast); if ($('modal').open && $('modal-notice')) show($('modal-notice'));
     SendBounds();
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { toast.classList.add('hidden'); toast.classList.remove('has-undo'); $('modal-notice')?.classList.add('hidden'); SendBounds(); }, 8000);
+    toastTimer = setTimeout(() => { for (const notice of [toast, $('modal-notice')]) { notice?.classList.add('hidden'); notice?.classList.remove('has-undo'); } SendBounds(); }, 8000);
     return;
   }
   const now = Date.now();
@@ -261,7 +181,7 @@ function Toast(message, options = null) {
   const last = toastLog.at(-1);
   if (last && last.message === message) last.at = now; else toastLog.push({ message, at: now });
   const text = toastLog.map(item => item.message).join('\n');
-  if ($('modal').open && $('modal-notice')) { $('modal-notice').textContent = text; $('modal-notice').classList.remove('hidden'); $('modal-notice').classList.toggle('is-error', isError); }
+  if ($('modal').open && $('modal-notice')) { $('modal-notice').textContent = text; $('modal-notice').classList.remove('hidden', 'has-undo'); $('modal-notice').classList.toggle('is-error', isError); }
   $('toast').classList.remove('has-undo'); $('toast').classList.toggle?.('is-error', isError);
   $('toast').textContent = text; $('toast').classList.remove('hidden');
   SendBounds();
@@ -441,7 +361,7 @@ function PickerThumbOptions(root) {
   return {
     onBeforeRender: () => { loader?.Reset(); loader?.SetEnabled(true); },
     decorateThumb: (img, playlistId) => {
-      const cover = typeof PlaylistCoverRef === 'function' ? PlaylistCoverRef(playlistId) : null;
+      const cover = PlaylistCoverRef(playlistId);
       if (cover) loader?.Add(img, cover.playlistId, cover.entryId);
     }
   };
@@ -450,25 +370,21 @@ let modalClosed = true;
 function FinishModalClose() {
   if (modalClosed || $('modal').open) return;
   modalClosed = true;
-  if (typeof ResetPlaceArtwork === 'function') ResetPlaceArtwork();
-  ResetPickerArtworks();
+  ResetPlaceArtwork(); ResetPickerArtworks();
   CancelModalTask(); modalEpoch++; BackgroundInteractive(true); SendBounds(); RunAfterModal();
 }
 function OpenModal(title, content, submit, submitLabel = '保存', back = null) {
-  CloseTransportMenu();
-  queueDrag?.Cancel(); CloseExistingPopup(); if (typeof CloseCrumbPopup === 'function') CloseCrumbPopup(); if (typeof CloseEntryContextMenu === 'function') CloseEntryContextMenu();
-  window.FavecusHome?.CloseMenu?.($('home'));
-  if (typeof ResetPlaceArtwork === 'function') ResetPlaceArtwork();
-  ResetPickerArtworks();
-  CancelModalTask(); $('modal-actions').replaceChildren(); $('modal-cancel').textContent = '閉じる';
-  modalEpoch++; modalClosed = false; $('modal-submit').disabled = false; $('modal-notice').classList.add('hidden'); $('modal-notice').classList.remove?.('is-error');
+  queueDrag?.Cancel(); CloseMenus();
+  ResetPlaceArtwork(); ResetPickerArtworks();
+  CancelModalTask(); $('modal-actions').replaceChildren(); $('modal-cancel').textContent = 'キャンセル';
+  modalEpoch++; modalClosed = false; $('modal-submit').disabled = false; $('modal-notice').classList.add('hidden'); $('modal-notice').classList.remove('is-error', 'has-undo');
   $('modal-title').textContent = title;
   if (typeof Node !== 'undefined' && content instanceof Node) $('modal-body').replaceChildren(content);
   else $('modal-body').innerHTML = content;
   $('modal-submit').textContent = submitLabel; $('modal-submit').classList.toggle('hidden', !submit);
   $('modal-back').classList.toggle('hidden', !back); $('modal-back').disabled = false; $('modal-back').onclick = back ? () => PerformModal(back, false) : null;
-  submitModal = submit; if (!$('modal').open) $('modal').showModal(); $('modal').scrollTop = 0; $('modal-body').scrollTop = 0; BackgroundInteractive(false); SendBounds();
-  if (typeof $('modal').contains === 'function' && !$('modal').contains(document.activeElement)) { $('modal-title').tabIndex = -1; $('modal-title').focus?.({ preventScroll: true }); }
+  submitModal = submit; if (!$('modal').open) $('modal').showModal(); $('modal').scrollTop = 0; $('modal-body').scrollTop = 0; BackgroundInteractive(false); SendBounds(); DressSelects($('modal-body'));
+  if (!$('modal').contains(document.activeElement)) { $('modal-title').tabIndex = -1; $('modal-title').focus?.({ preventScroll: true }); }
 }
 function CancelModalTask() { const cancel = cancelModal; cancelModal = null; if (cancel) void cancel().catch(() => {}); }
 function CloseModal() { $('modal').close(); FinishModalClose(); }

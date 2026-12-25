@@ -3,13 +3,13 @@
 function PlaylistURL(prefill = {}) {
   let browser, destinations;
   OpenModal('再生リストURLから追加', `
-    <label class="field">共有文・動画URL・一覧URL<textarea id="playlist-source-url" maxlength="8192" placeholder="【動画名】 https://www.bilibili.com/video/BV…/" required></textarea><small>合集などの動画一覧から、それぞれの動画の全パートへ進めます。</small></label>
+    <label class="field">URL<textarea id="playlist-source-url" maxlength="8192" placeholder="【動画名】 https://www.bilibili.com/video/BV…/" required></textarea></label>
     <div class="playlist-url-actions"><button id="playlist-fetch" type="button" class="button secondary">リストを取得</button><button id="playlist-fetch-cancel" type="button" class="button secondary" disabled>取得を中断</button></div>
     <select id="playlist-sources" aria-label="追加元の再生リスト" class="hidden"></select>
-    <div id="playlist-navigation" class="playlist-navigation hidden"><button id="playlist-parent" type="button" class="button secondary">← 親のリストへ戻る</button><span id="playlist-path"></span></div>
-    <p id="playlist-message" class="status-detail" role="status" aria-live="polite">URLを貼り付けて「リストを取得」を押してください。</p>
-    <div id="playlist-selection-tools" class="selection-tools hidden"><button id="playlist-select-all" type="button" class="button secondary">表示中をすべて選択</button><button id="playlist-select-none" type="button" class="button secondary">選択をすべて解除</button><span id="playlist-selected-count"></span></div>
-    <label class="field">一覧の動画を検索<input id="playlist-video-filter" type="search" placeholder="曲名・動画番号で検索"></label><div id="playlist-videos" class="favorite-list"></div>`, async () => {
+    <div id="playlist-navigation" class="playlist-navigation hidden"><button id="playlist-parent" type="button" class="button secondary">← 前の一覧へ戻る</button><span id="playlist-path"></span></div>
+    <p id="playlist-message" class="status-detail" role="status" aria-live="polite"></p>
+    <div id="playlist-selection-tools" class="selection-tools hidden"><button id="playlist-select-all" type="button" class="button secondary">すべて選択</button><button id="playlist-select-none" type="button" class="button secondary">選択を解除</button><span id="playlist-selected-count"></span></div>
+    <input id="playlist-video-filter" class="set-input full hidden" type="search" placeholder="曲名で検索" aria-label="一覧の動画を検索"><div id="playlist-videos" class="favorite-list"></div>`, async () => {
     if (!browser.ready || !browser.selected.size) throw new Error('取得が完了してから、追加する動画にチェックしてください。');
     return AddSelected({ type: 'add-videos', videos: [...browser.selected].map(([url, title]) => ({ url, title, duration: browser.metadata?.get(url)?.duration })) }, destinations());
   }, '選択した動画を追加');
@@ -18,7 +18,7 @@ function PlaylistURL(prefill = {}) {
   const visibleVideos = () => (browser.current?.videos || []).filter(v => tree.Matches(`${browser.Title(v)} ${v.title} ${v.videoId}`, $('playlist-video-filter').value));
   const updateSelection = () => {
     const videos = visibleVideos();
-    $('playlist-selected-count').textContent = `この一覧 ${videos.filter(v => browser.selected.has(v.url)).length} / ${videos.length}本 · 合計 ${browser.selected.size}本`;
+    $('playlist-selected-count').textContent = `${browser.selected.size}本を選択中`;
     $('modal-submit').disabled = !browser.ready || !browser.selected.size;
   };
   const render = () => {
@@ -29,7 +29,7 @@ function PlaylistURL(prefill = {}) {
       checkbox.type = 'checkbox'; checkbox.checked = browser.selected.has(video.url); checkbox.disabled = browser.busy;
       checkbox.onchange = () => { checkbox.checked ? browser.selected.set(video.url, browser.Title(video)) : browser.selected.delete(video.url); updateSelection(); };
       const info = Element('span', '', `${index + 1}. ${video.title || video.videoId}`);
-      info.append(Element('small', '', `${video.videoId}${video.part > 1 ? ` · パート ${video.part}` : ''}${video.artist ? ` · ${video.artist}` : ''}`));
+      info.append(Element('small', '', [video.part > 1 ? `パート${video.part}` : '', video.artist].filter(Boolean).join('　')));
       label.append(checkbox, info);
       const details = Element('div', 'playlist-video-info'), field = Element('label', 'video-title-field', '追加する名前'), name = Element('input');
       name.type = 'text'; name.maxLength = 180; name.value = browser.titles.get(video.url) ?? video.title ?? ''; name.disabled = browser.busy;
@@ -46,10 +46,10 @@ function PlaylistURL(prefill = {}) {
     for (const [index, source] of browser.sources.entries()) { const option = Element('option', '', source.title); option.value = index; sourceSelect.append(option); }
     sourceSelect.value = Math.max(0, browser.sources.indexOf(rootSource)); sourceSelect.disabled = browser.busy;
     sourceSelect.classList.toggle('hidden', browser.sources.length < 2);
-    $('playlist-navigation').classList.toggle('hidden', !list);
+    $('playlist-navigation').classList.toggle('hidden', !list); $('playlist-video-filter').classList.toggle('hidden', !list);
     $('playlist-parent').disabled = !browser.parents.length;
     $('playlist-path').textContent = [...browser.parents, ...(list ? [list] : [])].map(p => p.source.title).join(' › ');
-    $('playlist-message').textContent = browser.message || 'URLを貼り付けて「リストを取得」を押してください。';
+    $('playlist-message').textContent = browser.message || '';
     $('playlist-fetch-cancel').disabled = !browser.busy;
     $('playlist-selection-tools').classList.toggle('hidden', !videos.length);
     $('playlist-select-all').disabled = browser.busy; $('playlist-select-none').disabled = browser.busy;
@@ -68,36 +68,24 @@ function PlaylistURL(prefill = {}) {
   if (prefill.url) { $('playlist-source-url').value = prefill.url; void browser.Search(prefill.url); }
 }
 function Transfer() {
-  OpenModal('プレイリストの出力・取り込み', `<p class="form-note">ライブラリ内のすべてのプレイリストを、親子関係と並び順を保って出力します。ログイン情報とアプリ設定は含みません。パスワードは不要です。</p>
-    <div class="share-options"><section class="share-option"><h3>プレイリスト情報のみ</h3><p class="share-purpose">主な用途：PC・スマホ間で情報を共有</p><p class="form-note">リスト名、親子関係、並び順、曲名、動画リンク、パート番号などを含めます。動画・音声ファイルとDLサムネイルは含めません。</p><button type="button" id="export-information" class="button primary">プレイリスト情報のみ出力</button><p class="form-note">JSON（標準）またはZIP。ローカル曲は登録情報のみです。</p></section>
-    <section class="share-option"><h3>DLデータ付き</h3><p class="share-purpose">主な用途：PC間で情報と保存データを共有</p><p class="form-note">上記の情報と、保存済みの動画・音声・サムネイルをZIPにまとめます。ローカルファイルも同梱します。</p><button type="button" id="export-media" class="button primary">DLデータを含めて出力</button><p class="form-note">未保存の曲はリンク情報を保持します。ローカルファイルの不足は完了時に件数を案内します。</p></section></div>
-    <p class="form-note">取り込みでは、取り込むリストと取り込み先の親を選べます。情報のみのJSON・ZIP、DLデータ付きZIP、旧形式に対応します。</p><button type="button" id="import-button" class="button secondary">JSON・ZIPを取り込む</button><p id="share-status" class="status-detail" role="status" aria-live="polite"></p>`, null, '保存', Settings);
-  const epoch = modalEpoch; let busy = false;
-  const valid = () => epoch === modalEpoch && $('modal').open;
-  const controls = () => { if (valid()) for (const id of ['export-information', 'export-media', 'import-button']) $(id).disabled = busy; };
-  const perform = task => Run(async () => {
-    if (busy) return;
-    busy = true; controls();
-    try { await task(); }
-    catch (error) { if (valid()) $('share-status').textContent = `処理を完了できませんでした。${error.message}`; throw error; }
-    finally { busy = false; controls(); }
-  });
-  const output = mode => perform(async () => {
-    $('share-status').textContent = '出力先を選んでください。ファイルを作成しています…';
+  const status = Element('p', 'set-note'); status.id = 'share-status'; status.setAttribute('role', 'status'); let busy = false;
+  const buttons = [], button = (label, className, run) => { const node = Button(label, `button ${className}`, () => perform(run)); buttons.push(node); return node; };
+  const output = mode => async () => {
+    status.textContent = '書き出しています…';
     const result = await api.exportLibrary({ mode }); if (!valid()) return;
-    if (!result) { $('share-status').textContent = '出力をキャンセルしました。'; return; }
-    const format = result.file?.toLowerCase().endsWith('.json') ? 'JSON' : 'ZIP';
-    const message = mode === 'information' ? `プレイリスト情報を${format}で出力しました。${result.omitted ? `ローカルファイル ${result.omitted}件は含めていません。` : ''}`
-      : `DLデータ付きZIPを出力しました。保存済み動画・音声 ${result.downloaded || 0}件を同梱しました。${result.missing ? `見つからないローカルファイル：${result.missing}件。` : ''}`;
-    $('share-status').textContent = message; Toast(message);
-  });
-  $('export-information').onclick = () => output('information'); $('export-media').onclick = () => output('media');
-  $('import-button').onclick = () => perform(async () => {
-    $('share-status').textContent = '取り込むファイルを選んでください。内容を確認しています…';
-    const result = await api.importLibrary();
-    if (!result) { if (valid()) $('share-status').textContent = '取り込みをキャンセルしました。'; return; }
-    if (!valid()) { await api.cancelImport(result.id); return; }
-    ImportSelection(result);
+    if (!result) { status.textContent = ''; return; }
+    status.textContent = mode === 'information' ? `書き出しました。${result.omitted ? `PCのファイル${result.omitted}件は、曲の情報だけが入っています。` : ''}` : `動画・音声${result.downloaded || 0}件と一緒に書き出しました。${result.missing ? `見つからないファイルが${result.missing}件ありました。` : ''}`;
+  };
+  SettingsPage('書き出しと取り込み',
+    SettingsGroup('書き出す（すべてのプレイリスト）', SettingsRow('プレイリストだけ', 'リスト名、階層、並び順、曲名、動画のURLを書き出します。ほかのPCやスマートフォンへ移すときに使います。', button('書き出す', 'secondary', output('information'))),
+      SettingsRow('動画と音声も一緒に', '保存済みの動画・音声・サムネイルと、PCから追加したファイルもZIPに入れます。', button('書き出す', 'secondary', output('media')))),
+    SettingsGroup('取り込む', SettingsRow('書き出したファイル（JSON・ZIP）', '', button('ファイルを選ぶ', 'secondary', async () => {
+      const result = await api.importLibrary(); if (!result) return; if (!valid()) { await api.cancelImport(result.id); return; } ImportSelection(result);
+    }))), status);
+  const epoch = modalEpoch, valid = () => epoch === modalEpoch && $('modal').open;
+  const perform = task => Run(async () => {
+    if (busy) return; busy = true; for (const node of buttons) node.disabled = true;
+    try { await task(); } catch (error) { if (valid()) status.textContent = `完了できませんでした。${error.message}`; throw error; } finally { busy = false; for (const node of buttons) node.disabled = false; }
   });
 }
 function ImportSelection(plan) {
@@ -105,7 +93,7 @@ function ImportSelection(plan) {
   let picker, destination, importing = false;
   const commit = async ids => {
     if (importing) return false;
-    if (!ids.length) throw new Error('取り込むプレイリストにチェックしてください。');
+    if (!ids.length) throw new Error('取り込むリストにチェックしてください。');
     const epoch = modalEpoch, prevCancel = cancelModal;
     cancelModal = null;
     importing = true; $('archive-import-all').disabled = true;
@@ -115,25 +103,26 @@ function ImportSelection(plan) {
       state = result.state;
       if (sameModal) { allListsView = false; tree.ExpandTo(state, state.activePlaylistId, expandedLists); }
       Render();
-      Toast(`${result.imported}リストを親子関係を保って取り込みました。${result.ancestors ? `祖先 ${result.ancestors}リストは階層を保つために追加しました。` : ''}${result.downloaded ? `保存済み動画・音声 ${result.downloaded}件を復元しました。` : ''}${result.missing ? `ファイル不足：${result.missing}件。` : ''}${result.omitted ? `ローカル曲 ${result.omitted}件は登録情報のみ取り込みました。` : ''}`);
+      Toast(`リストを${result.imported}個取り込みました。${result.downloaded ? `動画・音声${result.downloaded}件も取り込みました。` : ''}${result.missing ? `見つからないファイルが${result.missing}件ありました。` : ''}${result.omitted ? `PCのファイル${result.omitted}件は、曲の情報だけ取り込みました。` : ''}`);
       if (!sameModal) return false;
     } catch (error) {
       if (epoch === modalEpoch && $('modal').open) cancelModal = prevCancel;
       throw error;
     } finally { importing = false; if ($('archive-import-all')) $('archive-import-all').disabled = false; }
   };
-  OpenModal('取り込むプレイリストを選択', '<p id="archive-content-summary" class="form-note"></p><p class="form-note">親を選ぶと子孫もまとめて取り込みます。子だけを選んでも元の祖先を構造として残します。未選択の祖先の曲や、無関係な兄弟は取り込みません。同名リストは別名で追加します。</p><div class="field"><span>取り込み先の親プレイリスト</span><div id="archive-parent"></div></div><label class="field">取り込むリストを検索<input id="archive-search" type="search" placeholder="プレイリスト名を検索"></label><div class="settings-actions"><button id="archive-select-all" type="button" class="button secondary">すべて選択</button><button id="archive-select-none" type="button" class="button secondary">選択を解除</button><button id="archive-import-all" type="button" class="button primary">すべて取り込む</button></div><p id="archive-selection-summary" class="form-note" role="status"></p><div id="archive-lists" class="archive-lists"></div>', () => commit(picker.get()), '選択したリストを取り込む');
-  $('archive-content-summary').textContent = plan.mode === 'information' ? '情報のみ：動画・音声ファイルとDLサムネイルは含まれていません。ローカル曲は登録情報のみです。' : plan.mode === 'media' ? 'DLデータ付き：同梱された動画・音声・サムネイルとローカルファイルを復元します。' : '既存形式のプレイリストを取り込みます。';
+  OpenModal('プレイリストを取り込む', '<p id="archive-content-summary" class="form-note"></p><div><p class="settings-group-title">取り込み先</p><div id="archive-parent"></div></div><div><p id="archive-lists-label" class="settings-group-title">取り込むリスト</p><input id="archive-search" class="set-input full" type="search" placeholder="リスト名で検索" aria-label="取り込むリストを検索"></div><div class="settings-actions"><button id="archive-select-all" type="button" class="button secondary">すべて選択</button><button id="archive-select-none" type="button" class="button secondary">選択を解除</button><button id="archive-import-all" type="button" class="button secondary">すべて取り込む</button></div><p id="archive-selection-summary" class="form-note" role="status"></p><div id="archive-lists" class="archive-lists"></div>', () => commit(picker.get()), '選択したリストを取り込む');
+  $('archive-content-summary').textContent = plan.mode === 'information' ? '曲の情報だけのファイルです。動画・音声は入っていません。' : plan.mode === 'media' ? '動画・音声も一緒に取り込みます。' : '';
+  $('archive-lists-label').append(TipButton('リストを選ぶと、中のリストも一緒に選ばれます。中のリストだけを選ぶと、上のリストは名前だけ取り込みます。同じ名前のリストがあるときは、別の名前で追加します。'));
   cancelModal = () => api.cancelImport(plan.id);
-  destination = window.FavecusParentPicker($('archive-parent'), state, { selected: null, label: '取り込み先の親を検索', ...PickerThumbOptions($('archive-parent')) });
+  destination = window.FavecusParentPicker($('archive-parent'), state, { selected: null, label: 'リスト名で検索', ...PickerThumbOptions($('archive-parent')) });
   const summary = () => {
     const value = tree.Selection(incoming, [...selected]);
-    $('archive-selection-summary').textContent = `取り込み ${value.playlists.length}リスト · 曲を含む ${value.contentIds.length}リスト${value.ancestorIds.length ? ` · 構造のみ ${value.ancestorIds.length}リスト` : ''}`;
+    $('archive-selection-summary').textContent = `${value.playlists.length - value.ancestorIds.length}個を選択中${value.ancestorIds.length ? `（ほかに${value.ancestorIds.length}個は、名前だけ取り込みます）` : ''}`;
   };
   const render = () => {
     $('archive-lists').replaceChildren();
     picker = window.FavecusTreeView($('archive-lists'), incoming, { selected, expanded, checkboxes: true, selectChildren: true, query: $('archive-search').value,
-      count: p => `${p.count}曲${p.downloaded ? ` · 保存済み${p.downloaded}件` : ''}${p.sameName ? '（同名あり）' : ''}`, onChange: summary }); summary();
+      count: p => `${p.count}曲${p.downloaded ? `（保存済み${p.downloaded}件）` : ''}${p.sameName ? '　同じ名前あり' : ''}`, onChange: summary }); summary();
   };
   $('archive-search').oninput = render;
   $('archive-select-all').onclick = () => { for (const p of plan.playlists) selected.add(p.id); render(); };
