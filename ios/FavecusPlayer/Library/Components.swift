@@ -186,6 +186,8 @@ struct SongRow: View {
     let listId: String
     let library: LibraryActions
     var number: Int?
+    /// 曲を選んでいる間の、選んだ印。nil なら出さない。
+    var mark: Bool?
     /// 2行目。nil なら曲の長さ。
     var detail: String?
     /// そのリストの画面の行。
@@ -241,6 +243,7 @@ private struct SongRowContent: View {
         let status = self.status(key: key, playable: playable)
         let saving = status == "保存中" ? ["audio", "video"].first { kind in key.flatMap { downloads?.record(key: $0, kind: kind) }?.state.inProgress == true } : nil
         HStack(spacing: 10) {
+            if let mark = row.mark { CheckMark(on: mark) }
             HStack(spacing: 10) {
                 if let number = row.number {
                     Text("\(number)").font(.system(size: 12)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
@@ -274,11 +277,13 @@ private struct SongRowContent: View {
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isButton)
 
-            Button(action: showMenu) {
-                Image(systemName: "ellipsis").foregroundStyle(Theme.muted).frame(width: 44, height: 44).contentShape(Rectangle()).popupAnchor(anchor)
+            if row.mark == nil {
+                Button(action: showMenu) {
+                    Image(systemName: "ellipsis").foregroundStyle(Theme.muted).frame(width: 44, height: 44).contentShape(Rectangle()).popupAnchor(anchor)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("曲のメニュー")
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("曲のメニュー")
         }
         .frame(minHeight: 64)
         .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 8))

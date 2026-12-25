@@ -218,7 +218,7 @@ struct WhereMenu: View {
         VStack(alignment: .leading, spacing: 0) {
             if let playParent {
                 PopupItem("「\(playParent.name)」を全部再生", icon: "play.fill") { playParent.run(false) }
-                PopupItem("「\(playParent.name)」をシャッフル再生", icon: "shuffle") { playParent.run(true) }
+                PopupItem("「\(playParent.name)」をシャッフル", icon: "shuffle") { playParent.run(true) }
                 PopupDivider()
             }
             ForEach(document.children(of: above.last)) { list in

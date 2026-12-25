@@ -64,7 +64,7 @@ final class Popup: ObservableObject {
         popover.delegate = next
         popover.sourceView = top.view
         popover.sourceRect = source.convert(source.bounds, to: top.view)
-        popover.permittedArrowDirections = .any
+        popover.permittedArrowDirections = Self.directions(for: next.preferredContentSize, around: source.convert(source.bounds, to: window), in: window)
         popover.backgroundColor = UIColor(Theme.popup)
         controller = next
         closing = false
@@ -74,6 +74,17 @@ final class Popup: ObservableObject {
         Task { @MainActor [weak self] in
             if next.presentingViewController == nil { self?.finished(next) }
         }
+    }
+
+    /// 中身がそのまま収まる向き。どこにも収まらないときは上下（中身を縦に送れる）。横は、幅が足りないと中身が狭くなる。
+    private static func directions(for size: CGSize, around rect: CGRect, in window: UIWindow) -> UIPopoverArrowDirection {
+        let area = window.bounds.inset(by: window.safeAreaInsets).insetBy(dx: 10, dy: 10), arrow: CGFloat = 14
+        var found: UIPopoverArrowDirection = []
+        if area.maxY - rect.maxY - arrow >= size.height { found.insert(.up) }
+        if rect.minY - area.minY - arrow >= size.height { found.insert(.down) }
+        if rect.minX - area.minX - arrow >= size.width { found.insert(.right) }
+        if area.maxX - rect.maxX - arrow >= size.width { found.insert(.left) }
+        return found.isEmpty ? [.up, .down] : found
     }
 
     fileprivate func willClose(_ closed: PopupController) {
@@ -147,12 +158,11 @@ private final class PopupHeight {
 
 private struct PopupFrame: View {
     let content: AnyView
-    let width: CGFloat
     let height: PopupHeight
 
     var body: some View {
         ScrollView {
-            PopupContent(content: content, width: width)
+            PopupContent(content: content)
                 .background(GeometryReader { proxy in
                     Color.clear
                         .onAppear { height.changed?(proxy.size.height) }
@@ -168,7 +178,8 @@ private struct PopupFrame: View {
 
 private struct PopupContent: View {
     let content: AnyView
-    let width: CGFloat
+    /// 先に大きさを測るときだけ渡す。出したあとは、枠の幅に合わせる（枠が狭くなっても、端が切れない）。
+    var width: CGFloat?
 
     var body: some View {
         content
@@ -176,6 +187,7 @@ private struct PopupContent: View {
             .foregroundStyle(Theme.text)
             .padding(6)
             .frame(width: width, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -190,7 +202,7 @@ private final class PopupController: UIHostingController<PopupFrame>, UIPopoverP
         contentWidth = width
         self.maxHeight = maxHeight
         let height = PopupHeight()
-        super.init(rootView: PopupFrame(content: content, width: width, height: height))
+        super.init(rootView: PopupFrame(content: content, height: height))
         overrideUserInterfaceStyle = .dark
         view.backgroundColor = UIColor(Theme.popup)
         // 出したあとに大きさが変わって見えないよう、先に測る

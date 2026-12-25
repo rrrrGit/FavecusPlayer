@@ -338,7 +338,7 @@ private struct PickSongsSheet: View {
     var body: some View {
         let words = PlaylistEntryFilter.normalize(query).split(whereSeparator: \.isWhitespace).map(String.init)
         let found = words.isEmpty ? all : all.filter { row in words.allSatisfy { row.words.contains($0) } }
-        SheetPage(title: "「\(store.document?.playlist(listId)?.name ?? "")」に追加", confirm: picked.isEmpty ? "追加" : "\(picked.count)曲を追加", enabled: !picked.isEmpty, action: run) {
+        SheetPage(title: "曲を選ぶ", confirm: picked.isEmpty ? "追加" : "\(picked.count)曲を追加", enabled: !picked.isEmpty, action: run) {
             SearchField(prompt: "曲名・リスト名で検索", text: $query)
             if found.isEmpty { Note(words.isEmpty ? "ほかのリストに曲はありません。" : "見つかりませんでした。") }
             LazyVStack(spacing: 0) {

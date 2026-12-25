@@ -267,7 +267,7 @@ struct PlaylistDetail: View {
     private func showPlaces(_ anchor: PopupAnchor) {
         guard let document = store.document else { return }
         let above = playableAbove.map { above in (name: above.name, run: { (shuffled: Bool) in playAbove(above.id, shuffled: shuffled) }) }
-        Popup.show(from: anchor, width: 250, maxHeight: 440) {
+        Popup.show(from: anchor, width: 270, maxHeight: 440) {
             WhereMenu(document: document, listId: parentId, playParent: above) { chain in library.reveal(chain, nil) }
         }
     }
@@ -356,19 +356,17 @@ struct PlaylistDetail: View {
     private func songRow(_ entry: EntryItem, owner: String, number: Int?, above: PlaylistItem?) -> some View {
         let selecting = mode == .selecting, on = selection.contains(entry.id)
         let playInAbove = above.map { above in (name: above.name, run: { playAbove(above.id, entryId: entry.id) }) }
-        return HStack(spacing: 10) {
-            if selecting { CheckMark(on: on) }
-            SongRow(entry: entry, scope: parentId, listId: owner, library: library, number: selecting ? nil : number, inList: owner == parentId, places: places[entry.id] ?? [], playInParent: playInAbove)
-                .allowsHitTesting(!selecting) // 選んでいる間は、行を押すと、選ぶ・外すだけ（再生しない）
-        }
-        .overlay {
-            if selecting {
-                Button { if on { selection.remove(entry.id) } else { selection.insert(entry.id) } } label: { Color.clear.contentShape(Rectangle()) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(entry.title)
-                    .accessibilityAddTraits(on ? .isSelected : [])
+        // 行をHStackなどで包まない（行の背景と余白の指定が、一覧まで届かなくなる）
+        return SongRow(entry: entry, scope: parentId, listId: owner, library: library, number: selecting ? nil : number, mark: selecting ? on : nil, inList: owner == parentId, places: places[entry.id] ?? [], playInParent: playInAbove)
+            .allowsHitTesting(!selecting) // 選んでいる間は、行を押すと、選ぶ・外すだけ（再生しない）
+            .overlay {
+                if selecting {
+                    Button { if on { selection.remove(entry.id) } else { selection.insert(entry.id) } } label: { Color.clear.contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(entry.title)
+                        .accessibilityAddTraits(on ? .isSelected : [])
+                }
             }
-        }
     }
 
     // MARK: 選んだ曲の操作

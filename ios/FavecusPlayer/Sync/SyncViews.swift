@@ -152,7 +152,7 @@ struct SyncSetupPage: View {
         SettingsPage("接続の設定") {
             if let message = work.message { SyncProblem(message: message) }
             RowGroup("接続先（Supabase）") {
-                field("Project URL") { TextField("https://xxxx.supabase.co", text: $url).keyboardType(.URL) }
+                field("Project URL") { TextField("", text: $url, prompt: Text(verbatim: "https://xxxx.supabase.co")).keyboardType(.URL) }
                 field("公開キー（anon / publishable）") { SecureField(status.configured ? "保存済み" : "", text: $key) }
                 Note("service_roleキーとsecretキーは入力しないでください。", warning: true)
                 Button("接続先を保存") { work.run { try await saveConnection() } }
