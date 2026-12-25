@@ -593,8 +593,10 @@ final class DownloadService: ObservableObject, MediaProvider {
         let token = UUID()
         let task = Task { [weak self] in
             guard let self else { return }
-            await self.begin(key: item.key, kind: item.kind, url: item.url, title: item.entry.title, height: item.height, audioForStillVideo: item.audioForStillVideo)
-            if self.running[recordId]?.token == token { self.running[recordId] = nil }
+            await self.begin(key: item.key, kind: item.kind, url: item.url, title: item.entry.title, height: item.height, audioForStillVideo: item.audioForStillVideo, runningToken: token)
+            for id in [recordId, "\(item.key)|audio"] where self.running[id]?.token == token {
+                self.running[id] = nil
+            }
             let stillInTransfers = self.transfers.jobs().contains { job in
                 job.key == item.key && (job.kind == item.kind || (item.audioForStillVideo && job.kind == "audio"))
             }
@@ -728,18 +730,19 @@ final class DownloadService: ObservableObject, MediaProvider {
         batchTrackIds.removeAll()
         let targets = batchTargets
         batchTargets = []
-        // 始めたときの対象・形式で取り消す（entryKeys 未計算だった曲は進行中の全同形式レコードも確認）
+        // 始めたときの対象・形式で取り消す（1枚絵判定で video → audio に切り替わった進行分も含める）
+        let kindsToCancel: Set<String> = batchKind == "video" ? ["video", "audio"] : [batchKind]
         for entry in targets where entry.type == "bilibili" {
             if let key = entryKeys[entry.id] {
-                if record(key: key, kind: batchKind)?.state.inProgress == true || running["\(key)|\(batchKind)"] != nil {
-                    cancel(key: key, kind: batchKind)
+                for kind in kindsToCancel where record(key: key, kind: kind)?.state.inProgress == true || running["\(key)|\(kind)"] != nil {
+                    cancel(key: key, kind: kind)
                 }
             }
         }
-        for (id, entry) in running where id.hasSuffix("|\(batchKind)") {
+        for (id, entry) in running where kindsToCancel.contains(where: { id.hasSuffix("|\($0)") }) {
             entry.task.cancel()
         }
-        for job in transfers.jobs() where job.kind == batchKind {
+        for job in transfers.jobs() where kindsToCancel.contains(job.kind) {
             cancel(key: job.key, kind: job.kind)
         }
     }
@@ -939,7 +942,7 @@ final class DownloadService: ObservableObject, MediaProvider {
         return record(key: key, kind: kind)?.state.inProgress == true || savedFile(key: key, kind: kind) != nil
     }
 
-    private func begin(key: String, kind: String, url: String, title: String, height: Int = 720, attempt: Int = 0, reuseAudio: Bool = true, audioForStillVideo: Bool = false, preferHevc: Bool? = nil, hevcFailure: String? = nil) async {
+    private func begin(key: String, kind: String, url: String, title: String, height: Int = 720, attempt: Int = 0, reuseAudio: Bool = true, audioForStillVideo: Bool = false, preferHevc: Bool? = nil, hevcFailure: String? = nil, runningToken: UUID? = nil) async {
         let initialId = "\(key)|\(kind)"
         let useHevc = kind == "video" && (preferHevc ?? Self.preferHEVCEnabled)
         var effectiveKind = kind
@@ -975,7 +978,12 @@ final class DownloadService: ObservableObject, MediaProvider {
                 }
             }
             try Task.checkCancellation()
-            Task { if await self.ensureFrame(key: key, url: url, coverURL: media.thumbnailURL) { self.batchStopped = true } }
+            Task {
+                if await self.ensureFrame(key: key, url: url, coverURL: media.thumbnailURL) {
+                    self.batchStopped = true
+                    self.clearPendingQueueOnStop()
+                }
+            }
             guard media.layout == "dash" || media.layout == "muxed" else { throw DownloadError.message("この形式（分割された配信）は、保存に対応していません。") }
 
             // 1枚絵（ほぼ静止画）動画の自動判別：該当すれば映像を省き音声のみ（M4A）で保存する。
@@ -1006,8 +1014,12 @@ final class DownloadService: ObservableObject, MediaProvider {
                 if isStill == true {
                     try? await catalog.remove(key: key, kind: "video")
                     await publish()
-                    if savedFile(key: key, kind: "audio") != nil || self.record(key: key, kind: "audio")?.state.inProgress == true {
+                    if savedFile(key: key, kind: "audio") != nil || self.record(key: key, kind: "audio")?.state.inProgress == true || running["\(key)|audio"] != nil {
                         return
+                    }
+                    if let token = runningToken, let active = running["\(key)|video"], active.token == token {
+                        running["\(key)|video"] = nil
+                        running["\(key)|audio"] = active
                     }
                     effectiveKind = "audio"
                     chosenStreams = [media.streams[1]]

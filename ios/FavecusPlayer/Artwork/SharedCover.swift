@@ -20,11 +20,17 @@ enum SharedCover {
 
         /// 場面（秒・割合）から。
         init(seconds: Double, crop: [Double]?) {
-            func rounded(_ value: Double) -> Int { Int((value * Double(SharedCover.unit)).rounded()) }
-            at = rounded(seconds)
-            guard let crop, crop.count == 4 else { return }
-            let from = crop.prefix(2).map { min(SharedCover.unit - 1, max(0, rounded($0))) }
-            self.crop = from + (0..<2).map { min(SharedCover.unit - from[$0], max(1, rounded(crop[$0 + 2]))) }
+            func rounded(_ value: Double, low: Int, high: Int) -> Int {
+                guard value.isFinite else { return low }
+                let scaled = (value * Double(SharedCover.unit)).rounded()
+                if scaled <= Double(low) { return low }
+                if scaled >= Double(high) { return high }
+                return Int(scaled)
+            }
+            at = rounded(seconds, low: 0, high: SharedCover.maxAt)
+            guard let crop, crop.count == 4, crop.allSatisfy(\.isFinite) else { return }
+            let from = crop.prefix(2).map { rounded($0, low: 0, high: SharedCover.unit - 1) }
+            self.crop = from + (0..<2).map { rounded(crop[$0 + 2], low: 1, high: SharedCover.unit - from[$0]) }
         }
 
         /// 動画の場面なら、その時刻（秒）と切り抜く範囲（割合）。公開されているサムネイルなら nil。

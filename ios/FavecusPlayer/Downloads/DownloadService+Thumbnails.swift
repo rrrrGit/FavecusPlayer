@@ -276,7 +276,10 @@ extension DownloadService {
     func noteNetworkFailure(refused: Bool, scene: Bool) {
         let state = thumbnailRefresh
         if scene { state.sceneFailures += 1 } else { state.coverFailures += 1 }
-        if refused { state.refused = true }
+        if refused {
+            state.refused = true
+            artwork?.scenesOff = true
+        }
         if refused || max(state.coverFailures, state.sceneFailures) >= Self.maxNetworkFailures { state.networkOff = true }
     }
 

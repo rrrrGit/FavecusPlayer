@@ -35,18 +35,26 @@ extension DownloadService {
         if artwork.isJudged(key, hasVideo: savedVideo != nil) || (savedVideo == nil && artwork.hasCover(for: key)) { return false }
         // 取得に失敗した動画は、60秒のあいだ同じ要求を繰り返さない
         if let failedAt = frameFailures[key], Date().timeIntervalSince(failedAt) < 60 { return false }
+        let wasScenesOff = artwork.scenesOff
         var resolvedCover = coverURL
         if !artwork.hasCover(for: key), resolvedCover == nil {
             do {
                 resolvedCover = try await bilibili.info(url: url).thumbnailURL
             } catch {
-                if (error as? BilibiliError)?.stopBatch == true { return true }
+                if (error as? BilibiliError)?.stopBatch == true {
+                    noteNetworkFailure(refused: true, scene: false)
+                    return true
+                }
             }
         }
         if let file = savedVideo {
             await artwork.prepareForDownloadedVideo(file: file, key: key, coverURL: resolvedCover)
         } else {
             await artwork.fetch(key: key, urlString: resolvedCover)
+        }
+        if !wasScenesOff, artwork.scenesOff {
+            noteNetworkFailure(refused: true, scene: false)
+            return true
         }
         if !artwork.hasImage(for: key) { frameFailures[key] = Date() }
         return false

@@ -545,8 +545,15 @@ final class ArtworkStore: ObservableObject {
         referer: String? = nil
     ) async {
         await waitForWork(on: key)
-        if hasCheckedCover(key) { return }
-        await choose(ThumbnailRequest(coverURL: coverURL, duration: duration, probeVideo: probeVideo, thumbnailVideo: thumbnailVideo, referer: referer, wait: coverURL == nil), for: key)
+        let pending = pendingShared(key, hasVideo: false)
+        let checked = hasCheckedCover(key) && pending?.view != .cover
+        if checked {
+            let pick = picks[key]
+            let canProbe = !scenesOff && (probeVideo != nil || thumbnailVideo != nil)
+            let needsProbe = canProbe && pick?.found == nil && pick?.scanned != true && pick?.probed != true && (pick?.currentView == nil || pick?.currentView == .cover)
+            if !needsProbe, pending == nil { return }
+        }
+        await choose(ThumbnailRequest(coverURL: checked ? nil : coverURL, duration: duration, probeVideo: probeVideo, thumbnailVideo: thumbnailVideo, referer: referer, wait: !checked && coverURL == nil), for: key)
     }
 
     /// 動画ファイルの曲（ローカル）のサムネイル。戻り値：画像があるとき true。force：決め終えていても、選び直す。

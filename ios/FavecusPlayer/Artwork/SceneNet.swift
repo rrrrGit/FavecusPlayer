@@ -106,7 +106,9 @@ final class SceneNet {
                 }
             }
         }
-        for band in 0..<bands { for j in 0..<channels { pooled[band * channels + j] /= counts[band] } }
+        for band in 0..<bands where counts[band] > 0 {
+            for j in 0..<channels { pooled[band * channels + j] /= counts[band] }
+        }
         let hidden = apply(pooled, net.hidden).map { $0 < 0 ? $0 * leak : $0 }
         return apply(hidden, net.output).map { 1 / (1 + exp(-Double($0))) }
     }

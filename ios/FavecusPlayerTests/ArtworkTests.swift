@@ -1272,4 +1272,41 @@ final class ArtworkTests: XCTestCase {
         let summary = await store.cacheSummaryAsync()
         XCTAssertEqual(summary.files, 1, "キャッシュ画像は1曲1枚のまま膨れない")
     }
+
+    func testAudioSaveProbesStreamAfterPrefetchedCoverLacksTitleOrPersonAndGuardsOverflow() async throws {
+        let coversDir = directory.appendingPathComponent("covers", isDirectory: true)
+        let folder = directory.appendingPathComponent("probe-tmp", isDirectory: true)
+        for dir in [coversDir, folder] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+        let dash = try Data(contentsOf: XCTUnwrap(Bundle(for: ArtworkTests.self).url(forResource: "scene-dash", withExtension: "mp4")))
+        let plainCover = try XCTUnwrap(pattern(320, 180).jpegData(compressionQuality: 0.85))
+        StubProtocol.install { request in
+            switch (request.url?.host, request.url?.path ?? "") {
+            case ("i0.hdslb.com", "/plain.jpg"): return (200, plainCover)
+            case ("a.bilivideo.com", "/scene.m4s"): return Self.part(of: dash, for: request)
+            default: return (404, Data())
+            }
+        }
+        let store = ArtworkStore(directory: coversDir, configuration: StubProtocol.session().configuration)
+        let key = "bili:BV1probeaftr:p1"
+        await store.fetch(key: key, urlString: "https://i0.hdslb.com/plain.jpg")
+        XCTAssertTrue(store.hasCheckedCover(key))
+        XCTAssertNil(store.pick(for: key)?.found)
+
+        await store.prepareForDownloadedAudio(key: key, coverURL: "https://i0.hdslb.com/plain.jpg", duration: 4, probeVideo: sceneDash, thumbnailVideo: sceneDash)
+        let probeRequests = StubProtocol.requests.filter { $0.url?.host == "a.bilivideo.com" }.count
+        XCTAssertGreaterThan(probeRequests, 0, "表紙を事前取得済みでも題名・人物がなければ音声保存完了時に配信を部分取得して調べる")
+        XCTAssertEqual(store.pick(for: key)?.probed, true)
+        XCTAssertEqual(StubProtocol.requests.filter { $0.url?.host == "i0.hdslb.com" }.count, 1, "確認済みの表紙自体は再取得しない")
+
+        await store.prepareForDownloadedAudio(key: key, coverURL: "https://i0.hdslb.com/plain.jpg", duration: 4, probeVideo: sceneDash, thumbnailVideo: sceneDash)
+        XCTAssertEqual(StubProtocol.requests.filter { $0.url?.host == "a.bilivideo.com" }.count, probeRequests, "調べ終えた曲は繰り返さない")
+
+        // 非有限値や Int.max 境界でもトラップしない
+        let nanView = SharedCover.View(seconds: .nan, crop: [.infinity, -1, 2, .nan])
+        XCTAssertEqual(nanView.at, 0)
+        XCTAssertNil(nanView.crop)
+        let hugeStream = ThumbnailVideoStream(urls: ["https://a.bilivideo.com/scene.m4s"], height: 1080, initStart: 0, initEnd: Int.max, indexStart: 0, indexEnd: 10)
+        let hugeClips = await DashFrameFetcher.fetchClips(stream: hugeStream, referer: nil, times: [1.0], folder: folder, configuration: StubProtocol.session().configuration)
+        XCTAssertTrue(hugeClips.items.isEmpty)
+    }
 }

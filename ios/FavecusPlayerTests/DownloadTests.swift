@@ -1533,4 +1533,59 @@ final class DownloadRegressionTests: XCTestCase {
         XCTAssertNil(MediaHeaders.contentRangeTotal("bytes 50-98/100", allowNonZeroStart: true), "末尾不足は拒否する")
         XCTAssertNil(MediaHeaders.contentRangeTotal("bytes 100-99/100", allowNonZeroStart: true))
     }
+
+    func testStillImageFallbackToAudioSurvivesReconcileAndCancelsViaBatchCancelAll() async throws {
+        let audio = try makeAudio(seconds: 4)
+        let video = try await makeVideo(seconds: 4)
+        let (service, _) = try environment(Fixture(audio: audio, video: video, duration: 4))
+        let view: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "duration": 4, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 4]]]]
+        let play: [String: Any] = [
+            "code": 0,
+            "data": [
+                "dash": [
+                    "audio": [["id": 30280, "bandwidth": 64000, "codecs": "mp4a.40.2", "baseUrl": "https://upos.bilivideo.com/a/30280.m4s", "size": audio.count]],
+                    "video": [
+                        ["id": 16, "height": 360, "bandwidth": 200000, "codecs": "avc1.64001e", "baseUrl": "https://upos.bilivideo.com/v/360.m4s", "size": video.count, "segment_base": ["initialization": "0-100", "index_range": "101-200"]],
+                        ["id": 64, "height": 720, "bandwidth": 500000, "codecs": "avc1.640028", "baseUrl": "https://upos.bilivideo.com/v/64.m4s", "size": video.count, "segment_base": ["initialization": "0-100", "index_range": "101-200"]]
+                    ]
+                ],
+                "timelength": 4000
+            ]
+        ]
+        let lock = NSLock()
+        nonisolated(unsafe) var failAudioOnce = false
+        StubProtocol.install { request in
+            switch (request.url?.host, request.url?.path ?? "") {
+            case ("api.bilibili.com", "/x/web-interface/view"): return (200, try! JSONSerialization.data(withJSONObject: view))
+            case ("api.bilibili.com", "/x/player/playurl"): return (200, try! JSONSerialization.data(withJSONObject: play))
+            case ("upos.bilivideo.com", let media) where media.hasPrefix("/a/"):
+                let fail = lock.withLock { failAudioOnce }
+                return fail ? (503, Data()) : (200, audio)
+            case ("upos.bilivideo.com", let media) where media.hasPrefix("/v/"): return (200, video)
+            default: return (404, Data())
+            }
+        }
+        service.stillImageDetector = { _, _, _ in
+            try await Task.sleep(nanoseconds: 80_000_000)
+            return true
+        }
+        await service.start()
+        let key = try await requireKey(service)
+
+        // 1) 1枚絵判定〜音声保存への切替途中に reconcile が走っても誤って失敗にならない
+        service.saveAll(entries: [entry], kind: "video", height: 720, audioForStillVideo: true)
+        try await Task.sleep(nanoseconds: 40_000_000)
+        await service.reconcile(idleFor: 45)
+        let saved = try await wait(service, key: key, kind: "audio", [.completed, .failed])
+        XCTAssertEqual(saved.state, .completed, saved.message ?? "")
+        await service.remove(key: key, kind: "audio")
+
+        // 2) video バッチで audio に切り替わった進行中ジョブも cancelAll() で取り消せる
+        lock.withLock { failAudioOnce = true }
+        service.saveAll(entries: [entry], kind: "video", height: 720, audioForStillVideo: true)
+        _ = try await wait(service, key: key, kind: "audio", [.preparing, .downloading])
+        service.cancelAll()
+        let cancelled = try await wait(service, key: key, kind: "audio", [.cancelled, .completed, .failed])
+        XCTAssertEqual(cancelled.state, .cancelled)
+    }
 }

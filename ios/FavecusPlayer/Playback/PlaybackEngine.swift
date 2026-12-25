@@ -240,9 +240,9 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         }
     }
 
-    /// PiP 終了時に音声を継続してよいか（再生中の曲があり、明示的な一時停止・末尾停止・起動直後復元待ちではない）。
+    /// PiP 終了時に音声を継続してよいか（再生中の曲が読み込まれているか準備中であり、明示的な一時停止・末尾停止・起動直後復元待ちではない）。
     var canContinueAfterPiPStop: Bool {
-        current != nil && !explicitlyPaused && !endedAtTail && !restoredPending
+        current != nil && !explicitlyPaused && !endedAtTail && !restoredPending && (isPreparing || (loadedSession == playSession && loadedSession != 0))
     }
 
     /// アプリ側で一時停止したあと、PiP の ▶ で再開したときは、明示的な一時停止を解除する（PiP はエンジンの resume を通らない）。
@@ -882,6 +882,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
                   !fileName.contains("/"),
                   !fileName.contains("\\"),
                   !fileName.contains("..") else {
+                cancelPiPContinuation()
                 videoMode = false
                 onMediaReleased?()
                 return
@@ -896,6 +897,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
             }
         } else {
             guard let provider else {
+                cancelPiPContinuation()
                 videoMode = false
                 onMediaReleased?()
                 return
@@ -907,6 +909,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
             catch {
                 guard mine == generation else { return }
                 isPreparing = false
+                cancelPiPContinuation()
                 videoMode = false
                 onMediaReleased?()
                 onlineFailed(error)

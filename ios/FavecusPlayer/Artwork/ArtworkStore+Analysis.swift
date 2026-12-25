@@ -14,6 +14,7 @@ extension ArtworkStore {
         var rule = ThumbnailRule.version
         var found: ThumbnailRule.Found?
         var scanned = false
+        var probed: Bool?
         var published: Bool?
         var wait: Bool?
         var rough: Double?
@@ -119,9 +120,11 @@ extension ArtworkStore {
         if let file = request.file, let video = await SceneScan.open(file) { sources = SceneScan.parts(of: video) }
         guard var choice = await SceneScan.choose(image: cover, official: isOfficial, sources: sources) else { return nil }
         let scanned = choice.scanned
+        var probed = false
         if request.file == nil, choice.found == nil, !refused, let stream = request.probeVideo ?? request.thumbnailVideo {
             let clips = await DashFrameFetcher.fetchClips(stream: stream, referer: request.referer, times: ThumbnailRule.probeTimes(duration: request.duration), folder: folder, configuration: configuration)
             refused = clips.refused
+            if !clips.failed { probed = true }
             for clip in clips.items { if let video = await SceneScan.open(clip.file) { sources.append(SceneScan.Source(video: video, offset: clip.start)) } }
             if !sources.isEmpty {
                 guard let again = await SceneScan.choose(image: cover, official: isOfficial, sources: sources) else { return nil }
@@ -129,7 +132,7 @@ extension ArtworkStore {
             }
         }
         if Task.isCancelled { return nil }
-        var result = Pick(found: choice.found, scanned: scanned, wait: wait ? true : nil, declined: declined)
+        var result = Pick(found: choice.found, scanned: scanned, probed: probed ? true : nil, wait: wait ? true : nil, declined: declined)
 
         if let scene = choice.scene {
             guard let local = await SceneScan.frame(in: sources, at: scene.seconds, side: Int(maxSavedSide), crop: scene.crop) else { return nil }

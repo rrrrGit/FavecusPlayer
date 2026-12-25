@@ -1009,4 +1009,23 @@ final class PlaybackTests: XCTestCase {
         XCTAssertFalse(engine.restoredPending)
         XCTAssertTrue(backend.isPlaying)
     }
+
+    func testFailedOnlineLoadDuringPiPDoesNotResumeUnloadedSession() async throws {
+        let provider = FakeProvider()
+        let (store, engine, backend) = try await prepareWithProvider(provider)
+        let scope = try parentId(store)
+        let localA = try entry(store, "ローカルA")
+        await engine.play(entryId: localA.id, scope: scope)
+        XCTAssertTrue(engine.canContinueAfterPiPStop)
+
+        // 次のオンライン曲が曲単位エラーで読み込み前に失敗した直後（次曲 advance の Task 開始前）、前曲の backend を誤再開しない
+        provider.error = DownloadError.message("配信先の応答を確認できません。")
+        engine.isPictureInPictureActive = true
+        await engine.play(entryId: try entry(store, "曲1").id, scope: scope)
+        XCTAssertNotNil(engine.current)
+        XCTAssertFalse(engine.canContinueAfterPiPStop)
+        engine.continuePlaybackAfterPiPStop()
+        XCTAssertFalse(backend.isPlaying)
+        engine.stop()
+    }
 }

@@ -187,7 +187,7 @@ enum DashFrameFetcher {
         let maxEnd = max(stream.initEnd, stream.indexEnd)
         let initData: Data
         let indexData: Data
-        if maxEnd - minStart + 1 <= maxHeaderBytes {
+        if maxEnd - minStart < maxHeaderBytes {
             guard let merged = try await fetchRange(session: session, urls: stream.urls, start: minStart, end: maxEnd, referer: referer, maxBytes: maxHeaderBytes) else { clips.failed = true; return }
             let iStart = stream.initStart - minStart, iEnd = stream.initEnd - minStart + 1
             let xStart = stream.indexStart - minStart, xEnd = stream.indexEnd - minStart + 1
@@ -206,7 +206,7 @@ enum DashFrameFetcher {
         var fetched: Set<Int> = []
         for seconds in times {
             if Task.isCancelled { break }
-            guard let segment = pickSegment(in: sidx, at: seconds), segment.endByte - segment.startByte + 1 <= maxSegmentBytes,
+            guard let segment = pickSegment(in: sidx, at: seconds), segment.startByte >= 0, segment.endByte >= segment.startByte, segment.endByte - segment.startByte < maxSegmentBytes,
                   fetched.insert(segment.startByte).inserted else { continue }
             // 取得できなければ、残りの時点も要求しない
             guard let data = try await fetchRange(session: session, urls: stream.urls, start: segment.startByte, end: segment.endByte, referer: referer, maxBytes: maxSegmentBytes) else { clips.failed = true; break }
@@ -224,8 +224,7 @@ enum DashFrameFetcher {
         referer: String?,
         maxBytes: Int
     ) async throws -> Data? {
-        let wanted = end - start + 1
-        guard start >= 0, end >= start, wanted <= maxBytes else { return nil }
+        guard start >= 0, end >= start, end - start < maxBytes else { return nil }
         var seen: Set<String> = []
         var unique: [String] = []
         for raw in urls where seen.insert(raw).inserted {
@@ -253,7 +252,7 @@ enum DashFrameFetcher {
                 }
                 if http.statusCode == 200 {
                     guard fileSize > Int64(start), let data = try? Data(contentsOf: fileURL), data.count > start, data.count <= maxBytes else { continue }
-                    let sliceEnd = min(data.count, end + 1)
+                    let sliceEnd = end < Int.max ? min(data.count, end + 1) : data.count
                     return data.subdata(in: start..<sliceEnd)
                 }
             } catch let error as Refused {
