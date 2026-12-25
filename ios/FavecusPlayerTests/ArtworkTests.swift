@@ -120,8 +120,8 @@ final class ArtworkTests: XCTestCase {
         makeImage(width: width, height: height) { x, y in (x * 16 / width + y * 9 / height).isMultiple(of: 2) ? first : second }
     }
 
-    /// 前半は真っ黒、後半は市松模様の動画（10コマ/秒）。
-    private func makeVideo(seconds: Double, darkUntil: Double) async throws -> URL {
+    /// 前半は真っ黒、後半は市松模様の動画（10コマ/秒）。swapped：市松模様の2色を入れ替える。
+    private func makeVideo(seconds: Double, darkUntil: Double, swapped: Bool = false) async throws -> URL {
         let url = directory.appendingPathComponent("video-\(UUID().uuidString).mp4")
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 180])
@@ -139,7 +139,7 @@ final class ArtworkTests: XCTestCase {
                 let row = CVPixelBufferGetBytesPerRow(pixel), dark = Double(index) / 10 < darkUntil
                 for y in 0..<180 {
                     for x in 0..<320 {
-                        let o = y * row + x * 4, first = (x / 20 + y / 20).isMultiple(of: 2)
+                        let o = y * row + x * 4, first = (x / 20 + y / 20).isMultiple(of: 2) != swapped
                         base[o] = dark ? 0 : (first ? 60 : 200); base[o + 1] = dark ? 0 : (first ? 120 : 90); base[o + 2] = dark ? 0 : (first ? 230 : 40); base[o + 3] = 255
                     }
                 }
@@ -570,7 +570,7 @@ final class ArtworkTests: XCTestCase {
         XCTAssertTrue(store.hasCover(for: "bili:BV1three:p1"))
     }
 
-    /// 高画質の配信（合成の分割動画：640×360、先頭0〜779が初期化、780〜843が目次）。
+    /// 高画質の配信（合成の分割動画：640×360、先頭0〜779が初期化、780〜843が目次）。映っているのは、pattern・makeVideo と2色が逆の市松模様。
     private let sceneDash = ThumbnailVideoStream(urls: ["https://a.bilivideo.com/scene.m4s"], height: 1080, initStart: 0, initEnd: 779, indexStart: 780, indexEnd: 843)
 
     nonisolated private static func part(of data: Data, for request: URLRequest) -> (status: Int, body: Data) {
@@ -583,24 +583,28 @@ final class ArtworkTests: XCTestCase {
     func testChosenSceneComesFromTheHighQualityStreamOrIsMarkedForLater() async throws {
         let covers = directory.appendingPathComponent("covers", isDirectory: true)
         try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
-        let video = try await makeVideo(seconds: 3, darkUntil: 1.5)
+        let video = try await makeVideo(seconds: 3, darkUntil: 1.5, swapped: true), different = try await makeVideo(seconds: 3, darkUntil: 1.5)
         let dash = try Data(contentsOf: XCTUnwrap(Bundle(for: ArtworkTests.self).url(forResource: "scene-dash", withExtension: "mp4")))
         let black = try XCTUnwrap(makeImage(width: 320, height: 180) { _, _ in (0, 0, 0) }.jpegData(compressionQuality: 0.9))
         let store = ArtworkStore(directory: covers, configuration: StubProtocol.session().configuration), stream = sceneDash
         func width(_ key: String) -> Int { Int(store.image(for: key)?.size.width ?? 0) }
 
         StubProtocol.install { Self.part(of: dash, for: $0) }
-        let sharp = "bili:BV1sharp:p1", enough = "bili:BV1enough:p1", none = "bili:BV1none:p1", later = "bili:BV1later:p1"
-        for key in [sharp, enough, none, later] { try black.write(to: store.coverFile(key)) }
+        let sharp = "bili:BV1sharp:p1", enough = "bili:BV1enough:p1", none = "bili:BV1none:p1", later = "bili:BV1later:p1", other = "bili:BV1other:p1"
+        for key in [sharp, enough, none, later, other] { try black.write(to: store.coverFile(key)) }
         await store.choose(ArtworkStore.ThumbnailRequest(file: video, height: 360, sceneStream: { .stream(stream) }), for: sharp)
         XCTAssertEqual(width(sharp), 640)
         XCTAssertEqual(store.pick(for: sharp), ArtworkStore.Pick(scanned: true))
         XCTAssertEqual(StubProtocol.requests.count, 2, "初期化と目次、1場面だけを取得する")
 
+        // 配信の同じ時刻に、選んだ場面とは別の絵が映っている：手元の画質のままで決め終える
+        await store.choose(ArtworkStore.ThumbnailRequest(file: different, height: 360, sceneStream: { .stream(stream) }), for: other)
+        XCTAssertEqual(StubProtocol.requests.count, 4)
+
         // 1080pで保存した動画は問い合わせない。高画質の配信がない動画は、手元の画質のままで決め終える
         await store.choose(ArtworkStore.ThumbnailRequest(file: video, height: 1080, sceneStream: { XCTFail("問い合わせない"); return .later }), for: enough)
         await store.choose(ArtworkStore.ThumbnailRequest(file: video, height: 360, sceneStream: { .unavailable }), for: none)
-        for key in [enough, none] {
+        for key in [other, enough, none] {
             XCTAssertEqual(width(key), 320)
             XCTAssertEqual(store.pick(for: key), ArtworkStore.Pick(scanned: true))
         }
@@ -624,7 +628,7 @@ final class ArtworkTests: XCTestCase {
         let covers = directory.appendingPathComponent("thumbnails", isDirectory: true), mediaDir = directory.appendingPathComponent("downloads", isDirectory: true)
         for folder in [covers, mediaDir] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         let dash = try Data(contentsOf: XCTUnwrap(Bundle(for: ArtworkTests.self).url(forResource: "scene-dash", withExtension: "mp4")))
-        let old = try XCTUnwrap(pattern(320, 180).jpegData(compressionQuality: 0.85))
+        let old = try XCTUnwrap(pattern(320, 180, (40, 90, 200), (230, 120, 60)).jpegData(compressionQuality: 0.85)) // 配信と同じ並び
         let audio: [String: Any] = ["id": 30280, "bandwidth": 192000, "codecs": "mp4a.40.2", "baseUrl": "https://a.bilivideo.com/audio.m4s"]
         let picture: [String: Any] = ["id": 80, "height": 1080, "bandwidth": 1000, "codecs": "avc1.640028", "baseUrl": "https://a.bilivideo.com/scene.m4s", "segment_base": ["initialization": "0-779", "index_range": "780-843"]]
         StubProtocol.install { request in
