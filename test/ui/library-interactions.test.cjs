@@ -200,7 +200,7 @@ test('search requires login and the four integrated add buttons keep the request
   assert.deepEqual([...actionRow.matchAll(/id="([^"]+)"/g)].map(x => x[1]), ['browse-bilibili', 'add-files', 'add-existing', 'add-url']);
   assert.equal(h.node('browse-bilibili').disabled, false); h.emit('accounts', { bilibili: { loggedIn: false } }); assert.equal(h.node('browse-bilibili').disabled, true);
   h.run('Settings()'); assert.equal(h.node('modal-title').textContent, '設定'); await h.document.querySelector('[data-setting=bilibili]').click(); assert.equal(h.node('modal-title').textContent, 'bilibili');
-  h.api.favoriteFolders = async () => []; await h.row('保存リスト（收藏夹）').querySelector('button').click(); assert.equal(h.node('modal-title').textContent, 'Bilibiliの保存リストから追加');
+  h.api.favoriteFolders = async () => []; await h.row('保存リスト（收藏夹）').querySelector('button').click(); assert.equal(h.node('modal-title').textContent, 'bilibiliの保存リストから追加');
 });
 
 test('visible row artwork appears after the number without a source badge and does not trigger playback', async t => {

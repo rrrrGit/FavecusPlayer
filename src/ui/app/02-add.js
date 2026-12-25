@@ -94,7 +94,7 @@ async function AddSelected(action, destinationIds, onComplete) {
 }
 function AddURL(prefill = {}) {
   let destinations, resolved = null, readInput = '', request = 0, timer = 0;
-  OpenModal('URLから追加', `<label class="field">BilibiliのURL<textarea id="url-input" maxlength="8192" placeholder="https://www.bilibili.com/video/BV…" required></textarea></label>
+  OpenModal('URLから追加', `<label class="field">bilibiliのURL<textarea id="url-input" maxlength="8192" placeholder="https://www.bilibili.com/video/BV…" required></textarea></label>
     <p id="url-analysis" class="set-note" role="status">動画と再生リストのURLを使えます。動画は1行に1つ、100件まで入力できます。</p>
     <label id="url-single" class="field hidden">曲名<input id="url-title" maxlength="180"></label>
     <div id="url-related" class="settings-actions hidden"></div>`, async () => {

@@ -130,7 +130,7 @@ function Apply(data, action, ctx) {
     const lockedLists = data.playlists.filter(list => removing.has(list.id) && (list.locked || inherited.has(list.id)));
     if (lockedLists.length) {
       const ownLocked = lockedLists.filter(list => list.locked);
-      if (!ownLocked.length) throw new Error(`「${p.name}」は親リストからロックされています。先に親のロックを解除してください。`);
+      if (!ownLocked.length) throw new Error(`「${p.name}」は上のリストでロックされています。先に上のリストのロックを解除してください。`);
       if (ownLocked.length === 1 && ownLocked[0].id === p.id) throw new Error(`「${p.name}」はロックされています。先にロックを解除してください。`);
       const shown = ownLocked.slice(0, 3).map(list => `「${list.name}」`).join('・');
       const rest = ownLocked.length - Math.min(ownLocked.length, 3);

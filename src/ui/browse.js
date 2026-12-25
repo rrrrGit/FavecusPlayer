@@ -8,7 +8,7 @@ function Render(value) {
   $('browse-back').disabled = !value.canBack; $('browse-forward').disabled = !value.canForward;
   $('browse-maximize').textContent = value.maximized ? '❐' : '□'; $('browse-maximize').setAttribute('aria-label', value.maximized ? '元のサイズに戻す' : '最大化');
   $('browse-sound').textContent = `試聴音声 ${value.muted ? 'オフ' : 'オン'}`; $('browse-sound').setAttribute('aria-pressed', String(!value.muted));
-  $('browse-message').textContent = value.message || (!value.loggedIn ? '「設定」からBilibiliにログインしてください。' : value.video ? value.video.part > 1 ? `パート${value.video.part}を追加できます。` : '' : '動画を開くと、右上のボタンから追加できます。');
+  $('browse-message').textContent = value.message || (!value.loggedIn ? '設定のbilibiliからログインしてください。' : value.video ? value.video.part > 1 ? `パート${value.video.part}を追加できます。` : '' : '動画を開くと、右上のボタンから追加できます。');
 }
 for (const command of ['back', 'forward', 'home', 'reload', 'minimize', 'maximize', 'close', 'sound']) $(`browse-${command}`).onclick = () => Run(() => api.command(command));
 $('browse-search').addEventListener('submit', event => { event.preventDefault(); Run(() => api.command('search', $('browse-keyword').value)); });

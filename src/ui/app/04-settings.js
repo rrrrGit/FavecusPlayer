@@ -1,7 +1,7 @@
 'use strict';
 // 画面（app.js）を、読み込み順に分けたもの：アカウント・設定・同期・各設定の画面。全体は、classic script として順に読み込む（index.html）。
 function UpdateAccounts() {
-  if ($('browse-bilibili')) { $('browse-bilibili').disabled = !accounts.bilibili?.loggedIn; $('browse-bilibili').title = accounts.bilibili?.loggedIn ? 'アプリ内で動画を検索し、表示中の動画を追加します' : '「設定」からBilibiliにログインすると使えます'; }
+  if ($('browse-bilibili')) { $('browse-bilibili').disabled = !accounts.bilibili?.loggedIn; $('browse-bilibili').title = accounts.bilibili?.loggedIn ? 'アプリ内で動画を検索し、表示中の動画を追加します' : '設定のbilibiliからログインすると使えます'; }
   if ($('bili-account-state')) $('bili-account-state').textContent = accounts.bilibili?.loggedIn ? `ログイン済み: ${accounts.bilibili.name}` : accounts.bilibili?.error || '未ログイン';
 }
 function SetIcon(button, name) {
@@ -222,7 +222,7 @@ function DiscordSettings() {
   depend(s.discordThumbnail !== false); UpdateStatus();
 }
 // 同じフレーズを2回鳴らす。比較用の共通減衰は補正の前後で変えない。
-function LevelSample(rate, corrected, firstDb = -26) {
+function LevelSample(rate, corrected) {
   const frames = Math.round(rate * 2.4), data = new Float32Array(frames * 2);
   const notes = [392, 493.88, 587.33, 739.99, 659.25, 587.33, 493.88, 440];
   for (const [index, hz] of notes.entries()) {
@@ -236,7 +236,7 @@ function LevelSample(rate, corrected, firstDb = -26) {
   let sum = 0;
   for (let i = 0; i < frames; i++) sum += data[i] ** 2;
   const rms = Math.sqrt(sum / frames);
-  for (const [part, db] of [[1, -10], [0, firstDb]]) {
+  for (const [part, db] of [[1, -10], [0, -26]]) {
     const gain = corrected && db > -60 ? Math.max(.25, Math.min(4, 10 ** ((-16 - db) / 20))) : 1;
     const scale = .32 * 10 ** (db / 20) * gain / rms;
     for (let i = 0; i < frames; i++) data[i + part * frames] = data[i] * scale;
@@ -244,7 +244,7 @@ function LevelSample(rate, corrected, firstDb = -26) {
   return data;
 }
 
-function SetupLevelSample(find, volume, pause, firstDb = () => -26) {
+function SetupLevelSample(find, volume, pause) {
   const before = find('level-before'), after = find('level-after'), stop = find('level-stop'), status = find('level-status');
   let context, generation = 0;
   function finish(message = '') {
@@ -256,14 +256,13 @@ function SetupLevelSample(find, volume, pause, firstDb = () => -26) {
   }
   async function play(corrected) {
     finish();
-    if (!volume()) { finish('ミュートを解除すると試聴できます。'); return; }
+    if (!volume()) { finish('ミュートを解除してから、もう一度押してください。'); return; }
     const id = generation;
     try {
       const ctx = context = new AudioContext();
       const ready = ctx.resume();
       stop.disabled = false;
-      const db = firstDb();
-      const data = LevelSample(24000, corrected, db);
+      const data = LevelSample(24000, corrected);
       const buffer = ctx.createBuffer(1, data.length, 24000);
       buffer.copyToChannel(data, 0);
       const source = ctx.createBufferSource(), master = ctx.createGain();
@@ -272,10 +271,10 @@ function SetupLevelSample(find, volume, pause, firstDb = () => -26) {
       source.connect(master).connect(ctx.destination);
       await Promise.all([ready, pause()]);
       if (generation !== id) return;
-      status.textContent = (corrected ? '補正後' : '補正前') + 'を再生中　' + db + ' → −10 dBFS（元音量）';
+      status.textContent = (corrected ? 'そろえた後' : 'そろえる前') + 'の音を流しています。';
       source.onended = () => { if (generation === id) finish(); };
       source.start();
-    } catch { if (generation === id) finish('試聴できませんでした。音声出力を確認してください。'); }
+    } catch { if (generation === id) finish('流せませんでした。音の出力先を確認してください。'); }
   }
   before.onclick = () => play(false);
   after.onclick = () => play(true);
@@ -341,7 +340,7 @@ function DownloadSettings() {
 }
 function Favorites() {
   const selected = new Map(); let page = 1, hasMore = true, request = 0, destinations;
-  OpenModal('Bilibiliの保存リストから追加', `<select id="favorite-folders" aria-label="保存リスト（收藏夹）" disabled><option>読み込んでいます…</option></select><p id="favorite-message" class="status-detail"></p><div id="favorite-list" class="favorite-list"></div><div class="favorite-pages"><button id="favorite-prev" type="button" class="button secondary" disabled>前へ</button><span id="favorite-page">1</span><button id="favorite-next" type="button" class="button secondary" disabled>次へ</button></div><div class="settings-actions"><button id="favorite-login" type="button" class="button secondary">ログイン</button><button id="favorite-refresh" type="button" class="button secondary">リストを再取得</button><button id="favorite-official" type="button" class="button secondary">公式の保存リストを開く</button></div>`, async () => {
+  OpenModal('bilibiliの保存リストから追加', `<select id="favorite-folders" aria-label="保存リスト（收藏夹）" disabled><option>読み込んでいます…</option></select><p id="favorite-message" class="status-detail"></p><div id="favorite-list" class="favorite-list"></div><div class="favorite-pages"><button id="favorite-prev" type="button" class="button secondary" disabled>前へ</button><span id="favorite-page">1</span><button id="favorite-next" type="button" class="button secondary" disabled>次へ</button></div><div class="settings-actions"><button id="favorite-login" type="button" class="button secondary">ログイン</button><button id="favorite-refresh" type="button" class="button secondary">リストを再取得</button><button id="favorite-official" type="button" class="button secondary">公式の保存リストを開く</button></div>`, async () => {
     if (!selected.size) throw new Error('追加する動画にチェックしてください。');
     return AddSelected({ type: 'add-videos', videos: [...selected].map(([url, title]) => ({ url, title, duration: videoDetails.get(url)?.duration })) }, destinations());
   }, '選択した動画を追加');

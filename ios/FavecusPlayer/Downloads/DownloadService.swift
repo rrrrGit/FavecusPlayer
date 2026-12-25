@@ -430,14 +430,14 @@ final class DownloadService: ObservableObject, MediaProvider {
 
     /// 「Wi-Fi接続時のみ保存」がオンで、いまWi-Fiにつながっていないときの補足（取得が始まらない理由を伝える）。
     private var wifiWaitNote: String {
-        UserDefaults.standard.bool(forKey: "downloadWiFiOnly") && wifiMonitor.hasKnownStatus && !wifiMonitor.isOnWiFi ? "。Wi-Fiにつながると取得します" : ""
+        UserDefaults.standard.bool(forKey: "downloadWiFiOnly") && wifiMonitor.hasKnownStatus && !wifiMonitor.isOnWiFi ? "Wi-Fiにつながると始まります。" : ""
     }
 
     /// kind：audio（既定）または video。同じキー・形式が進行中または待機中なら、重ねて始めない。
     /// 同時進行上限に達している場合は待機キューへ積み、空きが出次第少しずつ着実に処理する。
     func save(entry: EntryItem, kind: String = "audio", height: Int = DownloadService.preferredHeight, audioForStillVideo: Bool = false) {
         guard entry.type == "bilibili", let url = entry.url else { return }
-        guard !removingAll else { announce("保存データの整理中です。終わってからもう一度お試しください", symbol: "exclamationmark.circle.fill"); return }
+        guard !removingAll else { announce("保存したデータを消しています。終わってから、もう一度お試しください。", symbol: "exclamationmark.circle.fill"); return }
         let height = kind == "video" ? height : 720 // 音声には画質を使わない
         let label = kind == "video" ? "動画" : "音声"
         let stillFallback = kind == "video" && audioForStillVideo
@@ -448,28 +448,28 @@ final class DownloadService: ObservableObject, MediaProvider {
             await previous?.value
             guard let self, !self.removingAll, !Task.isCancelled else { return }
             guard let key = await self.cachedOrResolvedKey(for: entry) else {
-                self.announce("\(label)の保存を始められませんでした。もう一度お試しください", symbol: "exclamationmark.circle.fill")
+                self.announce("\(label)の保存を始められませんでした。もう一度お試しください。", symbol: "exclamationmark.circle.fill")
                 return
             }
             guard !self.removingAll else { return }
             // covered は保存中のものにも true を返すため、保存待ち・保存中を先に見分ける
-            if self.isWaiting(key: key, kind: kind) { self.announce("\(label)はすでに保存待ちです", symbol: "clock.fill"); return }
-            if self.activeRecordIds.contains("\(key)|\(kind)") || self.record(key: key, kind: kind)?.state.inProgress == true { self.announce("\(label)はすでに保存中です"); return }
+            if self.isWaiting(key: key, kind: kind) { self.announce("\(label)はすでに保存待ちです。", symbol: "clock.fill"); return }
+            if self.activeRecordIds.contains("\(key)|\(kind)") || self.record(key: key, kind: kind)?.state.inProgress == true { self.announce("\(label)はすでに保存中です。"); return }
             if self.covered(key: key, kind: kind, audioForStillVideo: stillFallback) {
                 if kind == "audio", self.savedFile(key: key, kind: "audio") == nil, self.record(key: key, kind: "video")?.state.inProgress == true {
-                    self.announce("動画を保存中です。音声も一緒に保存されます")
+                    self.announce("動画を保存しています。音声も一緒に保存されます。")
                 } else {
-                    self.announce("\(label)は保存済みです", symbol: "checkmark.circle.fill")
+                    self.announce("\(label)は保存済みです。", symbol: "checkmark.circle.fill")
                 }
                 return
             }
             let startsNow = self.downloadQueue.isEmpty && self.activeDownloadCount < max(1, self.maxConcurrentDownloads)
             guard self.enqueueDownload(entry: entry, key: key, url: url, kind: kind, height: height, audioForStillVideo: stillFallback, trackInBatch: false) else {
-                self.announce("\(label)の保存を始められませんでした。もう一度お試しください", symbol: "exclamationmark.circle.fill")
+                self.announce("\(label)の保存を始められませんでした。もう一度お試しください。", symbol: "exclamationmark.circle.fill")
                 return
             }
-            if startsNow { self.announce("\(label)の保存を始めました\(self.wifiWaitNote)") }
-            else { self.announce("\(label)を保存待ちに追加しました（\(self.downloadQueue.count)番目）\(self.wifiWaitNote)", symbol: "clock.fill") }
+            if startsNow { self.announce("\(label)の保存を始めました。\(self.wifiWaitNote)") }
+            else { self.announce("\(label)を保存待ちに追加しました（\(self.downloadQueue.count)番目）。\(self.wifiWaitNote)", symbol: "clock.fill") }
         }
         chain = task
     }
@@ -480,7 +480,7 @@ final class DownloadService: ObservableObject, MediaProvider {
     func saveAll(entries: [EntryItem], kind: String, height: Int = DownloadService.preferredHeight, audioForStillVideo: Bool = false, notify: Bool = true) {
         let targets = entries.filter { $0.type == "bilibili" && $0.url != nil }
         guard !targets.isEmpty, !removingAll else {
-            if notify { announce(removingAll ? "保存データの整理中です。終わってからもう一度お試しください" : "保存できるBilibiliの曲がありません", symbol: "exclamationmark.circle.fill") }
+            if notify { announce(removingAll ? "保存したデータを消しています。終わってから、もう一度お試しください。" : "保存できる曲がありません。", symbol: "exclamationmark.circle.fill") }
             return
         }
         let height = kind == "video" ? height : 720
@@ -523,9 +523,9 @@ final class DownloadService: ObservableObject, MediaProvider {
                 self.ensureStallWatchdog()
             }
             if notify, !Task.isCancelled, !self.removingAll, !self.batchStopped {
-                if added > 0 { self.announce("\(added)曲を保存に追加しました" + (unresolved > 0 ? "（\(unresolved)曲は始められませんでした）" : "") + self.wifiWaitNote) }
-                else if unresolved > 0 { self.announce("\(unresolved)曲の保存を始められませんでした。もう一度お試しください", symbol: "exclamationmark.circle.fill") }
-                else { self.announce("新しく保存する曲はありません", symbol: "checkmark.circle.fill") }
+                if added > 0 { self.announce("\(added)曲の保存を始めます。" + (unresolved > 0 ? "\(unresolved)曲は始められませんでした。" : "") + self.wifiWaitNote) }
+                else if unresolved > 0 { self.announce("\(unresolved)曲の保存を始められませんでした。もう一度お試しください。", symbol: "exclamationmark.circle.fill") }
+                else { self.announce("新しく保存する曲はありません。", symbol: "checkmark.circle.fill") }
             }
         }
     }

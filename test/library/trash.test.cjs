@@ -316,7 +316,7 @@ test('子孫込みの再タップで孫まで個別の鍵を解除し、別の�
 test('削除ロック拒否時に対象名と親由来を明示し、一括削除の最近削除ラベルに子孫件数と合計曲数を示す', () => {
   const data = Library();
   Actions.Apply(data, { type: 'playlist-lock', playlistId: P(2), locked: true, includeChildren: true }, ctx);
-  assert.throws(() => Actions.Apply(data, { type: 'delete', playlistId: P(4) }, ctx), /「リスト4」は親リストからロック/);
+  assert.throws(() => Actions.Apply(data, { type: 'delete', playlistId: P(4) }, ctx), /「リスト4」は上のリストでロック/);
   assert.throws(() => Actions.Apply(data, { type: 'delete', playlistId: P(1), includeChildren: true }, ctx), /「リスト2」がロックされているため削除できません/);
   assert.throws(() => Actions.Apply(data, { type: 'delete', playlistId: P(2) }, ctx), /「リスト2」はロックされています/);
 

@@ -126,7 +126,7 @@ function ViewSettings() {
 }
 const VIEW_LABELS = {
   sort: { manual: '手動', title: '曲名', 'count-desc': '多く聴いた順', 'count-asc': '聴いていない順', 'added-desc': '追加が新しい順', 'added-asc': '追加が古い順', 'duration-desc': '長い順', 'duration-asc': '短い順', 'favorite-first': 'お気に入りを先に' },
-  favorite: { any: 'すべて', on: 'お気に入りだけ', off: 'それ以外' }, saved: { any: 'すべて', saved: '保存済み', unsaved: '未保存', audio: '音声', video: '動画' }, source: { any: 'すべて', bilibili: 'Bilibili', local: 'PCのファイル' }, played: { any: 'すべて', played: '聴いた曲', unplayed: 'まだの曲' }
+  favorite: { any: 'すべて', on: 'お気に入りだけ', off: 'それ以外' }, saved: { any: 'すべて', saved: '保存済み', unsaved: '未保存', audio: '音声', video: '動画' }, source: { any: 'すべて', bilibili: 'bilibili', local: 'PCのファイル' }, played: { any: 'すべて', played: '聴いた曲', unplayed: 'まだの曲' }
 };
 function PlayEntry(entry) {
   const selected = allListsView ? PlaybackEntries().find(e => e.id === entry.id || (entry.type === 'local' ? e.fileName === entry.fileName : e.url === entry.url)) : entry;

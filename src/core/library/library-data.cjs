@@ -19,7 +19,7 @@ function FastParseBilibili(raw) {
 function CleanText(value, max = 180) { return String(value || '').replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, max); }
 function ValidatePlaylistCount(count) {
   if (count <= MAX_PLAYLISTS) return;
-  const error = new Error(`再生リストは親・子を合わせて${MAX_PLAYLISTS}個までです。`); error.playlistLimitExceeded = true; throw error;
+  const error = new Error(`プレイリストは、中のリストも合わせて${MAX_PLAYLISTS}個までです。`); error.playlistLimitExceeded = true; throw error;
 }
 function ValidateLibrary(input, freshIds = false, createId = () => { throw new Error('識別番号の生成処理を指定してください。'); }) {
   if (input && typeof input === 'object' && Number.isInteger(input.version) && input.version > 3) {

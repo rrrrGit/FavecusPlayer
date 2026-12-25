@@ -2,12 +2,12 @@
 
 const DEFAULT_TITLE_WORDS = Object.freeze(['ニコカラ', '純k投屏', '[', ']', '「', '」', '【', '】']);
 function ValidateTitleWords(input = DEFAULT_TITLE_WORDS) {
-  if (!Array.isArray(input) || input.length > 200) throw new Error('自動消去する語句は200個まで登録できます。');
+  if (!Array.isArray(input) || input.length > 200) throw new Error('曲名から消す語句は200個まで登録できます。');
   const seen = new Set(), words = [];
   for (const value of input) {
-    if (typeof value !== 'string') throw new Error('自動消去する語句を文字で入力してください。');
+    if (typeof value !== 'string') throw new Error('曲名から消す語句を文字で入力してください。');
     const word = value.replace(/[\x00-\x1f\x7f]/g, ' ').trim();
-    if (!word || word.length > 80) throw new Error('自動消去する語句は1〜80文字で入力してください。');
+    if (!word || word.length > 80) throw new Error('曲名から消す語句は1〜80文字で入力してください。');
     const key = word.toLowerCase();
     if (!seen.has(key)) { words.push(word); seen.add(key); }
   }

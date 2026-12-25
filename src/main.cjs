@@ -846,10 +846,10 @@ async function ShufflePlay(playlistId) {
 // 子のリスト（または選んだ曲）から始めて、親のリスト全体（同じ親の、ほかの子も含む）を続けて再生する。
 async function PlayInParent(playlistId, entryId = null) {
   const parentId = Tree.Parent(store.data, playlistId);
-  if (!parentId) throw new Error('このプレイリストには親がありません。');
+  if (!parentId) throw new Error('このリストは、ほかのリストに入っていません。');
   const included = new Set(ArrangedEntries(parentId).map(e => e.id));
   const start = entryId || ArrangedEntries(playlistId).find(e => included.has(e.id))?.id;
-  if (!start || !included.has(start)) throw new Error('親のプレイリストの絞り込みで、この曲は再生の対象から外れています。');
+  if (!start || !included.has(start)) throw new Error('上のリストの絞り込みで、この曲は再生の対象から外れています。');
   return Play(parentId, start);
 }
 async function AllPlay(shuffle) {

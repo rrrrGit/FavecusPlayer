@@ -292,7 +292,7 @@ test('playing in the parent starts from the child list and continues into its si
   // 曲を選んで始めた場合も、前の子の曲へ戻れる
   await h.invoke('player:play-in-parent', second, h.store.Playlist(second).entries[1].id); assert.equal(await Current(), 'av202');
   await h.invoke('player:command', 'previous'); await h.invoke('player:command', 'previous'); assert.equal(await Current(), 'av102');
-  await assert.rejects(h.invoke('player:play-in-parent', parent), /親がありません/);
+  await assert.rejects(h.invoke('player:play-in-parent', parent), /ほかのリストに入っていません/);
   assert.ok(first && third);
 });
 
