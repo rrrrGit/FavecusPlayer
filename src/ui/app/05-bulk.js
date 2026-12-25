@@ -89,7 +89,7 @@ async function BulkRemove() {
   try {
     for (const [playlistId, entryIds] of byList) { state = await api.action({ type: 'remove-many', playlistId, entryIds }); removed += entryIds.length; }
     selectedEntries.clear(); let undo = null;
-    if (beforeTrash && api?.trashRestore) { const created = (await api.trashList().catch(() => [])).filter(item => !beforeTrash.has(item.id)).map(item => item.id); if (created.length) undo = { run: async () => { if (await RestoreTrashed(created) === created.length) Toast(`${created.length}曲を元に戻しました。`); } }; }
+    if (beforeTrash && api?.trashRestore) { const created = (await api.trashList().catch(() => [])).filter(item => !beforeTrash.has(item.id)).map(item => item.id); if (created.length) undo = { run: async () => (await RestoreTrashed(created)) === created.length ? `${created.length}曲を元に戻しました。` : false }; }
     Toast(`${refs.length}曲をリストから外しました。`, undo ? { undo } : undefined);
   } catch (error) { if (removed > 0) throw new Error(`${removed}曲だけ外しました。残りは外せませんでした。${error.message}`); throw error; } finally { Render(); UpdateBulkBar(); }
 }

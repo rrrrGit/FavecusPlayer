@@ -113,10 +113,10 @@ function RenderViewButton() {
 // 並べ替えと絞り込み：ボタンのすぐ下で選び、すぐに反映する。
 function ViewSettings() {
   const playlistId = ViewScope(), EV = window.FavecusEntryView; if (!EV || allListsView) return;
-  const apply = change => Run(async () => {
+  const apply = async change => {
     const saved = await api.listViewSet(playlistId, { ...EV.Normalize(listViews[playlistId]), ...change }); listViews = { ...listViews }; if (saved) listViews[playlistId] = saved; else delete listViews[playlistId];
     ClearListViewStats(); RenderViewButton(); RenderEntries(); popup?.repaint();
-  });
+  };
   OpenPopup($('view-open'), '並べ替えと絞り込み', box => {
     const now = EV.Normalize(listViews[playlistId]);
     for (const [key, label, values] of [['sort', '並べ替え', EV.SORTS], ['favorite', 'お気に入り', EV.FILTERS.favorite], ['saved', '保存', EV.FILTERS.saved], ['source', '種類', EV.FILTERS.source], ['played', '再生', EV.FILTERS.played]])

@@ -146,7 +146,7 @@ if (typeof IntersectionObserver !== 'undefined') durationObserver = new Intersec
   }
   PumpDurations();
 }, { root: $('entries'), rootMargin: '60px' });
-document.addEventListener('pointerdown', event => { if (crumbPopup && !crumbPopup.contains(event.target) && !crumbTrigger?.contains?.(event.target)) CloseCrumbPopup(); });
+document.addEventListener('pointerdown', event => { if (crumbPopup && !crumbPopup.contains(event.target) && !crumbTrigger?.contains?.(event.target)) CloseCrumbPopup(); }, true);
 document.addEventListener('keydown', event => { if (event.key === 'Escape') { queueDrag?.Cancel(); CloseCrumbPopup(true); } });
 window.addEventListener?.('blur', () => { CloseMenus(); EndSeeking(); queueDrag?.Cancel(); queueFollower?.Release(); BackgroundInteractive(false); });
 window.addEventListener?.('resize', CloseMenus);

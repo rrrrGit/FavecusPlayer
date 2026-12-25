@@ -75,7 +75,9 @@ function SettingsPick(label, options, value, change, tip = '') {
   for (const [id, text] of options) select.append(new Option(text, id));
   let saved = String(value); select.value = saved;
   select.onchange = () => Run(async () => { const next = select.value; try { await change(next); saved = next; } catch (error) { if (select.value === next) select.value = saved; throw error; } }); // 保存できなかったときは、元へ戻す
-  return SettingsRow(label, tip, select);
+  const row = SettingsRow(label, tip, select);
+  row.setValue = next => { saved = String(next); select.value = saved; };
+  return row;
 }
 function SettingsInput(label, value, save, { tip = '', type = 'text', placeholder = '', id = '', ...rest } = {}) {
   const input = Element('input', 'set-input'); input.type = type; input.value = value ?? ''; input.placeholder = placeholder; input.setAttribute('aria-label', label); if (id) input.id = id;
@@ -303,17 +305,22 @@ function PlaybackSettings() {
     try { names = [...new Set((await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audiooutput' && d.label).map(d => d.label))]; } catch { names = []; }
     if (epoch !== modalEpoch) return;
     for (const name of [...new Set([...(chosen ? [chosen] : []), ...names])]) select.append(new Option(name, name));
-    select.value = chosen || '';
+    output.setValue(chosen || '');
   });
 }
 function DisplaySettings() {
   const s = state.settings, width = Element('input'); width.type = 'range'; width.min = 170; width.max = 400; width.value = s.sidebarWidth; width.setAttribute('aria-label', 'プレイリスト欄の幅');
-  width.oninput = () => document.body.style.setProperty('--sidebar-width', `${width.value}px`); width.onchange = () => Run(() => SaveSettings({ sidebarWidth: Number(width.value) }));
+  width.oninput = () => document.body.style.setProperty('--sidebar-width', `${width.value}px`);
+  width.onchange = () => Run(async () => {
+    const next = Number(width.value);
+    try { await SaveSettings({ sidebarWidth: next }); }
+    catch (error) { width.value = state.settings.sidebarWidth; document.body.style.setProperty('--sidebar-width', `${width.value}px`); throw error; }
+  });
   const minutes = SettingsPick('切り替えるまでの時間', [...new Set([1, 3, 5, 10, 15, 30, 60, s.autoThumbnailMinutes])].sort((a, b) => a - b).map(n => [String(n), `${n}分`]), s.autoThumbnailMinutes, value => SaveSettings({ autoThumbnailMinutes: Number(value) }));
   const depend = on => { minutes.classList.toggle('off', !on); minutes.querySelector('select').disabled = !on; };
   SettingsPage('画面とミニプレイヤー',
     SettingsGroup('画面', SettingsRow('プレイリスト欄の幅', '', width),
-      Switch('使っていない間はサムネイル表示にする', s.autoThumbnailEnabled, async value => { depend(value); await SaveSettings({ autoThumbnailEnabled: value }); }, '動画の表示を止めて負荷を減らします。音はそのまま続きます。'), minutes,
+      Switch('使っていない間はサムネイル表示にする', s.autoThumbnailEnabled, async value => { await SaveSettings({ autoThumbnailEnabled: value }); depend(value); }, '動画の表示を止めて負荷を減らします。音はそのまま続きます。'), minutes,
       Switch('曲が変わったら通知する', s.trackChangeNotice === true, value => SaveSettings({ trackChangeNotice: value }), '最小化中か、別のアプリを使っているときだけ、音なしで知らせます。')),
     SettingsGroup('ミニプレイヤー', Switch('タスクバーの中に表示する', s.taskbarEmbed, value => SaveSettings({ taskbarEmbed: value }), '画面右上の下向きの矢印で切り替えます。タスクバーに入れられないときは、小さな画面で開きます。'),
       SettingsInput('幅', s.taskbarWidth, value => SaveSettings({ taskbarWidth: value }), { type: 'number', min: 260, max: 520, step: 1, required: '' }),

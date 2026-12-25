@@ -77,5 +77,93 @@ test('arrow keys move through the items even when none has the focus yet', async
   h.run(`OpenMenu($('list-menu'), '試し', [['一つめ', () => {}], ['二つめ', () => {}], ['三つめ', () => {}]])`);
   const focused = () => h.document.activeElement?.textContent;
   h.document.activeElement?.blur?.(); press('ArrowUp'); assert.equal(focused(), '三つめ');
-  press('ArrowUp'); assert.equal(focused(), '二つめ'); press('ArrowDown'); press('ArrowDown'); assert.equal(focused(), '一つめ'); press('ArrowUp'); assert.equal(focused(), '三つめ');
+  press('ArrowUp'); assert.equal(focused(), '二つめ'); press('ArrowDown'); press('ArrowDown'); assert.equal(focused(), '一つめ'); press('ArrowUp'); press('ArrowUp'); press('ArrowDown'); assert.equal(focused(), '三つめ');
+});
+
+test('late autoDownloadsGet reply keeps typed list name and does not repaint a follow-up delete popup', async t => {
+  let resolveRule;
+  const h = await Harness(t, { api: { autoDownloadsGet: () => new Promise(resolve => { resolveRule = resolve; }) } });
+  h.store.Apply({ type: 'create', name: '子リスト', parentId: h.id, select: false }); h.run(`state = ${JSON.stringify(h.store.data)}`);
+  h.run(`ListMenu('${h.id}')`);
+  const input = h.popup().querySelector('input');
+  input.value = '入力途中の名前'; input.oninput();
+  resolveRule({ [h.id]: { kind: 'audio', height: 720 } }); await Wait();
+  assert.equal(h.popup().querySelector('input').value, '入力途中の名前', '自動保存設定が届いても入力途中の名前を消さない');
+
+  // 応答前に削除確認へ移った場合は、削除確認のスイッチ状態を後からリセットしない
+  const h2 = await Harness(t, { api: { autoDownloadsGet: () => new Promise(resolve => { resolveRule = resolve; }) } });
+  h2.store.Apply({ type: 'create', name: '子リスト', parentId: h2.id, select: false }); h2.run(`state = ${JSON.stringify(h2.store.data)}`);
+  h2.run(`ListMenu('${h2.id}')`);
+  h2.item('プレイリストを削除').click(); await Wait();
+  await h2.setting('中のリストも削除する', true);
+  resolveRule({}); await Wait();
+  assert.equal(h2.popup().querySelector('input.switch').checked, true);
+});
+
+test('closing a modal dismisses any popup inside it, and ViewSettings / PlaybackSettings / DisplaySettings roll back on save failure', async t => {
+  let closedCount = 0;
+  const h = await Harness(t, {
+    api: {
+      listViewSet: async () => { throw new Error('並べ替え保存失敗'); },
+      outputGet: async () => 'USB DAC',
+      outputSet: async () => { throw new Error('出力先変更失敗'); }
+    }
+  });
+  h.run('Settings(); OpenPopup($("settings-sections").querySelector("button"), "内ポップアップ", () => {}, { onClose: () => { window.__closed = true; } })');
+  assert.ok(h.popup());
+  h.run('CloseModal()');
+  assert.equal(h.popup(), null, 'モーダル閉鎖で内部ポップアップも閉じる');
+  assert.equal(h.run('window.__closed'), true);
+
+  // ViewSettings の失敗時ロールバック
+  h.run('allListsView = false; Render(); ViewSettings()');
+  h.chip('曲名').click(); await Wait();
+  assert.ok(Pressed(h).includes('手動'), 'listViewSet 失敗時は元のチップ選択へ戻る');
+
+  // PlaybackSettings の非同期初期値へのロールバック
+  h.run('PlaybackSettings()'); await Wait();
+  assert.equal(h.row('音の出力先').querySelector('select').value, 'USB DAC');
+  await h.setting('音の出力先', ''); await Wait();
+  assert.equal(h.row('音の出力先').querySelector('select').value, 'USB DAC');
+
+  // DisplaySettings の失敗時ロールバック
+  h.api.action = async () => { throw new Error('設定保存失敗'); };
+  h.run('DisplaySettings()');
+  await h.setting('使っていない間はサムネイル表示にする', !h.store.data.settings.autoThumbnailEnabled); await Wait();
+  assert.equal(h.row('切り替えるまでの時間').querySelector('select').disabled, !h.store.data.settings.autoThumbnailEnabled);
+  void closedCount;
+});
+
+test('context-menu popup closes on entry-info pointerdown, AddURL resets note when cleared, and BulkRemove undo shows a single toast', async t => {
+  const h = await Harness(t, {
+    seed(store, id) { store.Apply({ type: 'add', playlistId: id, urls: 'av111\nav222' }); },
+    api: { resolveURL: async () => { throw new Error('URLエラー'); } }
+  });
+  h.run('allListsView = false; Render()');
+  const row = h.node('entries').querySelector('.entry'), info = row.querySelector('.entry-info');
+  h.run(`EntryMenu(state.playlists[0].entries[0], document.querySelector('.entry-info'), { x: 40, y: 40 })`);
+  assert.ok(h.popup());
+  const down = new (h.run('Event'))('pointerdown', { bubbles: true });
+  info.dispatchEvent(down);
+  assert.equal(h.popup(), null, '右クリック起動時は entry-info 上の pointerdown でも閉じる');
+
+  // AddURL で入力を空に戻したらエラー文を消して初期案内に戻す
+  h.run('AddURL({ url: "bad" })'); await Wait();
+  assert.match(h.node('url-analysis').textContent, /URLエラー/);
+  h.node('url-input').value = ''; h.node('url-input').oninput();
+  assert.match(h.node('url-analysis').textContent, /動画と再生リストのURLを使えます/);
+  h.run('CloseModal()');
+
+  // BulkRemove の Undo トーストが重複しない
+  const trashed = [];
+  h.api.trashList = async () => [...trashed];
+  h.api.action = async action => {
+    if (action.type === 'remove-many') for (const id of action.entryIds) trashed.push({ id: 't-' + id });
+    return h.store.Apply(action);
+  };
+  h.api.trashRestore = async () => { trashed.length = 0; return []; };
+  h.run('SetSelectionMode(true); BulkSelectAll()');
+  await h.run('BulkRemove()'); await Wait();
+  await h.node('toast').querySelector('.toast-undo').click(); await Wait();
+  assert.equal(h.node('toast').textContent, '2曲を元に戻しました。');
 });

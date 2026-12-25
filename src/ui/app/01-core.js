@@ -163,8 +163,8 @@ function Toast(message, options = null) {
         running = true; for (const b of buttons) b.disabled = true;
         clearTimeout(toastTimer);
         try {
-          await undo.run();
-          Toast('元に戻しました。');
+          const customMessage = await undo.run();
+          if (customMessage !== false) Toast(typeof customMessage === 'string' && customMessage ? customMessage : '元に戻しました。');
         } finally { running = false; }
       });
       buttons.push(button); notice.replaceChildren(Element('span', 'toast-text', message), button);
@@ -334,7 +334,7 @@ async function Action(action, { suppressUndo = false } = {}) {
         const addedIds = afterList.filter(item => !beforeTrashIds.has(item.id)).map(item => item.id);
         if (addedIds.length) {
           undo = {
-            run: () => RestoreTrashed(addedIds)
+            run: async () => (await RestoreTrashed(addedIds)) === addedIds.length ? undefined : false
           };
         }
       } catch { undo = null; }
@@ -370,7 +370,7 @@ let modalClosed = true;
 function FinishModalClose() {
   if (modalClosed || $('modal').open) return;
   modalClosed = true;
-  ResetPlaceArtwork(); ResetPickerArtworks();
+  CloseMenus(); ResetPlaceArtwork(); ResetPickerArtworks();
   CancelModalTask(); modalEpoch++; BackgroundInteractive(true); SendBounds(); RunAfterModal();
 }
 function OpenModal(title, content, submit, submitLabel = '保存', back = null) {

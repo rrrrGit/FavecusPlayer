@@ -22,8 +22,11 @@ function OpenPopup(anchor, label, build, { className = '', at = null, avoid = nu
   const part = node => `${node.tagName}:${node.getAttribute('aria-label') || node.closest('label')?.textContent || node.textContent}`;
   const repaint = () => {
     const active = document.activeElement, held = active && box.contains(active) ? part(active) : null;
+    const sel = held && typeof active.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd] : null;
     box.replaceChildren(); build(box); PlacePopup();
-    if (held) [...box.querySelectorAll('input,button')].find(node => part(node) === held)?.focus({ preventScroll: true });
+    const restored = held ? [...box.querySelectorAll('input,button')].find(node => part(node) === held) : null;
+    restored?.focus({ preventScroll: true });
+    if (restored && sel) try { restored.setSelectionRange?.(sel[0], sel[1]); } catch {}
   };
   popup = { box, anchor, at, avoid, repaint, onClose };
   (anchor?.closest?.('dialog[open]') || document.body).append(box);
@@ -113,7 +116,7 @@ function DressSelects(root) {
     select.after(button); paint();
   }
 }
-document.addEventListener('pointerdown', event => { if (popup && !popup.box.contains(event.target) && !popup.anchor?.contains?.(event.target)) ClosePopup(); }, true);
+document.addEventListener('pointerdown', event => { if (popup && !popup.box.contains(event.target) && (popup.at || !popup.anchor?.contains?.(event.target))) ClosePopup(); }, true);
 document.addEventListener('keydown', event => {
   if (!popup || event.isComposing) return;
   if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); ClosePopup(true, true); return; }

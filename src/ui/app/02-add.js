@@ -94,8 +94,9 @@ async function AddSelected(action, destinationIds, onComplete) {
 }
 function AddURL(prefill = {}) {
   let destinations, resolved = null, readInput = '', request = 0, timer = 0;
+  const defaultNote = '動画と再生リストのURLを使えます。動画は1行に1つ、100件まで入力できます。';
   OpenModal('URLから追加', `<label class="field">bilibiliのURL<textarea id="url-input" maxlength="8192" placeholder="https://www.bilibili.com/video/BV…" required></textarea></label>
-    <p id="url-analysis" class="set-note" role="status">動画と再生リストのURLを使えます。動画は1行に1つ、100件まで入力できます。</p>
+    <p id="url-analysis" class="set-note" role="status">${defaultNote}</p>
     <label id="url-single" class="field hidden">曲名<input id="url-title" maxlength="180"></label>
     <div id="url-related" class="settings-actions hidden"></div>`, async () => {
     if (!resolved || readInput !== $('url-input').value.trim()) { await analyze(); return false; }
@@ -121,7 +122,12 @@ function AddURL(prefill = {}) {
     } catch (error) { if (epoch === modalEpoch && token === request) { resolved = null; say(error.message, true); } }
   };
   // 入力が止まったら、自動で確認する（「読み込み」を押す手間をなくす）。
-  $('url-input').oninput = () => { request++; resolved = null; $('url-title').value = ''; $('modal-submit').disabled = true; $('url-single').classList.add('hidden'); $('url-related').classList.add('hidden'); clearTimeout(timer); timer = setTimeout(() => { if (epoch === modalEpoch) void analyze(); }, 600); };
+  $('url-input').oninput = () => {
+    request++; resolved = null; $('url-title').value = ''; $('modal-submit').disabled = true; $('url-single').classList.add('hidden'); $('url-related').classList.add('hidden'); clearTimeout(timer);
+    if (!$('url-input').value.trim()) { say(defaultNote); return; }
+    say('');
+    timer = setTimeout(() => { if (epoch === modalEpoch) void analyze(); }, 600);
+  };
   $('url-input').focus?.(); if (prefill.url) void analyze();
 }
 function AddLocalFiles() {
@@ -223,9 +229,9 @@ function PlaylistLockDialog(p, anchor = $('list-lock')) {
 }
 // リストの編集：「•••」のすぐ下に開き、変えたものはすぐに保存する。
 function ListMenu(id = List().id, anchor = $('list-menu')) {
-  let rule, loaded = false;
+  let rule, loaded = false, draftName = null;
   const p = () => state.playlists.find(list => list.id === id);
-  const saveRule = async next => { await api.autoDownloadsSet(id, next); rule = next; if (popup?.anchor === anchor) popup.repaint(); };
+  const saveRule = async next => { await api.autoDownloadsSet(id, next); rule = next; if (popup?.box === menuBox) popup.repaint(); };
   // 応答を待つ間に続けて変えても、先に変えたほうを古い値で上書きしない。
   const sending = {};
   const properties = async change => {
@@ -233,10 +239,11 @@ function ListMenu(id = List().id, anchor = $('list-menu')) {
     try { await Action({ type: 'playlist-properties', playlistId: id, name: list.name, includeInAll: list.includeInAll !== false, ...sending }); }
     finally { for (const key of Object.keys(change)) if (sending[key] === change[key]) delete sending[key]; }
   };
-  OpenPopup(anchor, 'プレイリストの編集', box => {
+  const menuBox = OpenPopup(anchor, 'プレイリストの編集', box => {
     const list = p(); if (!list) return;
-    const name = Element('input', 'set-input'); name.maxLength = 60; name.value = list.name; name.setAttribute('aria-label', 'プレイリスト名');
-    name.onchange = () => { if (name.value.trim() && name.value.trim() !== p().name) return Run(() => properties({ name: name.value })); name.value = p().name; }; name.onkeydown = event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); name.blur(); } };
+    const name = Element('input', 'set-input'); name.maxLength = 60; name.value = draftName ?? sending.name ?? list.name; name.setAttribute('aria-label', 'プレイリスト名');
+    name.oninput = () => { draftName = name.value; };
+    name.onchange = () => { const trimmed = name.value.trim(); draftName = null; if (trimmed && trimmed !== p().name) return Run(() => properties({ name: name.value })); name.value = p().name; }; name.onkeydown = event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); name.blur(); } };
     box.append(name, Switch('全体再生に含める', list.includeInAll !== false, value => properties({ includeInAll: value }), 'オフにすると、ホームからの再生で、このリストと中のリストの曲を流しません。'));
     if (api.autoDownloadsGet && loaded) {
       const mode = !rule ? 'off' : rule.kind === 'audio' ? 'audio' : String(rule.height || 720), keep = { includeChildren: rule?.includeChildren === true }, still = rule?.kind === 'video' ? rule.audioForStillVideo === true : state.settings.audioForStillVideo !== false;
@@ -248,7 +255,7 @@ function ListMenu(id = List().id, anchor = $('list-menu')) {
     PopupItems(box, [null, ['別の場所へ移動', () => MovePlaylist(id), { icon: 'move' }], ['動画・音声を保存', () => DownloadsDialog(null, id), { icon: 'download' }], ['削除ロック', () => PlaylistLockDialog(p(), anchor), { icon: 'lock' }], null,
       [locked ? '削除（ロック中）' : 'プレイリストを削除', () => DeletePlaylist(id, anchor), { icon: 'trash', danger: true, disabled: locked || state.playlists.length < 2 }]]);
   }, { className: 'popup-edit' });
-  if (api.autoDownloadsGet) Run(async () => { rule = (await api.autoDownloadsGet())?.[id] || null; loaded = true; if (popup?.anchor === anchor) popup.repaint(); });
+  if (menuBox && api.autoDownloadsGet) Run(async () => { rule = (await api.autoDownloadsGet())?.[id] || null; loaded = true; if (popup?.box === menuBox) popup.repaint(); });
 }
 function DeletePlaylist(id, anchor) {
   const list = state.playlists.find(p => p.id === id); let children = false;
