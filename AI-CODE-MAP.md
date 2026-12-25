@@ -71,8 +71,9 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
   - `src/core/bilibili/bilibili.cjs` / `bilibili-download.cjs` / `bilibili-browser.cjs` / `short-url.cjs`: アカウント、DL 通信、内蔵ブラウザ、短縮 URL 展開
 - **メディア・サムネイル**:
   - `src/core/media/media-identity.cjs` / `device-media.cjs` / `mp4-sidx.cjs` / `title-cleanup.cjs`（共通）: `VideoIdentity` / `MediaKey` / `DownloadIdentity` / `SameVideo`、`DeviceMedia` 状態機械、MP4 sidx 解析・1 枚絵サンプリング/フレーム比較、曲名掃除
-  - `src/core/media/thumbnail-rule.cjs`（共通）: サムネイルの選び方の規則（表紙に顔→動画の中の顔のある場面→表紙）。`THUMBNAIL_RULE` を上げると、保存済みの曲を裏で選び直す
-  - `src/core/media/scene-scan.cjs` / `scene-worker.cjs` / `thumbnail-picker.cjs` / `scene-picks.cjs`: 動画の場面の走査（最大 40 場面・別スレッド）とその窓口、ローカル曲で選んだ時刻の記録
+  - `src/core/media/thumbnail-rule.cjs`: サムネイルの選び方の規則（題名ロゴか人物がはっきり分かる画像を選ぶ。採点・候補・合格点）。`THUMBNAIL_RULE` を上げると、保存済みの曲を裏で選び直す
+  - `src/core/media/scene-shots.cjs` / `scene-net.cjs` / `scene-net.json`: 動画の場面分け・鮮明さ・字幕の量・題名の切り抜き、題名ロゴ・会社ロゴ・人物の判別器（自作）と学習済みの重み（PC/iOS 共通）
+  - `src/core/media/scene-scan.cjs` / `scene-worker.cjs` / `thumbnail-picker.cjs` / `scene-picks.cjs`: 動画全体（0.5 秒ごと）の走査と決定（別スレッド）とその窓口、ローカル曲で選んだ時刻の記録
   - `src/core/media/anime-face.cjs` / `lbpcascade_animeface.json` / `windows-face.cjs` / `windows-face.ps1`: アニメ・イラストの顔検出（PC/iOS 共通カスケード）、実写の顔検出（Windows 標準機能を PowerShell の補助プロセスで使用。.ps1 は ASCII のみ）
   - `src/core/media/thumbnail.cjs` / `dash-frame.cjs` / `still-image.cjs`: 1 曲 1 枚キャッシュ（中央 1:1 固定）・画質の点数、保存直後のサムネイルの決定（`ImproveDownloadedThumbnail`、高画質の 1 場面の部分取得）、1 枚絵動画の 2 段階 Range 判別
   - `src/core/media/media-channel.cjs` / `media-duration.cjs` / `media-tags.cjs`: ローカルメディア配信・長さ計測・タグ読み取り
@@ -117,7 +118,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 - **Library**: `LibraryStore.swift`（JSON 文字列正本・`.bak` 復旧）, `LibraryModel.swift`, `LibraryTab.swift`, `LibraryViews.swift`, `LibraryComponents.swift`, `Components.swift`, `OtherTabs.swift`, `PlaylistDetailView.swift`, `PlaylistDetailSheets.swift`, `PlaylistSaveSheet.swift`, `SaveFeedbackViews.swift`（保存の知らせ・保存操作の共通部品・整理ボタン）, `EntryViewSheet.swift`, `AddSongSheet.swift`, `BulkViews.swift`, `Insights.swift` / `InsightsViews.swift`, `TrashStore.swift` / `TrashView.swift`, `AutoLists.swift`, `LibrarySearch.swift`, `ListViewStore.swift`, `AuditViews.swift`, `ClipboardLink.swift`, `Theme.swift`
 - **Playback**: `PlaybackEngine.swift`（`+Queue.swift` / `+SessionExtras.swift` / `+Views.swift`）, `PlayerBackend.swift`, `SystemAudio.swift`, `FullPlayerView.swift`, `MiniPlayerView.swift`, `PlayerMenus.swift`, `VideoViews.swift`, `FavoritesStore.swift`, `FavoriteToggle.swift`, `PlayCountStore.swift`, `ResumeStore.swift`, `PlaybackSpeed.swift`, `SleepTimer.swift`, `VolumeLeveling.swift`, `LevelSample.swift`（補正前後の試聴）, `LevelTap.h`（1倍を超える増幅。`project.yml` のブリッジヘッダー）, `PlaybackShortcuts.swift`
 - **Downloads**: `DownloadService.swift`（保存した動画の形式の記録 `codec` / `codecNote`、`+MediaAndCache.swift`、`+Cleanup.swift`＝参照のない保存データ・サムネイルの確認・整理、最大 4 曲同時の有界待機キュー・停滞自動回復・サムネイル並列更新、`+Thumbnails.swift`＝保存済みのサムネイルを裏で 1 曲ずつ選び直す）, `MediaDownloader.swift`, `MediaProcessor.swift`（`verifyVideoAudioIntact`）, `BackgroundTransfers.swift`, `AutoDownloadStore.swift`, `DeviceMedia.swift`
-- **Bilibili / Artwork**: `BilibiliService.swift`, `BilibiliAccount.swift`, `BilibiliHost.swift` / `ThumbnailRule.swift`（サムネイルの選び方。`thumbnail-rule.cjs` と同じ規則で、`cases.json` の `Thumbnail*` で照合。片方を変えたら両方と版数を直す）, `ArtworkStore.swift`（曲ごとの決定結果 `Pick`・差し替え、`+Analysis.swift`＝表紙・動画の場面の走査と決定、1 曲 1 枚 `covers/` 統一・中央 1:1 固定・同時 6 デコード）, `RowThumbnails.swift`（一覧の行・再生キューのサムネイル。行ごとに届ける・先読み）, `AnimeFaceDetector.swift`, `DashFrameFetcher.swift`, `StillImageDetector.swift`（1 枚絵 2 段階判定＋`StillImageCache`）
+- **Bilibili / Artwork**: `BilibiliService.swift`, `BilibiliAccount.swift`, `BilibiliHost.swift` / `ThumbnailRule.swift`（サムネイルの選び方。`thumbnail-rule.cjs` と同じ規則で、`cases.json` の `Thumbnail*` で照合。片方を変えたら両方と版数を直す）, `SceneShots.swift` / `SceneNet.swift`（場面分けと判別器。`scene-shots.cjs` / `scene-net.cjs` と同じ計算で、`scenes.json` で照合）, `SceneScan.swift`（表紙・動画の読み取りと決定。専用の列で 1 件ずつ）, `ArtworkStore.swift`（曲ごとの決定結果 `Pick`・差し替え、`+Analysis.swift`＝場面の画像の用意と高画質化、1 曲 1 枚 `covers/` 統一・中央 1:1 固定・同時 6 デコード）, `RowThumbnails.swift`（一覧の行・再生キューのサムネイル。行ごとに届ける・先読み）, `AnimeFaceDetector.swift`, `DashFrameFetcher.swift`, `StillImageDetector.swift`（1 枚絵 2 段階判定＋`StillImageCache`）
 - **Sync / Transfer / Alarm**: `SyncCoordinator.swift`, `SyncCore.swift`, `StoreSyncHost.swift`, `KeychainVault.swift`, `SyncViews.swift` / `TransferService.swift`, `ImportCoordinator.swift`, `ImportViews.swift`, `ExportService.swift`, `ExportViews.swift`, `Fvpa.swift`, `ZipArchive.swift`, `ZipWriter.swift`, `MediaShareFile.swift` / `Alarm/*`（AlarmKit・通常通知・`AlarmDiagnosticsView`）
 
 ---
@@ -146,9 +147,9 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 
 - **Node テスト（`test/`）**: 機能別ディレクトリ構成（`npm test` または個別 `node --test <file>`）
   - `desktop/`・`downloads/`・`integration/`・`library/`・`media/`・`playback/`・`sync/`・`transfer/`・`ui/`・`updates/`
-  - テスト補助: `test/support/`（`env.cjs`, `fake-supabase.cjs`, `source.cjs`）
+  - テスト補助: `test/support/`（`env.cjs`, `fake-supabase.cjs`, `source.cjs`, `scenes.cjs`＝合成の絵と動画）
   - C ネイティブテスト: `test/native/`（`launcher-native.c`, `native-startup.c`, `taskbar-native.c`）
-- **端末共通フィクスチャ**: `shared/fixtures/cases.json`（Node の `test/integration/shared-runtime.test.cjs` と iOS の `SharedCoreTests.swift` の両方で一致検証）
+- **端末共通フィクスチャ**: `shared/fixtures/cases.json`（Node の `test/integration/shared-runtime.test.cjs` と iOS の `SharedCoreTests.swift` の両方で一致検証）、`shared/fixtures/scenes.json`（場面分け・判別器・顔検出の合成の絵と期待値。更新は `node scripts/update-shared-fixtures.cjs --write`。iOS は `SceneTests.swift`）
 - **iOS テスト**: `ios/FavecusPlayerTests/*Tests.swift`（GitHub Actions `.github/workflows/ios.yml` で実行）
 - **自動実行（GitHub Actions、`release/v*` への push）**:
   - `.github/workflows/node-tests.yml`: 共通バンドルの生成・構文検査・Node 全テスト（Linux）。`src/`・`test/`・`shared/`・`scripts/`・`package*.json` の変更で動く。成果物なし
