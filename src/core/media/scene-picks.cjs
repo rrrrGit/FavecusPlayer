@@ -6,7 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { THUMBNAIL_RULE } = require('./thumbnail-rule.cjs');
 
 const MAX_ITEMS = 5000;
-const Valid = scene => Number.isFinite(scene?.seconds) && scene.seconds >= 0 && (scene.crop === null || Array.isArray(scene.crop) && scene.crop.length === 4 && scene.crop.every(value => Number.isFinite(value) && value >= 0 && value <= 1));
+const Valid = scene => Number.isFinite(scene?.seconds) && scene.seconds >= 0 && (scene.crop === null || Array.isArray(scene.crop) && scene.crop.length === 4 && scene.crop.every(value => Number.isFinite(value) && value >= 0 && value <= 1) && scene.crop[2] > 0 && scene.crop[3] > 0);
 class ScenePicks {
   constructor(file) { this.file = file; this.items = null; }
   Load() {

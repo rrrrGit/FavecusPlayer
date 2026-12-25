@@ -71,7 +71,7 @@ enum ThumbnailRule {
         let logo = logoBase * logoHeld * logoClear * covered, people = person * personFace * personClear * personHeld * covered
         // 題名の弱い点（0.7未満）は、模様や風景の取り違えが多いので割り引く。人物の弱い点は、それより当てになる
         let sure = logo * clamp((logo - 0.3) / 0.4)
-        return Score(title: logo, person: people, total: max(sure, people * 0.92) + 0.45 * min(logo, people))
+        return Score(title: sure, person: people, total: max(sure, people * 0.92) + 0.45 * min(logo, people))
     }
 
     /// 音声だけを保存した曲で、部分的に取得して調べる時刻（秒）。題名ロゴの出やすい、最初の約45秒と最後の数秒を中心にする。

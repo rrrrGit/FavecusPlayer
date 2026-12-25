@@ -1,7 +1,7 @@
 'use strict';
 const FRAME_RATIO = 16 / 9, LEAST_SHOWN = 0.8;
 // 一覧の枠（16:9）いっぱいに広げると、2割より多く切れる画像か（正方形や4:3など）。iPhone版の PlaylistCover.showsWhole と同じ規則。
-function ShowsWhole(width, height) { const ratio = width / height / FRAME_RATIO; return Math.min(ratio, 1 / ratio) < LEAST_SHOWN; }
+function ShowsWhole(width, height) { if (!(width > 0 && height > 0)) return true; const ratio = width / height / FRAME_RATIO; return Math.min(ratio, 1 / ratio) < LEAST_SHOWN; }
 class ListArtwork {
   constructor({ root, load, observe, concurrency = 6 }) {
     this.load = load; this.records = new Map(); this.queue = new Set(); this.active = 0; this.enabled = false;

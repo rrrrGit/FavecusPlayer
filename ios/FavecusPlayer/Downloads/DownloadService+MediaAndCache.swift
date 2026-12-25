@@ -126,6 +126,7 @@ extension DownloadService {
             if reselect {
                 artwork.forgetPicks(for: targets.map(\.key))
                 self.thumbnailRefresh.handled.subtract(targets.map(\.key))
+                for key in targets.map(\.key) { self.thumbnailRefresh.retries.removeValue(forKey: key) }
             }
             // 利用者が押したときは、前に止めた問い合わせも、もう一度試す
             self.thumbnailRefresh.networkOff = false

@@ -33,7 +33,7 @@ test('reset and background changes discard stale artwork and resume only current
 });
 test('the 16:9 frame is filled only while most of the image stays visible', () => {
   for (const [width, height] of [[1920, 1080], [320, 200], [1146, 717], [300, 200], [1000, 480]]) assert.equal(ShowsWhole(width, height), false, `${width}x${height}`);
-  for (const [width, height] of [[256, 256], [320, 240], [180, 320], [1920, 800]]) assert.equal(ShowsWhole(width, height), true, `${width}x${height}`);
+  for (const [width, height] of [[256, 256], [320, 240], [180, 320], [1920, 800], [0, 0], [0, 100], [100, 0]]) assert.equal(ShowsWhole(width, height), true, `${width}x${height}`);
   const h = ArtworkHarness(), image = h.images[0], marks = [];
   image.classList = { toggle: (name, value) => marks.push([name, value]) };
   image.naturalWidth = 256; image.naturalHeight = 256; image.onload();

@@ -188,9 +188,15 @@ enum SceneScan {
         return CGImage(width: CVPixelBufferGetWidth(buffer), height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: row, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue), provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
-    /// 動画を最初から最後まで読み、場面に分ける。読めない・待てば読めるようになる失敗のときは nil。wide：黒い余白を足していない、16:9の動画。
+    private enum ScanResult {
+        case done(shots: [SceneShots.Shot], wide: Bool)
+        case unreadable
+        case interrupted
+    }
+
+    /// 動画を最初から最後まで読み、場面に分ける。中断されたときは interrupted、1コマも読めないときは unreadable。wide：黒い余白を足していない、16:9の動画。
     /// 一定の間隔ごとに、その時刻に出ていたコマ（その時刻以前の最後のコマ）を調べる。場面の時刻は、調べたコマそのものの時刻にする。1コマでもずれると、切り替わったあとの別の場面を画像にしてしまう。
-    private static func scan(_ sources: [Source], stop: Stop) -> (shots: [SceneShots.Shot], wide: Bool)? {
+    private static func scan(_ sources: [Source], stop: Stop) -> ScanResult {
         var shots = SceneShots(), times: [Double] = [], wide = true
         let step = 1 / Double(SceneShots.framesPerSecond)
         for source in sources {
@@ -220,16 +226,21 @@ enum SceneScan {
             }
             switch end {
             case .done, .failed(interrupted: false): break // 一部だけ読めなかったときは、読めた場面から選ぶ
-            case .stopped, .failed(interrupted: true): return nil
+            case .stopped, .failed(interrupted: true): return .interrupted
             }
             if let shown {
-                let last = source.offset == nil ? min(source.video.duration, source.start + (source.length ?? .infinity)) : shown.seconds
                 if times.count == before { add() }
-                while tick < last - 0.001, !stop.isSet { add() } // 最後のコマが出たままの間
+                if source.offset == nil {
+                    let last = min(source.video.duration, source.start + (source.length ?? .infinity))
+                    while tick < last - 0.001, !stop.isSet { add() } // 最後のコマが出たままの間
+                } else {
+                    while tick <= shown.seconds + 0.001, !stop.isSet { add() } // 0.5秒境界の末尾コマも落とさない
+                }
             }
+            if stop.isSet { return .interrupted }
         }
-        guard !times.isEmpty else { return nil }
-        return (shots.finish().map { shot in var shot = shot; shot.seconds = times[shot.index]; return shot }, wide)
+        guard !times.isEmpty else { return .unreadable }
+        return .done(shots: shots.finish().map { shot in var shot = shot; shot.seconds = times[shot.index]; return shot }, wide: wide)
     }
 
     private static func frameNow(in sources: [Source], at seconds: Double, side: Int, stop: Stop) -> CGImage? {
@@ -281,7 +292,14 @@ enum SceneScan {
             let frame = picture.padded, look = ArtworkStore.frameQuality(frame: frame)
             cover = ThumbnailRule.Look(score: judge(frame, held: coverHeld), flat: look.flat, quality: look.score, official: official)
         }
-        let scanned = sources.isEmpty ? nil : scan(sources, stop: stop), shots = scanned?.shots ?? []
+        var shots: [SceneShots.Shot] = [], wide = false, scanned = false
+        if !sources.isEmpty {
+            switch scan(sources, stop: stop) {
+            case .done(let found, let isWide): shots = found; wide = isWide; scanned = true
+            case .unreadable: break
+            case .interrupted: return nil
+            }
+        }
         if stop.isSet { return nil }
 
         var glances: [ThumbnailRule.Glance] = []
@@ -312,9 +330,9 @@ enum SceneScan {
         }
         if stop.isSet { return nil }
         let pick = ThumbnailRule.pick(cover: cover, scenes: scenes)
-        var choice = Choice(found: pick.found, flat: cover?.flat ?? true, scanned: scanned != nil)
+        var choice = Choice(found: pick.found, flat: cover?.flat ?? true, scanned: scanned)
         if case .scene(let index) = pick.use {
-            let crop = scanned?.wide == true && ThumbnailRule.isLogoOnly(scenes[index].score) ? SceneShots.logoCrop(shots[index].frame) : nil
+            let crop = wide && ThumbnailRule.isLogoOnly(scenes[index].score) ? SceneShots.logoCrop(shots[index].frame) : nil
             choice.scene = Choice.Scene(seconds: shots[index].seconds, crop: crop)
         }
         return choice

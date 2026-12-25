@@ -34,7 +34,7 @@ function SceneScore({ title, brand, person, held, sharp, lyric, face }) {
   const logo = Clamp(title * (1 - 0.8 * brand)) * (0.8 + 0.2 * steady) * (0.75 + 0.25 * clear) * covered;
   const people = person * (0.45 + 0.55 * Clamp((face - 30) / 32)) * (0.7 + 0.3 * clear) * (0.9 + 0.1 * steady) * covered;
   const sure = logo * Clamp((logo - 0.3) / 0.4); // 題名の弱い点（0.7未満）は、模様や風景の取り違えが多いので割り引く。人物の弱い点は、それより当てになる
-  return { title: logo, person: people, total: Math.max(sure, people * 0.92) + 0.45 * Math.min(logo, people) };
+  return { title: sure, person: people, total: Math.max(sure, people * 0.92) + 0.45 * Math.min(logo, people) };
 }
 
 // 音声だけを保存した曲で、部分的に取得して調べる時刻（秒）。題名ロゴの出やすい、最初の約45秒と最後の数秒を中心にする。
@@ -79,7 +79,10 @@ function PickThumbnail(cover, scenes = []) {
   if (value >= FOUND) return cover && !cover.flat && scene.same ? Cover(Kind(scene)) : { use: 'scene', index: top, found: Kind(scene) };
   if (cover && !cover.flat && cover.real > 0) return Cover('real');
   const checked = scenes.filter(item => item.real !== undefined), found = checked.filter(item => item.real > 0).length;
-  if (found >= Math.max(REAL_FACE_MIN, Math.ceil(checked.length * REAL_FACE_RATIO))) return { use: 'scene', index: best(item => item.real > 0 && !item.flat, item => item.real + item.quality), found: 'real' };
+  if (found >= Math.max(REAL_FACE_MIN, Math.ceil(checked.length * REAL_FACE_RATIO))) {
+    const real = best(item => item.real > 0 && !item.flat, item => item.real + item.quality);
+    if (real >= 0) return { use: 'scene', index: real, found: 'real' };
+  }
   const usable = cover && (!cover.flat || cover.total >= WEAK);
   if (value >= WEAK && !(usable && coverValue >= value)) return { use: 'scene', index: top, found: null };
   if (usable) return Cover(null);

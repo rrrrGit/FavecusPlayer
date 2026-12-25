@@ -13,7 +13,7 @@ struct SceneShots {
     private static let gridW = 24, gridH = 14, gridCells = gridW * gridH * 3
     private static let lyricTop = 0.62, lyricBottom = 0.97, lyricWeight = 0.15 // 歌詞の字幕が出る高さと、そこの違いの重み
     private static let nextCut = 16.0, driftCut = 26.0, sameScene = 7.0        // 前のコマとの違い・場面の最初のコマとの違い・同じ絵とみなす違い（0〜255）
-    private static let lyricEdge = 210
+    private static let lyricEdge = 210, pictureEdge = 36, pictureCap = 360, pictureEnough = 0.025, blankPenalty = 30.0
     private static let maxScenes = 260                                         // 手元に残す場面の数（メモリーを使いすぎないため。超えたら、出ていた時間の短いものから捨てる）
     private static let weights: [Double] = (0..<gridH).map { (Double($0) + 0.5) / Double(gridH) < lyricTop ? 1 : lyricWeight }
     private static let weightSum = weights.reduce(0, +) * Double(gridW * 3)
@@ -43,7 +43,8 @@ struct SceneShots {
         }
         current?.last = grid
         current?.to = seconds
-        let cost = min(move, 12) * 0.6 + Self.lyricAmount(rgba) * 160 - min(3, seconds - (current?.from ?? seconds)) * 0.8
+        let blank = max(0, 1 - Self.pictureAmount(rgba) / Self.pictureEnough) * Self.blankPenalty
+        let cost = min(move, 12) * 0.6 + Self.lyricAmount(rgba) * 160 + blank - min(3, seconds - (current?.from ?? seconds)) * 0.8
         if cost <= current?.best?.cost ?? .infinity { current?.best = Scene(seconds: seconds, held: 0, index: index, cost: cost, grid: grid, frame: rgba) }
     }
 
@@ -115,6 +116,30 @@ struct SceneShots {
             }
         }
         return Double(edges) / Double((y1 - y0) * width)
+    }
+
+    /// 字幕帯より上（左上・右上の透かしを除く、2行おき）の縦横の輪郭の強さ。背景色が同じまま絵や題名がゆっくり現れる動画で、無地の瞬間を避けるために使う。
+    private static func pictureAmount(_ rgba: [UInt8]) -> Double {
+        let yEnd = Int(Double(height) * lyricTop), topBand = Double(height) * 0.14, leftSkip = Double(width) * 0.36, rightSkip = Double(width) * 0.7
+        var sum = 0, count = 0
+        rgba.withUnsafeBufferPointer { pixels in
+            var y = 2
+            while y < yEnd {
+                let corner = Double(y) < topBand
+                for x in 2..<(width - 2) {
+                    if corner, Double(x) < leftSkip || Double(x) > rightSkip { continue }
+                    let at = (y * width + x) * 4, up = ((y - 1) * width + x) * 4
+                    let r = Int(pixels[at]), g = Int(pixels[at + 1]), b = Int(pixels[at + 2])
+                    let across = abs(r - Int(pixels[at - 4])) + abs(g - Int(pixels[at - 3])) + abs(b - Int(pixels[at - 2]))
+                    let down = abs(r - Int(pixels[up])) + abs(g - Int(pixels[up + 1])) + abs(b - Int(pixels[up + 2]))
+                    let diff = across + down
+                    if diff > pictureEdge { sum += min(diff, pictureCap) }
+                    count += 1
+                }
+                y += 2
+            }
+        }
+        return Double(sum) / Double(count * pictureCap)
     }
 
     private static func luma(_ rgba: [UInt8]) -> [Int] {

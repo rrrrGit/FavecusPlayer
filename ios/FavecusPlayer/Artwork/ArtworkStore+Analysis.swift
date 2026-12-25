@@ -99,7 +99,7 @@ extension ArtworkStore {
                 case .later: later = true
                 }
             }
-            if improvable, !later, let stream, request.file == nil ? request.probeVideo != nil : stream.height > request.height {
+            if improvable, !later, let stream, request.file == nil ? (request.probeVideo.map { stream.height > $0.height } ?? false) : stream.height > request.height {
                 let found = await highQualityFrame(stream, scene: scene, reference: local, referer: request.referer, configuration: configuration)
                 image = found.image; refused = found.refused; later = found.failed
                 await request.sceneFetched?(found.failed, found.refused)

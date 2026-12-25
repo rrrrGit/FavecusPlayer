@@ -185,8 +185,12 @@ test('ImproveDownloadedThumbnail keeps the picture unless the saved video has a 
   assert.equal(failed.image, 'local-82'); assert.deepEqual([failed.pick.rough, failed.pick.crop, reports], [82, crop, ['404']], 'あとで裏で取り直す');
   // 制限の応答のあと（配信先を渡されない）：手元の画質で決めて、あとで取り直す
   const later = await run({ ...scene, crop: null }, { thumbnailVideo: null, refused: true }); assert.deepEqual([later.image, later.pick, dash], ['local-82', { found: 'title', scanned: true, scene: true, rough: 82 }, []]);
-  // 制限の応答は、握りつぶさずに伝える
-  await assert.rejects(run(scene, { dashExtractor: { async ExtractAt() { throw Object.assign(new Error('412'), { stopBatch: true }); } } }), /412/);
+  // 制限の応答は、握りつぶさずに伝える（作成済みの手元結果があれば fallback に載せ、動画全体の再走査を避ける）
+  await assert.rejects(run(scene, { dashExtractor: { async ExtractAt() { throw Object.assign(new Error('412'), { stopBatch: true }); } } }), error => {
+    assert.match(error.message, /412/);
+    assert.deepEqual([error.fallback.image, error.fallback.pick], ['local-82', { found: 'title', scanned: true, scene: true, rough: 82, crop }]);
+    return true;
+  });
   // 保存した画質が配信と同じなら、通信しない
   const same = await run(scene, { height: 1080 }); assert.deepEqual([same.image, dash, 'rough' in same.pick], ['local-82', [], false]);
 });
@@ -219,6 +223,9 @@ test('ImproveDownloadedThumbnail looks into the stream for audio only when the p
   const stream = await run([cover(null)], { probeExtractor: null, probeVideo: null, thumbnailVideo: null }); assert.deepEqual([stream.image, asked.length], ['cover', 1], '配信先がなければ今の画像のまま');
   // 1つの長い区間に、次の時刻も入っていれば、もう一度は取得しない
   await run([cover(null), cover(null)], { probeExtractor: { async ClipAt(seconds) { probe.push(seconds); return { bytes: Buffer.from('x'), start: 0, end: 60, seek: seconds }; } } }); assert.deepEqual(probe, times.filter((seconds, i) => !i || seconds >= 60).slice(0, probe.length)); assert.equal(asked[1].clips.length, 1);
+  // 選んだ時刻が最初の区間の始まりより少し前（負のPTS）でも落ちずに先頭から切り出す
+  const neg = await run([cover(null), { use: 'scene', seconds: -0.1, crop: null, found: 'title', flat: false }], { probeExtractor: { async ClipAt(seconds) { return { bytes: Buffer.from(`clip-${seconds}`), start: 5, end: 10, seek: 0 }; } }, dashExtractor: null, thumbnailVideo: { height: 360 } });
+  assert.deepEqual([neg.image, neg.source, local[0][1]], ['local-0', 'dash-probe', 0], '同じ360pしか配信がないときは高画質取得を行わない');
 });
 
 test('a scene in high quality is used only when it shows the same picture, and scene pictures are never taken for the published thumbnail', async () => {
@@ -250,6 +257,23 @@ test('after a refused request the rest of the job saves songs without fetching s
   const [entry] = entries, audio = lib.Find(entry, 'audio', true), { path: _path, thumbnailPick: _pick, ...old } = audio; lib.records.set(audio.token, old); lib.CommitRecords(new Map(lib.records));
   refuseCover = true; coverURL = 'https://i0.hdslb.com/bfs/archive/public.png'; calls.length = 0; await save([entry], 'video');
   const video = lib.Find(entry, 'video', true); assert.equal(video.thumbnail.file, audio.thumbnail.file); lib.FlushCleanup(); assert.equal(lib.Cover(video.token), PNG_DATA_URL); assert.deepEqual(calls, [false]);
+
+  // 動画保存の1080p取得で制限応答を受けたとき、error.fallback があれば動画全体を再走査しない
+  let videoImproveCalls = 0;
+  const fallbackImg = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0, 9, 8, 7]).toString('base64')}`;
+  const lib2 = new OfflineLibrary({
+    directory: path.join(dir, 'dl2'), settingsFile: path.join(dir, 'settings2.json'), ffmpeg, concurrency: 1, fetch: async () => new Response(PNG_1X1),
+    libraryData: () => ({ settings: {}, playlists: [{ id: 'p1', name: 'List', entries: [] }], videoAliases: [] }),
+    resolve: async (e, kind) => ({ layout: 'dash', kind, height: 360, duration: 120, url: e.url, aliases: [e.url], thumbnailURL: coverURL, thumbnailVideo: { height: 1080 }, probeVideo: { height: 360 }, streams: Array(2).fill({ urls: ['https://upos.bilivideo.com/a.m4s'], size: 50 }) }),
+    transfer: async (_fetch, _stream, file) => { fs.writeFileSync(file, 'media'); return 5; }, assemble: async (_ffmpeg, _plan, _files, output) => { fs.writeFileSync(output, 'assembled'); return 120; },
+    thumbnail: async () => PNG_DATA_URL,
+    improveCover: async () => { videoImproveCalls++; throw Object.assign(new Error('412'), { stopBatch: true, fallback: { image: fallbackImg, improved: true, source: 'local-video', pick: { found: 'title', scanned: true, scene: true, rough: 12 } } }); }
+  });
+  t.after(() => lib2.cleanup.Dispose());
+  lib2.Start([entries[0]], { kind: 'video', height: 360, playlistId: 'p1', playlistName: 'List' }); await lib2.done;
+  assert.equal(videoImproveCalls, 1, '作成済みの手元結果を使って再走査しない');
+  assert.equal(lib2.limited, true); assert.equal(lib2.Cover(lib2.Find(entries[0], 'video', true).token), fallbackImg);
+  assert.deepEqual(lib2.Find(entries[0], 'video', true).thumbnailPick, { rule: THUMBNAIL_RULE, found: 'title', scanned: true, scene: true, rough: 12 });
 });
 
 test('OfflineLibrary SaveEntry stores upgraded 1080p thumbnail and marks thumbnailImproved', async t => {

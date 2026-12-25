@@ -183,7 +183,14 @@ async function ImproveDownloadedThumbnail({ fetch, ffmpeg, pick, same, image = n
     const chosen = await pick({ image, official, file, duration, signal });
     if (chosen.use !== 'scene') return keep(chosen.found, true);
     const local = await localExtract(ffmpeg, file, chosen.seconds, { crop: chosen.crop, signal }), saved = Number(height) || 0;
-    const better = thumbnailVideo && Number(thumbnailVideo.height) > saved ? await highQuality(chosen, local) : null;
+    let better = null;
+    if (thumbnailVideo && Number(thumbnailVideo.height) > saved) {
+      try { better = await highQuality(chosen, local); }
+      catch (error) {
+        if (error?.stopBatch) { failed = true; error.fallback = settle(chosen, true, local, null, 'local-video'); }
+        throw error;
+      }
+    }
     if (saved >= SHARP_HEIGHT) failed = false;
     return settle(chosen, true, local, better, 'local-video');
   }
@@ -203,8 +210,18 @@ async function ImproveDownloadedThumbnail({ fetch, ffmpeg, pick, same, image = n
       if (!clips.length) return keep(null, false);
       const chosen = await pick({ image, official, clips: clips.map(({ file: target, offset }) => ({ file: target, offset })), signal });
       if (chosen.use !== 'scene') return keep(chosen.found, false);
-      const clip = clips.filter(item => item.offset <= chosen.seconds).reduce((a, b) => b.offset > a.offset ? b : a), local = await localExtract(ffmpeg, clip.file, chosen.seconds - clip.offset, { crop: chosen.crop, signal });
-      const better = thumbnailVideo && stream !== thumbnailVideo || dashExtractor ? await highQuality(chosen, local) : null;
+      const matched = clips.filter(item => item.offset <= chosen.seconds);
+      const clip = matched.length ? matched.reduce((a, b) => b.offset > a.offset ? b : a) : clips[0];
+      const local = await localExtract(ffmpeg, clip.file, Math.max(0, chosen.seconds - clip.offset), { crop: chosen.crop, signal });
+      const wantsHigh = dashExtractor || (thumbnailVideo && Number(thumbnailVideo.height) > (Number(stream?.height) || 0));
+      let better = null;
+      if (wantsHigh) {
+        try { better = await highQuality(chosen, local); }
+        catch (error) {
+          if (error?.stopBatch) { failed = true; error.fallback = settle(chosen, false, local, null, 'dash-probe'); }
+          throw error;
+        }
+      }
       return settle(chosen, false, local, better, 'dash-probe');
     } finally { await fs.promises.rm(folder, { recursive: true, force: true }).catch(() => {}); }
   }

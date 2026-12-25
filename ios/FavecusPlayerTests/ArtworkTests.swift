@@ -621,6 +621,14 @@ final class ArtworkTests: XCTestCase {
         await store.choose(ArtworkStore.ThumbnailRequest(thumbnailVideo: stream, sharpens: rough), for: later)
         XCTAssertEqual(width(later), 640)
         XCTAssertEqual(store.pick(for: later), ArtworkStore.Pick(scanned: true))
+
+        // 音声のみの保存で、低い画質の配信と高画質の配信が同じ画質（360pのみなど）のときは、同じ区間を二度取得しない
+        let sameHeight = ThumbnailVideoStream(urls: stream.urls, height: 360, initStart: stream.initStart, initEnd: stream.initEnd, indexStart: stream.indexStart, indexEnd: stream.indexEnd)
+        let audioOnly = "bili:BV1sameheight:p1"
+        try black.write(to: store.coverFile(audioOnly))
+        StubProtocol.install { Self.part(of: dash, for: $0) }
+        await store.choose(ArtworkStore.ThumbnailRequest(duration: 3, probeVideo: sameHeight, thumbnailVideo: sameHeight), for: audioOnly)
+        XCTAssertEqual(StubProtocol.requests.count, 2, "probeで取得済みの画質と同じなら再取得しない")
     }
 
     /// 高画質の場面の取得だけが残っている曲：次の起動で配信を問い合わせて、画像だけを替える。失敗した曲は印を残し、同じ起動の間は二度問い合わせない。
@@ -765,7 +773,7 @@ final class ArtworkTests: XCTestCase {
     }
 
     func testPlaylistCoverKeepsItsFrameWithAnyImage() {
-        for (width, height) in [(1920, 1080), (640, 640), (640, 480)] {
+        for (width, height) in [(1920, 1080), (640, 640), (640, 480), (180, 320), (1920, 800)] {
             let image = makeImage(width: width, height: height) { _, _ in (120, 80, 180) }
             func fitted(_ view: PlaylistCover) -> CGSize {
                 UIHostingController(rootView: view.frame(width: 160)).sizeThatFits(in: CGSize(width: 160, height: 300))

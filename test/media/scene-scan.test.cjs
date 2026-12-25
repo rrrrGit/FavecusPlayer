@@ -50,6 +50,14 @@ test('a video is split where the picture changes, a subtitle does not split it, 
   const [scene, ...rest] = Run([[subtitled, 8], [one, 4], [subtitled, 8]]); assert.equal(rest.length, 0, '字幕が替わっただけでは分けない'); assert.equal(scene.held, 10); assert.ok(scene.frame.equals(one), '字幕の少ないコマを代表にする');
   const again = Run([[one, 4], [two, 4], [one, 4]]); assert.deepEqual(again.map(item => item.held), [4, 2], '同じ絵は1つにまとめ、出ていた時間を足す');
   const many = Run(Array.from({ length: 300 }, (_, i) => [Picture(i), i === 5 ? 6 : 2])); assert.equal(many.length, 260, '場面が多すぎるときは減らす'); assert.equal(many.filter(item => item.held >= 3).length, 1, '長く出ていた場面は捨てない');
+  // 背景の色が同じまま、無地（右上に透かしあり）から題名がゆっくり現れ、最後に字幕が出る動画でも、無地の瞬間ではなく絵の出たコマを代表にする
+  const white = [240, 240, 240], watermark = [[240, 6, 70, 14, 20, 20, 20, 2]];
+  const blank = Buffer.from(DrawFrame({ base: white, shapes: watermark }));
+  const logo = Buffer.from(DrawFrame({ base: white, shapes: [...watermark, ...Array.from({ length: 6 }, (_, i) => [[100 + i * 18, 70, 4, 30, 30, 60, 160, 0], [100 + i * 18, 70, 12, 4, 30, 60, 160, 0]]).flat()] }));
+  const Blend = alpha => { const out = Buffer.allocUnsafe(FRAME_BYTES); for (let i = 0; i < FRAME_BYTES; i++) out[i] = Math.round(blank[i] * (1 - alpha) + logo[i] * alpha); return out; };
+  const logoWithSub = Buffer.from(logo); for (let y = 144; y < 160; y++) for (let x = 60; x < 260; x++) logoWithSub.fill((x >> 1) % 2 ? 255 : 0, (y * FRAME_W + x) * 3, (y * FRAME_W + x) * 3 + 3);
+  const fade = Run([[blank, 8], [Blend(0.15), 2], [Blend(0.35), 2], [logoWithSub, 6]]);
+  assert.equal(fade.length, 1, '背景色が同じなので1つの場面'); assert.ok(fade[0].frame.equals(logoWithSub), '無地や薄いフェード途中ではなく、絵が現れたコマを選ぶ');
 });
 
 test('a calm picture with only a title is cropped around the title, and other pictures are left alone', () => {
@@ -110,6 +118,8 @@ test('a title on a calm background is cropped only when the video itself is 16:9
   const title = Buffer.from(DrawFrame({ base: [240, 240, 240], shapes: [...Array.from({ length: 6 }, (_, i) => [[100 + i * 18, 70, 4, 30, 30, 60, 160, 0], [100 + i * 18, 70, 12, 4, 30, 60, 160, 0]]).flat(), [0, 0, 12, 12, 250, 0, 0, 0]] })), scenes = [[title, 6]];
   const wide = await Choose(null, scenes); assert.equal(wide.crop?.length, 4);
   const tall = await Choose(null, scenes, { read: Reader(null, { 'song.mp4': scenes }, [], [FRAME_W, 120]) }); assert.equal(tall.use, 'scene'); assert.equal(tall.crop, null);
+  const weakTitle = Buffer.from(DrawFrame({ base: [240, 240, 240], shapes: [...Array.from({ length: 6 }, (_, i) => [[100 + i * 18, 70, 4, 30, 30, 60, 160, 0], [100 + i * 18, 70, 12, 4, 30, 60, 160, 0]]).flat(), [0, 0, 12, 12, 0.58 * 250, 0, 0.55 * 250, 0]] }));
+  assert.equal((await Choose(null, [[weakTitle, 6]])).crop, null, '割引後に単独合格しない弱い題名は切り抜かない');
   assert.equal(Pad(Buffer.alloc(FRAME_W * 120 * 3, 9), FRAME_W, 120).length, FRAME_BYTES);
 });
 
@@ -157,6 +167,7 @@ test('the scene chosen for a local video is remembered until the file or the rul
   const picks = new ScenePicks(store); assert.equal(picks.Get(video), undefined); picks.Set(video, { seconds: 4.5, crop: [0.2, 0.2, 0.6, 0.6] }); picks.Set(other, null);
   assert.deepEqual(new ScenePicks(store).Get(video), { seconds: 4.5, crop: [0.2, 0.2, 0.6, 0.6] }); assert.equal(new ScenePicks(store).Get(other), null);
   const saved = JSON.parse(fs.readFileSync(store, 'utf8')); fs.writeFileSync(store, JSON.stringify({ ...saved, items: [[saved.items[0][0], 12], [saved.items[1][0], { seconds: 3, crop: [2, 0, 1, 1] }]] })); assert.equal(new ScenePicks(store).Get(video), undefined, '前の版の形・壊れた記録は使わない'); assert.equal(new ScenePicks(store).Get(other), undefined);
+  fs.writeFileSync(store, JSON.stringify({ ...saved, items: [[saved.items[0][0], { seconds: 3, crop: [0.1, 0.1, 0, 0.5] }]] })); assert.equal(new ScenePicks(store).Get(video), undefined, '幅や高さが0の切り抜きは使わない');
   fs.writeFileSync(store, JSON.stringify({ ...saved, rule: saved.rule - 1 })); assert.equal(new ScenePicks(store).Get(video), undefined); fs.writeFileSync(video, 'changed'); assert.equal(picks.Get(video), undefined);
 });
 

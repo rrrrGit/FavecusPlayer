@@ -12,7 +12,7 @@ const FRAME_W = 320, FRAME_H = 180, FRAME_BYTES = FRAME_W * FRAME_H * 3, FRAMES_
 const GRID_W = 24, GRID_H = 14, GRID_CELLS = GRID_W * GRID_H * 3;
 const LYRIC_TOP = 0.62, LYRIC_BOTTOM = 0.97, LYRIC_WEIGHT = 0.15; // 歌詞の字幕が出る高さと、そこの違いの重み
 const NEXT_CUT = 16, DRIFT_CUT = 26, SAME_SCENE = 7;             // 前のコマとの違い・場面の最初のコマとの違い・同じ絵とみなす違い（0〜255）
-const LYRIC_EDGE = 210;
+const LYRIC_EDGE = 210, PICTURE_EDGE = 36, PICTURE_CAP = 360, PICTURE_ENOUGH = 0.025, BLANK_PENALTY = 30;
 const MAX_SCENES = 260;                                          // 手元に残す場面の数（メモリーを使いすぎないため。超えたら、出ていた時間の短いものから捨てる）
 
 const Weights = Array.from({ length: GRID_H }, (_, y) => (y + 0.5) / GRID_H < LYRIC_TOP ? 1 : LYRIC_WEIGHT);
@@ -39,6 +39,24 @@ function LyricAmount(rgb) {
   const y0 = Math.floor(FRAME_H * LYRIC_TOP), y1 = Math.floor(FRAME_H * LYRIC_BOTTOM); let edges = 0;
   for (let y = y0; y < y1; y++) for (let x = 1, at = (y * FRAME_W + 1) * 3; x < FRAME_W; x++, at += 3) if (Math.abs(rgb[at] - rgb[at - 3]) + Math.abs(rgb[at + 1] - rgb[at - 2]) + Math.abs(rgb[at + 2] - rgb[at - 1]) > LYRIC_EDGE) edges++;
   return edges / ((y1 - y0) * FRAME_W);
+}
+// 字幕帯より上（左上・右上の透かしを除く、2行おき）の縦横の輪郭の強さ。背景色が同じまま絵や題名がゆっくり現れる動画で、無地の瞬間を避けるために使う。
+function PictureAmount(rgb) {
+  const yEnd = Math.floor(FRAME_H * LYRIC_TOP), topBand = FRAME_H * 0.14, leftSkip = FRAME_W * 0.36, rightSkip = FRAME_W * 0.7;
+  let sum = 0, count = 0;
+  for (let y = 2; y < yEnd; y += 2) {
+    const corner = y < topBand;
+    for (let x = 2, at = (y * FRAME_W + 2) * 3; x < FRAME_W - 2; x++, at += 3) {
+      if (corner && (x < leftSkip || x > rightSkip)) continue;
+      const up = at - FRAME_W * 3;
+      const across = Math.abs(rgb[at] - rgb[at - 3]) + Math.abs(rgb[at + 1] - rgb[at - 2]) + Math.abs(rgb[at + 2] - rgb[at - 1]);
+      const down = Math.abs(rgb[at] - rgb[up]) + Math.abs(rgb[at + 1] - rgb[up + 1]) + Math.abs(rgb[at + 2] - rgb[up + 2]);
+      const diff = across + down;
+      if (diff > PICTURE_EDGE) sum += Math.min(diff, PICTURE_CAP);
+      count++;
+    }
+  }
+  return sum / (count * PICTURE_CAP);
 }
 
 function Luma(rgb) {
@@ -94,7 +112,8 @@ class SceneShots {
     let scene = this.current;
     if (!scene || GridDistance(grid, scene.last) > NEXT_CUT || GridDistance(grid, scene.first) > DRIFT_CUT) { this.Close(); scene = this.current = { from: seconds, first: grid, cost: Infinity, frame: Buffer.allocUnsafe(FRAME_BYTES) }; }
     scene.last = grid; scene.to = seconds;
-    const cost = Math.min(move, 12) * 0.6 + LyricAmount(rgb) * 160 - Math.min(3, seconds - scene.from) * 0.8;
+    const blank = Math.max(0, 1 - PictureAmount(rgb) / PICTURE_ENOUGH) * BLANK_PENALTY;
+    const cost = Math.min(move, 12) * 0.6 + LyricAmount(rgb) * 160 + blank - Math.min(3, seconds - scene.from) * 0.8;
     if (cost <= scene.cost) { scene.cost = cost; scene.seconds = seconds; scene.index = index; scene.grid = grid; scene.frame.set(rgb.subarray(0, FRAME_BYTES)); }
   }
   Close() {

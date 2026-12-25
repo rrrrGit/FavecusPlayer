@@ -15,6 +15,7 @@ extension DownloadService {
         var mediaDirectory: URL?
         var changed = false
         var handled: Set<String> = []
+        var retries: [String: Int] = [:]
         var networkOff = false
         var refused = false // 制限の応答があった
         var coverFailures = 0, sceneFailures = 0 // 続けて失敗した回数（表紙・場面）
@@ -71,11 +72,16 @@ extension DownloadService {
             }
             queue.removeFirst()
             state.handled.insert(item.key)
-            await refreshThumbnail(item, artwork: artwork)
-            // 画面を閉じて動画を読めなくなった曲は、画面に戻ったら調べ直す
-            if item.file != nil, UIApplication.shared.applicationState != .active, !artwork.isJudged(item.key, hasVideo: true), state.handled.remove(item.key) != nil {
-                state.changed = true
-                while !Task.isCancelled, UIApplication.shared.applicationState != .active { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+            let completed = await refreshThumbnail(item, artwork: artwork)
+            // 画面を閉じて中断された曲や、一時的にデコーダが中断された曲は、あとで調べ直す
+            if item.file != nil, !completed, !artwork.isJudged(item.key, hasVideo: true) {
+                if UIApplication.shared.applicationState != .active {
+                    if state.handled.remove(item.key) != nil { state.changed = true }
+                    while !Task.isCancelled, UIApplication.shared.applicationState != .active { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+                } else if state.retries[item.key, default: 0] < 1 {
+                    state.retries[item.key, default: 0] += 1
+                    if state.handled.remove(item.key) != nil { state.changed = true }
+                }
             }
             try? await Task.sleep(nanoseconds: thumbnailIntervalNanoseconds)
         }
@@ -127,10 +133,10 @@ extension DownloadService {
         }
     }
 
-    private func refreshThumbnail(_ item: ThumbnailItem, artwork: ArtworkStore) async {
+    private func refreshThumbnail(_ item: ThumbnailItem, artwork: ArtworkStore) async -> Bool {
         guard let url = item.url else {
-            if let file = item.file { await artwork.makeFrame(fromFile: file, key: item.key) }
-            return
+            guard let file = item.file else { return true }
+            return await artwork.makeFrame(fromFile: file, key: item.key)
         }
         var official: UIImage?, wait = false
         if item.checksCover {
@@ -142,19 +148,19 @@ extension DownloadService {
             case .failed, .refused: wait = true
             }
         }
-        if Task.isCancelled { return }
+        if Task.isCancelled { return false }
         // 表紙の確認か、高画質の場面の取得だけが残っていた曲：今も取得できなければ、前回の結果のまま
         if official == nil, artwork.isJudged(item.key, hasVideo: item.file != nil) {
-            guard var pick = artwork.pick(for: item.key) else { return }
+            guard var pick = artwork.pick(for: item.key) else { return true }
             if !wait { pick.wait = nil; artwork.remember(pick, for: item.key) }
             if item.sharpens { await sharpen(item.key, url: url, pick: pick, coverAsked: item.checksCover, artwork: artwork) }
-            return
+            return true
         }
         // 確かめている間に、曲を外して保存データを整理していたら、作り直さない
         let file = savedFile(key: item.key, kind: "video")
-        guard file != nil || artwork.hasImage(for: item.key) else { return }
+        guard file != nil || artwork.hasImage(for: item.key) else { return true }
         let ask = sceneStreamSource(url: url, interval: thumbnailCoverInterval, coverAsked: item.checksCover)
-        await artwork.choose(ArtworkStore.ThumbnailRequest(official: official, file: file, height: savedHeight(item.key), referer: url, wait: wait, sceneStream: ask, sceneFetched: sceneFetched()), for: item.key)
+        return await artwork.choose(ArtworkStore.ThumbnailRequest(official: official, file: file, height: savedHeight(item.key), referer: url, wait: wait, sceneStream: ask, sceneFetched: sceneFetched()), for: item.key)
     }
 
     private var thumbnailNetworkAllowed: Bool { thumbnailNetworkReady?() ?? wifiMonitor.isOnWiFi }

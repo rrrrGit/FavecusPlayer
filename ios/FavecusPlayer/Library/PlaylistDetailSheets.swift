@@ -357,7 +357,7 @@ struct PlaylistLocations: ViewModifier {
                         } label: {
                             HStack(spacing: 12) {
                                 PlaylistCover(image: cover, placeholderSize: 16)
-                                    .frame(width: 72, height: 40.5)
+                                    .frame(width: 72, height: 40)
                                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                     .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.coverLine, lineWidth: 1))
                                 VStack(alignment: .leading, spacing: 3) {
