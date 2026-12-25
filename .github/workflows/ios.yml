@@ -247,7 +247,6 @@ jobs:
           shot 14-search -FavecusDemoSearch Lo-fi
           shot 27-list-search -FavecusDemoPath $P1 -FavecusDemoListSearch ノイズ
           shot 10-home-edit -FavecusDemoHomeEdit YES
-          shot 11-sync -FavecusDemoSync YES
           shot 20-select -FavecusDemoPath $P1 -FavecusDemoSelect YES
           shot 21-sort -FavecusDemoPath $P1 -FavecusDemoPopup sort
           shot 22-where -FavecusDemoPath $P1,$P2 -FavecusDemoPopup where
@@ -256,9 +255,9 @@ jobs:
           shot 29-pick -FavecusDemoPath $P1 -FavecusDemoSheet pick
           shot 30-move -FavecusDemoPath $P1,$P2 -FavecusDemoSheet move
           shot 31-transfer -FavecusDemoPath $P1 -FavecusDemoSheet transfer
-          shot 24-stats -FavecusDemoInsights stats
-          shot 25-auto-settings -FavecusDemoInsights auto
-          shot 26-audit -FavecusDemoInsights audit
+          for PAGE in bilibili sync syncSetup share playback download stats auto words audit transfer artwork trash trouble; do
+            shot settings-$PAGE -FavecusDemoSettings $PAGE
+          done
           shot 15-alarm-list -FavecusDemoAlarm list
           shot 16-alarm-edit -FavecusDemoAlarm edit
           shot 17-alarm-picker -FavecusDemoAlarm picker

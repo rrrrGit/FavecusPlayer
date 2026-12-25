@@ -17,24 +17,16 @@ struct LibraryRootView: View {
     var onDocumentChanged: () async -> Void = {}
 
     private enum ActiveModal: Identifiable, Equatable {
-        case diagnostics
         case alarmDemo(AlarmDemoMode)
-        case insightsDemo(String)
-        case bilibili
-        case sync
-        case export
+        case bilibiliLogin
         case importZip
         case sharedAdd(SharedAddRequest)
         case library(LibrarySheet)
 
         var id: String {
             switch self {
-            case .diagnostics: return "diagnostics"
             case .alarmDemo(let mode): return "alarmDemo-\(mode.rawValue)"
-            case .insightsDemo(let mode): return "insightsDemo-\(mode)"
-            case .bilibili: return "bilibili"
-            case .sync: return "sync"
-            case .export: return "export"
+            case .bilibiliLogin: return "bilibiliLogin"
             case .importZip: return "importZip"
             case .sharedAdd(let req): return "sharedAdd-\(req.id.uuidString)"
             case .library(let sheet): return "library-\(sheet.id.uuidString)"
@@ -44,6 +36,7 @@ struct LibraryRootView: View {
 
     @State private var tab = 0
     @State private var path = NavigationPath()
+    @State private var settingsPath: [SettingsRoute] = []
     @State private var showPlayer = false
     /// 再生画面から「ライブラリで表示」が押された：再生画面を閉じたあとで、タブ・階層・曲の位置を切り替える（閉じている最中に切り替えると、無視されることがある）。
     @State private var pendingReveal: RevealTarget?
@@ -76,7 +69,10 @@ struct LibraryRootView: View {
                     LibraryTab(store: store, library: library, path: $path, showPlayer: $showPlayer, reveal: $reveal)
                         .tabItem { Label("ライブラリ", systemImage: "books.vertical.fill") }
                         .tag(0)
-                    DownloadsTab(store: store, services: services, showPlayer: $showPlayer)
+                    DownloadsTab(store: store, library: library, showPlayer: $showPlayer) {
+                        settingsPath = [.download]
+                        tab = 3
+                    }
                         .tabItem { Label("保存", systemImage: "arrow.down.circle.fill") }
                         .tag(1)
                     AlarmTab(store: store, services: services, showPlayer: $showPlayer)
@@ -84,19 +80,15 @@ struct LibraryRootView: View {
                         .tag(2)
                     SettingsTab(
                         store: store,
-                        hasImporter: importer != nil,
-                        hasExporter: exporter != nil,
-                        hasSync: sync != nil,
-                        hasBilibili: bilibili != nil,
                         services: services,
+                        importer: importer,
+                        exporter: exporter,
                         sync: sync,
                         bilibili: bilibili,
+                        path: $settingsPath,
                         showPlayer: $showPlayer,
                         openPicker: { showPicker = true },
-                        openExport: { activeModal = .export },
-                        openSync: { activeModal = .sync },
-                        openBilibili: { activeModal = .bilibili },
-                        openDiagnostics: { activeModal = .diagnostics }
+                        openLogin: { activeModal = .bilibiliLogin }
                     )
                     .tabItem { Label("設定", systemImage: "gearshape.fill") }
                     .tag(3)
@@ -129,9 +121,8 @@ struct LibraryRootView: View {
                 for id in raw.split(separator: ",") { path.append(String(id)) }
             }
             if defaults.object(forKey: "FavecusDemoTab") != nil { tab = defaults.integer(forKey: "FavecusDemoTab") }
-            if defaults.bool(forKey: "FavecusDemoSync") { activeModal = .sync }
+            if let raw = defaults.string(forKey: "FavecusDemoSettings"), let route = SettingsRoute(rawValue: raw) { settingsPath = [route]; tab = 3 }
             if let raw = defaults.string(forKey: "FavecusDemoAlarm"), let mode = AlarmDemoMode(rawValue: raw) { activeModal = .alarmDemo(mode) }
-            if let raw = defaults.string(forKey: "FavecusDemoInsights") { activeModal = .insightsDemo(raw) }
             if defaults.bool(forKey: "FavecusDemoMini") { player?.showDemo(title: "朝のピアノ", position: 62, duration: 257) }
             if defaults.bool(forKey: "FavecusDemoPlayer") {
                 // 所在の表示を確かめるため、模擬ライブラリの深い階層のリスト（作業用BGM ＞ 集中 ＞ 試験前）を持つ曲として表示する
@@ -200,35 +191,15 @@ struct LibraryRootView: View {
         }
     }
 
-    private var modalDismissBinding: Binding<Bool> {
-        Binding(get: { activeModal != nil }, set: { if !$0 { activeModal = nil } })
-    }
-
     @ViewBuilder
     private func modalContent(_ modal: ActiveModal) -> some View {
         switch modal {
-        case .diagnostics:
-            AppDiagnosticsView(store: store, services: services, sync: sync, alarms: AppEnvironment.shared.alarms)
         case .alarmDemo(let mode):
-            AlarmDemoView(mode: mode, store: store, downloads: downloads)
-        case .insightsDemo(let mode):
-            NavigationStack {
-                switch mode {
-                case "auto": if let autoSettings = player?.autoSettings { AutoListSettingsView(store: autoSettings, player: player) }
-                case "audit": AuditView(store: store, player: player)
-                default: StatsView(player: player)
-                }
-            }
-            .tint(Theme.accent)
-            .preferredColorScheme(.dark)
-        case .bilibili:
-            if let bilibili { BilibiliSheet(account: bilibili, isPresented: modalDismissBinding) }
-        case .sync:
-            if let sync { SyncSheet(sync: sync, isPresented: modalDismissBinding) }
-        case .export:
-            if let exporter { ExportSheet(coordinator: exporter, isPresented: modalDismissBinding) }
+            AlarmDemoView(mode: mode, store: store, services: services)
+        case .bilibiliLogin:
+            if let bilibili { BilibiliLoginSheet(account: bilibili) }
         case .importZip:
-            if let importer { ImportSheet(coordinator: importer, isPresented: modalDismissBinding) }
+            if let importer { ImportSheet(coordinator: importer) }
         case .sharedAdd(let request):
             SharedAddSheet(store: store, services: services, text: request.rawText)
         case .library(let sheet):

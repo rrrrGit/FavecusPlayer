@@ -60,25 +60,3 @@ struct SectionLabel: View {
         Text(text).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.muted)
     }
 }
-
-/// PC版の主ボタン（アクセント色）と副ボタン。
-struct PrimaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(Theme.accentText)
-            .padding(.horizontal, 18).padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.accent.opacity(configuration.isPressed ? 0.8 : 1)))
-    }
-}
-
-struct SecondaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(Theme.text)
-            .padding(.horizontal, 16).padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.control.opacity(configuration.isPressed ? 0.7 : 1)))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.controlLine, lineWidth: 1))
-    }
-}

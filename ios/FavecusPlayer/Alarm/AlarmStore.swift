@@ -26,12 +26,12 @@ final class AlarmStore {
         do {
             let document = try JSONDecoder().decode(Document.self, from: Data(contentsOf: fileURL))
             guard document.version == Self.currentVersion else {
-                state = .blocked("アラームの保存データが、この版より新しい形式です")
+                state = .blocked("アラームの保存データが、このバージョンより新しい形式です。アプリを更新してください。")
                 return
             }
             alarms = document.alarms.filter(\.isValid)
         } catch {
-            state = .blocked("アラームの保存データを読めませんでした")
+            state = .blocked("アラームの保存データを読めませんでした。")
         }
     }
 
@@ -53,9 +53,9 @@ enum AlarmError: Error, Equatable, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .blocked(let message): return message
-        case .invalid: return "アラームの時刻・曜日が正しくありません"
-        case .unsupported: return "アラームはiOS 26以降で使えます"
-        case .notAuthorized: return "アラームの許可がありません（設定アプリで許可してください）"
+        case .invalid: return "アラームの時刻か曜日が正しくありません。"
+        case .unsupported: return "アラームはiOS 26以降で使えます。鳴らし方を「通知」にしてください。"
+        case .notAuthorized: return "アラームが許可されていません。iPhoneの設定で、FavecusPlayerのアラームを許可してください。"
         case .sound(let message): return message
         }
     }

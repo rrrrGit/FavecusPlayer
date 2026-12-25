@@ -179,7 +179,7 @@ struct ListMenu: View {
 
     private var removeSavedPage: some View {
         let target = savedTarget
-        let size = ByteCountFormatter.string(fromByteCount: target.saved.bytes, countStyle: .file)
+        let size = byteText(target.saved.bytes)
         let shared = target.shared > 0 ? "\nほかのリストにもある\(target.shared)曲の分は残します。" : ""
         return PopupConfirm(title: "保存したデータを消す", message: "このiPhoneに保存した音声と動画（\(size)）を消します。曲はリストに残ります。\(shared)", button: "消す", cancel: { page = .menu }) {
             Task {

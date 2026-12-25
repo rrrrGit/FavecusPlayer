@@ -198,19 +198,27 @@ final class AlarmTests: XCTestCase {
         XCTAssertEqual(AlarmListView.soundSummary(picked) { titles[$0] }, "お気に入りの曲")
 
         let randomRolled = AlarmItem(hour: 7, minute: 0, sound: AlarmSound(mediaKey: "local:song.mp3", startSeconds: 0, durationSeconds: 30), randomSound: true)
-        XCTAssertEqual(AlarmListView.soundSummary(randomRolled) { titles[$0] }, "ランダム：ローカル曲")
+        XCTAssertEqual(AlarmListView.soundSummary(randomRolled) { titles[$0] }, "保存した曲からランダム")
 
         let randomUnrolled = AlarmItem(hour: 7, minute: 0, sound: nil, randomSound: true)
-        XCTAssertEqual(AlarmListView.soundSummary(randomUnrolled) { titles[$0] }, "ランダム（既定の音）")
+        XCTAssertEqual(AlarmListView.soundSummary(randomUnrolled) { titles[$0] }, "保存した曲からランダム")
 
         let randomUnknown = AlarmItem(hour: 7, minute: 0, sound: AlarmSound(mediaKey: "local:missing.mp3", startSeconds: 0, durationSeconds: 30), randomSound: true)
-        XCTAssertEqual(AlarmListView.soundSummary(randomUnknown) { titles[$0] }, "ランダム（曲未取得）")
+        XCTAssertEqual(AlarmListView.soundSummary(randomUnknown) { titles[$0] }, "保存した曲からランダム")
 
         let missingSong = AlarmItem(hour: 7, minute: 0, sound: AlarmSound(mediaKey: "local:missing.mp3", startSeconds: 0, durationSeconds: 30))
         XCTAssertEqual(AlarmListView.soundSummary(missingSong) { titles[$0] }, "曲が見つかりません")
 
         let defaultSound = AlarmItem(hour: 7, minute: 0)
-        XCTAssertEqual(AlarmListView.soundSummary(defaultSound) { titles[$0] }, "既定の音")
+        XCTAssertEqual(AlarmListView.soundSummary(defaultSound) { titles[$0] }, "最初から入っている音")
+    }
+
+    func testSummaryNamesTheDays() {
+        XCTAssertEqual(AlarmListView.summary(AlarmItem(hour: 7, minute: 0)), "1回だけ")
+        XCTAssertEqual(AlarmListView.summary(AlarmItem(hour: 7, minute: 0, weekdays: Set(1...7))), "毎日")
+        XCTAssertEqual(AlarmListView.summary(AlarmItem(hour: 7, minute: 0, weekdays: [2, 3, 4, 5, 6], label: "起きる")), "起きる、平日")
+        XCTAssertEqual(AlarmListView.summary(AlarmItem(hour: 7, minute: 0, weekdays: [1, 7])), "土日")
+        XCTAssertEqual(AlarmListView.summary(AlarmItem(hour: 7, minute: 0, weekdays: [4, 2], useNotification: true)), "月、水、通知")
     }
 
     func testResyncSkipsRandomRollUntilLibraryReady() async {
@@ -341,6 +349,7 @@ final class AlarmTests: XCTestCase {
         let before = await sut.inspectOSSchedules()
         XCTAssertEqual(before.orphanCount, 4)
         XCTAssertEqual(before.mismatchedCount, 1)
+        XCTAssertTrue(before.missing.isEmpty)
 
         let after = await sut.repairOSSchedules()
         XCTAssertEqual(after.issueCount, 0, "修復後は孤児・時刻不一致が0件になる")

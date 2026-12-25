@@ -90,11 +90,11 @@ final class DownloadService: ObservableObject, MediaProvider {
     /// サムネイル一括更新の進捗状態（画面を閉じても継続し、再表示で進捗・中止操作を引き継ぐ）。
     struct ArtworkRefreshState: Equatable {
         var isRunning: Bool
-        var done: Int
-        var total: Int
-        var updated: Int
-        var failed: Int
-        var currentTitle: String
+        var done = 0
+        var total = 0
+        var updated = 0
+        var failed = 0
+        /// 終わったあとの結果。
         var statusMessage: String?
     }
 
@@ -822,8 +822,9 @@ final class DownloadService: ObservableObject, MediaProvider {
 
     @Published private(set) var organizing = false
 
-    func organize(_ candidates: [Duplicate]) async {
-        guard started, !organizing, !removingAll else { return }
+    /// 戻り値：削除した件数・減った容量と、使用中や検証の失敗で残した件数。
+    func organize(_ candidates: [Duplicate]) async -> (removed: Int, bytes: Int64, kept: Int)? {
+        guard started, !organizing, !removingAll else { return nil }
         organizing = true
         defer { organizing = false }
         var removed = 0
@@ -846,8 +847,7 @@ final class DownloadService: ObservableObject, MediaProvider {
             } catch { continue }
         }
         await publish()
-        let freedText = ByteCountFormatter.string(fromByteCount: freedBytes, countStyle: .file)
-        message = "重複音声を\(removed)件整理しました（約\(freedText)削減）。見送り \(candidates.count - removed)件（使用中・検証失敗など）。"
+        return (removed, freedBytes, candidates.count - removed)
     }
 
     private func attemptRetireAudio(after video: DeviceMediaRecord) async {

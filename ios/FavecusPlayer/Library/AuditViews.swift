@@ -33,66 +33,44 @@ extension PlaybackEngine {
     }
 }
 
-/// 設定 →「ライブラリの点検」。重複・リンク切れを報告する。外すのは、選んで「このリストから外す」（最近削除へ保管される）。
-struct AuditView: View {
+/// 設定の「重複とリンク切れ」。何も自動では消さない。外した曲は「最近削除」に入る。
+struct AuditPage: View {
     @ObservedObject var store: LibraryStore
     let player: PlaybackEngine?
     @State private var report: LibraryAuditReport?
     @State private var loading = true
 
     var body: some View {
-        List {
+        SettingsPage("重複とリンク切れ") {
             if let report {
-                Section { Text("\(report.checked)曲を点検しました。重複 \(report.duplicates.count)件・リンク切れ \(report.missing.count)件。自動では、何も消しません。").font(.footnote).foregroundStyle(Theme.muted) }
-                Section {
-                    if report.duplicates.isEmpty { Text("見つかりませんでした").font(.footnote).foregroundStyle(Theme.muted) }
-                    ForEach(report.duplicates) { group in
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("\(group.playlistName)：\(group.title)").font(.system(size: 13, weight: .semibold)).lineLimit(2)
+                if !report.duplicates.isEmpty {
+                    RowGroup("同じリストに2回以上ある曲") {
+                        ForEach(report.duplicates) { group in
                             ForEach(Array(group.entries.enumerated()), id: \.element.id) { index, entry in
-                                HStack {
-                                    Text("\(index + 1)つ目：\(entry.title.isEmpty ? "（無題）" : entry.title)").font(.system(size: 12)).foregroundStyle(Theme.muted).lineLimit(1)
-                                    Spacer()
-                                    Button("外す", role: .destructive) { remove(group.playlistId, entry.id) }
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .padding(.horizontal, 12)
-                                        .frame(minHeight: 44)
-                                        .contentShape(Rectangle())
-                                        .buttonStyle(.borderless)
-                                }
+                                row(entry.title, "\(group.playlistName)の\(index + 1)つ目", group.playlistId, entry.id)
                             }
                         }
                     }
-                } header: { Text("重複（同じリストに、同じ曲が2つ以上）") }
-                Section {
-                    if report.missing.isEmpty { Text("見つかりませんでした").font(.footnote).foregroundStyle(Theme.muted) }
-                    ForEach(report.missing) { item in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                                Text("\(item.playlistName)（\(item.fileName)）").font(.system(size: 11)).foregroundStyle(Theme.muted).lineLimit(1)
-                            }
-                            Spacer()
-                            Button("外す", role: .destructive) { remove(item.playlistId, item.entryId) }
-                                .font(.system(size: 13, weight: .semibold))
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
-                                .buttonStyle(.borderless)
-                        }
+                }
+                if !report.missing.isEmpty {
+                    RowGroup("ファイルが見つからない曲") {
+                        ForEach(report.missing) { row($0.title, "\($0.playlistName)（\($0.fileName)）", $0.playlistId, $0.entryId) }
                     }
-                } header: { Text("リンク切れ（ローカルの曲のファイルがない）") } footer: { Text("外した曲は、「最近削除」に、30日間、保管されます。") }
+                }
+                if report.duplicates.isEmpty, report.missing.isEmpty { Note("\(report.checked)曲を調べました。問題はありません。") }
             } else if loading {
-                ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear)
+                ProgressView().frame(maxWidth: .infinity).padding(.top, 40)
             } else {
-                Text("点検できませんでした").foregroundStyle(Theme.warning)
+                Note("調べられませんでした。", warning: true)
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Theme.background)
-        .navigationTitle("ライブラリの点検")
-        .navigationBarTitleDisplayMode(.inline)
         .task { await reload() }
+    }
+
+    private func row(_ title: String, _ detail: String, _ playlistId: String, _ entryId: String) -> some View {
+        ValueRow(title.isEmpty ? "（無題）" : title, detail: detail) {
+            Button("リストから外す") { remove(playlistId, entryId) }.buttonStyle(SmallButtonStyle()).disabled(loading)
+        }
     }
 
     private func reload() async {
@@ -102,6 +80,7 @@ struct AuditView: View {
     }
 
     private func remove(_ playlistId: String, _ entryId: String) {
+        loading = true
         store.perform(["type": "remove", "playlistId": playlistId, "entryId": entryId])
         Task { await store.waitUntilIdle(); await reload() }
     }

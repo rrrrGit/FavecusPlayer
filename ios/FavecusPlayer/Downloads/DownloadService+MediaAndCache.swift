@@ -57,15 +57,7 @@ extension DownloadService {
     /// reselect == false のときは、画像がない曲・まだ動画の中を調べていない曲だけを補う。
     func rebuildAllArtwork(entries: [EntryItem], mediaDirectory: URL, reselect: Bool, scope: Set<String>? = nil) {
         guard let artwork, artworkRefreshTask == nil else { return }
-        artworkRefresh = ArtworkRefreshState(
-            isRunning: true,
-            done: 0,
-            total: 0,
-            updated: 0,
-            failed: 0,
-            currentTitle: "対象を確認しています…",
-            statusMessage: nil
-        )
+        artworkRefresh = ArtworkRefreshState(isRunning: true)
         artworkRefreshTask = Task { [weak self] in
             guard let self else { return }
             defer {
@@ -75,15 +67,7 @@ extension DownloadService {
             self.frameFailures.removeAll()
             let computedKeys = await self.refreshKeys(entries: entries)
             guard !Task.isCancelled else {
-                self.artworkRefresh = ArtworkRefreshState(
-                    isRunning: false,
-                    done: 0,
-                    total: 0,
-                    updated: 0,
-                    failed: 0,
-                    currentTitle: "",
-                    statusMessage: "サムネイルの更新を中止しました。"
-                )
+                self.artworkRefresh = ArtworkRefreshState(isRunning: false, statusMessage: "中止しました。")
                 return
             }
 
@@ -110,15 +94,7 @@ extension DownloadService {
             }
 
             guard !targets.isEmpty else {
-                self.artworkRefresh = ArtworkRefreshState(
-                    isRunning: false,
-                    done: 0,
-                    total: 0,
-                    updated: 0,
-                    failed: 0,
-                    currentTitle: "",
-                    statusMessage: reselect ? "更新対象の曲はありません。" : "すべての曲のサムネイルが取得済みです。"
-                )
+                self.artworkRefresh = ArtworkRefreshState(isRunning: false, statusMessage: reselect ? "選び直せる曲はありません。" : "取得できる画像はありません。")
                 return
             }
 
@@ -136,7 +112,7 @@ extension DownloadService {
             if self.activeDownloadCount == 0 { artwork.scenesOff = false }
             let multiPart = self.multiPartKeys()
             let total = targets.count
-            self.artworkRefresh = ArtworkRefreshState(isRunning: true, done: 0, total: total, updated: 0, failed: 0, currentTitle: "", statusMessage: nil)
+            self.artworkRefresh = ArtworkRefreshState(isRunning: true, total: total)
 
             let cursor = ArtworkRefreshCursor()
             // ローカル動画・保存済みのみは4並列、通信を伴う場合は3並列。問い合わせは、並列でも間隔をあけて1件ずつ始める。
@@ -150,8 +126,7 @@ extension DownloadService {
                         guard cursor.index < targets.count else { break }
                         let item = targets[cursor.index]
                         cursor.index += 1
-                        let title = item.entry.title.isEmpty ? "（無題）" : item.entry.title
-                        self.artworkRefresh = ArtworkRefreshState(isRunning: true, done: cursor.done, total: total, updated: cursor.updated, failed: cursor.failed, currentTitle: title, statusMessage: nil)
+                        self.artworkRefresh = ArtworkRefreshState(isRunning: true, done: cursor.done, total: total, updated: cursor.updated, failed: cursor.failed)
 
                         if item.entry.type == "local", let name = item.entry.fileName {
                             let file = mediaDirectory.appendingPathComponent(name)
@@ -162,7 +137,7 @@ extension DownloadService {
                                 cursor.failed += 1
                             }
                             cursor.done += 1
-                            self.artworkRefresh = ArtworkRefreshState(isRunning: true, done: cursor.done, total: total, updated: cursor.updated, failed: cursor.failed, currentTitle: title, statusMessage: nil)
+                            self.artworkRefresh = ArtworkRefreshState(isRunning: true, done: cursor.done, total: total, updated: cursor.updated, failed: cursor.failed)
                         } else if let url = item.entry.url {
                             let savedVideo = self.savedFile(key: item.key, kind: "video")
                             var official: UIImage?, gone = multiPart.contains(item.key)
@@ -193,7 +168,7 @@ extension DownloadService {
                                 cursor.failed += 1
                             }
                             cursor.done += 1
-                            self.artworkRefresh = ArtworkRefreshState(isRunning: true, done: cursor.done, total: total, updated: cursor.updated, failed: cursor.failed, currentTitle: title, statusMessage: nil)
+                            self.artworkRefresh = ArtworkRefreshState(isRunning: true, done: cursor.done, total: total, updated: cursor.updated, failed: cursor.failed)
                         }
                     }
                 }
@@ -211,26 +186,16 @@ extension DownloadService {
             let failed = cursor.failed
             let stoppedByLimit = cursor.stoppedByLimit
 
-            let rest = reselect ? "残りの曲は、アプリを開いている間に少しずつ選び直します。" : "「未取得のサムネイルのみ取得」から続きを再開できます。"
+            let count = "\(updated)曲\(reselect ? "を選び直しました" : "の画像を取得しました")。"
             let status: String
             if Task.isCancelled {
-                status = "サムネイルの更新を中止しました（\(updated)件更新済み）。\(rest)"
+                status = "中止しました。\(count)" + (reselect ? "残りの曲は、アプリを開いている間に少しずつ選び直します。" : "「取得」を押すと、続きから始めます。")
             } else if stoppedByLimit {
-                status = "Bilibiliから制限の応答があったため停止しました（\(updated)件更新済み）。\(reselect ? rest : "時間を置いて「未取得のサムネイルのみ取得」から続きを再開してください。")"
-            } else if failed > 0 {
-                status = "サムネイルの更新が完了しました（\(updated)件更新・\(failed)件は用意できませんでした）。"
+                status = "bilibiliから制限の応答があったため、止めました。\(count)" + (reselect ? "残りの曲は、アプリを開いている間に少しずつ選び直します。" : "時間を置いてから「取得」を押すと、続きから始めます。")
             } else {
-                status = "サムネイルの更新が完了しました（\(updated)件更新）。"
+                status = count + (failed > 0 ? "\(failed)曲は、画像を用意できませんでした。" : "")
             }
-            self.artworkRefresh = ArtworkRefreshState(
-                isRunning: false,
-                done: done,
-                total: total,
-                updated: updated,
-                failed: failed,
-                currentTitle: "",
-                statusMessage: status
-            )
+            self.artworkRefresh = ArtworkRefreshState(isRunning: false, done: done, total: total, updated: updated, failed: failed, statusMessage: status)
         }
     }
 

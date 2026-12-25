@@ -171,6 +171,7 @@ struct SongMenu: View {
         PopupTitle("保存", back: { page = .menu })
         saveItem("audio", "音声だけ", icon: "music.note", detail: nil)
         saveItem("video", "動画", icon: "film", detail: "\(DownloadService.preferredHeight)p")
+        if let note = record("video")?.codecNote { PopupText(note) }
     }
 
     private func saveItem(_ kind: String, _ title: String, icon: String, detail: String?) -> some View {
@@ -208,7 +209,7 @@ struct SongMenu: View {
     @ViewBuilder
     private var removeSavedPage: some View {
         let kinds = savedKinds
-        let size = { (kinds: [String]) in ByteCountFormatter.string(fromByteCount: kinds.compactMap { record($0)?.bytes }.reduce(0, +), countStyle: .file) }
+        let size = { (kinds: [String]) in byteText(kinds.compactMap { record($0)?.bytes }.reduce(0, +)) }
         if kinds.count > 1 {
             PopupTitle("保存したデータを消す", back: { page = .menu })
             PopupText("このiPhoneから消します。曲はリストに残ります。")

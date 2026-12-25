@@ -7,7 +7,7 @@ import AppIntents
 import SwiftUI
 #endif
 
-enum AlarmAuthorization: Equatable { case authorized, denied, unsupported }
+enum AlarmAuthorization: Equatable { case authorized, denied, undecided, unsupported }
 
 struct AlarmSnapshot: Equatable {
     var id: UUID
@@ -47,7 +47,10 @@ enum AlarmAlertTitle {
 
 /// 端末のアラーム予約。実体はAlarmKit（iOS 26以降）。テストでは差し替える。
 protocol AlarmScheduling {
+    /// まだ決まっていないときは、許可を求める画面を出す。
     func requestAuthorization() async -> AlarmAuthorization
+    /// 今の許可を読むだけ（確かめられないときは nil）。
+    func currentAuthorization() async -> AlarmAuthorization?
     /// soundName：アラームの音のファイル名（Library/Sounds にあるもの）。nil なら既定の音。songTitle：鳴動画面のタイトル欄に出す曲名。
     func schedule(_ item: AlarmItem, soundName: String?, songTitle: String?) async throws
     func cancel(id: UUID) async
@@ -59,6 +62,7 @@ protocol AlarmScheduling {
 }
 
 extension AlarmScheduling {
+    func currentAuthorization() async -> AlarmAuthorization? { nil }
     func completeIDs(for items: [AlarmItem]) async -> Set<UUID>? { await scheduledIDs() }
     func scheduledSnapshots() async -> [AlarmSnapshot]? { nil }
 }
@@ -66,6 +70,7 @@ extension AlarmScheduling {
 /// iOS 26未満、またはAlarmKitのない環境。
 struct UnsupportedAlarmScheduler: AlarmScheduling {
     func requestAuthorization() async -> AlarmAuthorization { .unsupported }
+    func currentAuthorization() async -> AlarmAuthorization? { .unsupported }
     func schedule(_ item: AlarmItem, soundName: String?, songTitle: String?) async throws { throw AlarmError.unsupported }
     func cancel(id: UUID) async {}
     func scheduledIDs() async -> Set<UUID>? { nil }
@@ -102,6 +107,14 @@ struct PlayAlarmSongIntent: LiveActivityIntent {
 
 @available(iOS 26.0, *)
 struct AlarmKitScheduler: AlarmScheduling {
+    func currentAuthorization() async -> AlarmAuthorization? {
+        switch AlarmManager.shared.authorizationState {
+        case .authorized: return .authorized
+        case .denied: return .denied
+        default: return .undecided
+        }
+    }
+
     func requestAuthorization() async -> AlarmAuthorization {
         let manager = AlarmManager.shared
         switch manager.authorizationState {
@@ -206,6 +219,14 @@ struct NotificationAlarmScheduler: AlarmScheduling {
         item.weekdays.isEmpty ? [0] : item.weekdays.sorted()
     }
 
+    func currentAuthorization() async -> AlarmAuthorization? {
+        switch await center.notificationSettings().authorizationStatus {
+        case .denied: return .denied
+        case .notDetermined: return .undecided
+        default: return .authorized
+        }
+    }
+
     func requestAuthorization() async -> AlarmAuthorization {
         do { return try await center.requestAuthorization(options: [.alert, .sound]) ? .authorized : .denied }
         catch { return .denied }
@@ -214,7 +235,7 @@ struct NotificationAlarmScheduler: AlarmScheduling {
     func schedule(_ item: AlarmItem, soundName: String?, songTitle: String?) async throws {
         guard item.isValid else { throw AlarmError.invalid }
         guard await requestAuthorization() == .authorized else {
-            throw AlarmError.sound("設定でFavecusPlayerの通知を許可してください。")
+            throw AlarmError.sound("通知が許可されていません。iPhoneの設定で、FavecusPlayerの通知を許可してください。")
         }
         let targetId = item.effectiveScheduledId
         let content = UNMutableNotificationContent()
@@ -233,7 +254,7 @@ struct NotificationAlarmScheduler: AlarmScheduling {
             }
             let complete = await completeIDs(for: [item])
             guard complete?.contains(targetId) == true else {
-                throw AlarmError.sound("すべての通知を予約できませんでした。通知の件数を確認してください。")
+                throw AlarmError.sound("通知を登録できませんでした。曜日か、アラームの数を減らしてください。")
             }
         } catch {
             await cancel(id: targetId)

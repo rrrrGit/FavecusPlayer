@@ -183,7 +183,7 @@ struct PlaylistTree: View {
                 SectionLabel(text: "すべてのプレイリスト").padding(.top, 6)
             }
             if rows.isEmpty, !home || !words.isEmpty {
-                EmptyNote(words.isEmpty ? "プレイリストはまだありません。" : "見つかりませんでした。")
+                Note(words.isEmpty ? "プレイリストはまだありません。" : "見つかりませんでした。")
             } else {
                 box {
                     if home, words.isEmpty { line(id: "", name: "ホーム", depth: 0) { Image(systemName: "house").foregroundStyle(Theme.popupIcon).frame(width: 46, height: 26) } }
@@ -252,7 +252,7 @@ private struct TransferSheet: View {
             } label: {
                 Label("新規プレイリスト", systemImage: "plus").frame(maxWidth: .infinity)
             }
-            .buttonStyle(SecondaryButtonStyle())
+            .buttonStyle(SmallButtonStyle())
             PlaylistTree(document: store.document, services: services, picked: $picked, disabled: [listId])
         }
     }
@@ -340,7 +340,7 @@ private struct PickSongsSheet: View {
         let found = words.isEmpty ? all : all.filter { row in words.allSatisfy { row.words.contains($0) } }
         SheetPage(title: "「\(store.document?.playlist(listId)?.name ?? "")」に追加", confirm: picked.isEmpty ? "追加" : "\(picked.count)曲を追加", enabled: !picked.isEmpty, action: run) {
             SearchField(prompt: "曲名・リスト名で検索", text: $query)
-            if found.isEmpty { EmptyNote(words.isEmpty ? "ほかのリストに曲はありません。" : "見つかりませんでした。") }
+            if found.isEmpty { Note(words.isEmpty ? "ほかのリストに曲はありません。" : "見つかりませんでした。") }
             LazyVStack(spacing: 0) {
                 ForEach(found.prefix(limit)) { row in line(row) }
             }

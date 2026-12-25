@@ -15,6 +15,9 @@ final class BilibiliAccount: ObservableObject {
     @Published private(set) var message = ""
     @Published private(set) var checking = false
 
+    /// 設定に出す、今のアカウント。
+    var accountText: String { profile.loggedIn ? (profile.name.isEmpty ? "ログイン中" : profile.name) : "未ログイン" }
+
     let cookies: BilibiliCookieVault
     private let core: BiliCore
     private var authGeneration = 0
@@ -153,45 +156,52 @@ struct BilibiliLoginView: UIViewRepresentable {
     }
 }
 
-struct BilibiliSheet: View {
-    @ObservedObject var account: BilibiliAccount
-    @Binding var isPresented: Bool
-    @State private var showLogin = false
+/// ログインの画面。
+struct BilibiliLoginSheet: View {
+    let account: BilibiliAccount
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    if account.profile.loggedIn {
-                        Text("ログイン中\(account.profile.name.isEmpty ? "" : "：\(account.profile.name)")")
-                        Button("ログアウト", role: .destructive) { Task { await account.signOut() } }
-                    } else {
-                        Text("ログインしていません。公開されている動画は、ログインなしでも再生・保存できる場合があります。")
-                            .font(.footnote)
-                        Button("Bilibiliにログイン") { showLogin = true }
-                    }
-                    if !account.message.isEmpty { Text(account.message).font(.footnote).foregroundStyle(.secondary) }
-                }
-                Section {
-                    Text("ログイン画面で貼り付け（パスワードなど）ができないときは、iPhoneの「設定」→「FavecusPlayer」→「他のAppからペースト」を「許可」にします（最初の確認で「許可しない」を選んだ場合）。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Button("iPhoneの設定を開く") { if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } }
-                }
-                Section {
-                    Text("ログインは公式のページで行い、このアプリはパスワードを見ません。保存するのは、Bilibiliの利用に必要なログイン情報だけで、端末のKeychainに入ります（同期・ZIP・ログには含めません）。通常のWebで見られる動画だけを扱い、保護された動画・制限された配信は取得しません。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+            BilibiliLoginView(account: account) {
+                dismiss()
+                Toast.show("ログインしました。")
             }
-            .navigationTitle("Bilibili")
-            .toolbar { ToolbarItem(placement: .navigationBarLeading) { Button("閉じる") { isPresented = false } } }
-            .task { await account.refresh() }
-            .sheet(isPresented: $showLogin) {
-                NavigationStack {
-                    BilibiliLoginView(account: account) { showLogin = false }
-                        .navigationTitle("ログイン")
-                        .toolbar { ToolbarItem(placement: .navigationBarLeading) { Button("閉じる") { showLogin = false } } }
+            .navigationTitle("bilibiliにログイン")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } } }
+        }
+    }
+}
+
+/// 設定の「bilibili」。
+struct BilibiliPage: View {
+    @ObservedObject var account: BilibiliAccount
+    let openLogin: @MainActor () -> Void
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        SettingsPage("bilibili") {
+            if !account.message.isEmpty { Note(account.message, warning: true) }
+            if account.profile.loggedIn {
+                RowGroup {
+                    ValueRow("アカウント", value: account.accountText)
+                    ConfirmButton(label: "ログアウト", fills: true, title: "ログアウト", message: "高い画質の動画を保存できなくなります。", button: "ログアウト") {
+                        Task { await account.signOut() }
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    Note("ログインすると、480pより高い画質で保存できます。")
+                    Button("bilibiliにログイン", action: openLogin).buttonStyle(SmallButtonStyle(kind: .main, fills: true))
+                }
+                RowGroup("ログイン画面で貼り付けられないとき") {
+                    Note("iPhoneの設定で、「他のAppからペースト」を「許可」にします。")
+                    Button("iPhoneの設定を開く") { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }
+                        .buttonStyle(SmallButtonStyle(fills: true))
                 }
             }
         }
+        .task { await account.refresh() }
     }
 }

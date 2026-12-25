@@ -309,7 +309,7 @@ struct PlaylistDetail: View {
 
     @ViewBuilder
     private func note(loading: Bool, _ text: String) -> some View {
-        Group { if loading { ProgressView().frame(maxWidth: .infinity) } else { EmptyNote(text) } }
+        Group { if loading { ProgressView().frame(maxWidth: .infinity) } else { Note(text) } }
             .listRowBackground(Theme.background).listRowSeparator(.hidden)
     }
 
@@ -318,13 +318,13 @@ struct PlaylistDetail: View {
         if viewSetting?.filtering == true, arrangedIds != nil {
             if !hasLists {
                 VStack(alignment: .leading, spacing: 8) {
-                    EmptyNote("見つかりませんでした。")
+                    Note("見つかりませんでした。")
                     Button("絞り込みをやめる", action: clearView).buttonStyle(SmallButtonStyle())
                 }
                 .listRowBackground(Theme.background).listRowSeparator(.hidden)
             }
         } else if entries.isEmpty, !hasLists {
-            EmptyNote("曲はまだありません。").listRowBackground(Theme.background).listRowSeparator(.hidden)
+            Note("曲はまだありません。").listRowBackground(Theme.background).listRowSeparator(.hidden)
         }
     }
 

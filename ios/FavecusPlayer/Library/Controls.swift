@@ -14,14 +14,19 @@ struct FlowLayout: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         for (index, point) in place(subviews, width: bounds.width).points.enumerated() {
-            subviews[index].place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), proposal: .unspecified)
+            subviews[index].place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y), proposal: Self.fit(subviews[index], width: bounds.width))
         }
+    }
+
+    /// 1つだけで幅を超えるときは、幅に収める。
+    private static func fit(_ view: LayoutSubview, width: CGFloat) -> ProposedViewSize {
+        view.sizeThatFits(.unspecified).width > width ? ProposedViewSize(width: width, height: nil) : .unspecified
     }
 
     private func place(_ subviews: Subviews, width: CGFloat) -> (points: [CGPoint], width: CGFloat, height: CGFloat) {
         var points: [CGPoint] = [], x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, widest: CGFloat = 0
         for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
+            let size = view.sizeThatFits(Self.fit(view, width: width))
             if x > 0, x + size.width > width { x = 0; y += rowHeight + spacing; rowHeight = 0 }
             points.append(CGPoint(x: x, y: y))
             x += size.width + spacing
@@ -264,13 +269,129 @@ struct SearchField: View {
     }
 }
 
-/// 何もない・見つからないときの、1行の案内。
-struct EmptyNote: View {
+/// 1段落の説明や案内。
+struct Note: View {
     let text: String
+    var warning = false
 
-    init(_ text: String) { self.text = text }
+    init(_ text: String, warning: Bool = false) {
+        self.text = text
+        self.warning = warning
+    }
 
     var body: some View {
-        Text(text).font(.system(size: 13)).foregroundStyle(Theme.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
+        Text(text).font(.system(size: 13)).lineSpacing(3).foregroundStyle(warning ? Theme.warning : Theme.muted)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 2).padding(.vertical, 6)
     }
+}
+
+// MARK: 設定などの行
+
+/// 見出しと、その下に並ぶ行。
+struct RowGroup<Content: View>: View {
+    let title: String
+    let content: Content
+
+    init(_ title: String = "", @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if !title.isEmpty { SectionLabel(text: title).padding(.horizontal, 2).accessibilityAddTraits(.isHeader) }
+            content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 名前と、今の値やボタンの行。
+struct ValueRow<Trailing: View>: View {
+    let title: String
+    let detail: String?
+    let value: String?
+    let warning: Bool
+    let trailing: Trailing
+
+    init(_ title: String, detail: String? = nil, value: String? = nil, warning: Bool = false, @ViewBuilder trailing: () -> Trailing) {
+        self.title = title
+        self.detail = detail
+        self.value = value
+        self.warning = warning
+        self.trailing = trailing()
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 15)).foregroundStyle(Theme.text)
+                if let detail { Text(detail).font(.system(size: 12)).foregroundStyle(warning && value == nil ? Theme.warning : Theme.muted) }
+            }
+            .multilineTextAlignment(.leading).padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let value {
+                Text(value).font(.system(size: 13)).monospacedDigit().foregroundStyle(warning ? Theme.warning : Theme.muted)
+                    .multilineTextAlignment(.trailing).lineLimit(2)
+            }
+            trailing
+        }
+        .rowCard()
+    }
+}
+
+extension ValueRow where Trailing == EmptyView {
+    init(_ title: String, detail: String? = nil, value: String? = nil, warning: Bool = false) {
+        self.init(title, detail: detail, value: value, warning: warning) { EmptyView() }
+    }
+}
+
+/// 押すと次の画面へ進む行の見た目。
+struct LinkRow: View {
+    let title: String
+    var value: String?
+    var warning = false
+
+    init(_ title: String, value: String? = nil, warning: Bool = false) {
+        self.title = title
+        self.value = value
+        self.warning = warning
+    }
+
+    var body: some View {
+        ValueRow(title, value: value, warning: warning) {
+            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.faint).accessibilityHidden(true)
+        }
+    }
+}
+
+/// 押すと、確認のポップアップをそばに出すボタン。
+struct ConfirmButton: View {
+    let label: String
+    var kind = SmallButtonStyle.Kind.plain
+    var fills = false
+    let title: String
+    let message: String
+    let button: String
+    let run: @MainActor () -> Void
+
+    var body: some View {
+        PopupButton { anchor in
+            Popup.show(from: anchor, width: 300) {
+                PopupConfirm(title: title, message: message, button: button, cancel: { Popup.close() }, run: run)
+            }
+        } label: {
+            Text(label)
+        }
+        .buttonStyle(SmallButtonStyle(kind: kind, fills: fills))
+    }
+}
+
+/// 容量の表示。
+func byteText(_ bytes: Int64) -> String {
+    let formatter = ByteCountFormatter()
+    formatter.countStyle = .file
+    formatter.allowsNonnumericFormatting = false // 0のときに「ゼロKB」としない
+    return formatter.string(fromByteCount: bytes)
 }

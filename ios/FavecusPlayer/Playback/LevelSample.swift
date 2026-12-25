@@ -39,19 +39,25 @@ struct LevelSampleControls: View {
     @State private var engine: AVAudioEngine?
     @State private var generation = 0
     @State private var status = ""
+    @State private var showsHelp = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("同じメロディーを小さく、大きくの順に流します（約5秒）。試聴すると再生中の曲は一時停止します。")
-                .font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Button("▶ 補正前") { play(corrected: false) }
-                Button("▶ 補正後") { play(corrected: true) }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("聞き比べる").font(.system(size: 15)).foregroundStyle(Theme.text)
+                HelpMark(title: "聞き比べる", open: $showsHelp)
+            }
+            if showsHelp { HelpText(text: "同じメロディーを、小さい音と大きい音で約5秒流します。再生中の曲は一時停止します。") }
+            FlowLayout(spacing: 8) {
+                Button("そろえる前") { play(corrected: false) }
+                Button("そろえた後") { play(corrected: true) }
                 Button("停止") { stop() }.disabled(engine == nil)
             }
-            .buttonStyle(.bordered)
-            if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
+            .buttonStyle(SmallButtonStyle())
+            if !status.isEmpty { Text(status).font(.system(size: 13)).foregroundStyle(Theme.muted) }
         }
+        .padding(.vertical, 10)
+        .rowCard()
         .onDisappear { stop() }
         .onChange(of: scenePhase) { phase in if phase != .active { stop() } }
     }
@@ -67,7 +73,7 @@ struct LevelSampleControls: View {
         stop()
         let id = generation
         guard let buffer = LevelSample.buffer(corrected: corrected) else {
-            status = "試聴用の音声を作成できませんでした。"
+            status = "音を用意できませんでした。"
             return
         }
         do {
@@ -86,11 +92,11 @@ struct LevelSampleControls: View {
                     if generation == id { stop() }
                 }
             }
-            status = corrected ? "補正後を再生中" : "補正前を再生中"
+            status = corrected ? "そろえた後の音を流しています。" : "そろえる前の音を流しています。"
             node.play()
         } catch {
             stop()
-            status = "試聴できませんでした。音声出力を確認してください。"
+            status = "流せませんでした。音の出力先を確認してください。"
         }
     }
 }

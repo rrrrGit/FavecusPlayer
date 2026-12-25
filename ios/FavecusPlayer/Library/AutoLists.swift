@@ -139,7 +139,7 @@ struct AutoListDetail: View {
             if !loaded {
                 ProgressView().frame(maxWidth: .infinity).listRowBackground(Theme.background).listRowSeparator(.hidden)
             } else if items.isEmpty {
-                EmptyNote(kind == .favorites ? "お気に入りの曲はまだありません。" : "曲はまだありません。").listRowBackground(Theme.background).listRowSeparator(.hidden)
+                Note(kind == .favorites ? "お気に入りの曲はまだありません。" : "曲はまだありません。").listRowBackground(Theme.background).listRowSeparator(.hidden)
             }
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                 if let entry = entries[item.id] {

@@ -98,13 +98,13 @@ struct LibraryTab: View {
                 PopupButton(anchor: newAnchor, action: newPlaylist) {
                     Label("新規プレイリスト", systemImage: "plus").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(SecondaryButtonStyle())
+                .buttonStyle(SmallButtonStyle())
                 HStack(spacing: 8) {
                     SectionLabel(text: "ホーム")
                     Text("\(songCount)曲").font(.system(size: 13)).foregroundStyle(Theme.muted)
                 }
                 .padding(.top, 14).padding(.bottom, 8)
-                if roots.isEmpty { EmptyNote("プレイリストはまだありません。") }
+                if roots.isEmpty { Note("プレイリストはまだありません。") }
                 LazyVGrid(columns: columns, spacing: 10) {
                     ForEach(roots) { list in
                         HomeCard(list: list, store: store, library: library, editing: editing) { path.append(list.id) }
@@ -187,7 +187,7 @@ struct LibraryTab: View {
         return List {
             Group {
                 if lists.isEmpty && songs.isEmpty {
-                    if waiting { ProgressView().frame(maxWidth: .infinity) } else { EmptyNote("見つかりませんでした。") }
+                    if waiting { ProgressView().frame(maxWidth: .infinity) } else { Note("見つかりませんでした。") }
                 }
                 if !lists.isEmpty { SectionLabel(text: "プレイリスト") }
             }

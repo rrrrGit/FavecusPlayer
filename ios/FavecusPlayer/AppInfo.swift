@@ -5,8 +5,6 @@ enum AppInfo {
     static let name = "FavecusPlayer"
     static let stage = "v0.8.1"
 
-    static var versionText: String {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-        return "\(name) \(version)"
-    }
+    static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?" }
+    static var versionText: String { "\(name) \(version)" }
 }

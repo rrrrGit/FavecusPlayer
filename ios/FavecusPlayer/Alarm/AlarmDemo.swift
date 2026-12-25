@@ -18,20 +18,20 @@ private struct DemoScheduler: AlarmScheduling {
 struct AlarmDemoView: View {
     let mode: AlarmDemoMode
     let store: LibraryStore
-    let downloads: DownloadService?
+    let services: Services
     @StateObject private var service: AlarmService
     @State private var demoFile: URL?
 
-    init(mode: AlarmDemoMode, store: LibraryStore, downloads: DownloadService?) {
+    init(mode: AlarmDemoMode, store: LibraryStore, services: Services) {
         self.mode = mode
         self.store = store
-        self.downloads = downloads
+        self.services = services
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("favecus-alarm-demo-\(UUID().uuidString)")
         _service = StateObject(wrappedValue: AlarmService(store: AlarmStore(directory: directory), scheduler: DemoScheduler()))
     }
 
     var body: some View {
-        let catalog = AlarmSongCatalog(store: store, downloads: downloads)
+        let catalog = AlarmSongCatalog(store: store, downloads: services.downloads, artwork: services.artwork)
         NavigationStack {
             switch mode {
             case .list, .edit:

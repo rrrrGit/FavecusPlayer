@@ -564,7 +564,7 @@ struct QueuePanel: View {
                 ForEach(player.upcoming) { entry in row(entry, played: false) { await player.playQueued(entry.id) } }
                     .onMove(perform: move)
                 if player.upcoming.isEmpty {
-                    EmptyNote(player.repeatMode == .off ? "次に再生する曲はありません。" : "このあとは、最初の曲から続きます。")
+                    Note(player.repeatMode == .off ? "次に再生する曲はありません。" : "このあとは、最初の曲から続きます。")
                         .listRowSeparator(.hidden).listRowBackground(Color.clear).moveDisabled(true)
                 }
             }
