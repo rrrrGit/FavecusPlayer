@@ -884,12 +884,12 @@ struct PlaylistDetail: View {
         let cover = firstCover(of: list, document: store.document, services: services)
         return HStack(spacing: 12) {
             if handle { Image(systemName: "line.3.horizontal").font(.system(size: 14)).foregroundStyle(Theme.accent.opacity(0.85)) }
-            SquareCover(image: cover, aspectRatio: 1, placeholderSize: 18)
-                .frame(width: 48, height: 48)
+            PlaylistCover(image: cover, placeholderSize: 18)
+                .frame(width: 80, height: 45)
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.coverLine, lineWidth: 1))
                 .allowsHitTesting(false)
-            Text(list.name).font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.text).lineLimit(1)
+            Text(list.name).font(.system(size: 15, weight: .bold)).foregroundStyle(Theme.text).lineLimit(2)
             Spacer(minLength: 4)
             PlaylistCount(list: list, document: store.document)
             Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.muted)

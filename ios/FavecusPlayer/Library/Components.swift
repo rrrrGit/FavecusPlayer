@@ -74,18 +74,31 @@ struct FilledCoverImage: View {
     }
 }
 
-/// ホームのプレイリストカード用の画像（既定は正方形・長方形カードでは aspectRatio に 16/10 などを指定）。
-/// 中央を切り抜く。
-struct SquareCover: View {
+/// プレイリストの画像（既定は16:9。ホームのカードは 16/10）。枠いっぱいに広げ、中央を切り抜く。
+/// 16:9の枠で大きく切れてしまう画像（正方形や4:3など）は、切らずに収める。
+struct PlaylistCover: View {
     let image: UIImage?
-    var aspectRatio: CGFloat = 1
+    var aspectRatio: CGFloat = 16 / 9
     var placeholderSize: CGFloat = 36
+    /// どの縦横比の画像でも、枠いっぱいに広げる（文字を重ねるホームのカード用）。
+    var alwaysFills = false
+
+    /// 16:9の枠いっぱいに広げると、2割より多く切れる画像か。PC版 list-artwork.js の ShowsWhole と同じ規則。
+    nonisolated static func showsWhole(_ size: CGSize) -> Bool {
+        guard size.width > 0, size.height > 0 else { return true }
+        let ratio = size.width / size.height / (16 / 9)
+        return min(ratio, 1 / ratio) < 0.8
+    }
 
     var body: some View {
         ZStack {
             Theme.panel
             if let image {
-                FilledCoverImage(image: image)
+                if !alwaysFills, Self.showsWhole(image.size) {
+                    Image(uiImage: image).resizable().scaledToFit()
+                } else {
+                    FilledCoverImage(image: image)
+                }
             } else {
                 Image(systemName: "music.note.list").font(.system(size: placeholderSize)).foregroundStyle(Color(hex: 0x50586F))
             }

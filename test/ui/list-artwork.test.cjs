@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { ListArtwork } = require('../../src/ui/list-artwork.js');
+const { ListArtwork, ShowsWhole } = require('../../src/ui/list-artwork.js');
 const { Thumbnails, SmallImage, FlatScore, IsFlatScore, IsPoorScore, FrameQuality } = require('../../src/core/media/thumbnail.cjs');
 const { ScenePicks } = require('../../src/core/media/scene-picks.cjs');
 const { LoadCascade, DetectAnimeFaces, FaceBonus } = require('../../src/core/media/anime-face.cjs');
@@ -30,6 +30,25 @@ test('reset and background changes discard stale artwork and resume only current
   h.list.Reset(); h.list.Add(h.images[0], 'p2', 'new'); h.visible([0]); h.list.SetEnabled(false); await flush(); assert.equal(h.requested.length, 1);
   h.list.SetEnabled(true); await flush(); assert.equal(h.requested.at(-1), 'new');
   h.pending.shift()('https://untrusted.test/image.png'); await flush(); assert.equal(h.images[0].src, 'music.png');
+});
+test('the 16:9 frame is filled only while most of the image stays visible', () => {
+  for (const [width, height] of [[1920, 1080], [320, 200], [1146, 717], [300, 200], [1000, 480]]) assert.equal(ShowsWhole(width, height), false, `${width}x${height}`);
+  for (const [width, height] of [[256, 256], [320, 240], [180, 320], [1920, 800]]) assert.equal(ShowsWhole(width, height), true, `${width}x${height}`);
+  const h = ArtworkHarness(), image = h.images[0], marks = [];
+  image.classList = { toggle: (name, value) => marks.push([name, value]) };
+  image.naturalWidth = 256; image.naturalHeight = 256; image.onload();
+  image.naturalWidth = 320; image.naturalHeight = 180; image.onload();
+  assert.deepEqual(marks, [['whole', true], ['whole', false]], '画像が替わるたびに決め直す');
+});
+test('the shared music icon is never cropped by the 16:9 frames of the lists', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../../src/ui/style.css'), 'utf8').replace(/\r\n/g, '\n');
+  const whole = css.match(/:is\(([^)]*)\):is\(\.whole,\[src="music\.png"\]\) \{\n  object-fit: contain;/);
+  const frames = [...css.matchAll(/^(\.[\w-]+) \{\n([^}]*)\}/gm)].filter(([, name, rules]) => /-(?:cover|thumb)$/.test(name) && /object-fit: cover;/.test(rules));
+  assert.deepEqual(frames.map(([, name]) => name).sort(), whole[1].split(',').sort());
+  for (const [, name, rules] of frames) {
+    const [, width, height] = rules.match(/width: (\d+)px;\n  height: (\d+)px;/) || rules.match(/aspect-ratio: (\d+)\/(\d+);/);
+    assert.ok(Math.abs(width / height / (16 / 9) - 1) < 0.02, `${name} は 16:9`);
+  }
 });
 test('small artwork keeps image proportions within 320px and handles an undecodable image', () => {
   let resized;

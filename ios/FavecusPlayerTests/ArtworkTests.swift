@@ -764,14 +764,28 @@ final class ArtworkTests: XCTestCase {
         XCTAssertEqual(views(), 4, "次の起動では、確かめられなかった曲だけを問い合わせる")
     }
 
-    func testSquareCover16x10KeepsBoundsWithWide16x9Image() {
-        let wide = makeImage(width: 1920, height: 1080) { _, _ in (120, 80, 180) }
-        let view = SquareCover(image: wide, aspectRatio: 16 / 10)
-            .frame(width: 160)
-        let host = UIHostingController(rootView: view)
-        let size = host.sizeThatFits(in: CGSize(width: 160, height: 300))
-        XCTAssertEqual(size.width, 160, accuracy: 1.0)
-        XCTAssertEqual(size.height, 100, accuracy: 1.0, "16:10比率で枠内に収まり横へ膨張しないこと")
+    func testPlaylistCoverKeepsItsFrameWithAnyImage() {
+        for (width, height) in [(1920, 1080), (640, 640), (640, 480)] {
+            let image = makeImage(width: width, height: height) { _, _ in (120, 80, 180) }
+            func fitted(_ view: PlaylistCover) -> CGSize {
+                UIHostingController(rootView: view.frame(width: 160)).sizeThatFits(in: CGSize(width: 160, height: 300))
+            }
+            let card = fitted(PlaylistCover(image: image, aspectRatio: 16 / 10, alwaysFills: true)), row = fitted(PlaylistCover(image: image))
+            XCTAssertEqual(card.width, 160, accuracy: 1.0)
+            XCTAssertEqual(card.height, 100, accuracy: 1.0, "ホームのカードは16:10の枠内に収まり、横へ膨張しないこと")
+            XCTAssertEqual(row.width, 160, accuracy: 1.0)
+            XCTAssertEqual(row.height, 90, accuracy: 1.0, "一覧の枠は16:9")
+        }
+    }
+
+    /// 正方形や4:3の画像は、16:9の枠で切らずに収める（PC版 list-artwork.test.cjs と同じ例）。
+    func testPlaylistCoverShowsTheWholeImageWhenTheFrameWouldCutItOff() {
+        for (width, height) in [(1920, 1080), (320, 200), (1146, 717), (300, 200), (1000, 480)] {
+            XCTAssertFalse(PlaylistCover.showsWhole(CGSize(width: width, height: height)), "\(width)x\(height)")
+        }
+        for (width, height) in [(256, 256), (320, 240), (180, 320), (1920, 800)] {
+            XCTAssertTrue(PlaylistCover.showsWhole(CGSize(width: width, height: height)), "\(width)x\(height)")
+        }
     }
 
     func testThumbnailImageDecodesDownsampledAsynchronouslyAndRespectsClear() async throws {

@@ -66,8 +66,8 @@ struct PlaylistPickerSheet: View {
             HStack(spacing: 10) {
                 Image(systemName: selected.contains(row.id) ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(selected.contains(row.id) ? Theme.accent : Theme.faint)
-                SquareCover(image: cover, aspectRatio: 1, placeholderSize: 14)
-                    .frame(width: 36, height: 36)
+                PlaylistCover(image: cover, placeholderSize: 14)
+                    .frame(width: 64, height: 36)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.coverLine, lineWidth: 1))
                 Text(row.name).foregroundStyle(disabled ? Theme.faint : Theme.text).lineLimit(1)
@@ -323,8 +323,8 @@ struct MovePlaylistSheet: View {
                                 dismiss()
                             } label: {
                                 HStack(spacing: 10) {
-                                    SquareCover(image: cover, aspectRatio: 1, placeholderSize: 14)
-                                        .frame(width: 36, height: 36)
+                                    PlaylistCover(image: cover, placeholderSize: 14)
+                                        .frame(width: 64, height: 36)
                                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                         .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.coverLine, lineWidth: 1))
                                     Text(row.name)

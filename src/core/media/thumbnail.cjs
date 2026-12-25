@@ -81,7 +81,7 @@ async function SceneImage(executable, file, seconds, { crop = null, signal = nul
   try { return await LocalImage(executable, file, seconds, options); }
   catch (error) { if (signal?.aborted || !(seconds > 0)) throw error; return LocalImage(executable, file, Math.max(0, seconds - 0.6), options); }
 }
-// 一覧・カード共通の縮小プレビュー画像（元アスペクト比のまま長辺上限320px）。1曲1系統のみキャッシュし、1:1枠は表示側CSSで中央切り抜きする。
+// 一覧・カード共通の縮小プレビュー画像（元アスペクト比のまま長辺上限320px）。1曲1系統のみキャッシュし、16:9の枠への収め方は表示側（style.css・list-artwork.js）で決める。
 function SmallImage(data, nativeImage, options = {}) {
   const image = nativeImage.createFromDataURL(data);
   if (image.isEmpty()) return null;
@@ -217,7 +217,7 @@ class Thumbnails {
     this.picker = options.picker || null; this.picks = options.picks || null; this.extract = options.extract || ((file, seconds, crop) => SceneImage(this.executable, file, seconds, { crop }));
     this.concurrency = Math.max(1, Number(options.concurrency) || 5);
   }
-  // 画像キャッシュは1曲1系統のみ保持する（1:1切り抜きは表示側CSSで中央固定にする）。
+  // 画像キャッシュは1曲1系統のみ保持する（枠への収め方は表示側で決める）。
   PreviewFromData(cacheKey, data) {
     if (!cacheKey || !this.resize) return null;
     const cached = this.previews.get(cacheKey);

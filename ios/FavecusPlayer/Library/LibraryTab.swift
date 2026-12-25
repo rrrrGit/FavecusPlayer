@@ -248,7 +248,7 @@ struct LibraryTab: View {
     private func card(_ list: PlaylistItem, siblingIds: [String]) -> some View {
         let cover = firstCover(of: list, document: document, services: services)
         let face = ZStack(alignment: .bottom) {
-            SquareCover(image: cover, aspectRatio: 16 / 10)
+            PlaylistCover(image: cover, aspectRatio: 16 / 10, alwaysFills: true)
             LinearGradient(colors: [.clear, .black.opacity(0.78)], startPoint: .center, endPoint: .bottom)
                 .allowsHitTesting(false)
             HStack(alignment: .bottom, spacing: 4) {

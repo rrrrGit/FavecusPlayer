@@ -262,8 +262,8 @@ struct SiblingPlaylistPickerSheet: View {
                                 onPick(list.id)
                             } label: {
                                 HStack(spacing: 12) {
-                                    SquareCover(image: cover, aspectRatio: 1, placeholderSize: 18)
-                                        .frame(width: 46, height: 46)
+                                    PlaylistCover(image: cover, placeholderSize: 18)
+                                        .frame(width: 80, height: 45)
                                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                         .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.coverLine, lineWidth: 1))
                                     VStack(alignment: .leading, spacing: 3) {
@@ -356,8 +356,8 @@ struct PlaylistLocations: ViewModifier {
                             request = nil
                         } label: {
                             HStack(spacing: 12) {
-                                SquareCover(image: cover, aspectRatio: 1, placeholderSize: 16)
-                                    .frame(width: 40, height: 40)
+                                PlaylistCover(image: cover, placeholderSize: 16)
+                                    .frame(width: 72, height: 40.5)
                                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                     .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.coverLine, lineWidth: 1))
                                 VStack(alignment: .leading, spacing: 3) {

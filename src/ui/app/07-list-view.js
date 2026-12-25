@@ -330,7 +330,7 @@ function RenderHomeSearch() {
   const results = Element('div', 'home-results'); results.setAttribute('aria-label', '全登録曲の検索結果');
   for (const item of view.items) {
     const { entry, playlistId } = item, row = Element('article', 'home-result'); row.dataset.ownerId = playlistId; row.dataset.entryId = entry.id;
-    const image = Element('img', 'home-result-cover'); image.alt = ''; image.width = image.height = 56; image.src = 'music.png'; image.draggable = false;
+    const image = Element('img', 'home-result-cover'); image.alt = ''; image.width = 100; image.height = 56; image.src = 'music.png'; image.draggable = false;
     searchArtwork?.Add(image, playlistId, entry.id);
     const play = () => PlaybackAction(() => api.play(playlistId, entry.id));
     const info = Button('', 'home-result-info', play, `${EntryTitle(entry)}を${item.playlistName}から再生`);
