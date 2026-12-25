@@ -70,7 +70,7 @@ struct PlaylistPickerSheet: View {
                     .frame(width: 64, height: 36)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.coverLine, lineWidth: 1))
-                Text(row.name).foregroundStyle(disabled ? Theme.faint : Theme.text).lineLimit(1)
+                Text(row.name).foregroundStyle(disabled ? Theme.faint : Theme.text).lineLimit(2)
                 Spacer()
             }
             .padding(.leading, indented ? CGFloat(row.depth) * 18 : 0)
@@ -292,7 +292,7 @@ struct MovePlaylistSheet: View {
                             HStack(spacing: 10) {
                                 Image(systemName: "house")
                                     .foregroundStyle(Theme.accent)
-                                    .frame(width: 36, height: 36)
+                                    .frame(width: 64, height: 36) // 下の行の画像と同じ幅（名前の左端をそろえる）
                                     .background(RoundedRectangle(cornerRadius: 6).fill(Theme.control))
                                 Text("ホーム直下（最上位）")
                                     .foregroundStyle(currentParentId == nil ? Theme.accent : Theme.text)
@@ -329,7 +329,7 @@ struct MovePlaylistSheet: View {
                                         .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.coverLine, lineWidth: 1))
                                     Text(row.name)
                                         .foregroundStyle(isCurrent ? Theme.accent : Theme.text)
-                                        .lineLimit(1)
+                                        .lineLimit(2)
                                     Spacer()
                                     if isCurrent {
                                         Image(systemName: "checkmark").foregroundStyle(Theme.accent)

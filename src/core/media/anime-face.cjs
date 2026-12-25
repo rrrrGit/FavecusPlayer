@@ -332,7 +332,7 @@ function FaceBonus(faces) {
       ? Math.min(16, Math.max(0, (f.w - 0.04) * 54))
       : Math.max(9, 16 - (f.w - 0.34) * 80);
     const confBonus = Math.min(15, Math.log2(Math.max(1, f.neighbors)) * 2.5);
-    // 1:1切り抜きは中央固定のため、中央枠（x:0.22〜0.78）へ収まる顔を優遇し端で見切れる顔を減点する。
+    // 中央寄り（x:0.22〜0.78）の顔を優遇し、端で見切れる顔を減点する。
     const dx = Math.abs((Number.isFinite(f.cx) ? f.cx : 0.5) - 0.5);
     const centerWeight = dx <= 0.24 ? 1.10 : dx <= 0.32 ? 1.0 : 0.70;
     let total = (35 + sizeBonus + confBonus) * (f.clarity ?? 1) * centerWeight;

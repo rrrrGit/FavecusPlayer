@@ -213,7 +213,7 @@ enum AnimeFaceDetector {
                 ? min(16.0, max(0.0, (f.width - 0.04) * 54.0))
                 : max(9.0, 16.0 - (f.width - 0.34) * 80.0)
             let confBonus = min(15.0, log2(Double(max(1, f.neighbors))) * 2.5)
-            // 1:1切り抜きは中央固定のため、中央枠（x:0.22〜0.78）に収まる顔を優遇し端で見切れる顔を減点する。
+            // 中央寄り（x:0.22〜0.78）の顔を優遇し、端で見切れる顔を減点する。
             let dx = abs(f.cx - 0.5)
             let centerWeight: Double = dx <= 0.24 ? 1.10 : (dx <= 0.32 ? 1.0 : 0.70)
             var total = (35.0 + sizeBonus + confBonus) * f.clarity * centerWeight
