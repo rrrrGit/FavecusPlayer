@@ -146,13 +146,18 @@ struct PlaylistDetail: View {
     // MARK: 上の部分
 
     private var pinnedBar: some View {
-        PinnedPlaylistBar(tracker: scrollBox.tracker, title: list?.name ?? "", topInset: Self.topInset, back: { dismiss() }, play: mode == .normal && player != nil ? { play(shuffled: false) } : nil) {
+        PinnedPlaylistBar(tracker: scrollBox.tracker, title: list?.name ?? "", topInset: Self.topInset, back: { dismiss() }, play: pinnedPlay) {
             if mode == .normal {
                 PopupButton(anchor: menuAnchor, action: showMenu) { BarIcon("ellipsis") }.accessibilityLabel("プレイリストのメニュー")
             } else {
                 Button { setMode(.normal) } label: { BarIcon("checkmark") }.accessibilityLabel(mode == .editing ? "並べ替えを終わる" : "選択を終わる")
             }
         }
+    }
+
+    private var pinnedPlay: (@MainActor () -> Void)? {
+        guard mode == .normal, player != nil else { return nil }
+        return { play(shuffled: false) }
     }
 
     /// 画面上端の安全領域（ステータスバーの高さ）。画像を、画面の上端まで広げるために使う。
@@ -326,10 +331,15 @@ struct PlaylistDetail: View {
     /// 中のプレイリスト。並べ替え中は「…」で編集でき、つまみで並べ替えられる。
     private func childRows(_ lists: [PlaylistItem]) -> some View {
         ForEach(lists) { list in
-            ListCard(list: list, document: store.document, services: services, menu: mode == .editing ? { anchor in ListMenu.show(from: anchor, listId: list.id, library: library) } : nil) { openBelow([list.id]) }
+            ListCard(list: list, document: store.document, services: services, menu: rowMenu(list.id)) { openBelow([list.id]) }
                 .listRowInsets(EdgeInsets(top: 3.5, leading: 16, bottom: 3.5, trailing: 16))
         }
         .onMove(perform: viewSetting == nil ? moveLists : nil)
+    }
+
+    private func rowMenu(_ id: String) -> (@MainActor (PopupAnchor) -> Void)? {
+        guard mode == .editing else { return nil }
+        return { anchor in ListMenu.show(from: anchor, listId: id, library: library) }
     }
 
     private func moveLists(_ source: IndexSet, _ destination: Int) {
