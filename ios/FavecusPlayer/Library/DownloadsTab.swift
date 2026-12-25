@@ -329,7 +329,7 @@ private struct SaveMenu: View {
     @State private var confirming = false
 
     private var busy: Bool {
-        !downloads.downloadQueue.isEmpty || downloads.organizing || downloads.records.values.contains { $0.state.inProgress }
+        downloads.batch != nil || !downloads.downloadQueue.isEmpty || downloads.organizing || downloads.records.values.contains { $0.state.inProgress }
     }
     private var saved: [DeviceMediaRecord] { downloads.records.values.filter { $0.state == .completed } }
 
@@ -352,7 +352,8 @@ private struct SaveMenu: View {
     private func removeAll() {
         Task {
             stopPlayback()
-            if await downloads.removeAllOffline() != nil { Toast.show("保存したデータをすべて消しました。") }
+            guard let done = await downloads.removeAllOffline() else { Toast.show("保存が終わってから、もう一度お試しください。"); return }
+            Toast.show(done.failed == 0 ? "保存したデータをすべて消しました。" : "\(done.count)件を消しました。\(done.failed)件は消せませんでした。")
         }
     }
 }

@@ -375,10 +375,15 @@ private struct PickSongsSheet: View {
         for row in chosen where !sources.contains(row.listId) { sources.append(row.listId) }
         Task {
             let before = store.document?.playlist(listId)?.entries.count ?? 0
-            for source in sources {
-                _ = await store.performAsync(["type": "entries-transfer", "playlistId": source, "entryIds": chosen.filter { $0.listId == source }.map(\.id), "destinationIds": [listId], "mode": "copy"])
+            var failed = false
+            for source in sources where !failed {
+                failed = await !store.performAsync(["type": "entries-transfer", "playlistId": source, "entryIds": chosen.filter { $0.listId == source }.map(\.id), "destinationIds": [listId], "mode": "copy"])
             }
             let added = (store.document?.playlist(listId)?.entries.count ?? 0) - before
+            if failed { // 理由は、お知らせに出る
+                if added > 0 { Toast.show("\(added)曲を追加しました。残りは追加できませんでした。") }
+                return
+            }
             Toast.show(added == chosen.count ? "\(added)曲を追加しました。" : "\(added)曲を追加しました。\(chosen.count - added)曲は、このリストに入っていました。")
         }
     }

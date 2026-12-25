@@ -70,6 +70,10 @@ final class Popup: ObservableObject {
         closing = false
         isOpen = true
         top.present(next, animated: true)
+        // 画面の切り替えの途中などで断られたときは、出ていない状態へ戻す（以後のポップアップやお知らせを止めない）
+        Task { @MainActor [weak self] in
+            if next.presentingViewController == nil { self?.finished(next) }
+        }
     }
 
     fileprivate func willClose(_ closed: PopupController) {

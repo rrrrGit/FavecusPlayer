@@ -3571,6 +3571,7 @@ main {
 .popup-view { width: 384px; padding: 12px; }
 .popup-field { margin: 4px 4px 14px; }
 .popup-field-label { display: block; margin-bottom: 8px; color: var(--muted); font-size: 11px; }
+.popup-field-label:has(+.tip) { display: inline-block; margin-right: 6px; }
 .popup .set-row { border: 0; background: none; padding: 4px; min-height: 38px; }
 .popup .popup-field .set-row { padding: 4px 0; margin-top: 4px; }
 .popup-places { width: 340px; }
@@ -3612,6 +3613,7 @@ label.set-row { cursor: pointer; }
 .set-input { width: 150px; min-height: 34px; padding: 7px 11px; border: 1px solid #41465b; border-radius: 8px; background: #121520; color: #e9edfb; font-size: 13px; }
 .set-row.wide .set-input { flex: 1.6; width: auto; min-width: 0; }
 .set-input.full { width: 100%; margin-bottom: 10px; }
+.set-input[aria-invalid=true] { border-color: #e5b097; }
 .set-input.key { width: 170px; text-align: center; cursor: pointer; caret-color: transparent; }
 .set-input[type=number] { width: 96px; text-align: right; }
 .set-row input[type=range] { width: 220px; accent-color: var(--accent); }

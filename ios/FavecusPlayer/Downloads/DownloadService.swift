@@ -218,25 +218,26 @@ final class DownloadService: ObservableObject, MediaProvider {
 
     /// 保存したオフライン用データ（音声・動画のファイル）をすべて削除する。曲・プレイリスト・同一性は消さない。
     /// 保存中のものがあるときは何もしない（nil）。削除するのは、保存の記録が指すファイルだけ（アプリが管理していないファイルには触れない）。
-    /// ファイルを先に消し、消せなかったものの記録は残す。戻り値：削除した件数と容量。
-    func removeAllOffline() async -> (count: Int, bytes: Int64)? {
+    /// ファイルを先に消し、消せなかったものの記録は残す。戻り値：削除した件数と容量、消せなかった件数。
+    func removeAllOffline() async -> (count: Int, bytes: Int64, failed: Int)? {
         guard started, !removingAll, batch == nil, downloadQueue.isEmpty, !records.values.contains(where: { $0.state.inProgress }) else { return nil }
         removingAll = true // 削除の間に、同じ曲の保存を始めない
         defer { removingAll = false }
         var removedIds: [String] = []
         var bytes: Int64 = 0
+        var failed = 0
         for record in records.values where record.state == .completed {
-            guard let name = record.fileName, !name.isEmpty, name == (name as NSString).lastPathComponent, !name.hasPrefix(".") else { continue }
+            guard let name = record.fileName, !name.isEmpty, name == (name as NSString).lastPathComponent, !name.hasPrefix(".") else { failed += 1; continue }
             let url = directory.appendingPathComponent(name)
             if FileManager.default.fileExists(atPath: url.path) {
-                guard (try? FileManager.default.removeItem(at: url)) != nil else { continue }
+                guard (try? FileManager.default.removeItem(at: url)) != nil else { failed += 1; continue }
                 bytes += record.bytes
             }
             removedIds.append(record.id)
         }
         do { try await catalog.removeRecords(ids: removedIds) } catch { message = "保存の記録を整理できません：\(ErrorText.safe(error))" }
         await publish()
-        return (removedIds.count, bytes)
+        return (removedIds.count, bytes, failed)
     }
 
     /// プレイリスト単位の削除の対象：このリストの曲のうち、保存済みで、ほかのリストの曲が使っていないもの（記録のキー）。

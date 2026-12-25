@@ -22,6 +22,8 @@ final class AlarmTests: XCTestCase {
         var cancelledIDs: [UUID] = []
         var injectedSnapshots: [UUID: AlarmSnapshot] = [:]
         var failure: AlarmError?
+        /// 登録を読み取れない状態。
+        var unreadable = false
         var waitBeforeSchedule: (() async -> Void)?
         func requestAuthorization() async -> AlarmAuthorization { failure == nil ? .authorized : .denied }
         func schedule(_ item: AlarmItem, soundName: String?, songTitle: String?) async throws {
@@ -39,9 +41,11 @@ final class AlarmTests: XCTestCase {
             injectedSnapshots[id] = nil
         }
         func scheduledIDs() async -> Set<UUID>? {
-            Set(scheduled.keys).union(injectedSnapshots.keys)
+            if unreadable { return nil }
+            return Set(scheduled.keys).union(injectedSnapshots.keys)
         }
         func scheduledSnapshots() async -> [AlarmSnapshot]? {
+            if unreadable { return nil }
             var snaps = scheduled.map { (key, item) in
                 AlarmSnapshot(id: key, state: "scheduled", hour: item.hour, minute: item.minute, weekdays: item.weekdays)
             }
@@ -364,6 +368,23 @@ final class AlarmTests: XCTestCase {
         XCTAssertNotEqual(repairedOneShot.effectiveScheduledId, oneShot.id)
         XCTAssertEqual(system.scheduled[repairedOneShot.effectiveScheduledId]?.hour, 9)
         XCTAssertEqual(system.scheduled[repairedOneShot.effectiveScheduledId]?.minute, 30)
+    }
+
+    func testReportIgnoresFinishedOneTimeAlarmsAndTellsWhenSchedulesCannotBeRead() async throws {
+        let system = FakeScheduler(), local = FakeScheduler()
+        let sut = AlarmService(store: AlarmStore(directory: directory), scheduler: system, notifications: local)
+        let weekly = AlarmItem(hour: 7, minute: 0, weekdays: [2], label: "毎週")
+        let once = AlarmItem(hour: 9, minute: 0, weekdays: [], label: "1回")
+        await sut.save(weekly)
+        await sut.save(once)
+        system.scheduled = [:]
+        let lost = await sut.inspectOSSchedules()
+        XCTAssertEqual(lost.missing.map(\.id), [weekly.id], "1回だけのアラームは、鳴り終わると登録が消える")
+        XCTAssertFalse(lost.unreadable)
+        system.unreadable = true
+        let unknown = await sut.inspectOSSchedules()
+        XCTAssertTrue(unknown.unreadable, "読み取れないときは「ありません」と言わない")
+        XCTAssertTrue(unknown.missing.isEmpty)
     }
 
     func testBlockedStoreNeverDeletesAlarmSoundsOrSchedulesDuringResync() async throws {

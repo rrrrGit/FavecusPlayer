@@ -281,7 +281,7 @@ struct AlarmTroublePage: View {
                     ForEach(report.entries) { entry in
                         ValueRow(entry.timeText ?? "時刻がわかりません", value: describe(entry), warning: entry.isOrphan || entry.isMismatched)
                     }
-                    if report.entries.isEmpty, report.missing.isEmpty { Note("ありません。") }
+                    if report.unreadable { Note("登録を読み取れないアラームがあります。iPhoneの設定で許可されているか確かめてください。", warning: true) } else if report.entries.isEmpty, report.missing.isEmpty { Note("ありません。") }
                 } else {
                     ProgressView().frame(maxWidth: .infinity, minHeight: 52)
                 }
@@ -325,7 +325,7 @@ struct AlarmTroublePage: View {
             let updated = await service.repairOSSchedules()
             report = updated
             busy = false
-            if updated.issueCount == 0 { Toast.show("アラームを登録し直しました。") } else { result = service.notice ?? "\(updated.issueCount)件を直せませんでした。" }
+            if updated.unreadable { result = service.notice ?? "登録し直せたか確かめられませんでした。" } else if updated.issueCount == 0 { Toast.show("アラームを登録し直しました。") } else { result = service.notice ?? "\(updated.issueCount)件を直せませんでした。" }
         }
     }
 }

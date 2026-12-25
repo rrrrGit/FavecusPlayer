@@ -234,8 +234,8 @@ struct PlaylistDetail: View {
         return above
     }
 
-    private func playAbove(_ id: String, entryId: String? = nil) {
-        startPlaying { await $0.playInParent(id, from: parentId, entryId: entryId) }
+    private func playAbove(_ id: String, entryId: String? = nil, shuffled: Bool = false) {
+        startPlaying { await $0.playInParent(id, from: parentId, entryId: entryId, shuffled: shuffled) }
     }
 
     // MARK: ポップアップ
@@ -266,7 +266,7 @@ struct PlaylistDetail: View {
 
     private func showPlaces(_ anchor: PopupAnchor) {
         guard let document = store.document else { return }
-        let above = playableAbove.map { above in (name: above.name, run: { playAbove(above.id) }) }
+        let above = playableAbove.map { above in (name: above.name, run: { (shuffled: Bool) in playAbove(above.id, shuffled: shuffled) }) }
         Popup.show(from: anchor, width: 250, maxHeight: 440) {
             WhereMenu(document: document, listId: parentId, playParent: above) { chain in library.reveal(chain, nil) }
         }

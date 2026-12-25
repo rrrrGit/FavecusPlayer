@@ -112,7 +112,8 @@ test('iPhone bulk action wiring allocates sufficient IDs, stores all trash items
   assert.match(librarySwift, /\bstruct\s+LibrarySheet\b/);
   assert.match(librarySwift, /\.transfer\(listId:/);
   assert.match(librarySwift, /\bmaxLinks\s*=\s*100\b/);
-  assert.match(librarySwift, /isRefusal\s*==\s*true\s*\|\|\s*error\s+is\s+URLError/);
+  assert.match(librarySwift, /stopBatch\s*==\s*true\s*\|\|[^{\n]*isRefusal\s*==\s*true\s*\{\s*refused\s*=\s*true/); // 拒否・制限：この画面では、もう送らない
+  assert.match(librarySwift, /if\s+refused\s*\|\|[^{\n]*error\s+is\s+URLError\s*\{\s*asksInfo\s*=\s*false/); // 通信の失敗：その回は続けて送らない
 
   // 100件上限は Store.InputItems の実動作としても検証する
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-bulk-limit-'));

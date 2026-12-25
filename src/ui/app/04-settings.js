@@ -13,8 +13,7 @@ function SyncVolume(volume) {
   if (!state) return;
   state.settings.volume = volume; if (volume > 0) lastVolume = volume;
   const percent = Math.round(volume * 100);
-  for (const id of ['transport-volume', 'master-volume']) if ($(id)) $(id).value = percent;
-  for (const id of ['transport-volume-value', 'volume-value']) if ($(id)) $(id).textContent = `${percent}%`;
+  $('transport-volume').value = percent; $('transport-volume-value').textContent = `${percent}%`;
   SetIcon($('mute'), volume === 0 ? 'muted' : 'volume');
   const label = volume === 0 ? 'ミュートを解除' : 'ミュート'; $('mute').title = label; $('mute').setAttribute('aria-label', label); $('mute').setAttribute('aria-pressed', String(volume === 0));
 }
@@ -74,13 +73,15 @@ function SettingsRow(label, tip, ...nodes) { const row = Element('div', 'set-row
 function SettingsPick(label, options, value, change, tip = '') {
   const select = Element('select'); select.setAttribute('aria-label', label);
   for (const [id, text] of options) select.append(new Option(text, id));
-  select.value = String(value); select.onchange = () => Run(() => change(select.value));
+  let saved = String(value); select.value = saved;
+  select.onchange = () => Run(async () => { const next = select.value; try { await change(next); saved = next; } catch (error) { if (select.value === next) select.value = saved; throw error; } }); // 保存できなかったときは、元へ戻す
   return SettingsRow(label, tip, select);
 }
 function SettingsInput(label, value, save, { tip = '', type = 'text', placeholder = '', id = '', ...rest } = {}) {
   const input = Element('input', 'set-input'); input.type = type; input.value = value ?? ''; input.placeholder = placeholder; input.setAttribute('aria-label', label); if (id) input.id = id;
   for (const [key, setting] of Object.entries(rest)) input.setAttribute(key, setting);
-  if (save) input.onchange = () => { if (input.reportValidity()) Run(() => save(type === 'number' ? Number(input.value) : input.value.trim())); };
+  // 保存できなかったときは、入力した文字を残したまま、枠の色で知らせる。
+  if (save) input.onchange = () => { if (input.reportValidity()) Run(async () => { input.removeAttribute('aria-invalid'); try { await save(type === 'number' ? Number(input.value) : input.value.trim()); } catch (error) { input.setAttribute('aria-invalid', 'true'); throw error; } }); };
   const row = SettingsRow(label, tip, input); row.classList.toggle('wide', type !== 'number'); return row;
 }
 const SaveSettings = settings => Action({ type: 'settings', settings });
@@ -120,7 +121,8 @@ function PaintSync(status) {
 function SyncSettings() {
   const call = (command, message) => Run(async () => { const status = await api.sync(command); PaintSync(status); if (message) Toast(message); });
   const status = Element('span', 'set-value'); status.id = 'sync-state'; status.setAttribute('role', 'status');
-  const toggle = Switch('この端末を同期する', false, value => call({ action: value ? 'enable' : 'disable' }), 'プレイリスト、再生回数、お気に入り、履歴を、Windows版とiPhone版でそろえます。動画・音声のファイルとログイン情報は送りません。止めてもデータは消えません。');
+  // 失敗しても、オンのまま後でやり直す場合と、オンにできない場合がある。どちらかは、main の状態に合わせる。
+  const toggle = Switch('この端末を同期する', false, async value => { try { PaintSync(await api.sync({ action: value ? 'enable' : 'disable' })); } catch (error) { Toast(error.message, { error: true }); PaintSync(await api.sync({ action: 'status' })); } }, 'プレイリスト、再生回数、お気に入り、履歴を、Windows版とiPhone版でそろえます。動画・音声のファイルとログイン情報は送りません。止めてもデータは消えません。');
   toggle.querySelector('input').id = 'sync-on';
   const now = RowButton('今すぐ同期', () => call({ action: 'now' }, '同期しました。')); now.id = 'sync-now';
   const notice = Element('p', 'set-note warn hidden'); notice.id = 'sync-extras-notice';
@@ -149,7 +151,7 @@ function SyncSettings() {
 function KeySettings() {
   const keys = window.FavecusKeys, draft = { ...keys.Validate(state.settings.keybindings) }, rows = [], inputs = new Map();
   const paint = () => { for (const [action, input] of inputs) input.value = keys.Display(draft[action]); };
-  const save = () => Run(() => SaveSettings({ keybindings: keys.Validate(draft) }));
+  const save = () => Run(async () => { try { await SaveSettings({ keybindings: keys.Validate(draft) }); } catch (error) { Object.assign(draft, keys.Validate(state.settings.keybindings)); paint(); throw error; } });
   for (const [action, title] of Object.entries(keys.Labels)) {
     const row = SettingsInput(title, '', null, { readonly: '', placeholder: 'なし' }), input = row.querySelector('input'); row.classList.remove('wide'); input.classList.add('key');
     input.onkeydown = event => {
@@ -218,7 +220,7 @@ function DiscordSettings() {
   const card = Element('div', 'set-card'); card.append(setup);
   SettingsPage('Discord', SettingsGroup('', Switch('再生中の曲をDiscordに表示する', s.discordEnabled, value => SaveSettings({ discordEnabled: value })), SettingsRow('状態', '', status),
     Switch('一時停止中は表示しない', s.hideWhenPaused, value => SaveSettings({ hideWhenPaused: value }))),
-  SettingsGroup('曲の画像', Switch('曲の画像を表示する', s.discordThumbnail !== false, async value => { depend(value); await SaveSettings({ discordThumbnail: value }); }), picture, link), card);
+  SettingsGroup('曲の画像', Switch('曲の画像を表示する', s.discordThumbnail !== false, async value => { await SaveSettings({ discordThumbnail: value }); depend(value); }), picture, link), card);
   depend(s.discordThumbnail !== false); UpdateStatus();
 }
 // 同じフレーズを2回鳴らす。比較用の共通減衰は補正の前後で変えない。

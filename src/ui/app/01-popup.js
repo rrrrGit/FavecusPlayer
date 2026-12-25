@@ -1,11 +1,11 @@
 'use strict';
 // 画面（app.js）を、読み込み順に分けたもの：独自のポップアップ（編集・選択・メニュー）。押したボタンのすぐ下に、1つだけ開く。
 // 動画はDOMより前面の別の層にあるため、開いている間は SendBounds() の visible から外して隠す。閉じる経路：外側を押す・Esc・フォーカスの喪失・画面の大きさの変更・OpenModal。
-let popup = null; // { box, anchor, at, avoid, rect, repaint, onClose }
+let popup = null, lastRect = null; // popup：{ box, anchor, at, avoid, rect, repaint, onClose }。lastRect：直前に閉じたものを開いた位置
 // 入力の途中で閉じたときは、先に入力欄から離れて change を起こし、書き換えた名前を保存する（discard＝Esc では、変えずに閉じる）。
 function ClosePopup(restoreFocus = false, discard = false) {
   if (!popup) return;
-  const { box, anchor, onClose } = popup, active = document.activeElement; popup = null;
+  const { box, anchor, onClose } = popup, active = document.activeElement; lastRect = popup.rect || lastRect; popup = null;
   if (box.contains(active)) { if (discard) active.onchange = null; active.blur(); }
   box.remove(); anchor?.setAttribute?.('aria-expanded', 'false');
   onClose?.(); SendBounds();
@@ -18,7 +18,13 @@ function OpenPopup(anchor, label, build, { className = '', at = null, avoid = nu
   const again = popup?.anchor === anchor && !at && !popup.at;
   CloseMenus(); if (again) return null;
   const box = Element('div', `popup ${className}`.trim()); box.setAttribute('role', role); box.setAttribute('aria-label', label);
-  const repaint = () => { box.replaceChildren(); build(box); PlacePopup(); };
+  // 中身を作り直しても、キーボードの位置は同じ部品に残す。
+  const part = node => `${node.tagName}:${node.getAttribute('aria-label') || node.closest('label')?.textContent || node.textContent}`;
+  const repaint = () => {
+    const active = document.activeElement, held = active && box.contains(active) ? part(active) : null;
+    box.replaceChildren(); build(box); PlacePopup();
+    if (held) [...box.querySelectorAll('input,button')].find(node => part(node) === held)?.focus({ preventScroll: true });
+  };
   popup = { box, anchor, at, avoid, repaint, onClose };
   (anchor?.closest?.('dialog[open]') || document.body).append(box);
   build(box); PlacePopup(); anchor?.setAttribute?.('aria-expanded', 'true');
@@ -28,8 +34,8 @@ function OpenPopup(anchor, label, build, { className = '', at = null, avoid = nu
 function PlacePopup() {
   if (!popup) return;
   const { box, anchor, at, avoid } = popup, vw = window.innerWidth, vh = window.innerHeight;
-  // 一覧が作り直されて、押したボタンが無くなっても、開いた位置のままにする。
-  if (!popup.rect || anchor?.isConnected) popup.rect = at ? { left: at.x, right: at.x, top: at.y, bottom: at.y - 6 } : anchor.getBoundingClientRect();
+  // 一覧が作り直されて、押したボタンが無くなっても、開いた位置のままにする。続けて開いたものは、直前のものと同じ位置に出す。
+  if (!popup.rect || anchor?.isConnected) popup.rect = at ? { left: at.x, right: at.x, top: at.y, bottom: at.y - 6 } : anchor.isConnected === false && lastRect ? lastRect : anchor.getBoundingClientRect();
   const a = popup.rect;
   box.style.maxHeight = `${vh - 16}px`;
   const r = box.getBoundingClientRect(), below = vh - a.bottom - 14, above = a.top - 14;
@@ -54,19 +60,21 @@ function PopupItems(box, items) {
   }
 }
 const OpenMenu = (anchor, label, items, options = {}) => OpenPopup(anchor, label, box => PopupItems(box, items), { role: 'menu', ...options });
-// 直接えらぶ選択肢（1つずつ離れたボタン）。押すとすぐに反映する。
+// 直接えらぶ選択肢（1つずつ離れたボタン）。押すとすぐに反映し、保存できなかったときは元の選択へ戻す（pick は、失敗を throw で返す）。
 function Chips(label, options, value, pick) {
-  const group = Element('div', 'chips'); group.setAttribute('role', 'group'); group.setAttribute('aria-label', label);
+  const group = Element('div', 'chips'), chips = new Map(); group.setAttribute('role', 'group'); group.setAttribute('aria-label', label);
+  const show = id => { value = id; for (const [key, chip] of chips) chip.setAttribute('aria-pressed', String(key === id)); };
   for (const [id, text] of options) {
-    const chip = Button(text, 'chip', () => { for (const other of group.children) other.setAttribute('aria-pressed', String(other === chip)); return pick(id); }, text);
-    chip.setAttribute('aria-pressed', String(id === value)); group.append(chip);
+    const chip = Button(text, 'chip', async () => { const before = value; show(id); try { await pick(id); } catch (error) { if (value === id) show(before); throw error; } }, text);
+    chips.set(id, chip); group.append(chip);
   }
-  return group;
+  show(value); return group;
 }
 function PopupField(box, label, ...nodes) { const row = Element('div', 'popup-field'); row.append(Element('span', 'popup-field-label', label), ...nodes); box.append(row); return row; }
 // 行のどこを押しても切り替わるように、スイッチを「?」より前に置く（labelは、中の最初の部品を動かす）。見た目の右端への配置は style.css の order。
+// 保存できなかったときは、元へ戻す（change は、失敗を throw で返す）。
 function Switch(label, checked, change, tip = '') {
-  const row = Element('label', 'set-row'), input = Element('input', 'switch'); input.type = 'checkbox'; input.checked = !!checked; input.onchange = () => Run(() => change(input.checked));
+  const row = Element('label', 'set-row'), input = Element('input', 'switch'); input.type = 'checkbox'; input.checked = !!checked; input.onchange = () => Run(async () => { const next = input.checked; try { await change(next); } catch (error) { if (input.checked === next) input.checked = !next; throw error; } });
   row.append(input, Element('span', 'set-label', label)); if (tip) row.append(TipButton(tip)); return row;
 }
 // 取り消せない操作は、押したボタンのすぐ下で、何が起きるかを確かめてから行う。
@@ -107,12 +115,12 @@ function DressSelects(root) {
 }
 document.addEventListener('pointerdown', event => { if (popup && !popup.box.contains(event.target) && !popup.anchor?.contains?.(event.target)) ClosePopup(); }, true);
 document.addEventListener('keydown', event => {
-  if (!popup) return;
+  if (!popup || event.isComposing) return;
   if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); ClosePopup(true, true); return; }
   if (!['ArrowDown', 'ArrowUp'].includes(event.key) || event.target?.matches?.('input[type=range],textarea')) return;
   const items = [...popup.box.querySelectorAll('.popup-item:not(:disabled)')]; if (!items.length) return;
   event.preventDefault(); const at = items.indexOf(document.activeElement);
-  items[(at + (event.key === 'ArrowDown' ? 1 : at < 0 ? 0 : items.length - 1)) % items.length].focus();
+  items[event.key === 'ArrowDown' ? (at + 1) % items.length : at > 0 ? at - 1 : items.length - 1].focus();
 }, true);
 // 開いているポップアップが、動画の枠に重なっているか（重なるときだけ、動画を隠す）。
 function PopupCovers(slot) {

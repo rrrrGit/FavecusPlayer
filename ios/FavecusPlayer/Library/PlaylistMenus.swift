@@ -124,9 +124,9 @@ struct ListMenu: View {
     @ViewBuilder
     private func autoSave(_ list: PlaylistItem) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            PickRow(title: "曲を追加したら自動で保存", options: [("off", "しない"), ("audio", "音声"), ("video", "動画")], value: rule?.kind ?? "off") { kind in
+            PickRow(title: "曲を自動で保存", options: [("off", "しない"), ("audio", "音声"), ("video", "動画")], value: rule?.kind ?? "off", help: "まだ保存していない曲と、これから追加する曲を保存します。") { kind in
                 guard kind != "off" else { setRule(nil); return }
-                setRule(AutoDownloadRule(kind: kind, includeChildren: rule?.includeChildren ?? !list.childIds.isEmpty,
+                setRule(AutoDownloadRule(kind: kind, includeChildren: rule?.includeChildren ?? false,
                                          audioForStillVideo: rule?.kind == "video" ? rule?.audioForStillVideo : DownloadService.defaultAudioForStillVideo))
             }
             if let rule, !list.childIds.isEmpty {
@@ -208,7 +208,8 @@ struct ListMenu: View {
 struct WhereMenu: View {
     let document: LibraryDocument
     let listId: String
-    let playParent: (name: String, run: () -> Void)?
+    /// 上のリスト全体の再生。引数：シャッフルするか。
+    let playParent: (name: String, run: (Bool) -> Void)?
     let open: ([String]) -> Void
 
     var body: some View {
@@ -216,7 +217,8 @@ struct WhereMenu: View {
         let above = Array(chain.dropLast())
         VStack(alignment: .leading, spacing: 0) {
             if let playParent {
-                PopupItem("「\(playParent.name)」を全部再生", icon: "play.fill", action: playParent.run)
+                PopupItem("「\(playParent.name)」を全部再生", icon: "play.fill") { playParent.run(false) }
+                PopupItem("「\(playParent.name)」をシャッフル再生", icon: "shuffle") { playParent.run(true) }
                 PopupDivider()
             }
             ForEach(document.children(of: above.last)) { list in

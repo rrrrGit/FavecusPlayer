@@ -723,6 +723,37 @@ final class DownloadTests: XCTestCase {
         XCTAssertTrue(DownloadService.heightChoices.contains(DownloadService.preferredHeight))
     }
 
+    /// 曲の追加：通信に失敗したあとは、次の確認で曲名を取り直す。拒否・制限されたあとは、もう要求を送らない。
+    func testAddingSongsAsksForTitlesAgainAfterAFailureButNotAfterARefusal() async throws {
+        let (service, _) = try environment(Fixture(audio: Data()))
+        await service.start()
+        let store = LibraryStore(core: try SharedCore(bundle: Bundle(for: SharedCore.self)), directory: directory)
+        await store.load()
+        let list = try XCTUnwrap(store.document?.playlists.first?.id)
+        let info: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "title": "テスト曲", "duration": 4, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 4]]]]
+        let body = try JSONSerialization.data(withJSONObject: info)
+        func answer(_ status: Int) { StubProtocol.install { $0.url?.path == "/x/web-interface/view" ? (status, body) : (404, Data()) } }
+
+        let model = AddSongModel(store: store, downloads: service, text: "BV1aaaaaaaaa")
+        answer(500)
+        await model.check(listId: list)
+        XCTAssertEqual(model.items.first?.known, false)
+        XCTAssertNotNil(model.problem, "取得できなかったことを知らせる")
+        answer(200)
+        await model.check(listId: list)
+        XCTAssertEqual(model.items.first?.title, "テスト曲")
+        XCTAssertNil(model.problem)
+
+        let stopped = AddSongModel(store: store, downloads: service, text: "BV1aaaaaaaaa")
+        answer(429)
+        await stopped.check(listId: list)
+        XCTAssertNotNil(stopped.problem)
+        answer(200)
+        await stopped.check(listId: list)
+        XCTAssertTrue(StubProtocol.requests.isEmpty, "制限されたら、続けて要求を送らない")
+        XCTAssertNotNil(stopped.problem)
+    }
+
     func testRemovingAllOfflineDataDeletesOnlyTheRecordedFilesAndKeepsTheRest() async throws {
         let audio = try makeAudio(seconds: 2)
         let (service, catalog) = try environment(Fixture(audio: audio))

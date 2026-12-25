@@ -23,6 +23,7 @@ final class AddSongModel: ObservableObject {
 
     nonisolated static let maxLinks = 100
     private static let previewCount = 4
+    private static let unnamed = "曲名を取得できませんでした。追加はできます（動画IDの名前になります）。"
     private static let interval: TimeInterval = 1 // 続けて大量の要求を送らない
 
     @Published var text: String
@@ -33,7 +34,9 @@ final class AddSongModel: ObservableObject {
     private let downloads: DownloadService?
     private let store: LibraryStore
     private var cache: [String: Item] = [:]
-    /// 拒否・制限・通信できない状態になったら、続けて要求を送らない（回避しない）。以降は、動画IDの名前で追加する。
+    /// 拒否・制限されたら、この画面では、もう要求を送らない（回避しない）。以降は、動画IDの名前で追加する。
+    private var refused = false
+    /// 通信できないときも、続けて要求を送らない。入力を変えたときと、追加を始めたときに、もう一度だけ試す。
     private var asksInfo = true
     private var lastRequest = Date.distantPast
     private var addTask: Task<Void, Never>?
@@ -73,6 +76,7 @@ final class AddSongModel: ObservableObject {
     func check(listId: String) async {
         guard !isAdding else { return }
         problem = nil
+        asksInfo = !refused
         let links = Self.links(in: text)
         items = links.map { cache[$0.line] ?? Item(id: $0.line, url: $0.url) }
         guard !links.isEmpty else { return }
@@ -100,7 +104,11 @@ final class AddSongModel: ObservableObject {
     }
 
     private func fetchInfo(_ index: Int) async -> Bool {
-        guard items.indices.contains(index), !items[index].known, asksInfo, let downloads else { return !Task.isCancelled }
+        guard items.indices.contains(index), !items[index].known, let downloads else { return !Task.isCancelled }
+        guard asksInfo else {
+            problem = Self.unnamed
+            return !Task.isCancelled
+        }
         let id = items[index].id
         // 先に順番を取ってから待つ（確認と追加が重なっても、間隔を空ける）
         let turn = max(Date(), lastRequest.addingTimeInterval(Self.interval)), wait = turn.timeIntervalSinceNow
@@ -117,10 +125,10 @@ final class AddSongModel: ObservableObject {
             cache[id] = items[index]
         } catch {
             if Task.isCancelled { return false }
-            if (error as? BilibiliError)?.stopBatch == true || (error as? DownloadError)?.isRefusal == true || error is URLError {
-                asksInfo = false
-                problem = "曲名を取得できませんでした。追加はできます（動画IDの名前になります）。"
-            }
+            let reply = error as? BilibiliError
+            if reply?.stopBatch == true || (error as? DownloadError)?.isRefusal == true { refused = true }
+            if refused || reply?.retryable == true || error is URLError { asksInfo = false }
+            problem = Self.unnamed
         }
         return true
     }
@@ -136,6 +144,7 @@ final class AddSongModel: ObservableObject {
     func add(to listId: String, finish: @escaping (String) -> Void) {
         guard !isAdding, !pending.isEmpty else { return }
         problem = nil
+        asksInfo = !refused
         progress = (0, pending.count)
         addTask = Task {
             let message = await run(listId: listId)
@@ -150,7 +159,7 @@ final class AddSongModel: ObservableObject {
     /// 全部終わったら、知らせの文を返す。追加できないものがあったときは、理由を画面に残して nil を返す。
     private func run(listId: String) async -> String? {
         let targets = items.indices.filter { !items[$0].present }
-        var added = 0, failed = 0, reason: String?
+        var added = 0, unnamed = 0, failed = 0, reason: String?
         for (done, index) in targets.enumerated() {
             progress = (done, targets.count)
             guard await resolve(index), await fetchInfo(index) else { break }
@@ -158,6 +167,7 @@ final class AddSongModel: ObservableObject {
             let saved = await store.performAsync(["type": "add-video", "playlistId": listId, "url": item.url, "title": item.title, "duration": item.duration])
             if saved {
                 added += 1
+                if item.title.isEmpty { unnamed += 1 }
                 items[index].present = true
                 // 取得した情報は、いま追加した動画のもの（別の端末の同期で末尾が入れ替わっていないこと）を確かめてから使う
                 if targets.count == 1, let last = store.document?.playlist(listId)?.entries.last?.url, Self.videoId(of: item.url).map({ last.contains($0) }) == true {
@@ -176,7 +186,7 @@ final class AddSongModel: ObservableObject {
             problem = (added > 0 ? "\(added)曲を追加しました。\(failed)曲は追加できませんでした。" : "追加できませんでした。") + (reason.map { "\n\($0)" } ?? "")
             return nil
         }
-        return "\(added)曲を追加しました。"
+        return "\(added)曲を追加しました。" + (unnamed > 0 ? "曲名を取得できなかった\(unnamed)曲は、動画IDの名前です。" : "")
     }
 }
 

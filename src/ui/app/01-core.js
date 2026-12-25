@@ -32,10 +32,10 @@ function SleepDescription(value) { return value?.mode === 'minutes' ? `おやす
 function TransportMenu() {
   OpenPopup($('transport-more'), 'その他の再生操作', box => {
     const now = sleepState?.mode === 'minutes' ? sleepState.minutes : sleepState?.mode === 'song' ? 'song' : 'off';
-    PopupField(box, sleepState?.mode === 'minutes' ? `おやすみタイマー（残り${SleepLeft(sleepState)}分）` : 'おやすみタイマー', Chips('おやすみタイマー', [['off', 'オフ'], ...SLEEP_MINUTES.map(n => [n, `${n}分`]), ['song', 'この曲の終わり']], now, value => Run(async () => {
+    PopupField(box, sleepState?.mode === 'minutes' ? `おやすみタイマー（残り${SleepLeft(sleepState)}分）` : 'おやすみタイマー', Chips('おやすみタイマー', [['off', 'オフ'], ...SLEEP_MINUTES.map(n => [n, `${n}分`]), ['song', 'この曲の終わり']], now, async value => {
       sleepState = await api.sleepTimer(value === 'off' ? { cancel: true } : value === 'song' ? { song: true } : { minutes: value }); RenderSleep(); popup?.repaint();
-    })));
-    PopupField(box, '再生速度', Chips('再生速度', SPEED_OPTIONS.map(n => [n, `${n}倍`]), playbackSpeed, value => Run(async () => { playbackSpeed = await api.speed(value); RenderSpeed(); })));
+    }));
+    PopupField(box, '再生速度', Chips('再生速度', SPEED_OPTIONS.map(n => [n, `${n}倍`]), playbackSpeed, async value => { playbackSpeed = await api.speed(value); RenderSpeed(); }));
     PopupItems(box, [null, ['再生を停止', () => Run(() => api.command('stop')), { icon: 'stop', disabled: !HasView() }]]);
   }, { className: 'popup-transport' });
 }

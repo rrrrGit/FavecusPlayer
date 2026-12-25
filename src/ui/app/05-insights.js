@@ -6,14 +6,15 @@ const AUTO_LIMIT_CHOICES = [10, 20, 50, 100, 200, 500], AUTO_MIN_CHOICES = [1, 2
 
 function AutoListSettings() {
   Run(async () => {
-    const epoch = modalEpoch, settings = await api.autoListSettings(); if (epoch !== modalEpoch) return;
-    const save = async value => { await api.autoListSettings(value); RenderAutoLists(); };
-    const limits = AUTO_LIST_KINDS.map(({ kind, title }) => SettingsPick(title, AUTO_LIMIT_CHOICES.map(n => [String(n), `${n}曲まで`]), settings.limits[kind], value => save({ limits: { ...settings.limits, [kind]: Number(value) } }).then(() => { settings.limits[kind] = Number(value); })));
+    const epoch = modalEpoch; let settings = await api.autoListSettings(); if (epoch !== modalEpoch) return;
+    // 保存する側は、足りない項目を最初の設定にする。いまの設定に重ねて、すべての項目を渡す。
+    const save = async change => { settings = await api.autoListSettings({ ...settings, ...change }); RenderAutoLists(); };
+    const limits = AUTO_LIST_KINDS.map(({ kind, title }) => SettingsPick(title, AUTO_LIMIT_CHOICES.map(n => [String(n), `${n}曲まで`]), settings.limits[kind], value => save({ limits: { ...settings.limits, [kind]: Number(value) } })));
     const clear = RowButton('履歴を消す', () => Confirm(clear, '「最近聴いた曲」が空になります。再生回数は変わりません。元に戻せません。', '履歴を消す', async () => { await api.clearHistory(); Toast('再生履歴を消しました。'); RenderAutoLists(); }));
     SettingsPage('自動リスト', SettingsGroup('ホームに出す曲の数（このPCだけ）', ...limits),
       SettingsGroup('条件', SettingsPick('「よく聴く曲」に入る回数', AUTO_MIN_CHOICES.map(n => [String(n), `${n}回以上`]), settings.frequentMin, value => save({ frequentMin: Number(value) })),
         SettingsPick('「最近追加した曲」の期間', AUTO_DAYS_CHOICES.map(n => [String(n), n ? `${n}日以内` : 'すべて']), settings.recentDays, value => save({ recentDays: Number(value) }))),
-      SettingsGroup('', SettingsRow('再生履歴', '', clear), SettingsRow('最初の設定', '', RowButton('元に戻す', async () => { await save({ limits: { frequent: 50, recent: 50, unplayed: 50, favorites: 50, history: 50 }, frequentMin: 1, recentDays: 0 }); AutoListSettings(); }))));
+      SettingsGroup('', SettingsRow('再生履歴', '', clear), SettingsRow('最初の設定', '', RowButton('元に戻す', async () => { await api.autoListSettings({}); RenderAutoLists(); AutoListSettings(); }))));
   });
 }
 // 自動リストのカードを、設定の変更のあとに作り直す（ホームを開いているとき）。

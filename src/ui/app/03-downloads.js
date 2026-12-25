@@ -172,7 +172,10 @@ function DropTrackIntoPlaylist(item, targetId, placement = {}) {
     const result = await api.transferEntry({ ...item, destinationIds: [targetId], mode, ...(anchor ? { targetId: anchor.id, after: !!placement.after } : {}) }); state = result.state; Render();
     const undo = mode === 'move' ? BuildMoveUndo(beforeDestIds, [{ playlistId: item.playlistId, entryId: item.entryId, destinations: result.destinations, ...origin }]) : null; Toast(mode === 'move' ? '移動しました。' : '追加しました。', undo ? { undo } : null);
   };
-  OpenMenu((anchor && entryRows.get(anchor.id)) || PlaylistRowNode(targetId), '曲の追加と移動', [[`「${target.name}」へ移動`, () => Run(() => perform('move')), { icon: 'move' }], [`「${target.name}」にも追加`, () => Run(() => perform('copy')), { icon: 'queue-end' }], ['キャンセル', () => {}, { icon: 'close' }]]);
+  OpenPopup((anchor && entryRows.get(anchor.id)) || PlaylistRowNode(targetId), '曲の追加と移動', box => {
+    if (anchor) box.append(Element('p', 'popup-text', `「${EntryTitle(anchor)}」の${placement.after ? '後' : '前'}に入れます。`));
+    PopupItems(box, [[`「${target.name}」へ移動`, () => Run(() => perform('move')), { icon: 'move' }], [`「${target.name}」にも追加`, () => Run(() => perform('copy')), { icon: 'queue-end' }], ['キャンセル', () => {}, { icon: 'close' }]]);
+  }, { role: 'menu' });
 }
 function TransferEntry(playlistId, entry) { TransferTracks([{ playlistId, entryId: entry.id }], `「${EntryTitle(entry)}」を追加・移動`); }
 // 曲を別のリストへ：1曲でも、まとめて選んだ曲でも、同じ画面を使う。

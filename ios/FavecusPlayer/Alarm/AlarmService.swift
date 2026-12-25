@@ -61,8 +61,10 @@ final class AlarmService: ObservableObject {
 
     struct DiagnosticReport: Equatable {
         var entries: [DiagnosticEntry] = []
-        /// オンなのに、iPhoneに登録されていないアラーム。
+        /// 曜日を決めてオンにしたのに、iPhoneに登録されていないアラーム（1回だけのものは、鳴り終わると登録が消えるため、含めない）。
         var missing: [AlarmItem] = []
+        /// オンのアラームがあるのに、iPhoneの登録を読み取れなかった。
+        var unreadable = false
 
         var orphanCount: Int { entries.filter(\.isOrphan).count }
         var mismatchedCount: Int { entries.filter(\.isMismatched).count }
@@ -267,8 +269,11 @@ final class AlarmService: ObservableObject {
         let notificationSnapshots = await fetchSnapshots(from: notifications, mode: "notification")
         var report = DiagnosticReport()
         for (snapshots, notification) in [(alarmSnapshots, false), (notificationSnapshots, true)] {
-            guard let snapshots else { continue }
             let expected = alarms.filter { $0.enabled && $0.useNotification == notification }
+            guard let snapshots else {
+                if !expected.isEmpty { report.unreadable = true }
+                continue
+            }
             let byId = Dictionary(expected.map { ($0.effectiveScheduledId, $0) }, uniquingKeysWith: { first, _ in first })
             for snapshot in snapshots {
                 let matched = byId[snapshot.id]
@@ -282,7 +287,7 @@ final class AlarmService: ObservableObject {
                 ))
             }
             let live = Set(snapshots.map(\.id))
-            report.missing += expected.filter { !live.contains($0.effectiveScheduledId) }
+            report.missing += expected.filter { !$0.weekdays.isEmpty && !live.contains($0.effectiveScheduledId) }
         }
         return report
     }

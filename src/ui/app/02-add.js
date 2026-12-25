@@ -52,7 +52,7 @@ function AddDestinations({ exclude = [], initialIds = null } = {}) {
     renderRecent(); inspect();
   };
   search.oninput = () => { picker?.get(); render(); }; trackSearch.oninput = inspect;
-  const create = Button('＋ プレイリストを作成', 'button secondary destination-create', () => NewList(null, create, id => { picker.get(); selected.add(id); tree.ExpandTo(state, id, expanded); render(); }));
+  const create = Button('＋ プレイリストを作成', 'button secondary destination-create', () => NewList(null, create, id => { picker.get(); selected.add(id); tree.ExpandTo(state, id, expanded); render(); }, { choose: true }));
   box.append(recentBox, search, choices, create, check); $('modal-body').append(box); render();
   const get = () => { const ids = picker.get().filter(id => !excluded().includes(id)); if (!ids.length) throw new Error('追加先を選んでください。'); return ids; };
   get.refresh = () => { picker.get(); for (const id of excluded()) selected.delete(id); render(); };
@@ -159,13 +159,14 @@ function ExistingTracks() {
   $('existing-filter').oninput = render; $('existing-all').onclick = () => { for (const { key, ref } of visible) selected.set(key, ref); render(); }; $('existing-none').onclick = () => { selected.clear(); render(); }; render();
 }
 // 作成：押したボタンの下で、名前だけを入れる。onCreated があるときは、開いている画面をそのままにして、作ったリストを渡す。
-function NewList(parentId = null, anchor = $('new-list'), onCreated = null) {
-  const parent = state.playlists.find(p => p.id === parentId);
+// choose を渡すと、開いているリストの中に作ることも選べる。
+function NewList(parentId = null, anchor = $('new-list'), onCreated = null, { choose = false } = {}) {
+  const parent = state.playlists.find(p => p.id === parentId), here = List();
   OpenPopup(anchor, 'プレイリストを作成', box => {
     const input = Element('input', 'set-input'), notice = Element('p', 'set-note warn hidden'), create = Button('作成', 'button primary', () => submit());
     input.maxLength = 60; input.placeholder = 'プレイリスト名'; input.setAttribute('aria-label', 'プレイリスト名'); input.setAttribute('autofocus', '');
     const submit = async () => {
-      if (!input.value.trim()) return input.focus(); create.disabled = true; const previous = new Set(state.playlists.map(p => p.id));
+      if (create.disabled) return; if (!input.value.trim()) return input.focus(); create.disabled = true; const previous = new Set(state.playlists.map(p => p.id));
       try {
         await Action({ type: 'create', name: input.value, parentId, ...(onCreated ? { select: false } : {}) }); ClosePopup();
         if (onCreated) return onCreated(state.playlists.find(p => !previous.has(p.id))?.id);
@@ -175,6 +176,7 @@ function NewList(parentId = null, anchor = $('new-list'), onCreated = null) {
     input.onkeydown = event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); void submit(); } };
     const row = Element('div', 'popup-form'); row.append(input, create);
     box.append(Element('p', 'popup-title', parent ? `「${parent.name}」の中に作成` : 'プレイリストを作成'), row, notice);
+    if (choose) PopupField(box, '作る場所', Chips('作る場所', [['', 'いちばん上'], [here.id, `「${here.name}」の中`]], '', value => { parentId = value || null; }));
   }, { className: 'popup-create' });
 }
 function ExistingMenu() {
@@ -223,16 +225,22 @@ function PlaylistLockDialog(p, anchor = $('list-lock')) {
 function ListMenu(id = List().id, anchor = $('list-menu')) {
   let rule, loaded = false;
   const p = () => state.playlists.find(list => list.id === id);
-  const saveRule = next => Run(async () => { rule = next; await api.autoDownloadsSet(id, next); popup?.repaint(); });
-  const properties = change => Run(() => Action({ type: 'playlist-properties', playlistId: id, name: p().name, includeInAll: p().includeInAll !== false, ...change }));
+  const saveRule = async next => { await api.autoDownloadsSet(id, next); rule = next; if (popup?.anchor === anchor) popup.repaint(); };
+  // 応答を待つ間に続けて変えても、先に変えたほうを古い値で上書きしない。
+  const sending = {};
+  const properties = async change => {
+    Object.assign(sending, change); const list = p();
+    try { await Action({ type: 'playlist-properties', playlistId: id, name: list.name, includeInAll: list.includeInAll !== false, ...sending }); }
+    finally { for (const key of Object.keys(change)) if (sending[key] === change[key]) delete sending[key]; }
+  };
   OpenPopup(anchor, 'プレイリストの編集', box => {
     const list = p(); if (!list) return;
     const name = Element('input', 'set-input'); name.maxLength = 60; name.value = list.name; name.setAttribute('aria-label', 'プレイリスト名');
-    name.onchange = () => { if (name.value.trim() && name.value.trim() !== p().name) return properties({ name: name.value }); name.value = p().name; }; name.onkeydown = event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); name.blur(); } };
+    name.onchange = () => { if (name.value.trim() && name.value.trim() !== p().name) return Run(() => properties({ name: name.value })); name.value = p().name; }; name.onkeydown = event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); name.blur(); } };
     box.append(name, Switch('全体再生に含める', list.includeInAll !== false, value => properties({ includeInAll: value }), 'オフにすると、ホームからの再生で、このリストと中のリストの曲を流しません。'));
     if (api.autoDownloadsGet && loaded) {
-      const mode = !rule ? 'off' : rule.kind === 'audio' ? 'audio' : String(rule.height || 720), keep = { includeChildren: rule ? rule.includeChildren === true : !!list.childIds?.length }, still = rule?.kind === 'video' ? rule.audioForStillVideo === true : state.settings.audioForStillVideo !== false;
-      const field = PopupField(box, '曲を追加したら自動で保存（このPC）', Chips('自動保存', [['off', 'しない'], ['audio', '音声'], ['360', '360p'], ['480', '480p'], ['720', '720p'], ['1080', '1080p']], mode, value => saveRule(value === 'off' ? null : value === 'audio' ? { kind: 'audio', height: 720, ...keep } : { kind: 'video', height: Number(value), ...keep, ...(still ? { audioForStillVideo: true } : {}) })));
+      const mode = !rule ? 'off' : rule.kind === 'audio' ? 'audio' : String(rule.height || 720), keep = { includeChildren: rule?.includeChildren === true }, still = rule?.kind === 'video' ? rule.audioForStillVideo === true : state.settings.audioForStillVideo !== false;
+      const field = PopupField(box, '曲を自動で保存（このPC）', TipButton('まだ保存していない曲と、これから追加する曲を保存します。'), Chips('自動保存', [['off', 'しない'], ['audio', '音声'], ['360', '360p'], ['480', '480p'], ['720', '720p'], ['1080', '1080p']], mode, value => saveRule(value === 'off' ? null : value === 'audio' ? { kind: 'audio', height: 720, ...keep } : { kind: 'video', height: Number(value), ...keep, ...(still ? { audioForStillVideo: true } : {}) })));
       if (rule && list.childIds?.length) field.append(Switch('中のリストの曲も保存する', rule.includeChildren === true, value => saveRule({ ...rule, includeChildren: value })));
       if (rule?.kind === 'video') field.append(Switch('静止画だけの動画は音声で保存する', still, value => { const { audioForStillVideo, ...rest } = rule; return saveRule(value ? { ...rest, audioForStillVideo: true } : rest); }));
     }
