@@ -11,12 +11,12 @@ const { CleanDecision, Stronger, Pending } = require('./shared-cover.cjs');
 const NO_ALIASES = [];
 const Valid = raw => raw?.version === 1 && Number.isSafeInteger(raw.cursor) && raw.cursor >= 0 && !!raw.items && typeof raw.items === 'object' && !Array.isArray(raw.items);
 // 保存一覧の記録から、この端末の決定を読む（まだ決めていなければ null）。
-const OwnDecision = ({ thumbnailPick: pick }) => pick ? { rule: pick.rule, grade: pick.scanned ? 1 : 0, view: pick.view, declined: pick.declined } : null;
+const OwnDecision = ({ thumbnailPick: pick }) => pick ? { rule: pick.rule, grade: pick.scanned ? 1 : 0, view: pick.view, wait: pick.wait === true, declined: pick.declined } : null;
 
 class SharedCoverStore {
-  // records()：保存一覧の記録。aliases()：確認済みのav/BVの対応。
-  constructor(file, { records = () => [], aliases = () => NO_ALIASES } = {}) {
-    Object.assign(this, { file, records, aliases }); this.known = null; this.forms = new Map();
+  // records()：保存一覧の記録。songs()：ライブラリの曲（{ url }）。aliases()：確認済みのav/BVの対応。
+  constructor(file, { records = () => [], songs = () => [], aliases = () => NO_ALIASES } = {}) {
+    Object.assign(this, { file, records, songs, aliases }); this.known = null; this.forms = new Map();
     const raw = ReadJsonProtected(file, Valid);
     this.cursor = raw?.cursor || 0; this.items = new Map();
     for (const [key, value] of Object.entries(raw?.items || {})) { const clean = IsSyncKey(key) && CleanDecision({ ...value, ...value?.view }); if (clean) this.items.set(key, clean); }
@@ -44,12 +44,15 @@ class SharedCoverStore {
   }
   // 送る行：この端末で決め終えていて、サーバーの決定より優先されるもの。
   // 公開されているサムネイルをまだ確かめられていない曲（wait）と、今の画像がどの場面か分からない曲は送らない。
+  // 題名も人物も見つからず、動画の中も調べ終えていない表紙も送らない（ほかの端末が、配信を調べて選んだ場面を置き換えてしまうため）。
   SyncRows() {
     const records = [...this.records()], parts = new Map(), best = new Map(), Split = key => key.split(/:(?=p\d+$)/);
-    for (const { url } of records) { const [video, part] = Split(this.Keys(url)[0] || ''); if (part) parts.set(video, (parts.get(video) || new Set()).add(part)); }
+    for (const { url } of [...records, ...this.songs()]) { // 保存していないパートも数える
+      const [video, part] = Split(url && this.Keys(url)[0] || ''); if (part) parts.set(video, (parts.get(video) || new Set()).add(part));
+    }
     for (const record of records) {
       const { thumbnailPick: pick } = record, [key] = this.Keys(record.url);
-      if (!key || !pick?.view || pick.wait || pick.rule !== THUMBNAIL_RULE) continue;
+      if (!key || !pick?.view || pick.wait || pick.rule !== THUMBNAIL_RULE || pick.view.at === null && !pick.scanned && !pick.found) continue;
       const decision = CleanDecision({ ...OwnDecision(record), ...pick.view }), [video, part] = Split(key);
       if (!decision || decision.view.at === null && (part !== 'p1' || parts.get(video).size > 1)) continue; // 複数パートの動画の表紙は全パート共通で、曲を見分けられない
       if (Stronger(decision, this.Get(record.url)) && Stronger(decision, best.get(key))) best.set(key, decision);

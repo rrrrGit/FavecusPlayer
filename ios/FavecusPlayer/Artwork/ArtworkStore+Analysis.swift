@@ -157,7 +157,7 @@ extension ArtworkStore {
     nonisolated private static func adopt(_ shared: SharedCover.Decision, request: ThumbnailRequest, current: UIImage?, cover: Cover?, configuration: URLSessionConfiguration) async -> Adoption {
         var pick = Pick(scanned: shared.grade == 1, view: shared.view)
         if var old = request.old, current != nil, old.rule > 0, old.currentView == shared.view { // すでに同じ画像（rule 0 は、選び直しを求められた曲）
-            old.rule = ThumbnailRule.version; old.scanned = pick.scanned
+            old.rule = ThumbnailRule.version; old.scanned = pick.scanned; old.wait = nil
             return .decided(Decision(pick: old, adopted: true))
         }
         guard let scene = shared.view.scene else {

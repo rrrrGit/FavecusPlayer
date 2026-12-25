@@ -63,11 +63,12 @@ enum SharedCover {
         }
     }
 
-    /// この端末で決めた結果。view：今の画像がどの場面か（分からなければ nil）。declined：この端末では使えないと分かった決定（配信が終わった動画など）。
+    /// この端末で決めた結果。view：今の画像がどの場面か（分からなければ nil）。wait：公開されているサムネイルを、まだ確かめられていない。declined：この端末では使えないと分かった決定（配信が終わった動画など）。
     struct Own: Ranked, Equatable, Sendable {
         var rule: Int
         var grade: Int
         var view: View?
+        var wait = false
         var declined: View?
     }
 
@@ -84,11 +85,11 @@ enum SharedCover {
         return true
     }
 
-    /// まだ反映していないか。場面が同じでも、この端末の結果が古い規則のもの・動画を調べていないものなら、調べ直さずに届いた決定で決め終える。
+    /// まだ反映していないか。場面が同じでも、この端末の結果が古い規則のもの・動画を調べていないもの・表紙を確かめていないものなら、調べ直さずに届いた決定で決め終える。
     static func pending(_ shared: Decision, own: Own?, rule: Int, hasVideo: Bool) -> Bool {
         guard adopts(shared, own: own, rule: rule, hasVideo: hasVideo) else { return false }
         guard let own, own.view == shared.view else { return true }
-        return own.rule < rule || own.grade < shared.grade
+        return own.rule < rule || own.grade < shared.grade || own.wait
     }
 
     /// 端末間でやり取りする1行。

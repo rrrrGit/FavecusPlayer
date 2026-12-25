@@ -177,8 +177,10 @@ extension DownloadService {
             }
         }
         if Task.isCancelled { return false }
+        // 待っている間に曲を保存し、届いた決定への対応が済んでいることもある
+        let shared = item.shared && artwork.pendingShared(item.key, hasVideo: savedFile(key: item.key, kind: "video") != nil) != nil
         // 表紙の確認か、高画質の場面の取得だけが残っていた曲：今も取得できなければ、前回の結果のまま
-        if !item.shared, official == nil, artwork.isJudged(item.key, hasVideo: item.file != nil) {
+        if !shared, official == nil, artwork.isJudged(item.key, hasVideo: item.file != nil) {
             guard var pick = artwork.pick(for: item.key) else { return true }
             if !wait { pick.wait = nil; artwork.remember(pick, for: item.key); artwork.onDecided?() }
             if item.sharpens { await sharpen(item.key, url: url, pick: pick, coverAsked: item.checksCover, artwork: artwork) }

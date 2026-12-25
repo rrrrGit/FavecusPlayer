@@ -98,16 +98,26 @@ final class ArtworkStore: ObservableObject {
     /// ほかの端末が選んだ、まだこの曲に反映していない決定（なければ nil）。hasVideo：動画を保存しているか。
     func pendingShared(_ key: String, hasVideo: Bool) -> SharedCover.Decision? {
         guard let shared = sharedCovers?.decision(for: key) else { return nil }
-        let own = picks[key].map { SharedCover.Own(rule: $0.rule, grade: $0.scanned ? 1 : 0, view: $0.currentView, declined: $0.declined) }
-        return SharedCover.pending(shared, own: own, rule: ThumbnailRule.version, hasVideo: hasVideo) ? shared : nil
+        return SharedCover.pending(shared, own: ownDecision(key), rule: ThumbnailRule.version, hasVideo: hasVideo) ? shared : nil
+    }
+
+    private func ownDecision(_ key: String) -> SharedCover.Own? {
+        picks[key].map { SharedCover.Own(rule: $0.rule, grade: $0.scanned ? 1 : 0, view: $0.currentView, wait: $0.wait == true, declined: $0.declined) }
+    }
+
+    /// 届いた決定と同じ画像で、決め終えているか。
+    private func followsShared(_ key: String, hasVideo: Bool) -> Bool {
+        guard isJudged(key, hasVideo: hasVideo), let own = ownDecision(key), let shared = sharedCovers?.decision(for: key) else { return false }
+        return own.view == shared.view && SharedCover.adopts(shared, own: own, rule: ThumbnailRule.version, hasVideo: hasVideo)
     }
 
     /// 送る行：この端末で決め終えていて、受け取った決定より優先されるもの。
     /// 公開されているサムネイルをまだ確かめられていない曲（wait）と、今の画像がどの場面か分からない曲は送らない。multiPart：公開されているサムネイルでは見分けられない曲。
+    /// 題名も人物も見つからず、動画の中も調べ終えていない表紙も送らない（ほかの端末が、配信を調べて選んだ場面を置き換えてしまうため）。
     func sharedRows(songs: Set<String>, multiPart: Set<String>) -> [SharedCover.Row] {
         songs.sorted().compactMap { key in
             guard FavoritesStore.isSyncKey(key), let pick = picks[key], hasCheckedCover(key), let view = pick.currentView,
-                  view != .cover || !multiPart.contains(key) else { return nil }
+                  view != .cover || (!multiPart.contains(key) && (pick.scanned || pick.found != nil)) else { return nil }
             let row = SharedCover.Row(key: key, rule: pick.rule, grade: pick.scanned ? 1 : 0, view: view), known = sharedCovers?.decision(for: key)
             guard row.decision.isValid, SharedCover.stronger(row, than: known) else { return nil }
             return row
@@ -456,7 +466,11 @@ final class ArtworkStore: ObservableObject {
         let files = [videoFrameFile(key), coverFile(key), frameFile(key)], config = configuration
         var request = request
         request.old = picks[key]
-        if request.sharpens == nil { request.shared = pendingShared(key, hasVideo: request.file != nil) }
+        if request.sharpens == nil {
+            request.shared = pendingShared(key, hasVideo: request.file != nil)
+            // 順番を待つ間に、届いた決定に合わせ終えていた曲は、選び直さない
+            if request.shared == nil, followsShared(key, hasVideo: request.file != nil) { return true }
+        }
         if scenesOff {
             request.scenesOff = request.thumbnailVideo != nil || request.sceneStream != nil
             request.probeVideo = nil; request.thumbnailVideo = nil; request.sceneStream = nil

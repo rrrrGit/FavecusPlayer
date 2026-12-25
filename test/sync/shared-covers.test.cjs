@@ -25,7 +25,7 @@ function Device(t, name, server, choose, options = {}) {
     async ReplaceCover(seen, image, { url, pick }) { const record = records.get(seen.token); if (!record) return false; images.set(seen.token, image); records.set(seen.token, { ...record, thumbnailURL: url || record.thumbnailURL, thumbnailPick: { rule: THUMBNAIL_RULE, ...pick } }); return true; },
     MarkCovers(items) { for (const { seen, pick } of items) records.set(seen.token, { ...records.get(seen.token), thumbnailPick: { rule: THUMBNAIL_RULE, ...pick } }); return true; }
   };
-  d.open = () => { d.store = new SharedCoverStore(file, { records: () => records.values(), aliases: () => aliases }); return d; }; d.open();
+  d.open = () => { d.store = new SharedCoverStore(file, { records: () => records.values(), songs: () => d.songs, aliases: () => aliases }); return d; }; d.songs = []; d.open();
   d.setAliases = value => { aliases = value; };
   d.add = (id = SONG, { kind = 'video', part = 1, thumbnailURL = PUBLIC, duration = 200, ...extra } = {}) => { const token = `${id}-${part}-${kind}`; records.set(token, { token, url: URL_OF(id, part), kind, file: token, duration, height: kind === 'video' ? 360 : null, thumbnailURL, thumbnail: { file: token }, ...extra }); images.set(token, 'cover'); return token; };
   d.refresh = async (extra = {}) => {
@@ -38,7 +38,8 @@ function Device(t, name, server, choose, options = {}) {
     });
     await refresh.Run(); refresh.Close();
   };
-  d.sync = async () => {
+  d.sync = async (to = d.server) => {
+    if (to !== d.server) { d.server = server = to; session = null; }
     if (!session) { await X.SendCode(CONFIG, server.request, 'me@example.com'); session = await X.VerifyCode(CONFIG, server.request, 'me@example.com', '123456', () => server.now); }
     const repository = new X.SupabaseSyncRepository({ config: CONFIG, request: server.request, session: { get: () => session, set: value => { session = value; } }, now: () => server.now });
     return SyncExtras({
@@ -126,6 +127,32 @@ test('what cannot be shared is never sent: unverified covers, unknown pictures, 
   pc.add('BV1eeeeeeeee', { part: 2, thumbnailPick: { ...pick, scene: true, view: View(8) } }); assert.deepEqual(pc.store.SyncRows(), [{ key: 'bili:BV1eeeeeeeee:p2', rule: THUMBNAIL_RULE, grade: 1, view: View(8) }], '場面は、パートごとに共有できる');
 });
 
+test('a cover that shows nothing, sent without looking into the video, would replace a found scene, so it is not sent', async t => {
+  const server = FakeServer(), pc = Device(t, 'pc', server, () => 42), pick = { rule: THUMBNAIL_RULE, found: null, scanned: false, view: View(null) }, token = pc.add(SONG, { kind: 'audio', thumbnailPick: pick });
+  assert.deepEqual(pc.store.SyncRows(), []);
+  for (const better of [{ found: 'person' }, { scanned: true }]) { pc.records.get(token).thumbnailPick = { ...pick, ...better }; assert.deepEqual(pc.store.SyncRows().map(row => row.view), [View(null)]); } // 分かる表紙と、動画を最後まで調べた結果は送る
+});
+
+test('a part that is only in the library also makes the shared cover ambiguous', async t => {
+  const server = FakeServer(), pc = Device(t, 'pc', server, () => 42); pc.add(SONG, { thumbnailPick: { rule: THUMBNAIL_RULE, found: 'title', scanned: true, view: View(null) } });
+  assert.equal(pc.store.SyncRows().length, 1); pc.songs = [{ type: 'local' }, { url: URL_OF(SONG) }]; assert.equal(pc.store.SyncRows().length, 1);
+  pc.songs.push({ url: URL_OF(SONG, 2) }); assert.deepEqual(pc.store.SyncRows(), []);
+});
+
+test('a song without a picture gets its own one while the shared cover cannot be fetched', async t => {
+  const server = FakeServer(), pc = Device(t, 'pc', server, () => null), phone = Device(t, 'phone', server, () => 42); pc.add(); const b = phone.add(); phone.images.delete(b);
+  await pc.refresh(); await pc.sync(); await phone.sync(); phone.offline = true; await phone.refresh();
+  assert.deepEqual([phone.image(b), phone.scans, phone.records.get(b).thumbnailPick.declined], ['scene-42', 1, undefined]); await phone.sync(); assert.equal([...server.thumbnails.values()][0].at_ms, null);
+  phone.offline = false; await phone.refresh(); assert.deepEqual([phone.image(b), phone.view(b)], ['cover', View(null)], '次の起動で同じ画像にする');
+});
+
+test('a song still waiting for its cover is settled by a decision for the same scene, without asking for the cover', async t => {
+  const server = FakeServer(), pc = Device(t, 'pc', server, () => 42), phone = Device(t, 'phone', server, () => assert.fail('調べ直さない')); pc.add(); await pc.refresh(); await pc.sync();
+  const b = phone.add(SONG, { thumbnailPick: { rule: THUMBNAIL_RULE, found: 'title', scanned: true, scene: true, wait: true, rough: 42, view: View(42) } }); phone.images.set(b, 'scene-42'); await phone.sync(); await phone.refresh();
+  const { wait, rough, view } = phone.records.get(b).thumbnailPick; assert.deepEqual([wait, rough, view, phone.scans, phone.details], [undefined, 42, View(42), 0, 0]); assert.equal(phone.store.For(phone.records.get(b)), null);
+  await phone.refresh(); assert.deepEqual([phone.records.get(b).thumbnailPick.rough, phone.view(b), phone.image(b)], [undefined, View(42), 'scene-42'], '高画質の取得待ちは、次の起動で行う');
+});
+
 test('a scene that cannot be fetched for a song saved as sound only waits, and is not overwritten by a new choice', async t => {
   const server = FakeServer(), pc = Device(t, 'pc', server, () => 42), phone = Device(t, 'phone', server, () => null); pc.add(); const b = phone.add(SONG, { kind: 'audio' });
   await phone.refresh(); await pc.refresh(); await pc.sync(); await phone.sync(); phone.offline = true; const scans = phone.scans; await phone.refresh();
@@ -147,7 +174,8 @@ test('the received scenes survive a restart, a damaged file is received again, a
   const server = FakeServer(), pc = Device(t, 'pc', server, () => 42), phone = Device(t, 'phone', server, () => 90); pc.add(); const b = phone.add(); await pc.refresh(); await pc.sync(); await phone.sync();
   assert.equal(phone.open().store.cursor, server.thumbnailsSeq); assert.deepEqual(phone.store.Get(URL_OF(SONG)).view, View(42));
   for (const name of [phone.file, `${phone.file}.bak`]) if (fs.existsSync(name)) fs.writeFileSync(name, '{broken'); phone.open(); assert.equal(phone.store.cursor, 0); await phone.sync(); await phone.refresh(); assert.equal(phone.image(b), 'scene-42');
-  phone.store.ResetSync(); phone.server = null; const next = FakeServer(); assert.deepEqual(phone.store.SyncRows(), [{ key: KEY, rule: THUMBNAIL_RULE, grade: 1, view: View(42) }]); assert.equal(next.thumbnails.size, 0);
+  phone.store.ResetSync(); const next = FakeServer(); assert.equal((await phone.sync(next)).ok, true);
+  assert.deepEqual([...next.thumbnails.values()].map(row => [row.media_key, row.rule, row.grade, row.at_ms]), [[KEY, THUMBNAIL_RULE, 1, 42000]]); assert.equal(server.thumbnails.size, 1);
 });
 
 test('the av and BV names of one video are the same song, also when the pair becomes known later', async t => {

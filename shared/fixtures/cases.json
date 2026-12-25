@@ -22621,6 +22621,70 @@
   ]
  },
  {
+  "name": "shared cover: use: the same scene settles a song still waiting for its cover",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    },
+    "wait": true
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   false,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: the same scene, cover already checked",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    },
+    "wait": false
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   false,
+   true,
+   false
+  ]
+ },
+ {
   "name": "bilibili cover: a single video uses its published thumbnail",
   "call": "BiliCoverURL",
   "args": [

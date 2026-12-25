@@ -11,7 +11,7 @@ import Foundation
 /// 4) 合格がなければ、実写の人物の顔を探す。それもなければ、点の高いもの・見栄えのよいものを使う。
 enum ThumbnailRule {
     /// 規則の版。上げると、保存済みの画像を裏で1回ずつ選び直す。
-    static let version = 3
+    static let version = 4
     static let clear = 0.5                       // この点以上なら、題名か人物がはっきり分かる（合格）
     private static let weak = 0.25               // 合格がないときに、この点以上なら、見栄えの点数より優先する
     private static let coverMargin = 0.25        // 公開されているサムネイルに足す点（投稿した人が選んだ画像で、画質がよく、字幕もないことが多い）

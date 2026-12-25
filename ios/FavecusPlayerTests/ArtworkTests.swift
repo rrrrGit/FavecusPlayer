@@ -141,7 +141,7 @@ final class ArtworkTests: XCTestCase {
             case "SharedCoverUse":
                 let device = try XCTUnwrap(args[2] as? [String: Any], name), rule = try XCTUnwrap(whole(device["rule"]), name), hasVideo = device["hasVideo"] as? Bool == true
                 let row = args[1] as? [String: Any]
-                let own = try row.map { SharedCover.Own(rule: try XCTUnwrap(whole($0["rule"]), name), grade: try XCTUnwrap(whole($0["grade"]), name), view: view($0["view"]), declined: view($0["declined"])) }
+                let own = try row.map { SharedCover.Own(rule: try XCTUnwrap(whole($0["rule"]), name), grade: try XCTUnwrap(whole($0["grade"]), name), view: view($0["view"]), wait: $0["wait"] as? Bool == true, declined: view($0["declined"])) }
                 let result = shared(args[0]).map { [SharedCover.stronger($0, than: own), SharedCover.adopts($0, own: own, rule: rule, hasVideo: hasVideo), SharedCover.pending($0, own: own, rule: rule, hasVideo: hasVideo)] }
                 XCTAssertEqual(result ?? [false, false, false], item["expect"] as? [Bool], name)
             default: XCTFail("確かめていない例：\(name)")
@@ -722,6 +722,18 @@ final class ArtworkTests: XCTestCase {
         XCTAssertEqual(isDark, true)
         XCTAssertNil(store.pendingShared(same, hasVideo: true))
         XCTAssertEqual(decided, 0, "ほかの端末に合わせた結果は、送り返さない")
+        // 裏の選び直しの順番を待つ間に合わせ終えた曲：順番が来ても、自分の選択に戻さない
+        let adopted = try Data(contentsOf: store.coverFile(same))
+        let kept = await store.choose(ArtworkStore.ThumbnailRequest(official: pattern(1280, 720), file: video, height: 1080), for: same)
+        XCTAssertTrue(kept)
+        XCTAssertEqual(store.pick(for: same), ArtworkStore.Pick(scanned: true, view: early))
+        XCTAssertEqual(try Data(contentsOf: store.coverFile(same)), adopted)
+        // 表紙を確かめていない曲も、同じ場面の決定で決め終える（画像は変えない）
+        store.remember(ArtworkStore.Pick(scanned: true, wait: true, view: early), for: same)
+        XCTAssertNotNil(store.pendingShared(same, hasVideo: true))
+        await store.choose(ArtworkStore.ThumbnailRequest(file: video, height: 1080, wait: true), for: same)
+        XCTAssertEqual(store.pick(for: same), ArtworkStore.Pick(scanned: true, view: early))
+        XCTAssertEqual(try Data(contentsOf: store.coverFile(same)), adopted)
         XCTAssertTrue(store.sharedRows(songs: [same], multiPart: []).isEmpty)
 
         // 選び直しを求められても、同じ場面を作り直す
@@ -829,11 +841,12 @@ final class ArtworkTests: XCTestCase {
         store.sharedCovers = shared
         let picks: [String: ArtworkStore.Pick] = [
             "bili:BV1aaaaaaaaa:p1": ArtworkStore.Pick(scanned: true, view: SharedCover.View(at: 1500, crop: [100, 0, 800, 1000])),
-            "bili:BV1bbbbbbbbb:p1": ArtworkStore.Pick(published: true),                                             // どの場面かを残していなかった版の記録
+            "bili:BV1bbbbbbbbb:p1": ArtworkStore.Pick(found: .title, published: true),                              // どの場面かを残していなかった版の記録
             "bili:BV1ccccccccc:p1": ArtworkStore.Pick(scanned: true, wait: true, view: SharedCover.View(at: 1)),   // 公開されているサムネイルを、まだ確かめていない
             "bili:BV1ddddddddd:p1": ArtworkStore.Pick(scanned: true),                                               // どの場面か分からない
             "bili:BV1eeeeeeeee:p2": ArtworkStore.Pick(published: true, view: .cover),                               // 複数パートの表紙は、曲を見分けられない
             "bili:BV1fffffffff:p1": ArtworkStore.Pick(rule: 2, scanned: true, view: SharedCover.View(at: 1)),      // 前の規則
+            "bili:BV1jjjjjjjjj:p1": ArtworkStore.Pick(published: true, view: .cover),                               // 何も分からない表紙で、動画の中も調べていない
             "local:a.mp4": ArtworkStore.Pick(scanned: true, view: SharedCover.View(at: 1)),
             "bili:BV1ggggggggg:p1": ArtworkStore.Pick(scanned: true, view: SharedCover.View(at: 7000))
         ]

@@ -140,8 +140,8 @@ class ThumbnailRefresh {
     if (shared) {
       const result = await this.Adopt(record, shared, { file, current: enlarged ? null : current });
       if (result === 'later') this.later.set(record.token, shared.view);
-      if (result !== 'unusable') return;
-      kept.declined = shared.view; // 印は、下で自分の決定といっしょに残す
+      if (result === 'done' || result === 'later' && current) return; // 画像がまだない曲は、今は自分で選んでおく
+      if (result === 'unusable') kept.declined = shared.view; // 印は、下で自分の決定といっしょに残す
     }
     const official = judged && !record.thumbnailPick.wait ? null : await this.Cover(record, enlarged || old); // 前の規則で選んだ画像は、動画の場面のこともある
     if (judged && !official?.image) { // 表紙の確認か、高画質の場面の取得だけが残っていた曲：今も取得できなければ、前回の結果のまま
@@ -183,7 +183,7 @@ class ThumbnailRefresh {
   // 戻り値：'done'・'later'（今は取得できない。画像はそのままにして、次の起動でもう一度試す）・'unusable'（この端末では同じ画像を作れない。自分で選ぶ）。
   async Adopt(record, { grade, view }, { file, current }) {
     const pick = { found: null, scanned: grade === 1, view }, own = record.thumbnailPick;
-    if (current && own?.rule === THUMBNAIL_RULE && SameView(own.view, view)) { this.marks.push({ seen: record, pick: { ...own, scanned: pick.scanned } }); return 'done'; } // すでに同じ場面
+    if (current && own?.rule === THUMBNAIL_RULE && SameView(own.view, view)) { const { wait, ...rest } = own; this.marks.push({ seen: record, pick: { ...rest, scanned: pick.scanned } }); return 'done'; } // すでに同じ場面
     if (view.at === null) {
       if (this.Published(record, current)) { this.marks.push({ seen: record, pick }); return 'done'; }
       const official = await this.Cover(record, true);

@@ -30,12 +30,12 @@ const SameView = (a, b) => !!a && !!b && (a.at ?? null) === (b.at ?? null) && St
 // a が b より優先されるか。同じなら false（先に届いたほうを残す）。
 const Stronger = (a, b) => !!a && (!b || a.rule > b.rule || a.rule === b.rule && a.grade > b.grade);
 
-// 届いた決定を、この端末の曲に使うか。own：この端末で決めた結果 { rule, grade, view, declined }（なければ null）。rule：この端末の規則の版。hasVideo：動画を保存しているか。
-// declined：この端末では使えないと分かった決定の view（配信が終わった動画など）。
+// 届いた決定を、この端末の曲に使うか。own：この端末で決めた結果 { rule, grade, view, wait, declined }（なければ null）。rule：この端末の規則の版。hasVideo：動画を保存しているか。
+// wait：公開されているサムネイルを、まだ確かめられていない。declined：この端末では使えないと分かった決定の view（配信が終わった動画など）。
 function Adopts(shared, own, { rule, hasVideo }) {
   return !!shared && shared.rule >= rule && (shared.grade === 1 || !hasVideo) && !Stronger(own, shared) && !SameView(shared.view, own?.declined);
 }
-// まだ反映していないか。場面が同じでも、この端末の結果が古い規則のもの・動画を調べていないものなら、調べ直さずに届いた決定で決め終える。
-const Pending = (shared, own, device) => Adopts(shared, own, device) && (!SameView(shared.view, own?.view) || own.rule < device.rule || own.grade < shared.grade);
+// まだ反映していないか。場面が同じでも、この端末の結果が古い規則のもの・動画を調べていないもの・表紙を確かめていないものなら、調べ直さずに届いた決定で決め終える。
+const Pending = (shared, own, device) => Adopts(shared, own, device) && (!SameView(shared.view, own?.view) || own.rule < device.rule || own.grade < shared.grade || own.wait === true);
 
 module.exports = { MAX_RULE, MAX_AT, COVER_VIEW, CleanDecision, SceneView, ViewScene, SameView, Stronger, Adopts, Pending };
