@@ -191,6 +191,15 @@ test('左の一覧で見えていないリストを開くと一番上に出し�
   await rows()[1].querySelector('.tree-name').onclick(); assert.equal(s.data.activePlaylistId, lists[0]); assert.equal(box.scrollTop, 45, '左の一覧から選んだとき');
   h.node('all-lists').onclick(); box.scrollTop = 0; await h.run(`OpenPlaylist('${lists[14]}')`); assert.equal(box.scrollTop, top(lists[14]), 'ホームへ戻ってから、もう一度開いたとき');
 });
+test('左の一覧は、親を手で開いたあとの描き直しや、左の一覧から選んでいる途中の描き直しでは動かない', async t => {
+  const h = await Harness(t), s = h.store, make = (name, parentId = null) => { s.Apply({ type: 'create', name, parentId }); return s.data.activePlaylistId; };
+  const lists = Array.from({ length: 20 }, (_, n) => make(`リスト${n + 1}`)), child = make('子のリスト', lists[18]); h.emit('state', s.Snapshot());
+  const box = h.node('playlists'), row = id => box.querySelectorAll('.tree-row').find(r => r.dataset.playlistId === id); box.scrollTop = 0;
+  assert.equal(row(child), undefined); row(lists[18]).querySelector('.tree-expand').onclick(); assert.ok(row(child)); h.emit('state', s.Snapshot()); assert.equal(box.scrollTop, 0, '選択中のリストの親を、手で開いたとき');
+  await h.run(`OpenPlaylist('${lists[1]}')`); box.scrollTop = 300; let go; const gate = new Promise(resolve => { go = resolve; }), action = h.api.action; h.api.action = async value => { await gate; return action(value); };
+  const picking = row(lists[12]).querySelector('.tree-name').onclick(); h.emit('state', s.Snapshot()); assert.equal(box.scrollTop, 300); go(); await picking; assert.equal(s.data.activePlaylistId, lists[12]); assert.equal(box.scrollTop, 300);
+  h.api.action = async () => { throw new Error('切り替えられない'); }; await row(lists[13]).querySelector('.tree-name').onclick(); h.api.action = action; box.scrollTop = 0; await h.run(`OpenPlaylist('${lists[13]}')`); assert.ok(box.scrollTop > 0, '選べなかったあとも、次に開いたリストは一番上に出す');
+});
 test('サムネイルの設定は、PCに追加したwavとmp3の曲だけに出て、設定・変更・取り外しと「元に戻す」ができる', async t => {
   const calls = [], seen = []; let cover = null;
   const h = await Harness(t, { api: { songCover: async (playlistId, entryId, data) => { const before = cover; cover = data; calls.push([entryId, data]); return { covers: data ? [mp3.fileName] : [], before }; } } }), s = h.store;

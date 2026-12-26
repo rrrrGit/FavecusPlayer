@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const { SongCovers } = require('../../src/core/media/song-covers.cjs');
 const { Thumbnails } = require('../../src/core/media/thumbnail.cjs');
 const jpeg = text => `data:image/jpeg;base64,${Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(text)]).toString('base64')}`;
@@ -40,4 +41,13 @@ test('設定すると、同じファイルの曲がある全リストへ知ら�
   ctx.current = { entry: { ...wav, id: 'copy' } }; assert.deepEqual(set('p1', wav.id, null), { covers: [], before: jpeg('1枚目') }); assert.equal(loads, 1);
   ctx.current = { entry: playlists[1].entries[1] }; set('p1', wav.id, jpeg('2枚目')); assert.equal(loads, 1, 'ほかの曲を再生中なら読み直さない');
   sent.length = 0; assert.throws(() => set('p2', 'online', jpeg('x')), /wavとmp3の曲だけ/); assert.deepEqual(sent, []);
+});
+test('自動の画像を取得している間に設定しても、再生画面は、あとから届いた古い画像へ戻らない', async t => {
+  const source = fs.readFileSync(path.join(__dirname, '../../src/main.cjs'), 'utf8'), from = source.indexOf('let thumbnailLoads'), to = source.indexOf('function ScheduleAutoDownload'); assert.ok(from > 0 && to > from);
+  const covers = new SongCovers(Folder(t)), mp3 = song('mp3'), sent = []; let release;
+  const thumbnails = new Thumbnails(null, null, 'ffmpeg-なし', 'media-なし', { own: covers, picker: { Pick: () => new Promise(resolve => { release = resolve; }) }, extract: async () => '古い画像' });
+  const context = { thumbnails, current: { entryId: mp3.id, entry: mp3 }, store: { data: { settings: { thumbnailMode: true } } }, generation: 1, offline: null, thumbnail: null, Emit: (_type, value) => sent.push(value.image) };
+  vm.createContext(context); vm.runInContext(source.slice(from, to), context);
+  const first = context.LoadThumbnail(); await new Promise(setImmediate); covers.Set(mp3, jpeg('選んだ画像')); await context.LoadThumbnail(); release({ use: 'scene', seconds: 1 }); await first;
+  assert.equal(sent.at(-1), jpeg('選んだ画像')); assert.equal(sent.includes('古い画像'), false); assert.equal(context.thumbnail.image, jpeg('選んだ画像'));
 });

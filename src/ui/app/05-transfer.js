@@ -128,7 +128,7 @@ function ImportSelection(plan) {
       const result = await api.commitImport(plan.id, ids, fillOnly ? { fillOnly: true } : { parentId: destination.get() });
       const sameModal = epoch === modalEpoch && $('modal').open;
       state = result.state;
-      if (sameModal && result.imported) { allListsView = false; tree.ExpandTo(state, state.activePlaylistId, expandedLists); }
+      if (sameModal && result.imported) { allListsView = false; ExpandToOpened(state.activePlaylistId); }
       Render();
       const media = (result.downloaded || 0) + (result.filled || 0);
       Toast(`${result.imported ? `リストを${result.imported}個取り込みました。` : ''}${media ? `動画・音声${media}件${result.imported ? 'も' : 'を'}取り込みました。` : result.imported ? '' : '新しく取り込むものはありませんでした。'}${result.missing ? `見つからないファイルが${result.missing}件ありました。` : ''}${result.unreadable ? `ファイル${result.unreadable}件は、壊れていて読み取れませんでした。` : ''}${result.omitted ? `PCのファイル${result.omitted}件は、曲の情報だけ取り込みました。` : ''}`);

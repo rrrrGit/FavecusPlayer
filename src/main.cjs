@@ -429,6 +429,7 @@ function ThumbnailReplaced(record) {
   Emit('thumbnails', store.data.playlists.flatMap(p => p.entries).filter(entry => entry.type === 'bilibili' && keyOf(entry) === key).map(entry => entry.id));
   if (current?.offline && current.entry?.type === 'bilibili' && keyOf(current.entry) === key) void LoadThumbnail();
 }
+let thumbnailLoads = 0; // 画像を読み直すたびに増える番号。前の読み込みが後から終わっても、新しい画像を上書きさせない
 async function LoadThumbnail() {
   try {
     if (!current || (!store.data.settings.thumbnailMode && current.offline?.kind !== 'audio') || !thumbnails) return;
@@ -436,8 +437,8 @@ async function LoadThumbnail() {
       const image = offline?.Cover(current.offline.token);
       thumbnail = { entryId: current.entryId, image, pending: false }; Emit('thumbnail', thumbnail); return;
     }
-    const gen = generation;
-    const active = () => !!current && generation === gen && store.data.settings.thumbnailMode;
+    const gen = generation, load = ++thumbnailLoads;
+    const active = () => !!current && generation === gen && load === thumbnailLoads && store.data.settings.thumbnailMode;
     if (!thumbnails.HasCached?.(current.entry)) {
       thumbnail = { entryId: current.entryId, image: null, pending: true }; Emit('thumbnail', thumbnail);
     }

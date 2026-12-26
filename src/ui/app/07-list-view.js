@@ -245,7 +245,7 @@ function RenderEntries() {
 }
 async function OpenPlaylist(id) {
   const result = await api.action({ type: 'select', playlistId: id });
-  state = result; allListsView = false; $('filter').value = ''; tree.ExpandTo(state, id, expandedLists); Render();
+  state = result; allListsView = false; $('filter').value = ''; ExpandToOpened(id); Render();
 }
 function RenderHome() {
   searchArtwork?.Reset(); searchArtwork?.SetEnabled(false); homeArtwork?.Reset(); homeArtwork?.SetEnabled(false); homeSearchBadges.clear();
@@ -305,20 +305,26 @@ function RenderHomeSearch() {
   searchArtwork?.SetEnabled(foreground && !$('modal').open);
 }
 // 開いたリストが左の一覧で見えていなければ、一番上に出す。見えているときと、左の一覧から選んだときは、動かさない。
-let revealedList = null;
+// 動かすのはリストを開いたときの1回だけ。親が閉じていて行がないときも済みにする（あとの描き直しで、不意に動かさない）。
+let revealedList = null, pickedInTree = 0; // pickedInTree：左の一覧から選んで、切り替わるのを待っている数
 function RevealActiveList() {
   const id = allListsView ? null : state.activePlaylistId, box = $('playlists');
   if (id === revealedList) return;
-  const rows = id ? [...box.querySelectorAll('.tree-row.selected')] : [];
-  if (id && !rows.length) return; // 親が閉じている間は、開いてから動かす
-  revealedList = id; if (!id) return;
+  revealedList = id; if (!id || pickedInTree) return;
+  const rows = [...box.querySelectorAll('.tree-row.selected')]; if (!rows.length) return;
   const view = box.getBoundingClientRect(), place = row => row.getBoundingClientRect();
   if (!rows.some(row => place(row).top >= view.top - 1 && place(row).bottom <= view.bottom + 1)) box.scrollTop += place(rows[0]).top - view.top;
+}
+// 開いたリストの親を左の一覧で開き、次の描画で見える位置に出す。
+function ExpandToOpened(id) { tree.ExpandTo(state, id, expandedLists); if (revealedList === id) revealedList = null; }
+async function PickInTree(id) {
+  allListsView = false; $('filter').value = ''; pickedInTree++;
+  try { await Action({ type: 'select', playlistId: id }); } finally { pickedInTree--; }
 }
 function Render() {
   if (!state) return;
   document.body.style.setProperty('--sidebar-width', `${state.settings.sidebarWidth || 218}px`);
-  window.FavecusTreeView($('playlists'), state, { expanded: expandedLists, activeId: allListsView ? null : state.activePlaylistId, drag: playlistDrag, onSelect: id => { allListsView = false; revealedList = id; $('filter').value = ''; return Run(() => Action({ type: 'select', playlistId: id })); }, onDrop: !state.settings.playlistSort || state.settings.playlistSort === 'manual' ? DropPlaylist : null });
+  window.FavecusTreeView($('playlists'), state, { expanded: expandedLists, activeId: allListsView ? null : state.activePlaylistId, drag: playlistDrag, onSelect: id => Run(() => PickInTree(id)), onDrop: !state.settings.playlistSort || state.settings.playlistSort === 'manual' ? DropPlaylist : null });
   RevealActiveList();
   const totalEntries = state.playlists.reduce((n, p) => n + p.entries.length, 0);
   $('all-count').textContent = `${totalEntries}曲`;
