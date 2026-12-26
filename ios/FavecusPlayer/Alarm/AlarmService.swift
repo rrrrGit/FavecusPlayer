@@ -46,27 +46,39 @@ final class AlarmService: ObservableObject {
         await task.value
     }
 
+    /// iPhoneに登録されている予約の1件。
     struct DiagnosticEntry: Equatable, Identifiable {
-        var id: UUID
-        var mode: String
-        var state: String
+        var scheduledId: UUID
+        var notification: Bool
+        var id: String { scheduledId.uuidString + (notification ? "-notification" : "") }
         var timeText: String?
         var weekdays: Set<Int>?
         var matchedAlarmId: UUID?
-        var matchedLabel: String?
-        var isOrphan: Bool
         var isMismatched: Bool
+        /// 対応する、オンのアラームがない。
+        var isOrphan: Bool { matchedAlarmId == nil }
     }
 
     struct DiagnosticReport: Equatable {
-        var enabledAlarmCount: Int
-        var osAlarmKitCount: Int?
-        var osNotificationCount: Int?
-        var entries: [DiagnosticEntry]
+        var entries: [DiagnosticEntry] = []
+        /// 曜日を決めてオンにしたのに、iPhoneに登録されていないアラーム（1回だけのものは、鳴り終わると登録が消えるため、含めない）。
+        var missing: [AlarmItem] = []
+        /// オンのアラームがあるのに、iPhoneの登録を読み取れなかった。
+        var unreadable = false
 
         var orphanCount: Int { entries.filter(\.isOrphan).count }
         var mismatchedCount: Int { entries.filter(\.isMismatched).count }
-        var issueCount: Int { entries.filter { $0.isOrphan || $0.isMismatched }.count }
+        var issueCount: Int { orphanCount + mismatchedCount + missing.count }
+    }
+
+    /// iPhoneの設定の許可。確かめられないときは nil。
+    struct Permission: Equatable {
+        var alarm: AlarmAuthorization?
+        var notification: AlarmAuthorization?
+    }
+
+    func permission() async -> Permission {
+        Permission(alarm: await scheduler.currentAuthorization(), notification: await notifications.currentAuthorization())
     }
 
     private func cancelAllModes(ids: [UUID]) async {
@@ -171,7 +183,7 @@ final class AlarmService: ObservableObject {
         item.sound = randomPicker?()
         // 同分境界での即時再抽選を避けるため、現在時刻の60秒先を基準に次回予定を計算する。
         item.rolledFor = item.nextFireDate(after: now().addingTimeInterval(60))
-        if item.sound == nil { notice = "ランダムに選べる保存済みの曲がないため、既定の音になります" }
+        if item.sound == nil { notice = "保存した曲がないため、最初から入っている音で鳴らします。" }
     }
 
     static func soundFileName(id: UUID) -> String { "alarm-\(id.uuidString).caf" }
@@ -202,14 +214,14 @@ final class AlarmService: ObservableObject {
     private func prepareSound(_ item: AlarmItem) async -> String? {
         guard let sound = item.sound, let target = soundURL(id: item.id) else { return nil }
         guard let source = soundSource?(sound.mediaKey) else {
-            notice = "アラームの音の曲が、この端末に保存されていないため、既定の音になります"
+            notice = "選んだ曲がこのiPhoneに保存されていないため、最初から入っている音で鳴らします。"
             return nil
         }
         do {
             try await AlarmSoundMaker.make(source: source, start: sound.startSeconds, duration: item.useNotification ? min(29, sound.durationSeconds) : sound.durationSeconds, output: target)
             return target.lastPathComponent
         } catch {
-            notice = "アラームの音を作れなかったため、既定の音になります（\(error.localizedDescription)）"
+            notice = "選んだ曲から音を作れなかったため、最初から入っている音で鳴らします。（\(error.localizedDescription)）"
             return nil
         }
     }
@@ -221,7 +233,7 @@ final class AlarmService: ObservableObject {
 
     /// OS 側の予約状態（AlarmKit / 通常通知）とアプリ設定を照合した診断レポートを返す。
     func inspectOSSchedules() async -> DiagnosticReport {
-        var result = DiagnosticReport(enabledAlarmCount: 0, osAlarmKitCount: nil, osNotificationCount: nil, entries: [])
+        var result = DiagnosticReport()
         await serialize {
             result = await self.buildDiagnosticReport()
         }
@@ -230,7 +242,7 @@ final class AlarmService: ObservableObject {
 
     /// OS 側の孤児・不一致予約を強制整理し、最新の診断レポートを返す。
     func repairOSSchedules() async -> DiagnosticReport {
-        var result = DiagnosticReport(enabledAlarmCount: 0, osAlarmKitCount: nil, osNotificationCount: nil, entries: [])
+        var result = DiagnosticReport()
         await serialize {
             await self.performResync()
             result = await self.buildDiagnosticReport()
@@ -253,47 +265,31 @@ final class AlarmService: ObservableObject {
     }
 
     private func buildDiagnosticReport() async -> DiagnosticReport {
-        let sysSnaps = await fetchSnapshots(from: scheduler, mode: "alarmKit")
-        let notifSnaps = await fetchSnapshots(from: notifications, mode: "notification")
-        let enabledAlarmKit = Dictionary(alarms.filter { $0.enabled && !$0.useNotification }.map { ($0.effectiveScheduledId, $0) }, uniquingKeysWith: { first, _ in first })
-        let enabledNotif = Dictionary(alarms.filter { $0.enabled && $0.useNotification }.map { ($0.effectiveScheduledId, $0) }, uniquingKeysWith: { first, _ in first })
-        var entries: [DiagnosticEntry] = []
-        for snap in sysSnaps ?? [] {
-            let matched = enabledAlarmKit[snap.id]
-            let mismatch = matched.map { !$0.matchesSchedule(hour: snap.hour, minute: snap.minute, weekdays: snap.weekdays) } ?? false
-            entries.append(DiagnosticEntry(
-                id: snap.id,
-                mode: "アラーム",
-                state: snap.state,
-                timeText: snap.timeText,
-                weekdays: snap.weekdays,
-                matchedAlarmId: matched?.id,
-                matchedLabel: matched.map { $0.label.isEmpty ? AlarmListView.timeText($0) : "\($0.label)（\(AlarmListView.timeText($0))）" },
-                isOrphan: matched == nil,
-                isMismatched: mismatch
-            ))
+        let alarmSnapshots = await fetchSnapshots(from: scheduler, mode: "alarmKit")
+        let notificationSnapshots = await fetchSnapshots(from: notifications, mode: "notification")
+        var report = DiagnosticReport()
+        for (snapshots, notification) in [(alarmSnapshots, false), (notificationSnapshots, true)] {
+            let expected = alarms.filter { $0.enabled && $0.useNotification == notification }
+            guard let snapshots else {
+                if !expected.isEmpty { report.unreadable = true }
+                continue
+            }
+            let byId = Dictionary(expected.map { ($0.effectiveScheduledId, $0) }, uniquingKeysWith: { first, _ in first })
+            for snapshot in snapshots {
+                let matched = byId[snapshot.id]
+                report.entries.append(DiagnosticEntry(
+                    scheduledId: snapshot.id,
+                    notification: notification,
+                    timeText: snapshot.timeText,
+                    weekdays: snapshot.weekdays,
+                    matchedAlarmId: matched?.id,
+                    isMismatched: matched.map { !$0.matchesSchedule(hour: snapshot.hour, minute: snapshot.minute, weekdays: snapshot.weekdays) } ?? false
+                ))
+            }
+            let live = Set(snapshots.map(\.id))
+            report.missing += expected.filter { !$0.weekdays.isEmpty && !live.contains($0.effectiveScheduledId) }
         }
-        for snap in notifSnaps ?? [] {
-            let matched = enabledNotif[snap.id]
-            let mismatch = matched.map { !$0.matchesSchedule(hour: snap.hour, minute: snap.minute, weekdays: snap.weekdays) } ?? false
-            entries.append(DiagnosticEntry(
-                id: snap.id,
-                mode: "通常通知",
-                state: snap.state,
-                timeText: snap.timeText,
-                weekdays: snap.weekdays,
-                matchedAlarmId: matched?.id,
-                matchedLabel: matched.map { $0.label.isEmpty ? AlarmListView.timeText($0) : "\($0.label)（\(AlarmListView.timeText($0))）" },
-                isOrphan: matched == nil,
-                isMismatched: mismatch
-            ))
-        }
-        return DiagnosticReport(
-            enabledAlarmCount: alarms.filter(\.enabled).count,
-            osAlarmKitCount: sysSnaps?.count,
-            osNotificationCount: notifSnaps?.count,
-            entries: entries
-        )
+        return report
     }
 
     /// 起動時：OS側の予約と、保存内容を合わせる。
@@ -450,7 +446,7 @@ final class AlarmService: ObservableObject {
                 try store.save(updatedAlarms)
                 alarms = updatedAlarms
             } catch {
-                notice = "アラームの予約IDを更新できませんでした：\(error.localizedDescription)"
+                notice = "アラームの登録を保存できませんでした：\(error.localizedDescription)"
             }
         }
 

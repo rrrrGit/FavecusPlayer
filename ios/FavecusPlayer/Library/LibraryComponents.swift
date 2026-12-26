@@ -1,43 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-// ライブラリ画面の小さな部品。LibraryViews.swift から分けたもの（動作は同じ）。
-
-/// 検索の入力欄（PC版の「全登録曲を検索」と同じ：曲名・リスト名・動画ID・URL）。
-struct SearchField: View {
-    @Binding var text: String
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(Theme.faint)
-            TextField("曲名・リスト名・動画ID・URLで検索", text: $text).textInputAutocapitalization(.never).autocorrectionDisabled().foregroundStyle(Theme.text).submitLabel(.search)
-            if !text.isEmpty {
-                Button { text = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.faint).frame(width: 32, height: 32) }
-                    .buttonStyle(.plain).accessibilityLabel("検索を消す")
-            }
-        }
-        .font(.system(size: 14))
-        .padding(.horizontal, 12).padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.panel))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.controlLine, lineWidth: 1))
-    }
-}
-
-/// 編集の説明（「編集中です。…」）。
-struct EditNotice: View {
-    let text: String
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "pencil.circle.fill").foregroundStyle(Theme.accent)
-            Text(text).font(.system(size: 12)).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.currentRow))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.controlLine, lineWidth: 1))
-    }
-}
+// ライブラリ画面の小さな部品。
 
 /// 右上の編集ボタン（ペンのマーク。編集中はチェックのマークで、押すと終わる）。
 struct EditToggle: View {
@@ -126,17 +90,17 @@ struct SwipeBackEnabler: UIViewControllerRepresentable {
 
 /// 右下に浮かぶ「＋」（いま開いているプレイリストへ曲を追加）。再生バーが出ているときは、その上に置く。
 struct AddSongButton: View {
-    let player: PlaybackEngine?
-    let action: () -> Void
+    let anchor: PopupAnchor
+    let action: @MainActor (PopupAnchor) -> Void
 
     var body: some View {
         // ミニプレイヤーは親のVStackで独立領域になったため、追加の持ち上げ（lift）は不要
-        Button(action: action) {
+        PopupButton(anchor: anchor, action: action) {
             Image(systemName: "plus").font(.system(size: 24, weight: .bold)).foregroundStyle(Theme.accentText)
                 .frame(width: 56, height: 56).background(Circle().fill(Theme.accent))
-                .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
         }
-        .accessibilityLabel("このプレイリストへ曲を追加")
+        .buttonStyle(.plain)
+        .accessibilityLabel("曲を追加")
         .padding(.trailing, 18).padding(.bottom, 14)
     }
 }

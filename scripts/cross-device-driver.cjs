@@ -15,6 +15,8 @@ const Storage = require('../src/core/sync/sync-storage.cjs');
 const { PlayCounts } = require('../src/core/playback/play-counts.cjs');
 const { FavoriteStore } = require('../src/core/library/favorites.cjs');
 const { HistoryStore } = require('../src/core/playback/play-history-store.cjs');
+const { SharedCoverStore } = require('../src/core/media/shared-cover-store.cjs');
+const { THUMBNAIL_RULE } = require('../src/core/media/thumbnail-rule.cjs');
 const { KEY } = require('../test/support/fake-supabase.cjs');
 
 const dir = path.resolve(process.argv[2] || ''), serverURL = process.argv[3];
@@ -49,6 +51,8 @@ function WindowsDevice() {
   const counts = new PlayCounts(path.join(data, 'play-ledger.json'));
   const favs = new FavoriteStore(path.join(data, 'favorites.json'));
   const hist = new HistoryStore(path.join(data, 'play-history.json'));
+  const saved = [], covers = new SharedCoverStore(path.join(data, 'shared-covers.json'), { records: () => saved });
+  const pickCover = (entry, view) => saved.push({ url: entry.url, kind: 'video', thumbnailPick: { rule: THUMBNAIL_RULE, found: null, scanned: true, view } }); // サムネイルに選んだ場面
   let now = Date.now();
   counts.now = () => now;
   counts.onCounted = (key, at) => hist.Add(key, at);
@@ -61,17 +65,18 @@ function WindowsDevice() {
       Apply: async ({ rows, epoch, cursor, prefs }) => { counts.SyncApply({ rows, epoch, cursor }); if (prefs) store.Apply({ type: 'settings', settings: { weightedShuffle: prefs.weighted, weightedShuffleAt: prefs.at } }); },
       Pushed: async () => counts.SyncPushed(),
       favorites: { Read: async () => favs.SyncRead(counts.ledger.deviceId), Apply: async v => favs.SyncApply(v), Pushed: async () => favs.SyncPushed() },
-      history: { Read: async () => hist.SyncRead(counts.ledger.deviceId), Apply: async v => hist.SyncApply(v), Pushed: async () => hist.SyncPushed() }
+      history: { Read: async () => hist.SyncRead(counts.ledger.deviceId), Apply: async v => hist.SyncApply(v), Pushed: async () => hist.SyncPushed() },
+      thumbnails: { Read: async () => covers.SyncRead(counts.ledger.deviceId), Apply: async v => covers.SyncApply(v), Rows: async () => covers.SyncRows() }
     })
   });
   const playEntry = entry => { counts.Begin(entry); for (let i = 0; i < 6; i++) { now += 1000; counts.Observe({ position: i, duration: 200, paused: false }); } };
-  return { store, service, counts, favs, hist, playEntry };
+  return { store, service, counts, favs, hist, covers, pickCover, playEntry };
 }
 const Id = (store, name) => store.data.playlists.find(p => p.name === name).id;
 const Add = (store, name, n, title) => store.Apply({ type: 'add', playlistId: Id(store, name), urls: `https://www.bilibili.com/video/BV1${String(n).padStart(9, 'x')}/`, title });
 
 async function main() {
-  const w = WindowsDevice(), { store, service, counts, favs, hist, playEntry } = w;
+  const w = WindowsDevice(), { store, service, counts, favs, hist, covers, pickCover, playEntry } = w;
   // ---- windows-1：深い階層と共有の子リスト＋お気に入り・再生回数・履歴
   store.Apply({ type: 'rename', playlistId: store.data.playlists[0].id, name: '独立' });
   for (const name of ['親A', '親B']) store.Apply({ type: 'create', name, select: false });
@@ -83,6 +88,7 @@ async function main() {
   const entryA1 = store.Playlist(Id(store, '親A')).entries[0], entryG1 = store.Playlist(Id(store, '孫A2')).entries[0], entryB1 = store.Playlist(Id(store, '親B')).entries[0];
   favs.Set(counts.KeyOf(entryA1), true);
   playEntry(entryA1); playEntry(entryA1);
+  pickCover(entryA1, { at: 82000, crop: [200, 200, 600, 600] });
   service.Configure({ url: serverURL, anonKey: KEY }); await service.SendCode('driver@example.com'); await service.VerifyCode('driver@example.com', '123456'); service.Start();
   let result = await service.Enable(); assert.equal(result.ok, true, JSON.stringify(result));
   Write('windows-1.json', Canon(store.data)); fs.writeFileSync(path.join(dir, 'windows-1.done'), '1');
@@ -96,7 +102,7 @@ async function main() {
   store.Apply({ type: 'remove', playlistId: Id(store, '共有子'), entryId: store.data.playlists.find(p => p.name === '共有子').entries.find(e => e.title === '曲S2').id });
   store.Apply({ type: 'move', playlistId: Id(store, '親A'), entryId: store.data.playlists.find(p => p.name === '親A').entries[0].id, direction: 1 });
   favs.Set(counts.KeyOf(entryG1), true);
-  playEntry(entryG1);
+  playEntry(entryG1); pickCover(entryG1, { at: 5000, crop: null }); pickCover(entryB1, { at: 9000, crop: null }); // B1は、iPhoneが先に決めている
   result = await service.SyncNow(); assert.equal(result.ok, true, JSON.stringify(result));
   fs.writeFileSync(path.join(dir, 'windows-2.done'), '1'); console.log('windows-2 done');
 
@@ -122,6 +128,9 @@ async function main() {
   for (const k of [kA1, kB1, kG1]) assert.ok(favs.Has(k), `お気に入り欠落: ${k}`);
   assert.deepEqual(iosExtras.counts, { [kA1]: counts.Count(entryA1), [kB1]: counts.Count(entryB1), [kG1]: counts.Count(entryG1) }, '再生回数が一致しません');
   assert.deepEqual(iosExtras.history.slice().sort(), hist.Keys(20).sort(), '再生履歴が一致しません');
+  const Seconds = entry => covers.Get(entry.url)?.view.at ?? -1;
+  assert.deepEqual(iosExtras.thumbnails, { [kA1]: 82000, [kB1]: -1, [kG1]: 5000 }, 'iPhoneに届いた、サムネイルの場面が違います');
+  assert.deepEqual([entryA1, entryB1, entryG1].map(Seconds), [82000, -1, 5000], 'Windowsに届いた、サムネイルの場面が違います');
   console.log('cross-device sync verified: lists=' + names.length + ' extras=ok');
 }
 main().then(() => process.exit(0), error => { console.error(error); process.exit(1); });

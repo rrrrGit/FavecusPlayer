@@ -122,7 +122,7 @@ enum StillImageDetector {
         let maxEnd = max(stream.initEnd, stream.indexEnd)
         let initData: Data
         let indexData: Data
-        if maxEnd - minStart + 1 <= DashFrameFetcher.maxHeaderBytes {
+        if maxEnd - minStart < DashFrameFetcher.maxHeaderBytes {
             guard let merged = try await fetchRange(session: session, urls: stream.urls, start: minStart, end: maxEnd, referer: referer, maxBytes: DashFrameFetcher.maxHeaderBytes) else { return nil }
             let iStart = stream.initStart - minStart, iEnd = stream.initEnd - minStart + 1
             let xStart = stream.indexStart - minStart, xEnd = stream.indexEnd - minStart + 1
@@ -145,7 +145,7 @@ enum StillImageDetector {
             for sec in list {
                 try Task.checkCancellation()
                 guard let seg = DashFrameFetcher.pickSegment(in: sidx, at: sec),
-                      seg.endByte - seg.startByte + 1 <= DashFrameFetcher.maxSegmentBytes else { return nil }
+                      seg.startByte >= 0, seg.endByte >= seg.startByte, seg.endByte - seg.startByte < DashFrameFetcher.maxSegmentBytes else { return nil }
                 if !seenSegments.insert(seg.startByte).inserted { continue }
                 guard let segData = try await fetchRange(session: session, urls: stream.urls, start: seg.startByte, end: seg.endByte, referer: referer, maxBytes: DashFrameFetcher.maxSegmentBytes) else { return nil }
                 let frames = await decodeSegmentFrames(initData: initData, segmentData: segData, segmentStart: seg.startTime, segmentEnd: seg.endTime)
@@ -220,7 +220,7 @@ enum StillImageDetector {
         referer: String?,
         maxBytes: Int
     ) async throws -> Data? {
-        guard start >= 0, end >= start, end - start + 1 <= maxBytes else { return nil }
+        guard start >= 0, end >= start, end - start < maxBytes else { return nil }
         for raw in urls.prefix(2) {
             try Task.checkCancellation()
             guard let url = URL(string: raw), DashFrameFetcher.isAllowedMediaURL(url) else { continue }
@@ -239,7 +239,8 @@ enum StillImageDetector {
                 guard http.statusCode == 206 || http.statusCode == 200 else { continue }
                 if http.statusCode == 200 {
                     guard data.count > start else { continue }
-                    let slice = data.subdata(in: start..<min(data.count, end + 1))
+                    let sliceEnd = end < Int.max ? min(data.count, end + 1) : data.count
+                    let slice = data.subdata(in: start..<sliceEnd)
                     if !slice.isEmpty && slice.count <= maxBytes { return slice }
                     continue
                 }

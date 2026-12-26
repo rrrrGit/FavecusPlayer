@@ -36,7 +36,7 @@ class BilibiliAccount {
     }
     const value = await response.json();
     if (value.code === -101) return null;
-    if (value.code !== 0) throw new Error(`Bilibili: ${CleanText(value.message || '情報を取得できません', 120)}`);
+    if (value.code !== 0) throw Object.assign(new Error(`Bilibili: ${CleanText(value.message || '情報を取得できません', 120)}`), { apiCode: value.code });
     return value.data;
   }
   async Profile() {

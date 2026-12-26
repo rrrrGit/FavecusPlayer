@@ -7,6 +7,8 @@ const mediaIdentity = require('../core/media/media-identity.cjs');
 const data = require('../core/library/library-data.cjs');
 const libraryIdentity = require('../core/library/library-identity.cjs');
 const deviceMedia = require('../core/media/device-media.cjs');
+const thumbnailRule = require('../core/media/thumbnail-rule.cjs');
+const sharedCover = require('../core/media/shared-cover.cjs');
 const syncClock = require('../core/sync/sync-clock.cjs');
 const syncOrder = require('../core/sync/sync-order.cjs');
 const syncState = require('../core/sync/sync-state.cjs');
@@ -53,6 +55,7 @@ const CALLS = {
     const result = search.Page(search.Index(library), query, page);
     return { total: result.total, page: result.page, pages: result.pages, items: result.items.map(item => ({ playlistId: item.playlistId, title: item.entry.title || '', pathText: item.pathText })) };
   },
+  ListSearch: options => libraryApp.ListSearch({ ...options, text: JSON.stringify(options.library) }),
   ImportPlan: (existing, lists, roots, options) => {
     const plan = importIdentity.PlanImportIdentity(existing, lists, roots, { keyOf: KeyOf, createId: Counter(), ...(options || {}) });
     return { playlists: plan.playlists, rootPlaylistIds: plan.rootPlaylistIds, idMap: [...plan.idMap.entries()] };
@@ -85,12 +88,23 @@ const CALLS = {
   BiliMd5: text => bilibili.Md5(text),
   BiliSign: (query, images, now) => bilibili.SignQuery(query, images, now),
   BiliMediaURL: raw => bilibili.MediaURL(raw),
-  BiliFrameTarget: duration => bilibili.FrameTarget(duration),
-  BiliShotCell: spec => bilibili.ShotCell(spec.shot, spec.target, spec.duration),
-  BiliSelect: (info, kind, height) => bilibili.SelectStreams(info, kind, height),
+  BiliCoverURL: (details, page) => bilibili.CoverURL(details, (details?.pages || []).find(item => item.page === page)),
+  BiliSelect: (info, kind, height, options) => bilibili.SelectStreams(info, kind, height, options),
+  // サムネイルの選び方。iPhone版は同じ規則をSwiftで持ち（ThumbnailRule.swift）、ArtworkTests が同じ例で照合する。
+  // 画像の明るさ（16×16）は、1画素2桁の16進数の文字列で渡す。
+  ThumbnailPick: (cover, scenes) => thumbnailRule.PickThumbnail(cover, scenes),
+  ThumbnailShortlist: scenes => thumbnailRule.Shortlist(scenes),
+  ThumbnailScore: spec => { const { title, person, total } = thumbnailRule.SceneScore(spec), Round = value => Math.round(value * 1e6) / 1e6; return [Round(title), Round(person), Round(total), thumbnailRule.LogoOnly({ title, person })]; },
+  ThumbnailTimes: duration => thumbnailRule.ProbeTimes(duration),
+  ThumbnailRealFace: (width, centerX) => thumbnailRule.RealFaceBonus(width, centerX),
+  ThumbnailSamePrint: (a, b) => thumbnailRule.SamePrint(...[a, b].map(hex => (hex.match(/../g) || []).map(value => parseInt(value, 16)))),
+  // 端末間で共有するサムネイルの決定。iPhone版は同じ規則をSwiftで持ち（SharedCover.swift）、ArtworkTests が同じ例で照合する。
+  SharedCoverClean: raw => sharedCover.CleanDecision(raw),
+  SharedCoverView: (seconds, crop) => { const view = sharedCover.SceneView(seconds, crop); return { view, scene: sharedCover.ViewScene(view) }; },
+  SharedCoverUse: (shared, own, device) => [sharedCover.Stronger(shared, own), sharedCover.Adopts(shared, own, device), sharedCover.Pending(shared, own, device)],
   // 通信の順番：決まった応答を順に渡し、要求（endpoint・query）と最終結果を返す。
   BiliResolve: spec => {
-    const steps = bilibili.ResolveSteps(urls.ParseBilibili(spec.url), spec.kind, spec.height || 720, spec.now || 1700000000000), requests = [];
+    const steps = bilibili.ResolveSteps(urls.ParseBilibili(spec.url), spec.kind, spec.height || 720, spec.now || 1700000000000, { preferHevc: spec.preferHevc === true }), requests = [];
     let step = steps.next();
     for (const response of spec.responses) { if (step.done) break; requests.push(step.value); step = steps.next(response); }
     if (!step.done) return { requests, pending: step.value };
@@ -233,12 +247,12 @@ const SyncVerifyCode = json => Json(() => syncRuntime.VerifyCode(json ? JSON.par
 const BiliResolveAsync = json => Json(() => biliRuntime.Resolve(JSON.parse(json)));
 const BiliProfile = () => Json(() => biliRuntime.Profile());
 const BiliInfoAsync = json => Json(() => biliRuntime.Info(JSON.parse(json)));
-const BiliShotsAsync = json => Json(() => biliRuntime.Shots(JSON.parse(json)));
 const QueueSync = json => JSON.stringify(libraryApp.QueueSync(JSON.parse(json)));
 const QueuePeek = json => JSON.stringify(libraryApp.QueuePeek(JSON.parse(json)));
 const QueueInsert = json => JSON.stringify(libraryApp.QueueInsert(JSON.parse(json)));
 const ArrangeEntries = json => JSON.stringify(libraryApp.ArrangeEntries(JSON.parse(json)));
 const Search = json => JSON.stringify(libraryApp.Search(JSON.parse(json || '{}')));
+const ListSearch = json => JSON.stringify(libraryApp.ListSearch(JSON.parse(json || '{}')));
 const SongPlaces = json => JSON.stringify(libraryApp.SongPlaces(JSON.parse(json || '{}')));
 const AutoLists = json => JSON.stringify(libraryApp.AutoLists(JSON.parse(json || '{}')));
 const QueueList = json => JSON.stringify(libraryApp.QueueList(JSON.parse(json || '{}')));
@@ -277,4 +291,4 @@ const PlayStop = json => JSON.stringify(libraryApp.PlayStop(JSON.parse(json)));
 const TransferPrepare = json => JSON.stringify(libraryApp.TransferPrepare(JSON.parse(json)));
 const TransferImport = json => JSON.stringify(libraryApp.TransferImport(JSON.parse(json)));
 const TransferExport = json => JSON.stringify(libraryApp.TransferExport(JSON.parse(json)));
-module.exports = { RunCases, Observe, Bench, MediaKeys, LibraryOpen, LibraryApply, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, ArrangeEntries, Search, SongPlaces, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerTransferKey, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop, SyncOpen, SyncEnable, SyncCycle, SyncUnblock, SyncChanged, SyncReset, SyncState, SyncValidate, SyncSendCode, SyncVerifyCode, BiliResolveAsync, BiliInfoAsync, BiliShotsAsync, BiliProfile, TransferPrepare, TransferImport, TransferExport };
+module.exports = { RunCases, Observe, Bench, MediaKeys, LibraryOpen, LibraryApply, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, ArrangeEntries, Search, ListSearch, SongPlaces, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerTransferKey, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop, SyncOpen, SyncEnable, SyncCycle, SyncUnblock, SyncChanged, SyncReset, SyncState, SyncValidate, SyncSendCode, SyncVerifyCode, BiliResolveAsync, BiliInfoAsync, BiliProfile, TransferPrepare, TransferImport, TransferExport };

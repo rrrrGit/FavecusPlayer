@@ -31,14 +31,15 @@ struct EntryViewSetting: Codable, Equatable {
         return result
     }
 
+    // 言葉は、PC版（src/ui/app/07-list-view.js の VIEW_LABELS）と同じ。
     static func label(sort value: String) -> String {
-        ["manual": "保存した順", "title": "曲名", "count-desc": "再生回数が多い順", "count-asc": "再生回数が少ない順", "added-desc": "追加が新しい順", "added-asc": "追加が古い順",
+        ["manual": "手動", "title": "曲名", "count-desc": "多く聴いた順", "count-asc": "聴いていない順", "added-desc": "追加が新しい順", "added-asc": "追加が古い順",
          "duration-desc": "長い順", "duration-asc": "短い順", "favorite-first": "お気に入りを先に"][value] ?? value
     }
-    static func label(favorite value: String) -> String { ["any": "すべて", "on": "お気に入りだけ", "off": "お気に入り以外"][value] ?? value }
-    static func label(saved value: String) -> String { ["any": "すべて", "saved": "保存済みだけ", "unsaved": "未保存だけ", "audio": "音声のみ保存", "video": "動画保存済み"][value] ?? value }
-    static func label(source value: String) -> String { ["any": "すべて", "bilibili": "Bilibiliだけ", "local": "ローカルだけ"][value] ?? value }
-    static func label(played value: String) -> String { ["any": "すべて", "played": "再生したことがある", "unplayed": "未再生だけ"][value] ?? value }
+    static func label(favorite value: String) -> String { ["any": "すべて", "on": "お気に入りだけ", "off": "それ以外"][value] ?? value }
+    static func label(saved value: String) -> String { ["any": "すべて", "saved": "保存済み", "unsaved": "未保存", "audio": "音声", "video": "動画"][value] ?? value }
+    static func label(source value: String) -> String { ["any": "すべて", "bilibili": "bilibili", "local": "ファイル"][value] ?? value }
+    static func label(played value: String) -> String { ["any": "すべて", "played": "聴いた曲", "unplayed": "まだの曲"][value] ?? value }
 }
 
 @MainActor

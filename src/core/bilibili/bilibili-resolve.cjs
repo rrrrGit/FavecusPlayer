@@ -2,7 +2,6 @@
 // Bilibiliの動画情報から、保存・再生に使う配信先（ストリーム）を決める規則（端末APIなし。Windows版・iPhone版で共通）。
 // 通信は注入された request(endpoint, query) → JSON（api.bilibili.com 宛て。Cookieの扱いは端末側）で行う。
 // 方針：試聴用・保護（DRM）された動画は扱わない。認証・レート制限・リスク制御の応答では、方法を変えて再試行しない（停止して知らせる）。
-const { ParseBilibili } = require('./urls.cjs');
 const { VideoIdentity } = require('../media/media-identity.cjs');
 const { ParseByteRange } = require('../media/mp4-sidx.cjs');
 
@@ -62,14 +61,19 @@ function MediaURL(raw) {
   if (u.protocol !== 'https:' || u.username || u.password || u.port || !['bilivideo.com', 'bilivideo.cn', 'bilivideo.net', 'hdslb.com', 'akamaized.net'].some(h => u.hostname === h || u.hostname.endsWith(`.${h}`))) throw new Error('未対応の動画配信先です。');
   return u.href;
 }
+// この動画では、待っても取得できないもの（配信の形式が合わない・試聴用など）。通信の失敗と見分けるための印を付ける。
+const Unsupported = message => Object.assign(new Error(message), { unsupported: true });
 function Stream(item) {
   const urls = [];
   for (const raw of [item.baseUrl || item.base_url || item.url, ...(item.backupUrl || item.backup_url || [])]) { try { urls.push(MediaURL(raw)); } catch { /* 許可外の配信先は使わない */ } }
-  if (!urls.length) throw new Error('保存可能な動画配信先が見つかりません。');
+  if (!urls.length) throw Unsupported('保存可能な動画配信先が見つかりません。');
   return { urls: [...new Set(urls)], bandwidth: Number.isSafeInteger(item.bandwidth) && item.bandwidth > 0 ? item.bandwidth : 0, size: Number.isSafeInteger(item.size) && item.size > 0 ? item.size : 0 };
 }
-function SelectThumbnailVideo(info) {
-  const size = v => Number(v.height) || ({ 16: 360, 32: 480, 64: 720, 80: 1080 }[v.id]) || 0;
+// 配信の画質番号から決まる画質（縦長・横長の動画でも同じ呼び名になる）。
+const QUALITY_HEIGHT = { 6: 240, 16: 360, 32: 480, 64: 720, 74: 720, 80: 1080 };
+// byQuality：画素数ではなく画質番号で比べる（保存する映像の画質と同じ単位にそろえる）。
+function SelectThumbnailVideo(info, byQuality = false) {
+  const size = v => (byQuality && QUALITY_HEIGHT[v.id]) || Number(v.height) || ({ 16: 360, 32: 480, 64: 720, 80: 1080 }[v.id]) || 0;
   const candidates = [];
   for (const v of info?.dash?.video || []) {
     if (!/^avc1/i.test(v?.codecs || '') || v.drm) continue;
@@ -130,19 +134,47 @@ function SelectProbeVideo(info) {
   }
   return null;
 }
-function SelectStreams(info, kind, height = 720) {
+function SelectStreams(info, kind, height = 720, options = {}) {
   if (!['video', 'audio'].includes(kind)) throw new Error('保存形式が正しくありません。');
-  if (!info || Number(info.is_preview) > 0 || Number(info.is_drm) > 0 || Number(info.drm_tech_type) > 0) throw new Error('試聴用・保護された動画は保存できません。');
+  if (!info || Number(info.is_preview) > 0 || Number(info.is_drm) > 0 || Number(info.drm_tech_type) > 0) throw Unsupported('試聴用・保護された動画は保存できません。');
+  const preferHevc = options?.preferHevc === true;
   const audios = (info.dash?.audio || []).filter(a => /^mp4a/i.test(a.codecs || '') && !a.drm).sort((a, b) => (Number(b.bandwidth) || 0) - (Number(a.bandwidth) || 0));
   const size = v => Number(v.height) || ({ 16: 360, 32: 480, 64: 720, 80: 1080 }[v.id]) || 9999;
-  const videos = (info.dash?.video || []).filter(v => /^avc1/i.test(v.codecs || '') && !v.drm).sort((a, b) => (size(a) > height) - (size(b) > height) || (size(a) > height ? size(a) - size(b) : size(b) - size(a)) || (a.bandwidth || 0) - (b.bandwidth || 0));
+  const isAvc = v => /^avc1/i.test(v?.codecs || '') && !v.drm;
+  const isHevc = v => /^(?:hev1|hvc1)/i.test(v?.codecs || '') && !v.drm;
+  // iPhone版のHEVC優先時は同一解像度内で hvc1 > hev1 > avc1 の順に選ぶ（PC版は互換性維持のため常に avc1 のみ）。
+  const codecRank = v => /^hvc1/i.test(v?.codecs || '') ? 0 : /^hev1/i.test(v?.codecs || '') ? 1 : 2;
+  // HEVC優先のとき（結合に失敗してH.264で取り直すときを含む）は、縦長・横長の動画でも同じ画質になるよう、画素数ではなく配信の画質番号で比べる。
+  const hevcMode = preferHevc || options?.hevcFailed === true;
+  const quality = v => (hevcMode && QUALITY_HEIGHT[v.id]) || size(v);
+  const order = wanted => (a, b) =>
+    (quality(a) > wanted) - (quality(b) > wanted) ||
+    (quality(a) > wanted ? quality(a) - quality(b) : quality(b) - quality(a)) ||
+    (preferHevc ? codecRank(a) - codecRank(b) : 0) ||
+    (a.bandwidth || 0) - (b.bandwidth || 0);
+  const videos = (info.dash?.video || [])
+    .filter(v => isAvc(v) || (preferHevc && isHevc(v)))
+    .sort(order(height));
+  // HEVCで保存できず480pを超えるときは、容量を抑えるため480p（なければ、それ以下で最高・さらになければ最も近い画質）にする。
+  if (hevcMode && videos.length && !isHevc(videos[0]) && quality(videos[0]) > 480) videos.sort(order(480));
   if (audios.length && (kind === 'audio' || videos.length)) {
-    const thumbnailVideo = SelectThumbnailVideo(info);
-    const probeVideo = kind === 'video' ? SelectProbeVideo(info) : null;
-    return { layout: 'dash', streams: (kind === 'audio' ? [audios[0]] : [videos[0], audios[0]]).map(Stream), height: kind === 'video' ? size(videos[0]) : null, ...(thumbnailVideo ? { thumbnailVideo } : {}), ...(probeVideo ? { probeVideo } : {}) };
+    const thumbnailVideo = SelectThumbnailVideo(info, hevcMode || options?.scene === true); // scene：サムネイルの1場面だけが目的（縦長の動画でも1080pを選べるよう、画質番号で比べる）
+    const probeVideo = SelectProbeVideo(info); // 静止画の判定（動画）と、サムネイルの場面探し（音声だけの保存）に使う
+    const chosenCodec = kind === 'video' && preferHevc && isHevc(videos[0]) ? 'hevc' : null;
+    return {
+      layout: 'dash',
+      streams: (kind === 'audio' ? [audios[0]] : [videos[0], audios[0]]).map(Stream),
+      height: kind === 'video' ? quality(videos[0]) : null,
+      ...(chosenCodec ? { codec: chosenCodec } : {}),
+      ...(thumbnailVideo ? { thumbnailVideo } : {}),
+      ...(probeVideo ? { probeVideo } : {})
+    };
   }
-  if (Array.isArray(info.durl) && info.durl.length && info.durl.length <= 100) return { layout: info.durl.length === 1 ? 'muxed' : 'segments', streams: info.durl.map(Stream), height: Number(info.quality) === 16 ? 360 : null };
-  throw new Error('対応するH.264動画・AAC音声を取得できません。ログイン状態と動画の公開範囲を確認してください。');
+  if (Array.isArray(info.durl) && info.durl.length && info.durl.length <= 100) {
+    const durlHeight = Number(info.quality) === 16 ? 360 : Number(info.quality) === 32 ? 480 : null;
+    return { layout: info.durl.length === 1 ? 'muxed' : 'segments', streams: info.durl.map(Stream), height: durlHeight };
+  }
+  throw Unsupported('対応するH.264動画・AAC音声を取得できません。ログイン状態と動画の公開範囲を確認してください。');
 }
 
 // APIの応答（{code, data}）からデータを取り出す。ログイン要・リスク制御などは、方法を変えて再試行せず、停止して知らせる（stopBatch）。
@@ -155,15 +187,22 @@ function ApiData(result) {
 }
 const IdOf = video => video.videoId.startsWith('BV') ? { bvid: video.videoId } : { avid: video.videoId.slice(2) };
 const ViewQuery = video => video.videoId.startsWith('BV') ? { bvid: video.videoId } : { aid: video.videoId.slice(2) };
-const QUALITY = { 360: 16, 720: 64, 1080: 80 };
+// 曲の表紙：1本だけの動画は、公開されている動画のサムネイル（pic）。複数パートの動画は、pic が全パート共通で曲を見分けられないため、パートごとの先頭コマ。
+// 先頭コマは真っ暗・真っ白のことが多いため、サムネイルに使えるかは、保存時に thumbnail-rule.cjs の規則で確かめる。
+function CoverURL(details, page) {
+  const candidates = (details?.pages?.length || 0) > 1 ? [page?.first_frame, details?.pic] : [details?.pic, page?.first_frame];
+  for (const raw of candidates) { if (!raw) continue; try { return ImageURL(raw); } catch { /* サムネイルは任意。許可外の配信先は使わない */ } }
+  return null;
+}
+const QUALITY = { 360: 16, 480: 32, 720: 64, 1080: 80 };
 function PlayQuery(video, page, height) {
-  if (!page || !/^[1-9]\d{0,19}$/.test(String(page.cid))) throw new Error('指定したパートの動画を取得できません。');
+  if (!page || !/^[1-9]\d{0,19}$/.test(String(page.cid))) throw Unsupported('指定したパートの動画を取得できません。');
   return { ...IdOf(video), cid: String(page.cid), qn: String(QUALITY[height] || 64), fnval: '16', fnver: '0', fourk: '0' };
 }
 // 通信の流れ（view → playurl →（未対応のときだけ）署名つきplayurl）。request(endpoint, query) → 応答のJSON。
 // 戻り値：{ resolved, details, verified }。verified：動画IDの別表記（av/BV）が確認できたか（呼び出し側が記録に使う）。
 // 通信の順番を決めるジェネレーター：{ endpoint, query } を yield し、応答のJSONを受け取る（通信の方法は呼び出し側。共通テストデータでは、決まった応答を順に渡して確かめる）。
-function* ResolveSteps(video, kind, height = 720, now = Date.now()) {
+function* ResolveSteps(video, kind, height = 720, now = Date.now(), options = {}) {
   const details = ApiData(yield { endpoint: '/x/web-interface/view', query: ViewQuery(video) });
   const page = details.pages?.find(p => p.page === video.part), query = PlayQuery(video, page, height);
   let response = yield { endpoint: '/x/player/playurl', query };
@@ -174,33 +213,14 @@ function* ResolveSteps(video, kind, height = 720, now = Date.now()) {
     response = yield { endpoint: '/x/player/wbi/playurl', query: SignQuery(query, nav?.data?.wbi_img || {}, now) };
   }
   const info = ApiData(response);
-  let thumbnailURL = null; try { thumbnailURL = ImageURL(page.first_frame || details.pic); } catch { /* サムネイルは任意 */ }
   const identity = VideoIdentity(video, details);
-  const resolved = { ...SelectStreams(info, kind, height), kind, url: video.url, aliases: identity.aliases, thumbnailURL, duration: Number(page.duration || details.duration || info.timelength / 1000) || 0 };
+  const resolved = { ...SelectStreams(info, kind, height, options), kind, url: video.url, aliases: identity.aliases, thumbnailURL: CoverURL(details, page), duration: Number(page.duration || details.duration || info.timelength / 1000) || 0 };
   return { resolved, details, verified: identity.verified };
 }
-async function ResolveWith(request, video, kind, height = 720, now = Date.now()) {
-  const steps = ResolveSteps(video, kind, height, now);
+async function ResolveWith(request, video, kind, height = 720, now = Date.now(), options = {}) {
+  const steps = ResolveSteps(video, kind, height, now, options);
   let step = steps.next();
   while (!step.done) step = steps.next(await request(step.value.endpoint, step.value.query));
   return step.value;
 }
-// 動画のURL（または BV/av）から、解決する。
-const ResolveEntry = (request, url, kind, height, now) => ResolveWith(request, ParseBilibili(url), kind, height, now);
-// サムネイルに使う動画の場面（PC版と同じ規則）：60秒付近。長さが分かる短い動画は、長さの30%（1秒以上）。
-function FrameTarget(duration) { const length = Number(duration); return length > 0 ? Math.min(60, Math.max(1, length * 0.3)) : 60; }
-// 公式のプレビュー画像（videoshot：一定間隔の場面を並べた画像）から、目標の時刻に最も近い1コマを選ぶ。戻り値：{ sheet, x, y, width, height, time }（sheet はプレビュー画像のURL）。選べなければ null。
-function ShotCell(shot, target, duration) {
-  const times = Array.isArray(shot && shot.index) ? shot.index : [], images = Array.isArray(shot && shot.image) ? shot.image : [];
-  const columns = Number(shot && shot.img_x_len), rows = Number(shot && shot.img_y_len), width = Number(shot && shot.img_x_size), height = Number(shot && shot.img_y_size);
-  if (![columns, rows, width, height].every(n => Number.isInteger(n) && n > 0 && n < 4000) || !times.length || !images.length) return null;
-  const wanted = Math.min(target, Number(duration) > 0 ? Number(duration) * 0.5 : target);
-  let best = 0;
-  for (let i = 0; i < times.length; i++) if (Math.abs(times[i] - wanted) < Math.abs(times[best] - wanted)) best = i;
-  const perSheet = columns * rows, sheet = images[Math.floor(best / perSheet)];
-  if (!sheet) return null;
-  const position = best % perSheet;
-  let url; try { url = ImageURL(sheet); } catch { return null; }
-  return { sheet: url, x: (position % columns) * width, y: Math.floor(position / columns) * height, width, height, time: times[best] };
-}
-module.exports = { FrameTarget, ShotCell, Md5, ImageURL, SignQuery, MediaURL, Stream, SelectStreams, SelectThumbnailVideo, SelectProbeVideo, ApiData, ViewQuery, PlayQuery, ResolveSteps, ResolveWith, ResolveEntry };
+module.exports = { CoverURL, Md5, ImageURL, SignQuery, MediaURL, Stream, SelectStreams, SelectThumbnailVideo, SelectProbeVideo, ApiData, ViewQuery, PlayQuery, ResolveSteps, ResolveWith };

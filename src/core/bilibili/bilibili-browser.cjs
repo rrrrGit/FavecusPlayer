@@ -35,7 +35,7 @@ class BilibiliBrowser {
     try { this.profile = await this.options.profile(); }
     catch (error) { this.profile = { loggedIn: false }; this.Update(); throw error; }
     this.Update();
-    if (!this.profile.loggedIn) throw new Error('設定・連携からBilibiliにログインしてください。');
+    if (!this.profile.loggedIn) throw new Error('設定のbilibiliからログインしてください。');
   }
   Video() {
     const wc = this.view?.webContents;
@@ -44,7 +44,7 @@ class BilibiliBrowser {
   }
   State() {
     const contents = this.view?.webContents, wc = contents && !contents.isDestroyed() ? contents : null, video = this.Video(), history = wc?.navigationHistory;
-    return { url: wc?.getURL() || '', title: wc?.getTitle().slice(0, 180) || 'Bilibiliから検索して追加', video,
+    return { url: wc?.getURL() || '', title: wc?.getTitle().slice(0, 180) || 'bilibiliから検索して追加', video,
       canAdd: !!video && !!this.profile.loggedIn && !this.busy, busy: this.busy, loggedIn: !!this.profile.loggedIn,
       canBack: !!history?.canGoBack(), canForward: !!history?.canGoForward(), message: this.message,
       maximized: !!this.window && !this.window.isDestroyed() && this.window.isMaximized(), muted: this.muted !== false };

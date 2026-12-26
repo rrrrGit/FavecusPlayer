@@ -22,6 +22,7 @@ final class ServicesObserver: ObservableObject {
         if let downloads {
             signals.append(downloads.$records.dropFirst().map { _ in () }.eraseToAnyPublisher())
             signals.append(downloads.$entryKeys.dropFirst().map { _ in () }.eraseToAnyPublisher())
+            signals.append(downloads.$downloadQueue.dropFirst().map { _ in () }.eraseToAnyPublisher())
         }
         Publishers.MergeMany(signals)
             .throttle(for: .milliseconds(300), scheduler: DispatchQueue.main, latest: true)
@@ -54,9 +55,8 @@ struct ArtworkTile: View {
 
 /// 常に画像の中央の一定座標を基準に scaledToFill で切り抜く共通画像ビュー。
 /// clipped() は見た目だけを切り抜き当たり判定を切らないため、拡大画像本体は hit-testing を無効化し枠内へ限定する。
-struct FocusedCoverImage: View {
+struct FilledCoverImage: View {
     let image: UIImage
-    var focus: ArtworkFocus? = nil
 
     var body: some View {
         GeometryReader { proxy in
@@ -74,19 +74,31 @@ struct FocusedCoverImage: View {
     }
 }
 
-/// ホームのプレイリストカード用の画像（既定は正方形・長方形カードでは aspectRatio に 16/10 などを指定）。
-/// focus（ダウンロード済み動画のスマートクロップ焦点）があればそこを中心に、なければ中央を切り抜く。
-struct SquareCover: View {
+/// プレイリストの画像（既定は16:9。ホームのカードは 16/10）。枠いっぱいに広げ、中央を切り抜く。
+/// 16:9の枠で大きく切れてしまう画像（正方形や4:3など）は、切らずに収める。
+struct PlaylistCover: View {
     let image: UIImage?
-    var focus: ArtworkFocus? = nil
-    var aspectRatio: CGFloat = 1
+    var aspectRatio: CGFloat = 16 / 9
     var placeholderSize: CGFloat = 36
+    /// どの縦横比の画像でも、枠いっぱいに広げる（文字を重ねるホームのカード用）。
+    var alwaysFills = false
+
+    /// 16:9の枠いっぱいに広げると、2割より多く切れる画像か。PC版 list-artwork.js の ShowsWhole と同じ規則。
+    nonisolated static func showsWhole(_ size: CGSize) -> Bool {
+        guard size.width > 0, size.height > 0 else { return true }
+        let ratio = size.width / size.height / (16 / 9)
+        return min(ratio, 1 / ratio) < 0.8
+    }
 
     var body: some View {
         ZStack {
             Theme.panel
             if let image {
-                FocusedCoverImage(image: image, focus: focus)
+                if !alwaysFills, Self.showsWhole(image.size) {
+                    Image(uiImage: image).resizable().scaledToFit()
+                } else {
+                    FilledCoverImage(image: image)
+                }
             } else {
                 Image(systemName: "music.note.list").font(.system(size: placeholderSize)).foregroundStyle(Color(hex: 0x50586F))
             }
@@ -97,25 +109,22 @@ struct SquareCover: View {
     }
 }
 
-/// リストの画像とスマートクロップ焦点：そのリストの先頭の曲のサムネイル。曲がなければ子のリストの先頭から探す。
+/// リストの画像：そのリストの先頭の曲のサムネイル。曲がなければ子のリストの先頭から探す。
 /// thumbnail == true（既定）のときは一覧用の縮小・非同期キャッシュを使い、画像がある最初の1曲だけを読み込む。
 @MainActor
-func firstCoverInfo(of list: PlaylistItem, document: LibraryDocument?, services: Services, depth: Int = 0, thumbnail: Bool = true) -> (image: UIImage, focus: ArtworkFocus?)? {
+func firstCover(of list: PlaylistItem, document: LibraryDocument?, services: Services, depth: Int = 0, thumbnail: Bool = true) -> UIImage? {
     _ = services.artwork.revision
     for entry in list.entries {
         guard let key = services.downloads?.entryKeys[entry.id] else { continue }
         if thumbnail {
             guard services.artwork.hasKnownImage(for: key) else { continue }
-            guard let image = services.artwork.thumbnailImage(for: key) else { return nil }
-            return (image, services.artwork.focus(for: key))
+            return services.artwork.thumbnailImage(for: key)
         }
-        if let image = services.artwork.image(for: key) {
-            return (image, services.artwork.focus(for: key))
-        }
+        if let image = services.artwork.image(for: key) { return image }
     }
     guard depth < 4, let document else { return nil }
     for child in document.children(of: list.id) {
-        if let info = firstCoverInfo(of: child, document: document, services: services, depth: depth + 1, thumbnail: thumbnail) { return info }
+        if let image = firstCover(of: child, document: document, services: services, depth: depth + 1, thumbnail: thumbnail) { return image }
         if thumbnail && hasAnyKnownCover(in: child, document: document, services: services, depth: depth + 1) { return nil }
     }
     return nil
@@ -135,484 +144,165 @@ private func hasAnyKnownCover(in list: PlaylistItem, document: LibraryDocument?,
     return false
 }
 
-/// リストの画像：そのリストの先頭の曲のサムネイル。曲がなければ（または画像がなければ）、子のリストの先頭から探す。
-@MainActor
-func firstCover(of list: PlaylistItem, document: LibraryDocument?, services: Services, depth: Int = 0, thumbnail: Bool = true) -> UIImage? {
-    firstCoverInfo(of: list, document: document, services: services, depth: depth, thumbnail: thumbnail)?.image
-}
-
-/// 時間の表示（m:ss）。
+/// 時間の表示（1時間以上は h:mm:ss、それより短いときは m:ss）。
 func formatTime(_ seconds: Double) -> String {
     guard seconds.isFinite, seconds >= 0 else { return "0:00" }
     let total = Int(seconds)
+    if total >= 3600 { return String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60) }
     return String(format: "%d:%02d", total / 60, total % 60)
 }
 
 // MARK: 曲の行
 
-/// 曲の「…」を押したときの操作（アイコン・名前・実行）。
-/// 「次に再生」「キューの最後に追加」（再生中のキューへ足す）。
+/// 画面確認用（スクリーンショット）：起動引数で、画面を開いたときにポップアップなどを1回だけ出す。通常の起動では何もしない。
 @MainActor
-func queueActions(entry: EntryItem, scope: String, player: PlaybackEngine) -> [RowAction] {
-    [RowAction(icon: "text.insert", title: "次に再生") { Task { await player.enqueue(entry, listId: scope, where: "next") } },
-     RowAction(icon: "text.append", title: "キューの最後に追加") { Task { await player.enqueue(entry, listId: scope, where: "end") } }]
-}
+enum DemoOnce {
+    private static var used = Set<String>()
 
-struct RowAction: Identifiable {
-    let id = UUID()
-    let icon: String
-    let title: String
-    var destructive = false
-    var confirmMessage: String? = nil
-    var shares: [ShareChoice] = []
-    let run: () -> Void
-}
-
-/// 曲の「…」の画面：曲の画像・名前と、できる操作の一覧。
-struct SongActionSheet: View {
-    let title: String
-    let subtitle: String
-    let image: UIImage?
-    let actions: [RowAction]
-    let choose: (RowAction) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var options: [ShareChoice] = []
-    @State private var picking = false
-    @State private var item: MediaShareFile.Prepared?
-    @State private var cleanup: URL?
-    @State private var preparing = false
-    @State private var prepareTask: Task<Void, Never>?
-    @State private var errorText = ""
-
-    private func prepare(_ choice: ShareChoice) {
-        guard !preparing else { return }
-        preparing = true
-        prepareTask = Task {
-            defer {
-                preparing = false
-                prepareTask = nil
-            }
-            do {
-                let prepared = try await choice.prepare(title: title)
-                if Task.isCancelled {
-                    MediaShareFile.cleanup(prepared.cleanupDirectory)
-                    return
-                }
-                cleanup = prepared.cleanupDirectory
-                item = prepared
-            } catch is CancellationError {
-                return
-            } catch {
-                errorText = "共有の準備ができませんでした。\(error.localizedDescription)"
-            }
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 14) {
-                ArtworkTile(image: image, side: 112, corner: 8)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title.isEmpty ? "（無題）" : title).font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(3)
-                    Text(subtitle).font(.system(size: 12)).foregroundStyle(Theme.muted)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(16)
-            Divider().overlay(Theme.line)
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(actions) { action in
-                        Button {
-                            if action.shares.isEmpty { choose(action); dismiss() }
-                            else if action.shares.count == 1 { prepare(action.shares[0]) }
-                            else { options = action.shares; picking = true }
-                        } label: {
-                            HStack(spacing: 14) {
-                                Image(systemName: action.icon).frame(width: 26)
-                                Text(action.title)
-                                Spacer()
-                            }
-                            .font(.system(size: 16))
-                            .foregroundStyle(action.destructive ? Color(hex: 0xFF8A8A) : Theme.text)
-                            .padding(.horizontal, 20).padding(.vertical, 14)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        Divider().overlay(Theme.rowLine)
-                    }
-                }
-            }
-        }
-        .background(Theme.panel.ignoresSafeArea())
-        .presentationDetents([.medium, .large])
-        .disabled(preparing)
-        .interactiveDismissDisabled(preparing)
-        .overlay { if preparing { ProgressView("共有の準備中").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)) } }
-        .confirmationDialog("共有する形式", isPresented: $picking, titleVisibility: .visible) {
-            ForEach(options) { option in Button(option.label) { prepare(option) } }
-        }
-        .sheet(item: $item, onDismiss: {
-            if let directory = cleanup {
-                cleanup = nil
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) { MediaShareFile.cleanup(directory) }
-            }
-        }) { MediaShareSheet(item: $0) }
-        .alert("共有できません", isPresented: Binding(get: { !errorText.isEmpty }, set: { if !$0 { errorText = "" } })) {
-            Button("閉じる", role: .cancel) {}
-        } message: { Text(errorText) }
-        .onDisappear {
-            prepareTask?.cancel()
-            prepareTask = nil
-            if item == nil, let directory = cleanup {
-                cleanup = nil
-                MediaShareFile.cleanup(directory)
-            }
-        }
-    }
-}
-
-/// 画面確認用（スクリーンショット）：起動引数 -FavecusDemoMenu YES で、最初の曲の「…」の画面を1回だけ開く。通常の起動では何もしない。
-@MainActor
-private enum DemoMenu {
-    static var consumed = false
-    static func take() -> Bool {
+    static func take(_ name: String, _ value: String = "YES") -> Bool {
         #if DEBUG
-        guard !consumed, UserDefaults.standard.bool(forKey: "FavecusDemoMenu") else { return false }
-        consumed = true
-        return true
+        guard UserDefaults.standard.string(forKey: name).map({ $0 == value || (value == "YES" && $0 == "1") }) == true else { return false }
+        return used.insert(name + "=" + value).inserted
         #else
         return false
         #endif
     }
+
+    /// 画面が出きってから実行する。
+    static func after(_ action: @escaping @MainActor () -> Void) {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            action()
+        }
+    }
 }
 
-/// 曲の1行。再生できる曲は押すと再生、できない曲は薄く表示して理由を出す。Bilibiliの曲は、保存の状態を表示する。「…」で、保存・削除などの操作の画面を開く。
+/// 曲の1行。押すと再生し、「…」で操作のポップアップ（SongMenu）を出す。再生できない曲は、薄く表示して理由を出す。
 struct SongRow: View {
     let entry: EntryItem
+    /// 再生する範囲（リストのID、または自動リスト）。
     let scope: String
-    let services: Services
-    /// 一覧での番号（PC版と同じ「01」）。
+    /// 曲を持つリスト。
+    let listId: String
+    let library: LibraryActions
     var number: Int?
-    /// 検索結果の行で、所属のリスト名を2行目に添える。
-    var context: String?
-    /// このリストから曲を外す（nil なら出さない）。
-    var onRemove: (() -> Void)?
-    /// 曲の操作に足す項目（曲名の変更・別のリストへ移動など）。メニューを開いたときだけ構築する。
-    var extra: () -> [RowAction] = { [] }
-    /// この曲があるリストの数（2つ以上のときだけ指定する）と、押したときの動き。
-    var placeCount: Int?
-    var showPlaces: () -> Void = {}
-    /// 検索結果の行から所属リストを開く操作（nil ならテキスト表示のみ）。
-    var onOpenContext: (() -> Void)? = nil
+    /// 曲を選んでいる間の、選んだ印。nil なら出さない。
+    var mark: Bool?
+    /// 2行目。nil なら曲の長さ。
+    var detail: String?
+    /// そのリストの画面の行。
+    var inList = false
+    /// この曲があるリスト（リストの画面では、先に調べて渡す）。
+    var places: [SongPlace] = []
+    var playInParent: (name: String, run: () -> Void)?
+    /// 再生のしかたが違うとき（自動リスト）。
+    var play: (() -> Void)?
 
     var body: some View {
-        if let player = services.player {
-            if entry.type == "bilibili", let downloads = services.downloads {
-                BiliSongRow(entry: entry, scope: scope, number: number, context: context, player: player, downloads: downloads, artwork: services.artwork, onRemove: onRemove, extra: extra, placeCount: placeCount, showPlaces: showPlaces, onOpenContext: onOpenContext)
-            } else {
-                LocalSongRow(entry: entry, scope: scope, number: number, context: context, player: player, artwork: services.artwork, key: services.downloads?.entryKeys[entry.id], onRemove: onRemove, extra: extra, placeCount: placeCount, showPlaces: showPlaces, onOpenContext: onOpenContext)
-            }
+        if let player = library.services.player {
+            SongRowContent(row: self, player: player, artwork: library.services.artwork)
         } else {
             Text(entry.title.isEmpty ? "（無題）" : entry.title)
         }
     }
 }
 
-private struct DownloadProgressView: View {
+private struct SongRowContent: View {
+    @EnvironmentObject private var observer: ServicesObserver // 保存の状態・サムネイル（300ミリ秒ごとにまとめた変化）だけを見て、進み具合では描き直さない
+    let row: SongRow
+    @ObservedObject var player: PlaybackEngine
+    let artwork: ArtworkStore
+    @State private var anchor = PopupAnchor()
+
+    private var entry: EntryItem { row.entry }
+    private var downloads: DownloadService? { row.library.services.downloads }
+
+    /// 保存中や失敗のときだけ出す、状態。
+    private func status(key: String?, playable: Bool) -> String? {
+        guard playable else { return "このiPhoneにファイルがありません" }
+        guard entry.type == "bilibili", let key, let downloads else { return nil }
+        let kinds = ["audio", "video"]
+        if kinds.contains(where: { downloads.record(key: key, kind: $0)?.state.inProgress == true }) { return "保存中" }
+        if kinds.contains(where: { downloads.isWaiting(key: key, kind: $0) }) { return "保存待ち" }
+        return downloads.problemStatus(key: key)
+    }
+
+    private func tap() {
+        if let play = row.play { play() } else { Task { await player.play(entryId: entry.id, scope: row.scope) } }
+    }
+
+    private func showMenu() {
+        SongMenu.show(from: anchor, entry: entry, listId: row.listId, library: row.library, inList: row.inList, places: row.places, playInParent: row.playInParent)
+    }
+
+    var body: some View {
+        let _ = observer
+        let key = downloads?.entryKeys[entry.id]
+        let playable = player.canPlay(entry)
+        let current = player.current?.entryId == entry.id
+        let status = self.status(key: key, playable: playable)
+        let saving = status == "保存中" ? ["audio", "video"].first { kind in key.flatMap { downloads?.record(key: $0, kind: kind) }?.state.inProgress == true } : nil
+        HStack(spacing: 10) {
+            if let mark = row.mark { CheckMark(on: mark) }
+            HStack(spacing: 10) {
+                if let number = row.number {
+                    Text("\(number)").font(.system(size: 12)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                        .foregroundStyle(current ? Theme.accent : Theme.faint).frame(width: 22)
+                }
+                SongArtworkTile(loader: artwork.rows, key: key, side: 78, corner: 7)
+                    .overlay {
+                        if current {
+                            RoundedRectangle(cornerRadius: 7).fill(.black.opacity(0.5))
+                            Image(systemName: player.isPlaying ? "speaker.wave.2.fill" : "speaker.fill").foregroundStyle(Theme.accent)
+                        }
+                    }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(entry.title.isEmpty ? "（無題）" : entry.title)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(current ? Theme.accent : (playable ? Theme.text : Theme.muted))
+                        .lineLimit(1)
+                    HStack(spacing: 8) {
+                        if let detail = row.detail ?? entry.duration.flatMap({ $0 > 0 ? formatTime($0) : nil }) {
+                            Text(detail).foregroundStyle(Theme.muted).truncationMode(.head) // 長い経路は、末尾（曲があるリスト）を残す
+                        }
+                        if let status { Text(status).foregroundStyle(Theme.warning).layoutPriority(1) }
+                        if let saving, let key, let downloads { DownloadProgressView(downloads: downloads, recordId: "\(key)|\(saving)") }
+                    }
+                    .font(.system(size: 12)).monospacedDigit().lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(perform: tap)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+
+            if row.mark == nil {
+                Button(action: showMenu) {
+                    Image(systemName: "ellipsis").foregroundStyle(Theme.muted).frame(width: 44, height: 44).contentShape(Rectangle()).popupAnchor(anchor)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("曲のメニュー")
+            }
+        }
+        .frame(minHeight: 64)
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 8))
+        .listRowBackground(current ? Theme.currentRow : Theme.background)
+        .listRowSeparatorTint(Theme.rowLine)
+        .onAppear { if DemoOnce.take("FavecusDemoMenu") { DemoOnce.after(showMenu) } }
+    }
+}
+
+struct DownloadProgressView: View {
     @ObservedObject var downloads: DownloadService
     let recordId: String
 
     var body: some View {
         if let value = downloads.progress[recordId] {
-            ProgressView(value: value).tint(Theme.accent).frame(width: 44)
+            ProgressView(value: value).tint(Theme.accent).frame(width: 60)
         } else {
             ProgressView().controlSize(.mini)
         }
-    }
-}
-
-private struct RowLayout: View {
-    let number: Int?
-    let title: String
-    /// 2行目（PC版と同じ：長さ・動画ID・パート）。
-    let meta: String
-    /// 保存の状態の補足（保存中・失敗など。なければnil）。
-    let status: String?
-    let image: UIImage?
-    let current: Bool
-    let playing: Bool
-    let dimmed: Bool
-    /// 保存済み（PC版と同じ「DL済み」の印）。
-    let saved: Bool
-    let progressDownloads: DownloadService?
-    let progressRecordId: String?
-    let actions: () -> [RowAction]
-    let tap: () -> Void
-    /// 検索結果の行の、所属リストの経路。
-    var context: String? = nil
-    var placeCount: Int? = nil
-    var showPlaces: () -> Void = {}
-    var onOpenContext: (() -> Void)? = nil
-    @State private var pendingAction: RowAction?
-    @State private var confirmingAction: RowAction?
-    @State private var showActions = false
-
-    var body: some View {
-        HStack(spacing: 8) {
-            if let number {
-                Text(String(format: "%02d", number))
-                    .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(current ? Theme.accent : Theme.faint)
-                    .frame(width: 20, alignment: .trailing)
-            }
-            ZStack {
-                ArtworkTile(image: image, side: 60)
-                if current {
-                    Color.black.opacity(0.5).clipShape(RoundedRectangle(cornerRadius: 5))
-                    Image(systemName: playing ? "speaker.wave.2.fill" : "speaker.fill").foregroundStyle(Theme.accent)
-                }
-            }
-            .frame(width: 60, height: 34)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: tap)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title.isEmpty ? "（無題）" : title)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(current ? Theme.accent : (dimmed ? Theme.muted : Theme.text))
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .onTapGesture(perform: tap)
-                HStack(spacing: 6) {
-                    if saved {
-                        Text("DL済み")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(Theme.mint)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .overlay(RoundedRectangle(cornerRadius: 3).stroke(Theme.mint.opacity(0.7), lineWidth: 1))
-                            .fixedSize()
-                    }
-                    Text(meta)
-                        .font(.system(size: 10))
-                        .foregroundStyle(Theme.faint)
-                        .lineLimit(1)
-                    if let status {
-                        Text(status)
-                            .font(.system(size: 10))
-                            .foregroundStyle(Theme.warning)
-                            .lineLimit(1)
-                    }
-                    if let progressDownloads, let progressRecordId {
-                        DownloadProgressView(downloads: progressDownloads, recordId: progressRecordId)
-                    }
-                    if let placeCount {
-                        Button(action: showPlaces) {
-                            Text("\(placeCount)リスト")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(Theme.accent)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .overlay(Capsule().stroke(Theme.accent.opacity(0.55), lineWidth: 1))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.borderless)
-                        .fixedSize()
-                        .accessibilityLabel("この曲があるリスト（\(placeCount)件）")
-                    }
-                }
-                .contentShape(Rectangle())
-                .onTapGesture(perform: tap)
-                if let context {
-                    if let onOpenContext {
-                        Button(action: onOpenContext) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "folder").font(.system(size: 9))
-                                Text(context).font(.system(size: 10)).lineLimit(1).truncationMode(.head)
-                            }
-                            .foregroundStyle(Theme.mint)
-                            .padding(.vertical, 2)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("所属リスト \(context) を開く")
-                    } else {
-                        Text(context).font(.system(size: 10)).foregroundStyle(Theme.mint).lineLimit(1).truncationMode(.head) // 長いときは、末尾（曲があるリスト）を残す
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button { showActions = true } label: {
-                Image(systemName: "ellipsis").foregroundStyle(Theme.muted).frame(width: 44, height: 44).contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("曲のメニュー")
-        }
-        .padding(.vertical, 3)
-        .listRowBackground(current ? Theme.currentRow : Theme.background)
-        .listRowSeparatorTint(Theme.rowLine)
-        .sheet(isPresented: $showActions, onDismiss: {
-            let selected = pendingAction
-            pendingAction = nil
-            guard let selected else { return }
-            if selected.confirmMessage != nil {
-                confirmingAction = selected
-            } else {
-                selected.run()
-            }
-        }) {
-            SongActionSheet(title: title, subtitle: meta, image: image, actions: actions()) { pendingAction = $0 }
-        }
-        .confirmationDialog(
-            confirmingAction?.confirmMessage ?? "",
-            isPresented: Binding(get: { confirmingAction != nil }, set: { if !$0 { confirmingAction = nil } }),
-            titleVisibility: .visible
-        ) {
-            if let target = confirmingAction {
-                Button(target.title, role: target.destructive ? .destructive : nil) {
-                    target.run()
-                    confirmingAction = nil
-                }
-            }
-            Button("キャンセル", role: .cancel) { confirmingAction = nil }
-        }
-        .onAppear { if DemoMenu.take() { showActions = true } }
-    }
-}
-
-/// 長さ・動画ID・パートの2行目（PC版と同じ）。
-private func metaText(for entry: EntryItem) -> String {
-    var parts: [String] = []
-    if let duration = entry.duration, duration > 0 {
-        let total = Int(duration)
-        parts.append(total >= 3600 ? String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60) : String(format: "%02d:%02d", total / 60, total % 60))
-    }
-    if let id = entry.videoId { parts.append(id) }
-    if let part = entry.part { parts.append("P\(part)") }
-    return parts.isEmpty ? (entry.type == "bilibili" ? "Bilibili" : "ローカル") : parts.joined(separator: " · ")
-}
-
-private struct LocalSongRow: View {
-    @EnvironmentObject private var observer: ServicesObserver
-    let entry: EntryItem
-    let scope: String
-    let number: Int?
-    let context: String?
-    @ObservedObject var player: PlaybackEngine
-    let artwork: ArtworkStore
-    let key: String?
-    var onRemove: (() -> Void)?
-    var extra: () -> [RowAction] = { [] }
-    var placeCount: Int? = nil
-    var showPlaces: () -> Void = {}
-    var onOpenContext: (() -> Void)? = nil
-
-    private func buildActions(playable: Bool) -> [RowAction] {
-        var actions: [RowAction] = []
-        if playable { actions.append(RowAction(icon: "play.fill", title: "再生") { OpenPlayer.request(after: 0.45); Task { await player.play(entryId: entry.id, scope: scope) } }) }
-        if playable { actions.append(contentsOf: queueActions(entry: entry, scope: scope, player: player)) }
-        if let favorite = player.favoriteAction(key: key) { actions.append(favorite) }
-        if let placeCount {
-            actions.append(RowAction(icon: "list.bullet", title: "この曲があるリスト（\(placeCount)件）", run: showPlaces))
-        }
-        actions.append(contentsOf: extra())
-        if let fileURL = player.localFile(for: entry) {
-            actions.append(RowAction(icon: "square.and.arrow.up", title: "共有・ファイルに保存", shares: [.init(label: "ファイル", source: fileURL)]) {})
-        }
-        if let onRemove { actions.append(RowAction(icon: "minus.circle", title: "このリストから外す", destructive: true, run: onRemove)) }
-        return actions
-    }
-
-    var body: some View {
-        let _ = observer
-        _ = player.favoriteRevision // お気に入りが変わったら、表示を更新する
-        let playable = player.canPlay(entry)
-        return RowLayout(number: number, title: entry.title, meta: metaText(for: entry), status: playable ? nil : "この端末にファイルがありません", image: artwork.thumbnailImage(for: key),
-                         current: player.current?.entryId == entry.id, playing: player.isPlaying, dimmed: !playable, saved: false, progressDownloads: nil, progressRecordId: nil,
-                         actions: { buildActions(playable: playable) },
-                         tap: { Task { await player.play(entryId: entry.id, scope: scope) } },
-                         context: context, placeCount: placeCount, showPlaces: showPlaces, onOpenContext: onOpenContext)
-    }
-}
-
-private struct BiliSongRow: View {
-    @EnvironmentObject private var observer: ServicesObserver
-    let entry: EntryItem
-    let scope: String
-    let number: Int?
-    let context: String?
-    @ObservedObject var player: PlaybackEngine
-    let downloads: DownloadService
-    let artwork: ArtworkStore
-    var onRemove: (() -> Void)?
-    var extra: () -> [RowAction] = { [] }
-    var placeCount: Int? = nil
-    var showPlaces: () -> Void = {}
-    var onOpenContext: (() -> Void)? = nil
-
-    private var key: String? { downloads.entryKeys[entry.id] }
-    private func record(_ kind: String) -> DeviceMediaRecord? { key.flatMap { downloads.record(key: $0, kind: kind) } }
-
-    private func statusText(key: String?, audio: DeviceMediaRecord?, video: DeviceMediaRecord?) -> String? {
-        if audio?.state.inProgress == true || video?.state.inProgress == true { return "保存中" }
-        return key.flatMap { downloads.problemStatus(key: $0) }
-    }
-
-    private func buildActions() -> [RowAction] {
-        var result = [RowAction(icon: "play.fill", title: "再生") { OpenPlayer.request(after: 0.45); Task { await player.play(entryId: entry.id, scope: scope) } }]
-        if player.canPlay(entry) { result.append(contentsOf: queueActions(entry: entry, scope: scope, player: player)) }
-        if let favorite = player.favoriteAction(key: key) { result.append(favorite) }
-        if let placeCount {
-            result.append(RowAction(icon: "list.bullet", title: "この曲があるリスト（\(placeCount)件）", run: showPlaces))
-        }
-        if let key {
-            for (kind, label) in [("audio", "音声"), ("video", "動画")] {
-                let state = record(kind)?.state
-                if state?.inProgress != true && state != .completed && downloads.covered(key: key, kind: kind) { continue }
-                if state?.inProgress == true {
-                    result.append(RowAction(icon: "xmark.circle", title: "\(label)の保存を取り消す", destructive: true) { downloads.cancel(key: key, kind: kind) })
-                } else if state == .completed {
-                    result.append(RowAction(
-                        icon: "trash",
-                        title: "\(label)の保存を削除",
-                        destructive: true,
-                        confirmMessage: "この端末に保存した\(label)データを削除しますか？曲やプレイリストは消えません。"
-                    ) { Task { await downloads.remove(key: key, kind: kind) } })
-                } else {
-                    result.append(RowAction(icon: kind == "video" ? "film" : "arrow.down.circle", title: kind == "video" ? "動画を保存（\(DownloadService.preferredHeight)p）" : "\(label)を保存") { downloads.save(entry: entry, kind: kind) })
-                }
-            }
-        }
-        result.append(contentsOf: extra())
-        if let key {
-            let choices = ShareChoice.choices(video: downloads.savedFile(key: key, kind: "video"), audio: downloads.savedFile(key: key, kind: "audio"))
-            if !choices.isEmpty {
-                result.append(RowAction(icon: "square.and.arrow.up", title: "共有・ファイルに保存", shares: choices) {})
-            }
-        }
-        if let onRemove { result.append(RowAction(icon: "minus.circle", title: "このリストから外す", destructive: true, run: onRemove)) }
-        return result
-    }
-
-    var body: some View {
-        let _ = observer // 保存状態・サムネイル変更（300ms間引き）のみ購読し、DL進捗による全行再描画を防ぐ
-        _ = player.favoriteRevision // お気に入りが変わったら、表示を更新する
-        let entryKey = key
-        let audio = entryKey.flatMap { downloads.record(key: $0, kind: "audio") }
-        let video = entryKey.flatMap { downloads.record(key: $0, kind: "video") }
-        let saved = audio?.state == .completed || video?.state == .completed
-        let activeKind = audio?.state.inProgress == true ? "audio" : (video?.state.inProgress == true ? "video" : nil)
-        let activeRecordId = activeKind.flatMap { kind in entryKey.map { "\($0)|\(kind)" } }
-        return RowLayout(number: number, title: entry.title, meta: metaText(for: entry), status: statusText(key: entryKey, audio: audio, video: video), image: artwork.thumbnailImage(for: entryKey),
-                         current: player.current?.entryId == entry.id, playing: player.isPlaying, dimmed: false, saved: saved,
-                         progressDownloads: activeRecordId == nil ? nil : downloads,
-                         progressRecordId: activeRecordId,
-                         actions: { buildActions() },
-                         tap: { Task { await player.play(entryId: entry.id, scope: scope) } },
-                         context: context, placeCount: placeCount, showPlaces: showPlaces, onOpenContext: onOpenContext)
     }
 }
 
@@ -620,11 +310,7 @@ extension Notification.Name {
     static let openFullPlayer = Notification.Name("FavecusOpenFullPlayer")
 }
 
-/// 再生ボタン（プレイリストの再生・シャッフル、曲の「…」の再生）を押したとき、再生画面を大きく開く。曲の行のタップでは開かない。
-/// 「…」の画面が閉じきる前に開くと、表示がぶつかるため、少し待てる。
+/// リストの再生・シャッフルのボタンを押したとき、再生画面を開く。曲の行を押したときは開かない。
 enum OpenPlayer {
-    static func request(after delay: TimeInterval = 0) {
-        if delay <= 0 { NotificationCenter.default.post(name: .openFullPlayer, object: nil); return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { NotificationCenter.default.post(name: .openFullPlayer, object: nil) }
-    }
+    static func request() { NotificationCenter.default.post(name: .openFullPlayer, object: nil) }
 }

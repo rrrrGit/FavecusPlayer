@@ -151,7 +151,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     private nonisolated(unsafe) var pipContinueTask: Task<Void, Never>?
     private var pendingPiPContinuationAfterLoad = false
     /// PiP 終了直後に AVKit から遅延 pause が届く揺れに対する継続保護の待機間隔（テストで短縮可）。
-    var pipContinueDelaysNanoseconds: [UInt64] = [120_000_000, 280_000_000]
+    var pipContinueDelaysNanoseconds: [UInt64] = [120_000_000, 280_000_000, 600_000_000]
     struct ShuffleSignature: Equatable {
         let active: Bool
         let ledger: String
@@ -240,9 +240,14 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         }
     }
 
-    /// PiP 終了時に音声を継続してよいか（再生中の曲があり、明示的な一時停止・末尾停止・起動直後復元待ちではない）。
+    /// PiP 終了時に音声を継続してよいか（再生中の曲が読み込まれているか準備中であり、明示的な一時停止・末尾停止・起動直後復元待ちではない）。
     var canContinueAfterPiPStop: Bool {
-        current != nil && !explicitlyPaused && !endedAtTail && !restoredPending
+        current != nil && !explicitlyPaused && !endedAtTail && !restoredPending && (isPreparing || (loadedSession == playSession && loadedSession != 0))
+    }
+
+    /// アプリ側で一時停止したあと、PiP の ▶ で再開したときは、明示的な一時停止を解除する（PiP はエンジンの resume を通らない）。
+    func noteResumedFromPiP() {
+        if explicitlyPaused, isPictureInPictureActive, isPlaying { explicitlyPaused = false }
     }
 
     func cancelPiPContinuation() {
@@ -515,7 +520,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     @discardableResult
     func setFavorite(key: String?, _ value: Bool) -> Bool {
         guard favorites.set(key, value) else {
-            message = "この曲は、まだ識別できないため、お気に入りにできません。"
+            message = "この曲は、まだお気に入りに追加できません。少し待ってから、もう一度お試しください。"
             return false
         }
         return true
@@ -541,12 +546,6 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
             _ = self.setFavorite(key: key, !self.isFavorite(key: key))
             self.refresh()
         }
-    }
-
-    func favoriteAction(key: String?) -> RowAction? {
-        guard let key else { return nil }
-        let on = isFavorite(key: key)
-        return RowAction(icon: on ? "heart.slash" : "heart", title: on ? "お気に入りから外す" : "お気に入りにする") { [weak self] in self?.setFavorite(key: key, !on) }
     }
 
     /// 曲の再生回数のキー：Bilibiliは同期用メディアキー、ローカルは「local:ファイル名」。計算済みキャッシュがある曲は JSC 呼び出しを省く。
@@ -883,6 +882,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
                   !fileName.contains("/"),
                   !fileName.contains("\\"),
                   !fileName.contains("..") else {
+                cancelPiPContinuation()
                 videoMode = false
                 onMediaReleased?()
                 return
@@ -897,6 +897,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
             }
         } else {
             guard let provider else {
+                cancelPiPContinuation()
                 videoMode = false
                 onMediaReleased?()
                 return
@@ -908,6 +909,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
             catch {
                 guard mine == generation else { return }
                 isPreparing = false
+                cancelPiPContinuation()
                 videoMode = false
                 onMediaReleased?()
                 onlineFailed(error)

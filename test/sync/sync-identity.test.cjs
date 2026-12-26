@@ -116,7 +116,26 @@ test('IDs created by this app are UUIDs, so independent libraries need no re-key
   assert.deepEqual(AuditIds([{ id: 'a'.repeat(36), entries: [{ id: randomUUID(), mediaId: 'b'.repeat(36) }] }]), { lists: 1, entries: 0, media: 1, total: 2 });
 });
 
-test('every shared src module is listed in the iOS workflow paths so core edits always trigger iOS verification', () => {
-  const workflow = fs.readFileSync(path.resolve(__dirname, '../../.github/workflows/ios.yml'), 'utf8');
+test('every shared src module and iOS CI script dependency is listed in the iOS workflow paths', () => {
+  const root = path.resolve(__dirname, '../..');
+  const workflow = fs.readFileSync(path.join(root, '.github/workflows/ios.yml'), 'utf8');
   for (const file of Object.values(MODULES).filter(name => name.startsWith('src/'))) assert.ok(workflow.includes(`"${file}"`), `${file} が .github/workflows/ios.yml の paths にありません`);
+  const seen = new Set();
+  const walk = rel => {
+    const norm = rel.replace(/\\/g, '/');
+    if (seen.has(norm)) return;
+    seen.add(norm);
+    const full = path.join(root, norm);
+    if (!fs.existsSync(full)) return;
+    const text = fs.readFileSync(full, 'utf8');
+    for (const match of text.matchAll(/require\(['"](\.[^'"]+)['"]\)/g)) {
+      let target = path.relative(root, path.resolve(path.dirname(full), match[1]));
+      if (!fs.existsSync(path.join(root, target))) {
+        for (const ext of ['.cjs', '.js', '.json']) if (fs.existsSync(path.join(root, target + ext))) { target += ext; break; }
+      }
+      walk(target);
+    }
+  };
+  for (const script of ['scripts/make-test-archive.cjs', 'scripts/fake-supabase-server.cjs', 'scripts/cross-device-driver.cjs', 'scripts/verify-ios-export.cjs', 'scripts/demo-library.cjs']) walk(script);
+  for (const file of [...seen].filter(name => name.startsWith('src/'))) assert.ok(workflow.includes(`"${file}"`), `${file} が .github/workflows/ios.yml の paths にありません`);
 });

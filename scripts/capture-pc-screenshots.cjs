@@ -207,13 +207,12 @@ function MakeMockPreviewJs(demoIds) {
   const demoIds = ${JSON.stringify(demoIds)};
   const statsData = ${JSON.stringify(statsData)};
 
-  const makeArtwork = (seedText, variant) => {
+  const makeArtwork = seedText => {
     let h = 0;
     for (const c of String(seedText || 'favecus')) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-    const cover = variant === 'cover';
     const canvas = document.createElement('canvas');
-    canvas.width = cover ? 300 : 128;
-    canvas.height = cover ? 300 : 72;
+    canvas.width = 320;
+    canvas.height = 180;
     const g = canvas.getContext('2d');
     const hue = h % 360;
     const grad = g.createLinearGradient(0, 0, canvas.width, canvas.height);
@@ -226,11 +225,11 @@ function MakeMockPreviewJs(demoIds) {
     g.arc(canvas.width * 0.78, canvas.height * 0.25, canvas.height * 0.34, 0, Math.PI * 2);
     g.fill();
     g.fillStyle = 'rgba(255,255,255,0.88)';
-    g.font = cover ? 'bold 84px sans-serif' : 'bold 34px sans-serif';
+    g.font = 'bold 84px sans-serif';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.fillText('♫', canvas.width / 2, canvas.height / 2);
-    return canvas.toDataURL(cover ? 'image/jpeg' : 'image/png', 0.88);
+    return canvas.toDataURL('image/jpeg', 0.88);
   };
 
   const post = async (name, ...args) => {
@@ -273,7 +272,7 @@ function MakeMockPreviewJs(demoIds) {
   window.favecusApp = {
     state: () => post('state'),
     action: action => post('action', action),
-    entryThumbnail: async (playlistId, entryId, scope, variant) => makeArtwork(entryId, variant),
+    entryThumbnail: async (_playlistId, entryId) => makeArtwork(entryId),
     accounts: async () => ({ bilibili: { loggedIn: true, name: 'Favecus Demo' } }),
     listViewSet: async (id, view) => {
       const EV = window.FavecusEntryView;
@@ -365,7 +364,9 @@ function MakeMockPreviewJs(demoIds) {
     openDownloads: async () => {},
     revealSavedFile: async () => true,
     duplicateAudioSummary: async () => ({ count: 2, bytes: 8.4 * 1048576 }),
-    organizeAudio: async () => ({ candidates: 2, removed: 2, skipped: 0, freedBytes: 8.4 * 1048576 }),
+    organizeAudio: async () => '2件を整理しました。',
+    unusedDownloadsSummary: async () => ({ count: 3, bytes: 52428800, held: 0 }),
+    organizeUnusedDownloads: async () => '3件を整理しました。',
     autoDownloadsGet: async () => ({}),
     autoDownloadsSet: async () => ({}),
     resolveURL: async url => ({
@@ -398,6 +399,7 @@ function MakeMockPreviewJs(demoIds) {
     queueInsert: async () => {},
     videoFullscreen: async () => false,
     play: async () => {},
+    playInParent: async () => {},
     shufflePlay: async () => {},
     playEverything: async () => {},
     autoPlay: async () => {},
@@ -708,7 +710,7 @@ async function RunCapture(outDir, chromePath) {
     await Eval(cdp, `$('home-query').value = 'ピアノ'; $('home-query').dispatchEvent(new Event('input'));`);
     await WaitFor(cdp, `document.querySelectorAll('.home-result').length > 0`);
     await Snap(cdp, outDir, '02-home-search', 400);
-    await Eval(cdp, `$('home-search-clear').click();`);
+    await Eval(cdp, `$('home-query').value = ''; $('home-query').dispatchEvent(new Event('input'));`);
 
     // 3. プレイリスト画面（階層と子プレイリストあり）
     await Eval(cdp, `OpenPlaylist(${JSON.stringify(workId)})`);
@@ -736,7 +738,7 @@ async function RunCapture(outDir, chromePath) {
       });
       window.__demoEmit({
         type: 'thumbnail',
-        value: { image: window.__demoMakeArtwork(cur.id, 'cover'), pending: false }
+        value: { image: window.__demoMakeArtwork(cur.id), pending: false }
       });
       window.__demoEmit({
         type: 'playback',
@@ -776,72 +778,55 @@ async function RunCapture(outDir, chromePath) {
     await Snap(cdp, outDir, '05-playlist-select', 350);
     await Eval(cdp, `SetSelectionMode(false);`);
 
+    // 6. その場で開くポップアップ（どれも、押したボタンのすぐ下に出る）
+    const popups = [
+      ['06-popup-view', `$('view-open').click()`],
+      ['06b-popup-song', `document.querySelectorAll('#entries .entry-more')[1].click()`],
+      ['06c-popup-save-song', `{ const e = List().entries[1]; SaveEntryPopup({ playlistId: List().id, entryId: e.id, entryURL: e.url }, $('transport-more')); }`],
+      ['06d-popup-list', `$('list-menu').click()`],
+      ['06e-popup-lock', `$('list-lock').click()`],
+      ['06f-popup-new-list', `$('new-list').click()`],
+      ['06g-popup-transport', `$('transport-more').click()`]
+    ];
+    for (const [name, open] of popups) {
+      await Eval(cdp, open);
+      await WaitFor(cdp, `!!document.querySelector('.popup')`);
+      await Snap(cdp, outDir, name, 350);
+      await Eval(cdp, `ClosePopup()`);
+    }
+
     // モーダル群は内容全体を見やすくするため高さを 960 に拡張する
     await SetViewport(cdp, 1280, 960);
     const closeModal = `if ($('modal').open) CloseModal();`;
 
-    // 6. 曲の表示モーダル
-    await Eval(cdp, `ViewSettings();`);
-    await WaitFor(cdp, `$('modal').open && $('modal-title').textContent.includes('並べ替え')`);
-    await Snap(cdp, outDir, '06-view-options', 250);
-    await Eval(cdp, closeModal);
-
-    // 7. URLから追加モーダル
-    await Eval(cdp, `AddURL();`);
-    await WaitFor(cdp, `$('modal').open && $('modal-title').textContent.includes('URLから追加')`);
-    await Snap(cdp, outDir, '07-add-url', 250);
-    await Eval(cdp, closeModal);
-
-    // 8. 動画・音声の保存モーダル
-    await Eval(cdp, `DownloadsDialog();`);
-    await WaitFor(cdp, `$('modal').open && ($('download-estimate')?.textContent || '').includes('追加の保存容量')`);
-    await Snap(cdp, outDir, '08-downloads', 250);
-    await Eval(cdp, closeModal);
-
-    // 10. 設定・連携トップ
-    await Eval(cdp, `Settings();`);
-    await WaitFor(cdp, `$('modal').open && $('modal-title').textContent.includes('設定・連携') && ($('bili-account-state')?.textContent || '').includes('ログイン済み')`);
-    await Snap(cdp, outDir, '10-settings', 250);
-
-    // 11. キーコンフィグ（メディアキー ON/OFF 含む）
-    await Eval(cdp, `KeySettings();`);
-    await WaitFor(cdp, `$('modal').open && !!$('media-keys-enabled')`);
-    await Snap(cdp, outDir, '11-settings-keys', 250);
-
-    // 12. 再生統計（上部）
-    await Eval(cdp, `StatsSettings();`);
-    await WaitFor(cdp, `$('modal').open && $('modal-title').textContent.includes('再生統計') && !!$('stat-all')`);
-    await Snap(cdp, outDir, '12-settings-stats', 300);
-
-    // 12b. 再生統計（月ごとの再生時間グラフ）
-    await Eval(cdp, `(() => {
-      const body = $('modal-body');
-      const heading = [...body.querySelectorAll('.stat-heading')].find(h => h.textContent.includes('再生時間'));
-      if (heading) body.scrollTop = Math.max(0, heading.offsetTop - 20);
-      else body.scrollTop = body.scrollHeight / 2;
-    })()`);
-    await Snap(cdp, outDir, '12b-settings-stats-time', 250);
-
-    // 13-24. その他の設定モーダル一式
+    // 7-24. 追加・保存・設定の各画面：[ファイル名, 開き方, 準備ができた印]
+    const text = value => `$('modal').open && $('modal-body').textContent.includes(${JSON.stringify(value)})`;
     const modals = [
-      ['13-settings-playback', 'PlaybackSettings()', `$('modal').open && !!$('playback-source')`, 250],
-      ['13b-settings-downloads', 'DownloadSettings()', `$('modal').open && !!$('merge-audio-video')`, 250],
-      ['14-settings-discord', 'DiscordSettings()', `$('modal').open && !!$('discord-enabled')`, 250],
-      ['15-settings-taskbar', 'TaskbarSettings()', `$('modal').open && !!$('taskbar-embed')`, 250],
-      ['16-settings-sync', 'SyncSettings()', `$('modal').open && ($('sync-state')?.textContent || '').includes('同期：')`, 250],
-      ['17-settings-autolist', 'AutoListSettings()', `$('modal').open && !!$('auto-min')`, 250],
-      ['18-settings-audit', 'AuditSettings()', `$('modal').open && ($('modal-body')?.textContent || '').includes('重複')`, 250],
-      ['19-settings-output', 'OutputSettings()', `$('modal').open && !!$('output-select')`, 250],
-      ['20-settings-trash', 'TrashSettings()', `$('modal').open && ($('modal-body')?.textContent || '').includes('懐かしの')`, 250],
-      ['21-settings-transfer', 'Transfer()', `$('modal').open && !!$('export-information')`, 250],
-      ['22-settings-words', 'TitleWordsSettings()', `$('modal').open && !!$('title-word-list')`, 250],
-      ['23-settings-shuffle', 'ShuffleSettings()', `$('modal').open && !!$('weighted-shuffle')`, 250],
-      ['24-settings-release', 'ReleaseSettings()', `$('modal').open && !!$('release-drive-url')`, 250]
+      ['07-add-url', 'AddURL()', text('BilibiliのURL')],
+      ['07b-add-existing', 'ExistingTracks()', text('曲を選択')],
+      ['07c-add-files', 'AddLocalFiles()', text('アプリの中へコピーします')],
+      ['08-downloads', 'DownloadsDialog()', text('空き容量')],
+      ['09-move-list', `MovePlaylist(${JSON.stringify(focusId)})`, text('いちばん上の階層')],
+      ['10-settings', 'Settings()', text('Favecus Demo')],
+      ['11-settings-bilibili', 'BilibiliSettings()', text('Favecus Demo')],
+      ['12-settings-sync', 'SyncSettings()', text('最後の同期')],
+      ['13-settings-discord', 'DiscordSettings()', text('Application ID')],
+      ['14-settings-playback', 'PlaybackSettings()', text('音の出力先')],
+      ['15-settings-downloads', 'DownloadSettings()', text('8.4 MB')],
+      ['16-settings-display', 'DisplaySettings()', text('プレイリスト欄の幅')],
+      ['17-settings-keys', 'KeySettings()', text('メディアキー')],
+      ['18-settings-stats', 'StatsSettings()', text('月ごと')],
+      ['19-settings-autolist', 'AutoListSettings()', text('よく聴く曲')],
+      ['20-settings-words', 'TitleWordsSettings()', text('ニコカラ')],
+      ['21-settings-audit', 'AuditSettings()', text('ファイルが見つからない曲')],
+      ['22-settings-transfer', 'Transfer()', text('プレイリストだけ')],
+      ['23-settings-trash', 'TrashSettings()', text('懐かしの')],
+      ['24-settings-release', 'ReleaseSettings()', text('配布先のURL')]
     ];
-    for (const [name, expr, readyPred, waitMs] of modals) {
-      await Eval(cdp, expr);
+    for (const [name, expr, readyPred] of modals) {
+      await Eval(cdp, `${expr}; 0`);
       await WaitFor(cdp, readyPred);
-      await Snap(cdp, outDir, name, waitMs);
+      await Snap(cdp, outDir, name, 250);
     }
 
     await Eval(cdp, closeModal);

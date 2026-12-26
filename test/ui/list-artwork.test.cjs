@@ -2,10 +2,12 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
-const { ListArtwork } = require('../../src/ui/list-artwork.js');
-const { Thumbnails, SmallImage, CoverImage, CropRectForFocus, SmartFocus, FlatScore, IsFlatScore, IsPoorScore, FrameQuality, CandidateStages, CandidateSeconds, COVER_BONUS } = require('../../src/core/media/thumbnail.cjs');
-const { LoadCascade, DetectAnimeFaces, DetectCenterPillarbox, FaceBonus, FaceFocus, DetectPortraitHint } = require('../../src/core/media/anime-face.cjs');
+const { ListArtwork, ShowsWhole } = require('../../src/ui/list-artwork.js');
+const { Thumbnails, SmallImage, FlatScore, IsFlatScore, IsPoorScore, FrameQuality } = require('../../src/core/media/thumbnail.cjs');
+const { ScenePicks } = require('../../src/core/media/scene-picks.cjs');
+const { LoadCascade, DetectAnimeFaces, FaceBonus } = require('../../src/core/media/anime-face.cjs');
 const flush = () => new Promise(setImmediate);
 const png = fs.readFileSync(path.join(__dirname, '../../build/music.png'));
 const art = 'data:image/png;base64,aWNvbg==';
@@ -29,6 +31,25 @@ test('reset and background changes discard stale artwork and resume only current
   h.list.SetEnabled(true); await flush(); assert.equal(h.requested.at(-1), 'new');
   h.pending.shift()('https://untrusted.test/image.png'); await flush(); assert.equal(h.images[0].src, 'music.png');
 });
+test('the 16:9 frame is filled only while most of the image stays visible', () => {
+  for (const [width, height] of [[1920, 1080], [320, 200], [1146, 717], [300, 200], [1000, 480]]) assert.equal(ShowsWhole(width, height), false, `${width}x${height}`);
+  for (const [width, height] of [[256, 256], [320, 240], [180, 320], [1920, 800], [0, 0], [0, 100], [100, 0]]) assert.equal(ShowsWhole(width, height), true, `${width}x${height}`);
+  const h = ArtworkHarness(), image = h.images[0], marks = [];
+  image.classList = { toggle: (name, value) => marks.push([name, value]) };
+  image.naturalWidth = 256; image.naturalHeight = 256; image.onload();
+  image.naturalWidth = 320; image.naturalHeight = 180; image.onload();
+  assert.deepEqual(marks, [['whole', true], ['whole', false]], '画像が替わるたびに決め直す');
+});
+test('the shared music icon is never cropped by the 16:9 frames of the lists', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../../src/ui/style.css'), 'utf8').replace(/\r\n/g, '\n');
+  const whole = css.match(/:is\(([^)]*)\):is\(\.whole,\[src="music\.png"\]\) \{\n  object-fit: contain;/);
+  const frames = [...css.matchAll(/^(\.[\w-]+) \{\n([^}]*)\}/gm)].filter(([, name, rules]) => /-(?:cover|thumb)$/.test(name) && /object-fit: cover;/.test(rules));
+  assert.deepEqual(frames.map(([, name]) => name).sort(), whole[1].split(',').sort());
+  for (const [, name, rules] of frames) {
+    const [, width, height] = rules.match(/width: (\d+)px;\n  height: (\d+)px;/) || rules.match(/aspect-ratio: (\d+)\/(\d+);/);
+    assert.ok(Math.abs(width / height / (16 / 9) - 1) < 0.02, `${name} は 16:9`);
+  }
+});
 test('small artwork keeps image proportions within 320px and handles an undecodable image', () => {
   let resized;
   const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
@@ -36,21 +57,12 @@ test('small artwork keeps image proportions within 320px and handles an undecoda
   assert.ok(SmallImage(art, native).startsWith('data:image/jpeg;base64,')); assert.equal(resized.width, 320); assert.equal(resized.height, 180);
   assert.equal(SmallImage(art, { createFromDataURL: () => ({ isEmpty: () => true }) }), null);
 });
-test('cover art always crops fixed center square and Thumbnails caches a single preview per track', async () => {
-  const calls = [], jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
-  const native = { createFromDataURL: () => ({ isEmpty: () => false, getSize: () => ({ width: 1920, height: 1080 }),
-    crop: rect => { calls.push(['crop', rect]); return { resize: options => { calls.push(['resize', options]); return { toJPEG: quality => { calls.push(['jpeg', quality]); return jpeg; } }; } }; } }) };
-  assert.ok(CoverImage(art, native).startsWith('data:image/jpeg;base64,'));
-  assert.deepEqual(calls[0], ['crop', { x: 420, y: 0, width: 1080, height: 1080 }]); assert.equal(calls[1][1].width, 300); assert.equal(calls[1][1].height, 300);
-  assert.equal(CoverImage(art, { createFromDataURL: () => ({ isEmpty: () => true }) }), null);
-  assert.equal(CoverImage(art, { createFromDataURL: () => ({ isEmpty: () => false, getSize: () => ({ width: 0, height: 0 }) }) }), null);
-  const small = { createFromDataURL: () => ({ isEmpty: () => false, getSize: () => ({ width: 100, height: 100 }), crop: () => ({ resize: o => { calls.push(['small', o]); return { toJPEG: () => jpeg }; } }) }) };
-  CoverImage(art, small); assert.equal(calls.at(-1)[1].width, 100, '元より大きくしない');
+test('Thumbnails caches a single preview per track', async () => {
   let resizedCount = 0;
   const thumbs = new Thumbnails({ Details: async () => ({ pic: 'https://i0.hdslb.com/a.png' }) }, async () => new Response(png), '', '', { resize: () => { resizedCount++; return 'preview-single'; } });
   const entry = { type: 'bilibili', videoId: 'BV1xx411c7mD' };
   assert.equal(await thumbs.GetPreview(entry), 'preview-single');
-  assert.equal(await thumbs.GetPreview(entry, () => true, 'cover'), 'preview-single');
+  assert.equal(await thumbs.GetPreview(entry, () => true), 'preview-single');
   assert.equal(await thumbs.GetPreview(entry), 'preview-single');
   assert.equal(resizedCount, 1, '1曲につき1系統のプレビューだけを生成・キャッシュする');
   assert.equal(thumbs.previews.size, 1);
@@ -69,42 +81,7 @@ test('flat (single-colour) images are detected, but real pictures and pictures w
   assert.equal(flat(i => i < 32 * 18 / 2 ? [200, 200, 200] : [40, 40, 40]), false, '明暗が2分された画像');
   assert.equal(IsFlatScore(FlatScore(Buffer.alloc(0))), false, '空の入力は一色とみなさない');
 });
-test('1:1 cover crop stays fixed at center even when off-center subject exists', () => {
-  const w = 64, h = 36;
-  const makePattern = side => {
-    const b = Buffer.alloc(w * h * 4);
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const o = (y * w + x) * 4;
-      const inLeft = side === 'left' && x >= 4 && x < 20 && y >= 4 && y < 20;
-      const inRight = side === 'right' && x >= 44 && x < 60 && y >= 4 && y < 20;
-      if (inLeft || inRight) {
-        const stripe = (x + y) % 2 === 0;
-        b[o] = stripe ? 150 : 60; b[o + 1] = stripe ? 190 : 80; b[o + 2] = stripe ? 235 : 140; b[o + 3] = 255;
-      } else {
-        b[o] = 28; b[o + 1] = 28; b[o + 2] = 32; b[o + 3] = 255;
-      }
-    }
-    return b;
-  };
-  const rect = CropRectForFocus(1920, 1080);
-  assert.deepEqual(rect, { x: 420, y: 0, width: 1080, height: 1080 });
-  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
-  const calls = [];
-  const makeNative = bitmap => ({
-    createFromDataURL: () => ({
-      isEmpty: () => false,
-      getSize: () => ({ width: 1920, height: 1080 }),
-      resize: () => ({ toBitmap: () => bitmap }),
-      crop: r => { calls.push(r); return { resize: () => ({ toJPEG: () => jpeg }) }; }
-    })
-  });
-  CoverImage(art, makeNative(makePattern('right')), { smart: false });
-  assert.equal(calls.at(-1).x, 420, '常に中央座標を切り抜く');
-  CoverImage(art, makeNative(makePattern('right')), { smart: true });
-  assert.equal(calls.at(-1).x, 420, 'smart 指定があっても中央の一定座標を切り抜く');
-});
-
-test('frame scoring penalizes credit screens and letterbox, prefers centered faces and detects portrait hint', () => {
+test('frame scoring penalizes credit screens and letterbox, and faces in the middle count more', () => {
   // 黒背景＋白文字のスタッフロール様フレームは鮮明な通常フレームより大幅減点される
   const credit = Buffer.alloc(64 * 36 * 4);
   const scene = Buffer.alloc(64 * 36 * 4);
@@ -139,95 +116,8 @@ test('frame scoring penalizes credit screens and letterbox, prefers centered fac
   const centered = FaceBonus([{ w: 0.22, cx: 0.50, neighbors: 12, clarity: 1.0 }]);
   const edgeFace = FaceBonus([{ w: 0.22, cx: 0.90, neighbors: 12, clarity: 1.0 }]);
   assert.ok(centered > edgeFace * 1.4, '中央の顔が端で見切れる顔より大きく優遇される');
-
-  // 実写人物ヒント：中央の肌色＋輪郭には反応し、単色画像には0を返す
-  const portrait = Buffer.alloc(160 * 90 * 4);
-  for (let y = 0; y < 90; y++) for (let x = 0; x < 160; x++) {
-    const o = (y * 160 + x) * 4;
-    if (x >= 60 && x < 100 && y >= 18 && y < 58) {
-      const shade = ((x + y) % 2 === 0) ? 0 : -38;
-      portrait[o] = 135 + shade; portrait[o + 1] = 175 + shade; portrait[o + 2] = 225 + shade; portrait[o + 3] = 255;
-    } else {
-      portrait[o] = 35; portrait[o + 1] = 40; portrait[o + 2] = 55; portrait[o + 3] = 255;
-    }
-  }
-  assert.ok(DetectPortraitHint(portrait, 160, 90) > 5);
-  assert.equal(DetectPortraitHint(Buffer.alloc(160 * 90 * 4, 180), 160, 90), 0);
 });
-test('downloaded video improves only poor/missing covers by picking the highest-scoring frame, while online songs keep cover without videoshot', async () => {
-  const extracted = [];
-  const make = (flatSet, scores = {}, extra = {}) => new Thumbnails(
-    { Details: async () => ({ bvid: 'BV1xx411c7mD', pic: 'https://i0.hdslb.com/pic.png' }), Request: async () => { throw new Error('online videoshot must not be called'); } },
-    async () => new Response(png), '', '',
-    {
-      flat: data => flatSet.has(data),
-      score: data => scores[data] ?? 0,
-      extract: async (_file, seconds) => { extracted.push(seconds); return `f-${seconds}`; },
-      ...extra
-    }
-  );
-  const entry = { type: 'bilibili', videoId: 'BV1xx411c7mD', part: 1, duration: 200 };
-  // オンライン曲（file なし）：videoshot を呼ばず表紙をそのまま返す
-  assert.equal(await make(new Set(['flat'])).Improve(entry, 'flat'), 'flat');
-  assert.equal(extracted.length, 0);
-  // 後方互換（analyze 未指定）：ダウンロード済み動画でも正常な表紙なら動画抽出しない
-  assert.equal(await make(new Set(['flat'])).Improve(entry, 'real', '/dl/video.mp4'), 'real');
-  assert.equal(extracted.length, 0);
-  // 後方互換（analyze 未指定）：表紙が単色・暗転・未取得のとき、第1段階6候補から最高スコアの非フラットフレームを採用する
-  const best = await make(new Set(['flat', 'f-30']), { 'f-56': 25, 'f-82': 80, 'f-108': 40, 'f-134': 55, 'f-160': 35 }).Improve(entry, 'flat', '/dl/video.mp4');
-  assert.equal(best, 'f-82');
-  assert.deepEqual(extracted, [30, 56, 82, 108, 134, 160]);
-  extracted.length = 0;
-  const fromMissing = await make(new Set(['f-30']), { 'f-56': 10, 'f-82': 55, 'f-108': 90, 'f-134': 30, 'f-160': 20 }).Improve(entry, null, '/dl/video.mp4');
-  assert.equal(fromMissing, 'f-108');
-  // 全候補が一色なら元の画像を維持
-  assert.equal(await make(new Set(['flat', 'f-30', 'f-56', 'f-82', 'f-108', 'f-134', 'f-160'])).Improve(entry, 'flat', '/dl/video.mp4'), 'flat');
-
-  // 案A（analyze 指定）：顔あり表紙・中央ジャケット表紙は動画抽出しない
-  extracted.length = 0;
-  const makeAnalyze = table => make(new Set(), {}, {
-    analyze: data => table[data] || { flat: true, score: 0, hasFace: false, pillarbox: false }
-  });
-  assert.equal(await makeAnalyze({ coverFace: { flat: false, score: 110, hasFace: true, pillarbox: false } }).Improve(entry, 'coverFace', '/dl/v1.mp4'), 'coverFace');
-  assert.equal(extracted.length, 0, '顔あり表紙は動画抽出しない');
-  assert.equal(await makeAnalyze({ coverPillar: { flat: false, score: 50, hasFace: false, pillarbox: true } }).Improve(entry, 'coverPillar', '/dl/v2.mp4'), 'coverPillar');
-  assert.equal(extracted.length, 0, '中央1:1ジャケット表紙は動画抽出しない');
-  // 音声・動画共通方針：顔のない正常表紙でもそのまま公式表紙を維持し、音声のみ時とサムネイルが変わらないようにする
-  extracted.length = 0;
-  assert.equal(await makeAnalyze({
-    scenicCover: { flat: false, score: 55, hasFace: false, pillarbox: false },
-    'f-56': { flat: false, score: 118, hasFace: true, pillarbox: false }
-  }).Improve(entry, 'scenicCover', '/dl/v3.mp4'), 'scenicCover');
-  assert.equal(extracted.length, 0, '正常な公式表紙は動画コマへ勝手に上書きしない');
-  // 不良表紙（flat）のとき：第1段階で強い顔が見つかれば6候補で終了して動画コマ採用
-  extracted.length = 0;
-  assert.equal(await makeAnalyze({
-    badCover1: { flat: true, score: 0, hasFace: false, pillarbox: false },
-    'f-30': { flat: false, score: 40, hasFace: false, pillarbox: false },
-    'f-56': { flat: false, score: 118, hasFace: true, strongFace: true, pillarbox: false },
-    'f-82': { flat: false, score: 50, hasFace: false, pillarbox: false },
-    'f-108': { flat: false, score: 45, hasFace: false, pillarbox: false },
-    'f-134': { flat: false, score: 48, hasFace: false, pillarbox: false },
-    'f-160': { flat: false, score: 44, hasFace: false, pillarbox: false }
-  }).Improve(entry, 'badCover1', '/dl/v4.mp4'), 'f-56');
-  assert.equal(extracted.length, 6, '第1段階で強い顔検出成功のため6候補で終了');
-  assert.equal(COVER_BONUS, 15);
-  // 不良表紙（flat）で第1段階に強い顔がない場合：第2段階（計12候補）まで探索して最良コマを採用
-  extracted.length = 0;
-  assert.equal(await makeAnalyze({
-    poorCover: { flat: true, score: 0, hasFace: false, pillarbox: false },
-    'f-30': { flat: false, score: 55, hasFace: false, pillarbox: false },
-    'f-68': { flat: false, score: 112, hasFace: true, strongFace: true, pillarbox: false }
-  }).Improve(entry, 'poorCover', '/dl/v5.mp4'), 'f-68');
-  assert.equal(extracted.length, 12);
-
-  // CandidateStages / CandidateSeconds と FrameQuality の境界確認
-  const stages = CandidateStages(200);
-  assert.deepEqual(stages.stage1, [30, 56, 82, 108, 134, 160]);
-  assert.deepEqual(stages.stage2, [42, 68, 94, 120, 146, 172]);
-  assert.deepEqual(CandidateSeconds(200), stages.stage1);
-  assert.deepEqual(CandidateSeconds(1.2), [0]);
-  assert.deepEqual(CandidateSeconds(0), [10, 25, 45, 70, 100, 140]);
+test('poor pictures are recognised, and the face detector is ready', () => {
   assert.equal(IsPoorScore(FlatScore(Bitmap(() => [5, 5, 5]))), true, '暗転を不良表紙と判定');
   // 左右黒帯＋中央白無地（4:3本編無地）も不良表紙と判定
   const centerWhitePillar = Buffer.alloc(64 * 36 * 4);
@@ -243,49 +133,42 @@ test('downloaded video improves only poor/missing covers by picking the highest-
     blurGrad[o] = v; blurGrad[o + 1] = v; blurGrad[o + 2] = v; blurGrad[o + 3] = 255;
   }
   assert.equal(FrameQuality(blurGrad, 64, 36).flat, true, 'ぼかしグラデーションを不良表紙と判定');
-  // 中央に正方形ジャケット＋左右がぼかし背景の画像はピラーボックス検出・中央維持
-  const centerJacket = Buffer.alloc(160 * 90 * 4);
-  for (let y = 0; y < 90; y++) for (let x = 0; x < 160; x++) {
-    const o = (y * 160 + x) * 4;
-    if (x >= 35 && x < 125) {
-      const s = (x + y) % 2 === 0;
-      centerJacket[o] = s ? 180 : 60; centerJacket[o + 1] = s ? 200 : 80; centerJacket[o + 2] = s ? 230 : 120; centerJacket[o + 3] = 255;
-    } else {
-      centerJacket[o] = 160; centerJacket[o + 1] = 150; centerJacket[o + 2] = 140; centerJacket[o + 3] = 255;
-    }
-  }
-  assert.equal(DetectCenterPillarbox(centerJacket, 160, 90), true, '中央1:1ジャケット＋左右ぼかし帯を検出');
-  assert.equal(SmartFocus(centerJacket, 160, 90).fx, 0.5, '中央ジャケットは中央を維持');
   assert.equal(FrameQuality(Bitmap(i => [i * 7 % 256, i * 13 % 256, i * 29 % 256]), 32, 18).score > 0, true);
-  // LBPカスケード読込・スコア／焦点ヘルパーの基本動作
+  // LBPカスケードの読込とスコア
   const cascade = LoadCascade();
   assert.ok(cascade && cascade.stages.length === 20 && cascade.fx.length === 642, 'lbpcascade_animeface.json を正常読込');
   assert.deepEqual(DetectAnimeFaces(Buffer.alloc(64 * 36 * 4), 64, 36), [], '単色画像では誤検出0');
   assert.ok(FaceBonus([{ w: 0.25, neighbors: 30, clarity: 1.0 }]) >= 54, '高信頼顔のスコア保証');
-  assert.equal(FaceFocus([{ x: 0.41, y: 0.2, w: 0.18, h: 0.32, cx: 0.50, cy: 0.36, neighbors: 10, areaRatio: 0.06, clarity: 1 }], 1280, 720).fx, 0.5);
 });
-test('downloaded video frame improvement is cached per file and retries failures after a minute', async () => {
-  let calls = 0, now = 0, fail = false;
-  const thumbs = new Thumbnails({}, async () => new Response(png), '', '', {
-    flat: data => data === 'flat',
-    score: () => 50,
-    extract: async () => { calls++; if (fail) throw new Error('ffmpeg failed'); return 'frame'; },
-    now: () => now
+test('a local video asks for its best scene once and remembers it across restarts until the file changes', async t => {
+  const media = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-scene-picks-')); t.after(() => fs.rmSync(media, { recursive: true, force: true }));
+  const file = path.join(media, 'a.mp4'), asked = [], extracted = []; fs.writeFileSync(file, 'video');
+  const crop = [0.2, 0.2, 0.6, 0.6]; let answer = { use: 'scene', seconds: 42.5, crop, found: 'title', flat: true };
+  const make = () => new Thumbnails({ Details: async () => { throw new Error('online'); } }, async () => { throw new Error('online'); }, '', media, {
+    picker: { Pick: async request => { asked.push(request); if (answer instanceof Error) throw answer; return answer; } }, picks: new ScenePicks(path.join(media, 'scene-picks.json')), extract: async (target, seconds, area) => { extracted.push([target, seconds, area]); return `frame-${seconds}`; }
   });
-  const entry = { type: 'bilibili', videoId: 'BV1xx411c7mD', part: 1, duration: 100 };
-  assert.equal(await thumbs.Improve(entry, 'flat', '/dl/a.mp4'), 'frame');
-  const afterFirst = calls;
-  assert.equal(await thumbs.Improve(entry, 'flat', '/dl/a.mp4'), 'frame');
-  assert.equal(calls, afterFirst, '同じ動画・同じ画像では再抽出しない');
-  assert.equal(await thumbs.Improve(entry, 'real', '/dl/a.mp4'), 'real', '元の画像が変わった（正常表紙）場合はそのまま返す');
-  const other = { ...entry, videoId: 'BV1GJ411x7h7' };
-  fail = true;
-  assert.equal(await thumbs.Improve(other, 'flat', '/dl/b.mp4'), 'flat');
-  const failedCalls = calls;
-  assert.equal(await thumbs.Improve(other, 'flat', '/dl/b.mp4'), 'flat');
-  assert.equal(calls, failedCalls, '失敗は覚え、すぐには再試行しない');
-  now = 61000; fail = false;
-  assert.equal(await thumbs.Improve(other, 'flat', '/dl/b.mp4'), 'frame', '60秒後に再試行する');
+  const entry = { type: 'local', fileName: 'a.mp4', duration: 100 };
+  assert.equal(await make().Frame(entry), 'frame-42.5'); assert.equal(await make().Frame(entry), 'frame-42.5');
+  assert.deepEqual(asked, [{ file, duration: 100 }]); assert.deepEqual(extracted, [[file, 42.5, crop], [file, 42.5, crop]]);
+  // 使える場面がないことも覚える
+  fs.writeFileSync(file, 'changed video'); answer = { use: 'none', seconds: null, crop: null, found: null, flat: true };
+  assert.equal(await make().Frame(entry), null); assert.equal(await make().Frame(entry), null); assert.equal(asked.length, 2);
+  // 失敗は覚えず、次に見たときにやり直す
+  fs.writeFileSync(file, 'changed again!'); answer = new Error('ffmpeg');
+  await assert.rejects(make().Frame(entry), /ffmpeg/); answer = { use: 'scene', seconds: 3, crop: null, found: null, flat: true };
+  assert.equal(await make().Frame(entry), 'frame-3');
+  // 壊れた記録は、空から始める
+  fs.writeFileSync(path.join(media, 'scene-picks.json'), '{broken'); assert.equal(await make().Frame(entry), 'frame-3'); assert.equal(asked.length, 5);
+  assert.deepEqual(fs.readdirSync(media).sort(), ['a.mp4', 'scene-picks.json']);
+});
+test('replaced thumbnails are read again only for the changed songs, and an older reply does not win', async () => {
+  const h = ArtworkHarness(), other = 'data:image/png;base64,b3RoZXI='; h.list.SetEnabled(true); h.visible([0, 1, 2]); await flush();
+  while (h.pending.length) h.pending.shift()(art); await flush();
+  h.list.Refresh(['1', '5']); await flush(); assert.deepEqual(h.requested.slice(3), ['1'], '見えている曲だけ、すぐ読み直す');
+  assert.equal(h.images[1].src, art, '新しい画像が届くまでは、今の画像のまま');
+  h.list.Refresh(['1']); h.pending.shift()(art); await flush(); assert.deepEqual(h.requested.slice(3), ['1', '1'], '取得中に差し替わったら、もう一度読む');
+  h.pending.shift()(other); await flush(); assert.equal(h.images[1].src, other); assert.equal(h.images[0].src, art);
+  h.visible([5]); await flush(); assert.equal(h.requested.at(-1), '5');
 });
 test('shared thumbnail jobs keep the five-request cap and recheck duplicates after a slot opens', async () => {
   const releases = new Map(), calls = []; let active = 0, maximum = 0, cancelled = false;

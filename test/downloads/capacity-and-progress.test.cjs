@@ -23,6 +23,7 @@ test('capacity uses all streams, bitrate fallback and temporary-file headroom; e
   const root = Temp(t), entries = [entry(123), entry(456)]; let calls = 0;
   assert.equal(PlanBytes({ duration: 10, streams: [{ size: 100 }, { bandwidth: 800 }] }), 1100);
   assert.equal(PlanBytes({ duration: 10, streams: [{}] }), null);
+  assert.equal(DownloadSelection(entries, { kind: 'video', height: 480 }).length, 2);
   const estimate = await EstimateDownloads(entries, { kind: 'video', height: 720 }, { directory: root, cached: () => null, cover: () => null, signal: new AbortController().signal, pause: async () => {}, resolve: async () => { calls++; return { streams: [{ size: 1000 }, { size: 400 }], thumbnailURL: 'cover' }; } });
   assert.equal(calls, 2); assert.equal(estimate.total, 2); assert.equal(estimate.downloadBytes, 2800 + 2 * 256 * 1024); assert.ok(estimate.requiredBytes > estimate.fileBytes); assert.ok(estimate.freeBytes > 0); assert.ok(estimate.secondsMax >= estimate.secondsMin); assert.deepEqual(fs.readdirSync(root), []);
   const library = Offline(root, { transfer: () => assert.fail('estimate transferred media') }); const first = await library.Estimate([entries[0]], { kind: 'video', playlistId: 'a' });

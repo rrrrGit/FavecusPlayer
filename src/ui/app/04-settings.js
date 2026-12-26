@@ -1,7 +1,7 @@
 'use strict';
 // 画面（app.js）を、読み込み順に分けたもの：アカウント・設定・同期・各設定の画面。全体は、classic script として順に読み込む（index.html）。
 function UpdateAccounts() {
-  if ($('browse-bilibili')) { $('browse-bilibili').disabled = !accounts.bilibili?.loggedIn; $('browse-bilibili').title = accounts.bilibili?.loggedIn ? 'アプリ内で動画を検索し、表示中の動画を追加します' : '設定・連携からBilibiliにログインしてください'; }
+  if ($('browse-bilibili')) { $('browse-bilibili').disabled = !accounts.bilibili?.loggedIn; $('browse-bilibili').title = accounts.bilibili?.loggedIn ? 'アプリ内で動画を検索し、表示中の動画を追加します' : '設定のbilibiliからログインすると使えます'; }
   if ($('bili-account-state')) $('bili-account-state').textContent = accounts.bilibili?.loggedIn ? `ログイン済み: ${accounts.bilibili.name}` : accounts.bilibili?.error || '未ログイン';
 }
 function SetIcon(button, name) {
@@ -13,328 +13,220 @@ function SyncVolume(volume) {
   if (!state) return;
   state.settings.volume = volume; if (volume > 0) lastVolume = volume;
   const percent = Math.round(volume * 100);
-  for (const id of ['transport-volume', 'master-volume']) if ($(id)) $(id).value = percent;
-  for (const id of ['transport-volume-value', 'volume-value']) if ($(id)) $(id).textContent = `${percent}%`;
+  $('transport-volume').value = percent; $('transport-volume-value').textContent = `${percent}%`;
   SetIcon($('mute'), volume === 0 ? 'muted' : 'volume');
   const label = volume === 0 ? 'ミュートを解除' : 'ミュート'; $('mute').title = label; $('mute').setAttribute('aria-label', label); $('mute').setAttribute('aria-pressed', String(volume === 0));
 }
 function VolumeInput(element) { const volume = Number(element.value) / 100; SyncVolume(volume); Run(() => api.volume(volume)); }
+// ---- 設定の画面：分類と並びはiPhone版と同じ。どの項目も、変えるとすぐに保存する。
 function Settings() {
-  OpenModal('設定・連携', `
-    <section class="settings-block"><h3>音量</h3>
-      <div class="volume-row"><input id="master-volume" type="range" min="0" max="100" step="1" aria-label="アプリの音量"><output id="volume-value" for="master-volume"></output></div>
-      <p class="form-note">変更はすぐに反映・保存されます。下部の音量バー・ミニプレイヤーと共通です。</p>
-    </section>
-    <section class="settings-block"><h3>bilibiliアカウント</h3>
-      <div class="account-row"><p id="bili-account-state" class="status-detail">確認しています…</p><div class="settings-actions"><button id="bili-login" type="button" class="button secondary">ログイン・アカウントを開く</button><button id="bili-favorites" type="button" class="button secondary">保存リストから追加</button></div></div>
-      <p class="form-note">公式サイトでログインすると、再生画面と保存リストに同じログイン状態を使用します。</p>
-    </section>
-    <nav id="settings-sections" class="settings-sections" aria-label="設定項目"></nav>`, null);
+  OpenModal('設定', '<nav id="settings-sections" class="settings-sections" aria-label="設定項目"></nav>', null);
   const s = state.settings;
   const discordMeta = statuses.discord?.code === 'connected' ? '接続済み' : s.discordEnabled ? '接続待ち' : 'オフ';
-  const syncMeta = syncStatus ? (syncStatus.state === 'blocked' ? '停止中' : syncStatus.enabled ? 'オン' : 'オフ') : '';
   const groups = [
-    {
-      title: '再生・表示',
-      items: [
-        ['playback', '再生・表示', PlaybackSettings, downloadInfo.preferSaved === false ? 'オンライン優先' : '保存優先'],
-        ['downloads', '保存・データ統合', DownloadSettings, s.mergeAudioVideo !== false ? '音声・動画統合 オン' : '統合 オフ'],
-        ['shuffle', 'シャッフルの再生回数', ShuffleSettings, s.weightedShuffle !== false ? '優先オン' : '均等'],
-        ['output', '出力デバイス', OutputSettings, ''],
-        ['autolist', '自動リスト', AutoListSettings, ''],
-        ['keys', 'キーコンフィグ', KeySettings, s.mediaKeysEnabled !== false ? 'メディアキー オン' : 'メディアキー オフ'],
-        ['taskbar', 'ミニプレイヤー、タスクバー', TaskbarSettings, s.taskbarEmbed ? '埋め込み オン' : '小型画面'],
-      ],
-    },
-    {
-      title: 'アカウント・連携',
-      items: [
-        ['sync', 'プレイリストの同期', SyncSettings, syncMeta],
-        ['discord', 'Discordアクティビティ', DiscordSettings, discordMeta],
-      ],
-    },
-    {
-      title: 'ライブラリ管理',
-      items: [
-        ['transfer', 'プレイリストの出力・取り込み', Transfer, ''],
-        ['title-words', '自動消去単語設定', TitleWordsSettings, `${(s.titleCleanupWords || []).length}語句`],
-        ['audit', 'ライブラリの点検', AuditSettings, ''],
-        ['stats', '再生統計', StatsSettings, ''],
-        ['trash', '最近削除', TrashSettings, ''],
-      ],
-    },
-    {
-      title: 'アプリ・ヘルプ',
-      items: [
-        ['release', 'バージョン更新', ReleaseSettings, ''],
-        ['help', '使い方', () => api.help(), ''],
-      ],
-    },
+    ['アカウントと連携', [
+      ['bilibili', 'bilibili', BilibiliSettings, accounts.bilibili?.loggedIn ? accounts.bilibili.name : '未ログイン'],
+      ['sync', '同期', SyncSettings, syncStatus ? SyncMeta(syncStatus) : ''],
+      ['discord', 'Discord', DiscordSettings, discordMeta]
+    ]],
+    ['再生と表示', [
+      ['playback', '再生', PlaybackSettings, downloadInfo.preferSaved === false ? 'オンラインを優先' : '保存済みを優先'],
+      ['downloads', '保存', DownloadSettings, ''],
+      ['display', '画面とミニプレイヤー', DisplaySettings, ''],
+      ['keys', 'ショートカットキー', KeySettings, '']
+    ]],
+    ['ライブラリ', [
+      ['stats', '再生の記録', StatsSettings, ''],
+      ['autolist', '自動リスト', AutoListSettings, ''],
+      ['title-words', '曲名から消す語句', TitleWordsSettings, `${(s.titleCleanupWords || []).length}語`],
+      ['audit', '重複とリンク切れ', AuditSettings, ''],
+      ['transfer', '書き出しと取り込み', Transfer, ''],
+      ['trash', '最近削除', TrashSettings, '']
+    ]],
+    ['アプリ', [
+      ['release', '更新', ReleaseSettings, $('version').textContent.split(' ')[0]],
+      ['help', '使い方', () => api.help(), '']
+    ]]
   ];
   const metaNodes = new Map();
-  for (const group of groups) {
-    const section = Element('section', 'settings-group');
-    section.append(Element('h4', 'settings-group-title', group.title));
-    const list = Element('div', 'settings-group-list');
-    for (const [id, name, open, meta] of group.items) {
-      const button = Button('', 'settings-category', open);
-      button.dataset.setting = id;
-      const right = Element('span', 'settings-category-right');
-      const metaEl = Element('span', 'settings-category-meta', meta || '');
-      metaNodes.set(id, metaEl);
-      right.append(metaEl, Element('span', 'settings-category-chevron', '›'));
-      button.append(Element('span', 'settings-category-label', name), right);
-      list.append(button);
+  for (const [title, items] of groups) {
+    const section = Element('section', 'settings-group'), list = Element('div', 'settings-group-list');
+    for (const [id, name, open, meta] of items) {
+      const button = Button('', 'settings-category', open), right = Element('span', 'settings-category-right'), metaNode = Element('span', 'settings-category-meta', meta || '');
+      button.dataset.setting = id; metaNodes.set(id, metaNode);
+      right.append(metaNode, Icon(id === 'help' ? 'external' : 'chevron')); button.append(Element('span', 'settings-category-label', name), right); list.append(button);
     }
-    section.append(list);
-    $('settings-sections').append(section);
+    section.append(Element('h3', 'settings-group-title', title), list); $('settings-sections').append(section);
   }
-  const epoch = modalEpoch;
-  SyncVolume(state.settings.volume); $('master-volume').oninput = () => VolumeInput($('master-volume'));
-  $('bili-login').onclick = () => Run(() => api.login('bilibili'));
-  $('bili-favorites').onclick = () => { CloseModal(); Favorites(); };
-  UpdateAccounts();
-  Run(async () => { accounts = await api.accounts(); UpdateAccounts(); });
-  if (api.sync) {
-    void api.sync({ action: 'status' }).then(st => {
-      syncStatus = st;
-      if (epoch !== modalEpoch || !$('modal').open) return;
-      const el = metaNodes.get('sync');
-      if (el) el.textContent = st.state === 'blocked' ? '停止中' : st.enabled ? 'オン' : 'オフ';
-    }).catch(() => {});
-  }
-  if (api.outputGet) {
-    void api.outputGet().then(label => {
-      if (epoch !== modalEpoch || !$('modal').open) return;
-      const el = metaNodes.get('output');
-      if (el) el.textContent = label || '既定';
-    }).catch(() => {});
-  }
+  const epoch = modalEpoch, meta = (id, text) => { if (epoch === modalEpoch && $('modal').open) metaNodes.get(id).textContent = text; };
+  Run(async () => { accounts = await api.accounts(); UpdateAccounts(); meta('bilibili', accounts.bilibili?.loggedIn ? accounts.bilibili.name : '未ログイン'); });
+  if (api.sync) void api.sync({ action: 'status' }).then(status => { syncStatus = status; meta('sync', SyncMeta(status)); }).catch(() => {});
 }
-async function SaveSettingsSection(settings, expectedEpoch = modalEpoch) {
-  if (expectedEpoch !== modalEpoch) return false;
-  if (!$('modal-form').reportValidity()) return false;
-  const epoch = modalEpoch;
-  await Action({ type: 'settings', settings });
-  if (epoch === modalEpoch && $('modal').open) { Settings(); Toast('設定を保存しました。'); }
+const SyncMeta = status => status.state === 'blocked' ? '停止中' : status.enabled ? 'オン' : 'オフ';
+// 設定の1ページ。中身は、見出しつきのまとまり（SettingsGroup）を並べる。
+function SettingsPage(title, ...groups) { const box = Element('div', 'set-page'); box.append(...groups); OpenModal(title, box, null, '', Settings); return box; }
+function SettingsGroup(title, ...rows) {
+  const section = Element('section', 'set-group'), card = Element('div', 'set-card'); card.append(...rows.filter(Boolean));
+  if (title) section.append(Element('h3', 'settings-group-title', title)); section.append(card); return section;
+}
+function SettingsRow(label, tip, ...nodes) { const row = Element('div', 'set-row'); row.append(Element('span', 'set-label', label)); if (tip) row.append(TipButton(tip)); row.append(...nodes.filter(Boolean)); return row; }
+function SettingsPick(label, options, value, change, tip = '') {
+  const select = Element('select'); select.setAttribute('aria-label', label);
+  for (const [id, text] of options) select.append(new Option(text, id));
+  let saved = String(value); select.value = saved;
+  select.onchange = () => Run(async () => { const next = select.value; try { await change(next); saved = next; } catch (error) { if (select.value === next) select.value = saved; throw error; } }); // 保存できなかったときは、元へ戻す
+  const row = SettingsRow(label, tip, select);
+  row.setValue = next => { saved = String(next); select.value = saved; };
+  return row;
+}
+function SettingsInput(label, value, save, { tip = '', type = 'text', placeholder = '', id = '', ...rest } = {}) {
+  const input = Element('input', 'set-input'); input.type = type; input.value = value ?? ''; input.placeholder = placeholder; input.setAttribute('aria-label', label); if (id) input.id = id;
+  for (const [key, setting] of Object.entries(rest)) input.setAttribute(key, setting);
+  // 保存できなかったときは、入力した文字を残したまま、枠の色で知らせる。
+  if (save) input.onchange = () => { if (input.reportValidity()) Run(async () => { input.removeAttribute('aria-invalid'); try { await save(type === 'number' ? Number(input.value) : input.value.trim()); } catch (error) { input.setAttribute('aria-invalid', 'true'); throw error; } }); };
+  const row = SettingsRow(label, tip, input); row.classList.toggle('wide', type !== 'number'); return row;
+}
+const SaveSettings = settings => Action({ type: 'settings', settings });
+const RowButton = (label, run, className = '') => Button(label, `button secondary ${className}`.trim(), run);
+function BilibiliSettings() {
+  const name = Element('span', 'set-value'); name.id = 'bili-account-state';
+  SettingsPage('bilibili', SettingsGroup('', SettingsRow('アカウント', '', name, RowButton('アカウントを開く', () => Run(() => api.login('bilibili'))))),
+    SettingsGroup('', SettingsRow('保存リスト（收藏夹）', '', RowButton('曲を選んで追加', () => { CloseModal(); Favorites(); }))));
+  UpdateAccounts(); Run(async () => { accounts = await api.accounts(); UpdateAccounts(); });
 }
 // ---- プレイリストの同期（設定）。接続先・サインイン・有効化。状態はmainからの 'sync' イベントで更新する。
 let syncStatus = null;
 function SyncLabel(status) {
   if (!status) return '確認しています…';
-  const when = status.lastSyncAt ? new Date(status.lastSyncAt).toLocaleString('ja-JP') : '未同期';
-  const extra = (status.pending ? `・未送信 ${status.pending}件` : '') + (status.conflicts ? `・保留した変更 ${status.conflicts}件` : '');
-  if (status.state === 'blocked') return `同期を停止しています：${status.error}`;
-  if (!status.enabled) return `同期：オフ${status.signedIn ? `（サインイン済み：${status.email}）` : ''}`;
+  if (status.state === 'blocked') return `停止しています。${status.error}`;
+  if (!status.enabled) return status.signedIn ? 'オフ' : '接続先の設定とサインインが必要です。';
   if (status.state === 'syncing') return '同期しています…';
-  if (status.state === 'error') return `同期に失敗しました：${status.error}（変更は保持しています。つながると自動で再試行します）${extra}`;
-  return `同期：オン・最終 ${when}${extra}`;
+  const waiting = (status.pending ? `未送信 ${status.pending}件。` : '') + (status.conflicts ? `保留 ${status.conflicts}件。` : '');
+  if (status.state === 'error') return `同期できませんでした。つながると自動でやり直します。${status.error} ${waiting}`;
+  return (status.lastSyncAt ? `最後の同期 ${new Date(status.lastSyncAt).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : 'まだ同期していません。') + (waiting ? ` ${waiting}` : '');
 }
 function PaintSync(status) {
   syncStatus = status;
   if (!$('sync-state') || !$('modal').open) return;
-  $('sync-state').textContent = SyncLabel(status);
-  const on = !!status?.enabled, ready = !!status?.configured, signed = !!status?.signedIn;
+  const on = !!status?.enabled, ready = !!status?.configured, signed = !!status?.signedIn, blocked = !!(status && status.enabled && status.state === 'blocked');
+  $('sync-state').textContent = SyncLabel(status); $('sync-state').classList.toggle('warn', blocked || status?.state === 'error');
+  $('sync-on').checked = on; $('sync-on').disabled = !on && !signed;
+  $('sync-now').disabled = !on || status?.state === 'syncing';
   $('sync-url').disabled = $('sync-key').disabled = $('sync-save').disabled = on;
-  $('sync-send').disabled = !ready || !status?.encryption; $('sync-verify').disabled = !ready; $('sync-signout').disabled = !signed || on;
-  $('sync-enable').disabled = on || !signed; $('sync-disable').disabled = !on; $('sync-reset').disabled = on; $('sync-now').disabled = !on || status?.state === 'syncing';
-  $('sync-encryption').classList.toggle('hidden', !status || status.encryption);
-  const notice = $('sync-extras-notice');
-  if (notice) {
-    const text = status?.extrasNotice || '';
-    notice.textContent = text;
-    notice.classList.toggle('hidden', !text);
-  }
-  $('sync-blocked').classList.toggle('hidden', !(status && status.enabled && status.state === 'blocked' && status.canUnblock));
-  const setupDetails = $('sync-setup-details');
-  if (setupDetails && !setupDetails.dataset.userToggled) {
-    setupDetails.open = !(ready && signed);
-  }
-  const setupSummary = $('sync-setup-summary');
-  if (setupSummary) {
-    setupSummary.textContent = ready && signed
-      ? `接続先・サインイン設定（設定済み：${status.email || 'サインイン中'}）`
-      : '1. 接続先・2. サインイン設定（初回セットアップ）';
-  }
+  $('sync-send').disabled = !ready || !status?.encryption; $('sync-verify').disabled = !ready; $('sync-signout').disabled = !signed || on; $('sync-reset').disabled = on;
+  $('sync-extras-notice').textContent = !status || status.encryption ? status?.extrasNotice || '' : 'この環境ではサインイン情報を安全に保存できないため、同期を使えません。';
+  $('sync-extras-notice').classList.toggle('hidden', !$('sync-extras-notice').textContent);
+  $('sync-blocked').classList.toggle('hidden', !(blocked && status.canUnblock));
+  const setup = $('sync-setup-details'); if (!setup.dataset.initialized) { setup.dataset.initialized = '1'; setup.open = !(ready && signed); }
+  $('sync-account').textContent = signed ? status.email || 'サインイン済み' : '未設定';
 }
 function SyncSettings() {
-  OpenModal('プレイリストの同期', `
-    <p class="form-note">自分のSupabaseプロジェクトを使って、プレイリスト・再生回数・シャッフル設定・お気に入り・履歴をWindows版・iPhone版で同期します。メディアファイルやログイン情報は同期しません。</p>
-    <section class="settings-block"><h3>同期の操作・状態</h3>
-      <p id="sync-state" class="status-detail" role="status" aria-live="polite"></p>
-      <p id="sync-extras-notice" class="status-detail hidden" role="status"></p>
-      <p id="sync-encryption" class="status-detail hidden">この環境ではサインイン情報を安全に保存できないため、同期を使えません。</p>
-      <div class="settings-actions"><button id="sync-now" type="button" class="button primary">今すぐ同期</button><button id="sync-enable" type="button" class="button secondary">同期を有効にする</button><button id="sync-disable" type="button" class="button secondary">同期を止める</button><button id="sync-reset" type="button" class="button secondary">接続を初期化</button></div>
-      <div id="sync-blocked" class="settings-actions hidden"><button id="sync-restore" type="button" class="button primary">サーバーの内容で復元</button><button id="sync-keep" type="button" class="button secondary">この端末の内容を正とする</button></div>
-      <p class="form-note">有効化前に現在のlibrary.jsonをバックアップします。止めてもデータは消えません。</p>
-    </section>
-    <details id="sync-setup-details" class="sync-setup-details" open>
-      <summary id="sync-setup-summary">1. 接続先・2. サインイン設定</summary>
-      <section class="settings-block"><h3>1. 接続先</h3>
-        <label class="field">Project URL<input id="sync-url" maxlength="100" placeholder="https://xxxx.supabase.co" autocomplete="off" spellcheck="false"></label>
-        <label class="field">anon（publishable）キー<input id="sync-key" maxlength="4096" autocomplete="off" spellcheck="false"><small>公開してよいキーだけを入力します。service_role・secretキーは使えません。</small></label>
-        <div class="settings-actions"><button id="sync-save" type="button" class="button secondary">接続先を保存</button></div>
-      </section>
-      <section class="settings-block"><h3>2. サインイン（メールのワンタイムコード）</h3>
-        <label class="field">メールアドレス<input id="sync-email" type="email" maxlength="200" autocomplete="email"></label>
-        <div class="settings-actions"><button id="sync-send" type="button" class="button secondary">コードを送る</button></div>
-        <label class="field">届いたコード<input id="sync-code" inputmode="numeric" maxlength="10" autocomplete="one-time-code"></label>
-        <div class="settings-actions"><button id="sync-verify" type="button" class="button secondary">サインイン</button><button id="sync-signout" type="button" class="button secondary">サインアウト</button></div>
-      </section>
-    </details>`, null, '保存', Settings);
-  const setupDetails = $('sync-setup-details');
-  setupDetails?.addEventListener('toggle', () => { if (setupDetails.dataset.initialized) setupDetails.dataset.userToggled = '1'; });
   const call = (command, message) => Run(async () => { const status = await api.sync(command); PaintSync(status); if (message) Toast(message); });
-  $('sync-save').onclick = () => call({ action: 'configure', url: $('sync-url').value, anonKey: $('sync-key').value }, '接続先を保存しました。');
-  $('sync-send').onclick = () => call({ action: 'send-code', email: $('sync-email').value }, 'コードをメールで送りました。届いた数字を入力してください。');
-  $('sync-verify').onclick = () => call({ action: 'verify', email: $('sync-email').value, code: $('sync-code').value }, 'サインインしました。');
-  $('sync-signout').onclick = () => call({ action: 'sign-out' }, 'サインアウトしました。');
-  $('sync-enable').onclick = () => call({ action: 'enable' }, '同期を有効にしました。');
-  $('sync-disable').onclick = () => call({ action: 'disable' }, '同期を止めました。');
-  $('sync-restore').onclick = () => call({ action: 'unblock', mode: 'restore' }, '同期した内容で復元しました。');
-  $('sync-keep').onclick = () => OpenModal('この端末の内容を正とする', '<p class="form-note">この端末の内容を正として同期します。サーバーと他の端末にある、この端末にない内容は削除されます。よろしいですか？</p>', async () => { await call({ action: 'unblock', mode: 'keep' }, '同期しました。'); SyncSettings(); return false; }, '実行する', SyncSettings);
-  $('sync-reset').onclick = () => OpenModal('接続を初期化', '<p class="form-note">別のプロジェクト・アカウントへ切り替えるため、同期の紐付けを初期化します。手元のプレイリストは変わりません。よろしいですか？</p>', async () => { await call({ action: 'reset' }, '初期化しました。'); SyncSettings(); return false; }, '初期化する', SyncSettings);
-  $('sync-now').onclick = () => call({ action: 'now' }, '同期しました。');
+  const status = Element('span', 'set-value'); status.id = 'sync-state'; status.setAttribute('role', 'status');
+  // 失敗しても、オンのまま後でやり直す場合と、オンにできない場合がある。どちらかは、main の状態に合わせる。
+  const toggle = Switch('この端末を同期する', false, async value => { try { PaintSync(await api.sync({ action: value ? 'enable' : 'disable' })); } catch (error) { Toast(error.message, { error: true }); PaintSync(await api.sync({ action: 'status' })); } }, 'プレイリスト、再生回数、お気に入り、履歴を、Windows版とiPhone版でそろえます。動画・音声のファイルとログイン情報は送りません。止めてもデータは消えません。');
+  toggle.querySelector('input').id = 'sync-on';
+  const now = RowButton('今すぐ同期', () => call({ action: 'now' }, '同期しました。')); now.id = 'sync-now';
+  const notice = Element('p', 'set-note warn hidden'); notice.id = 'sync-extras-notice';
+  const blocked = Element('div', 'set-row hidden'); blocked.id = 'sync-blocked';
+  const keep = RowButton('この端末の内容に合わせる', () => Confirm(keep, 'サーバーとほかの端末にだけある内容は削除されます。', 'この端末の内容に合わせる', () => call({ action: 'unblock', mode: 'keep' }, '同期しました。')), 'danger');
+  blocked.append(RowButton('サーバーの内容に合わせる', () => call({ action: 'unblock', mode: 'restore' }, 'サーバーの内容に合わせました。')), keep);
+  const setup = Element('details', 'set-details'); setup.id = 'sync-setup-details';
+  const summary = Element('summary', 'set-row'), account = Element('span', 'set-value'); account.id = 'sync-account'; summary.append(Element('span', 'set-label', '接続先とサインイン'), account, Icon('down'));
+  const act = (label, id, run) => { const button = RowButton(label, run); button.id = id; return button; };
+  const reset = act('接続を初期化', 'sync-reset', () => Confirm(reset, '別の接続先やアカウントへ切り替えるために、同期の紐付けを消します。この端末のプレイリストは変わりません。', '初期化する', () => call({ action: 'reset' }, '初期化しました。')));
+  const line = (...buttons) => { const row = Element('div', 'set-row end'); row.append(...buttons); return row; };
+  setup.append(summary,
+    SettingsInput('Project URL', '', null, { id: 'sync-url', maxlength: 100, placeholder: 'https://xxxx.supabase.co', autocomplete: 'off', spellcheck: 'false' }),
+    SettingsInput('公開キー（anon / publishable）', '', null, { id: 'sync-key', maxlength: 4096, autocomplete: 'off', spellcheck: 'false' }),
+    Element('p', 'set-note warn', 'service_roleキーとsecretキーは入力しないでください。'),
+    line(act('接続先を保存', 'sync-save', () => call({ action: 'configure', url: $('sync-url').value, anonKey: $('sync-key').value }, '接続先を保存しました。'))),
+    SettingsInput('メールアドレス', '', null, { id: 'sync-email', type: 'email', maxlength: 200, autocomplete: 'email' }),
+    line(act('コードを送る', 'sync-send', () => call({ action: 'send-code', email: $('sync-email').value }, 'メールで届いたコードを入力してください。'))),
+    SettingsInput('届いたコード', '', null, { id: 'sync-code', inputmode: 'numeric', maxlength: 10, autocomplete: 'one-time-code' }),
+    line(act('サインイン', 'sync-verify', () => call({ action: 'verify', email: $('sync-email').value, code: $('sync-code').value }, 'サインインしました。')), act('サインアウト', 'sync-signout', () => call({ action: 'sign-out' }, 'サインアウトしました。')), reset));
+  const setupCard = Element('div', 'set-card'); setupCard.append(setup);
+  SettingsPage('同期', SettingsGroup('', toggle, SettingsRow('状態', '', status, now), blocked, notice), setupCard);
   const epoch = modalEpoch;
-  Run(async () => {
-    const status = await api.sync({ action: 'status' });
-    PaintSync(status);
-    if (epoch !== modalEpoch || !$('sync-email') || !$('sync-url')) return;
-    if (setupDetails) setupDetails.dataset.initialized = '1';
-    $('sync-email').value = status.email || ''; $('sync-url').value = status.url || '';
-  });
+  Run(async () => { const value = await api.sync({ action: 'status' }); if (epoch !== modalEpoch || !$('sync-url')) return; PaintSync(value); $('sync-email').value = value.email || ''; $('sync-url').value = value.url || ''; });
 }
 function KeySettings() {
-  const keys = window.FavecusKeys, draft = { ...keys.Validate(state.settings.keybindings) }, inputs = new Map();
-  const save = () => SaveSettingsSection({ keybindings: keys.Validate(draft), mediaKeysEnabled: $('media-keys-enabled').checked });
-  OpenModal('キーコンフィグ', '<p class="form-note">欄を選択して使用するキーを押してください。修飾キーとの組み合わせも使えます。Backspace・Deleteで解除します。アプリが前面のときだけ有効で、入力欄・設定画面では再生キーを動作させません。</p><div id="keybinding-fields"></div><button id="keybinding-reset" class="button secondary" type="button">初期設定に戻す</button><label class="check-row"><input id="media-keys-enabled" type="checkbox">キーボードのメディアキーを使う（再生・一時停止・次・前・停止）</label><p class="form-note">オンにすると、アプリが前面にないときもキーボードのメディアキーで操作できます。他のアプリで使いたいときはオフにしてください。</p>', save, '保存して戻る', Settings);
-  $('media-keys-enabled').checked = state.settings.mediaKeysEnabled !== false;
+  const keys = window.FavecusKeys, draft = { ...keys.Validate(state.settings.keybindings) }, rows = [], inputs = new Map();
   const paint = () => { for (const [action, input] of inputs) input.value = keys.Display(draft[action]); };
+  const save = () => Run(async () => { try { await SaveSettings({ keybindings: keys.Validate(draft) }); } catch (error) { Object.assign(draft, keys.Validate(state.settings.keybindings)); paint(); throw error; } });
   for (const [action, title] of Object.entries(keys.Labels)) {
-    const label = Element('label', 'keybinding-row', title), input = Element('input'); input.type = 'text'; input.readOnly = true; input.setAttribute('aria-label', title);
-    input.onkeydown = event => { if (event.key === 'Tab' || event.key === 'Escape') return; event.preventDefault(); event.stopPropagation(); if (event.isComposing) return; const value = keys.Stroke(event); if (!value) return; draft[action] = ['Backspace', 'Delete'].includes(value) ? '' : value; paint(); };
-    label.append(input); $('keybinding-fields').append(label); inputs.set(action, input);
+    const row = SettingsInput(title, '', null, { readonly: '', placeholder: 'なし' }), input = row.querySelector('input'); row.classList.remove('wide'); input.classList.add('key');
+    input.onkeydown = event => {
+      if (event.key === 'Tab' || event.key === 'Escape') return; event.preventDefault(); event.stopPropagation(); if (event.isComposing) return;
+      const value = keys.Stroke(event); if (!value) return;
+      const next = { ...draft, [action]: ['Backspace', 'Delete'].includes(value) ? '' : value }; try { keys.Validate(next); } catch (error) { Toast(error.message, { error: true }); return; }
+      Object.assign(draft, next); paint(); save();
+    };
+    inputs.set(action, input); rows.push(row);
   }
-  $('keybinding-reset').onclick = () => { Object.assign(draft, keys.Defaults); paint(); }; paint();
+  SettingsPage('ショートカットキー', SettingsGroup('欄を選んでキーを押すと変わります。Deleteで外します。', ...rows),
+    SettingsGroup('', Switch('キーボードのメディアキーを使う', state.settings.mediaKeysEnabled !== false, value => SaveSettings({ mediaKeysEnabled: value }), 'ほかのアプリを使っているときも、再生・一時停止・次・前・停止を操作できます。'), SettingsRow('最初の設定', '', RowButton('元に戻す', () => { Object.assign(draft, keys.Defaults); paint(); save(); }))));
+  paint();
 }
 function TitleWordsSettings() {
-  OpenModal('自動消去単語設定', `
-    <p class="form-note">登録した語句全体に一致する部分を、曲名から取り除きます。英字の大文字・小文字は区別しません。例えば「ニコカラ」を登録しても「ニ」「コ」など1文字ずつは消しません。</p>
-    <label class="field">自動消去する語句<input id="title-word-input" maxlength="80" placeholder="例：ニコカラ、純k投屏（1回に1語句）"><small>括弧は [ と ] のように、左右を1つずつ登録します。括弧の中身は残ります。最大200語句。</small></label>
-    <p id="title-word-preview" class="form-note"></p>
-    <button id="title-word-add" type="button" class="button primary">単語を追加</button>
-    <p id="title-word-count" class="status-detail"></p><div id="title-word-list" class="title-word-list"></div>
-    <p class="form-note">追加・削除はすぐに保存します。追加した語句は既存プレイリストにも適用され、直後は通知の「元に戻す」で取り消せます。</p>`, null, '保存', Settings);
-  const epoch = modalEpoch; let busy = false;
-  const updatePreview = () => {
-    const preview = $('title-word-preview'); if (!preview) return;
-    const word = $('title-word-input')?.value?.trim() || '';
-    if (!word) { preview.textContent = ''; return; }
-    const lower = word.toLowerCase();
-    const hits = state.playlists.flatMap(p => p.entries).filter(e => String(e.title || '').toLowerCase().includes(lower)).length;
-    preview.textContent = hits ? `現在のライブラリで ${hits} 件の曲名に一致します（追加後すぐ「元に戻す」可能）。` : '現在のライブラリの既存曲名には一致しません。';
+  const input = Element('input', 'set-input'), add = Button('追加', 'button primary', () => Run(submit)), preview = Element('p', 'set-note'), list = Element('div', 'title-word-list'), form = Element('div', 'set-row');
+  input.maxLength = 80; input.placeholder = '例：ニコカラ'; input.setAttribute('aria-label', '曲名から消す語句'); form.append(input, TipButton('入力した語句と完全に一致する部分だけを消します。大文字と小文字は区別しません。括弧は、左と右を1つずつ追加してください。200語まで追加できます。'), add);
+  SettingsPage('曲名から消す語句', SettingsGroup('', form, preview), list);
+  const epoch = modalEpoch, live = () => epoch === modalEpoch && $('modal').open; let busy = false;
+  const look = () => {
+    const word = input.value.trim().toLowerCase(), hits = word ? state.playlists.flatMap(p => p.entries).filter(e => String(e.title || '').toLowerCase().includes(word)).length : 0;
+    preview.textContent = hits ? `${hits}曲の名前が変わります。` : ''; preview.classList.toggle('hidden', !hits);
   };
   const render = () => {
-    $('title-word-list').replaceChildren();
-    const words = state.settings.titleCleanupWords;
-    $('title-word-count').textContent = `${words.length} / 200語句を登録中`;
-    for (const word of words) {
-      const chip = Element('div', 'title-word'); chip.append(Element('span', '', word));
-      const remove = Button('×', 'icon-button', () => save(state.settings.titleCleanupWords.filter(value => value !== word), false), `${word}を自動消去の対象から外す`);
-      remove.disabled = busy; chip.append(remove); $('title-word-list').append(chip);
+    list.replaceChildren();
+    for (const word of state.settings.titleCleanupWords) {
+      const chip = Element('div', 'title-word'), remove = Button('', 'icon-button', () => save(state.settings.titleCleanupWords.filter(value => value !== word), false), `${word}を外す`); remove.append(Icon('close')); remove.disabled = busy;
+      chip.append(Element('span', '', word), remove); list.append(chip);
     }
-    $('title-word-add').disabled = busy; $('title-word-input').disabled = busy;
-    updatePreview();
+    add.disabled = input.disabled = busy; look();
   };
-  const save = async (words, allowUndo = true) => {
+  const save = async (words, undoable = true) => {
     if (busy) return; busy = true;
-    const prevWords = [...state.settings.titleCleanupWords];
-    const before = new Map(state.playlists.flatMap(p => p.entries.map(e => [`${p.id}:${e.id}`, { playlistId: p.id, entryId: e.id, title: e.title }])));
-    render();
+    const old = [...state.settings.titleCleanupWords], before = new Map(state.playlists.flatMap(p => p.entries.map(e => [`${p.id}:${e.id}`, { playlistId: p.id, entryId: e.id, title: e.title }]))); render();
     try {
-      await Action({ type: 'settings', settings: { titleCleanupWords: words } });
-      if (epoch !== modalEpoch || !$('modal').open) return;
-      $('title-word-input').value = '';
-      const changed = [];
-      for (const p of state.playlists) for (const e of p.entries) {
-        const old = before.get(`${p.id}:${e.id}`);
-        if (old && old.title !== e.title) changed.push(old);
-      }
-      const msg = `語句を保存しました。${changed.length ? `既存の曲名${changed.length}件を整理しました。` : ''}`;
-      if (allowUndo && changed.length) {
-        Toast(msg, { undo: { run: async () => {
-          await Action({ type: 'settings', settings: { titleCleanupWords: prevWords } }, { suppressUndo: true });
-          for (const item of changed) {
-            await Action({ type: 'title', playlistId: item.playlistId, entryId: item.entryId, title: item.title }, { suppressUndo: true });
-          }
-          if (epoch === modalEpoch && $('modal').open) render();
-        } } });
-      } else {
-        Toast(msg);
-      }
-    } finally { busy = false; if (epoch === modalEpoch && $('modal').open) render(); }
+      await SaveSettings({ titleCleanupWords: words }); if (!live()) return; input.value = '';
+      const changed = []; for (const p of state.playlists) for (const e of p.entries) { const was = before.get(`${p.id}:${e.id}`); if (was && was.title !== e.title) changed.push(was); }
+      if (undoable && changed.length) Toast(`${changed.length}曲の名前を変えました。`, { undo: { run: async () => {
+        await Action({ type: 'settings', settings: { titleCleanupWords: old } }, { suppressUndo: true });
+        for (const item of changed) await Action({ type: 'title', ...item }, { suppressUndo: true });
+        if (live()) render();
+      } } });
+    } finally { busy = false; if (live()) render(); }
   };
-  const add = () => {
-    const word = $('title-word-input').value.trim();
-    if (!word) throw new Error('自動消去する語句を入力してください。');
-    if (state.settings.titleCleanupWords.some(value => value.toLowerCase() === word.toLowerCase())) throw new Error('その語句は登録済みです。');
-    return save([...state.settings.titleCleanupWords, word], true);
+  const submit = () => {
+    const word = input.value.trim(); if (!word) return input.focus();
+    if (state.settings.titleCleanupWords.some(value => value.toLowerCase() === word.toLowerCase())) throw new Error('その語句は追加済みです。');
+    return save([...state.settings.titleCleanupWords, word]);
   };
-  $('title-word-add').onclick = () => Run(add);
-  $('title-word-input').oninput = updatePreview;
-  $('title-word-input').onkeydown = event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); Run(add); } };
-  render();
+  input.oninput = look; input.onkeydown = event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); Run(submit); } }; render();
 }
 function ReleaseSettings() {
-  const save = () => SaveSettingsSection({ releaseDriveURL: $('release-drive-url').value.trim() });
-  OpenModal('バージョン更新', '<label class="field">Google Driveの配布先<input id="release-drive-url" placeholder="https://drive.google.com/drive/folders/..."><small>配信元から案内されたフォルダーURLを指定してください。未設定の場合はマイドライブを開きます。</small></label><div class="settings-actions"><button id="release-open" type="button" class="button primary">Google Driveを開く ↗</button></div><p class="form-note">配布先のファイル名でバージョンを確認し、Patchを取得してください。アプリを終了（×ボタンでは通知領域に残るため、通知領域のアイコンを右クリックして「終了」）してから、既存のFavecusPlayerフォルダーへ適用します。</p>', save, '保存して戻る', Settings);
-  $('release-drive-url').value = state.settings.releaseDriveURL || '';
-  $('release-open').onclick = () => Run(async () => { await Action({ type: 'settings', settings: { releaseDriveURL: $('release-drive-url').value.trim() } }); await api.openRelease(); });
+  SettingsPage('更新', SettingsGroup('', SettingsRow('いまのバージョン', '', Element('span', 'set-value', $('version').textContent.split(' ')[0])),
+    SettingsInput('配布先のURL', state.settings.releaseDriveURL || '', value => SaveSettings({ releaseDriveURL: value }), { placeholder: 'https://drive.google.com/drive/folders/…', tip: '案内されたGoogle DriveのフォルダーのURLを入力します。空のときはマイドライブを開きます。' }),
+    SettingsRow('新しいバージョン', '新しいPatchをダウンロードし、アプリを終了してから、FavecusPlayerのフォルダーに上書きします。×で閉じても通知領域に残るので、通知領域のアイコンを右クリックして終了してください。', Button('配布先を開く', 'button primary', () => Run(() => api.openRelease())))));
 }
 function DiscordSettings() {
-  const s = state.settings;
-  const save = () => SaveSettingsSection({ discordEnabled: $('discord-enabled').checked, discordClientId: $('discord-id').value.trim(), discordImageKey: $('discord-image-key').value.trim(), hideWhenPaused: $('hide-paused').checked, discordThumbnail: $('discord-thumbnail').checked, discordVideoLink: $('discord-video-link').checked, discordThumbnailSize: $('discord-size').value });
-  OpenModal('Discordアクティビティ', `
-    <p class="form-note">音楽アクティビティとして、メンバー一覧にも曲名を表示します。</p>
-    <label class="check-row"><input id="discord-enabled" type="checkbox">Discordに再生中の内容を表示する</label>
-    <label class="field">Application ID<input id="discord-id" inputmode="numeric" maxlength="22" placeholder="Developer PortalのApplication ID"><small>初回のみ、自分のDiscord Applicationを作成してIDを入力します。Bot TokenやClient Secretは使用しません。</small></label>
-    <label class="field">Rich Presenceの画像名<input id="discord-image-key" maxlength="64" placeholder="favecus_player_music"><small>Rich Presence → Art Assetsに音楽アイコンを登録し、画像名を一致させます。General InformationのApp Iconとは別の設定です。</small></label>
-    <label class="check-row"><input id="discord-thumbnail" type="checkbox">楽曲のサムネイルを表示</label>
-    <label class="field">楽曲アイコンのサイズ<select id="discord-size"><option value="small">小：補助画像（アプリアイコンを大きく表示）</option><option value="large">大：メイン画像（アプリアイコンを補助表示）</option></select><small>アプリの登録アイコン自体は変更しません。</small></label>
-    <p class="form-note">表示位置と細かな大きさはDiscord側で決まります。</p>
-    <label class="check-row"><input id="discord-video-link" type="checkbox">楽曲アイコンを押すと動画を開く</label><p class="form-note">楽曲の画像だけに動画リンクを設定します。曲名・アプリアイコンには設定しません。</p><label class="check-row"><input id="hide-paused" type="checkbox">一時停止中はアクティビティを非表示</label>
-    <p class="form-note">オフにすると停止位置 / 総再生時間を文字で表示します。</p>
-    <div class="settings-actions"><button type="button" id="portal-button" class="button secondary">Developer Portalを開く ↗</button><button type="button" id="discord-guide-button" class="button secondary">画像の設定手順</button><button type="button" id="discord-image-button" class="button secondary">登録するPNGを表示</button></div><p id="discord-detail" class="status-detail"></p>`, save, '保存して戻る', Settings);
-  $('discord-size').value = s.discordThumbnailSize || 'small';
-  const imageOptions = () => { $('discord-size').disabled = !$('discord-thumbnail').checked; $('discord-video-link').disabled = !$('discord-thumbnail').checked; };
-  $('discord-thumbnail').onchange = imageOptions;
-  $('discord-thumbnail').checked = s.discordThumbnail !== false; $('discord-video-link').checked = s.discordVideoLink !== false; imageOptions();
-  $('discord-enabled').checked = s.discordEnabled; $('discord-id').value = s.discordClientId; $('hide-paused').checked = s.hideWhenPaused; $('discord-image-key').value = s.discordImageKey;
-  $('portal-button').onclick = () => Run(() => api.discordPortal());
-  $('discord-guide-button').onclick = () => Run(() => api.discordGuide());
-  $('discord-image-button').onclick = () => Run(() => api.discordImage()); UpdateStatus();
-}
-function TaskbarSettings() {
-  const s = state.settings;
-  const save = () => SaveSettingsSection({ taskbarEmbed: $('taskbar-embed').checked, taskbarWidth: Number($('taskbar-width').value), taskbarOffset: Number($('taskbar-offset').value) });
-  OpenModal('ミニプレイヤー、タスクバー', `
-    <label class="check-row"><input id="taskbar-embed" type="checkbox">タスクバー内部への埋め込みを試す（Windows用）</label>
-    <p class="form-note">右上の下向き矢印から、プライマリーモニターの横向きタスクバーへ表示します。接続できない場合は従来の小型画面を開きます。</p>
-    <label class="field">表示の幅<input id="taskbar-width" type="number" min="260" max="520" step="1" required><small>260〜520。アイコンと重なる場合は小さくします。</small></label>
-    <label class="field">左へ移動する量<input id="taskbar-offset" type="number" min="0" max="1200" step="1" required><small>0で通知領域のすぐ左。保存後、下向き矢印から表示し直すと反映されます。</small></label>
-    <p id="taskbar-detail" class="status-detail"></p><div class="settings-actions"><button id="taskbar-guide" type="button" class="button secondary">埋め込みの使い方</button><button id="taskbar-log" type="button" class="button secondary">埋め込みの診断記録を開く</button></div>`, save, '保存して戻る', Settings);
-  $('taskbar-embed').checked = s.taskbarEmbed; $('taskbar-width').value = s.taskbarWidth; $('taskbar-offset').value = s.taskbarOffset;
-  $('taskbar-log').onclick = () => Run(() => api.taskbarLog());
-  $('taskbar-guide').onclick = () => Run(() => api.taskbarGuide()); UpdateStatus();
-}
-function ShuffleSettings() {
-  const save = () => SaveSettingsSection({ weightedShuffle: $('weighted-shuffle').checked });
-  OpenModal('シャッフルの再生回数', '<label class="check-row"><input id="weighted-shuffle" type="checkbox">最近聴いていない曲を優先する</label><p class="form-note">通常再生も含め、実際に3秒以上再生した回数を曲単位で保存します。同じ動画URL・パートや同じ保存ファイルは、別のリストでも共通の回数です。直近に再生した曲や手動で飛ばした曲は後ろに回りやすくなります。お気に入りと再生回数も考慮します。</p><button type="button" id="reset-play-counts" class="button secondary">再生回数をリセット</button><p class="form-note">リセットは次にシャッフルを開始すると反映されます。現在の再生予定は変更しません。</p>', save, '保存して戻る', Settings);
-  $('weighted-shuffle').checked = state.settings.weightedShuffle !== false;
-  $('reset-play-counts').onclick = () => OpenModal('再生回数をリセット', '<p class="form-note">全楽曲の再生回数を0に戻します。プレイリストや保存ファイルは残ります。</p>', async () => { const epoch = modalEpoch; await api.resetPlayCounts(); Toast('再生回数をリセットしました。'); if (epoch === modalEpoch && $('modal').open) { ShuffleSettings(); return false; } }, 'リセットする', ShuffleSettings);
+  const s = state.settings, status = Element('span', 'set-value'); status.id = 'discord-detail';
+  const picture = SettingsPick('曲の画像の大きさ', [['small', '小'], ['large', '大']], s.discordThumbnailSize || 'small', value => SaveSettings({ discordThumbnailSize: value }), '大にすると、アプリのアイコンが小さくなります。位置と細かな大きさはDiscordが決めます。');
+  const link = Switch('曲の画像を押すと動画を開く', s.discordVideoLink !== false, value => SaveSettings({ discordVideoLink: value }));
+  const depend = on => { picture.querySelector('select').disabled = !on; link.querySelector('input').disabled = !on; link.classList.toggle('off', !on); picture.classList.toggle('off', !on); };
+  const setup = Element('details', 'set-details'), summary = Element('summary', 'set-row'); summary.append(Element('span', 'set-label', '接続の設定'), Element('span', 'set-value', s.discordClientId ? '設定済み' : '未設定'), Icon('down')); setup.open = !s.discordClientId;
+  const links = Element('div', 'set-row end'); links.append(RowButton('Developer Portalを開く', () => Run(() => api.discordPortal())), RowButton('設定の手順', () => Run(() => api.discordGuide())), RowButton('登録する画像を表示', () => Run(() => api.discordImage())));
+  setup.append(summary, SettingsInput('Application ID', s.discordClientId, value => SaveSettings({ discordClientId: value }), { inputmode: 'numeric', maxlength: 22, tip: '最初に1回だけ、Developer Portalで自分のアプリを作り、そのIDを入力します。Bot TokenとClient Secretは使いません。' }),
+    SettingsInput('画像の名前', s.discordImageKey, value => SaveSettings({ discordImageKey: value }), { maxlength: 64, tip: 'Rich PresenceのArt Assetsに登録した画像と同じ名前にします。' }), links);
+  const card = Element('div', 'set-card'); card.append(setup);
+  SettingsPage('Discord', SettingsGroup('', Switch('再生中の曲をDiscordに表示する', s.discordEnabled, value => SaveSettings({ discordEnabled: value })), SettingsRow('状態', '', status),
+    Switch('一時停止中は表示しない', s.hideWhenPaused, value => SaveSettings({ hideWhenPaused: value }))),
+  SettingsGroup('曲の画像', Switch('曲の画像を表示する', s.discordThumbnail !== false, async value => { await SaveSettings({ discordThumbnail: value }); depend(value); }), picture, link), card);
+  depend(s.discordThumbnail !== false); UpdateStatus();
 }
 // 同じフレーズを2回鳴らす。比較用の共通減衰は補正の前後で変えない。
-function LevelSample(rate, corrected, firstDb = -26) {
+function LevelSample(rate, corrected) {
   const frames = Math.round(rate * 2.4), data = new Float32Array(frames * 2);
   const notes = [392, 493.88, 587.33, 739.99, 659.25, 587.33, 493.88, 440];
   for (const [index, hz] of notes.entries()) {
@@ -348,7 +240,7 @@ function LevelSample(rate, corrected, firstDb = -26) {
   let sum = 0;
   for (let i = 0; i < frames; i++) sum += data[i] ** 2;
   const rms = Math.sqrt(sum / frames);
-  for (const [part, db] of [[1, -10], [0, firstDb]]) {
+  for (const [part, db] of [[1, -10], [0, -26]]) {
     const gain = corrected && db > -60 ? Math.max(.25, Math.min(4, 10 ** ((-16 - db) / 20))) : 1;
     const scale = .32 * 10 ** (db / 20) * gain / rms;
     for (let i = 0; i < frames; i++) data[i + part * frames] = data[i] * scale;
@@ -356,7 +248,7 @@ function LevelSample(rate, corrected, firstDb = -26) {
   return data;
 }
 
-function SetupLevelSample(find, volume, pause, firstDb = () => -26) {
+function SetupLevelSample(find, volume, pause) {
   const before = find('level-before'), after = find('level-after'), stop = find('level-stop'), status = find('level-status');
   let context, generation = 0;
   function finish(message = '') {
@@ -368,14 +260,13 @@ function SetupLevelSample(find, volume, pause, firstDb = () => -26) {
   }
   async function play(corrected) {
     finish();
-    if (!volume()) { finish('ミュートを解除すると試聴できます。'); return; }
+    if (!volume()) { finish('ミュートを解除してから、もう一度押してください。'); return; }
     const id = generation;
     try {
       const ctx = context = new AudioContext();
       const ready = ctx.resume();
       stop.disabled = false;
-      const db = firstDb();
-      const data = LevelSample(24000, corrected, db);
+      const data = LevelSample(24000, corrected);
       const buffer = ctx.createBuffer(1, data.length, 24000);
       buffer.copyToChannel(data, 0);
       const source = ctx.createBufferSource(), master = ctx.createGain();
@@ -384,10 +275,10 @@ function SetupLevelSample(find, volume, pause, firstDb = () => -26) {
       source.connect(master).connect(ctx.destination);
       await Promise.all([ready, pause()]);
       if (generation !== id) return;
-      status.textContent = (corrected ? '補正後' : '補正前') + 'を再生中　' + db + ' → −10 dBFS（元音量）';
+      status.textContent = (corrected ? 'そろえた後' : 'そろえる前') + 'の音を流しています。';
       source.onended = () => { if (generation === id) finish(); };
       source.start();
-    } catch { if (generation === id) finish('試聴できませんでした。音声出力を確認してください。'); }
+    } catch { if (generation === id) finish('流せませんでした。音の出力先を確認してください。'); }
   }
   before.onclick = () => play(false);
   after.onclick = () => play(true);
@@ -397,93 +288,68 @@ function SetupLevelSample(find, volume, pause, firstDb = () => -26) {
 
 function PlaybackSettings() {
   const s = state.settings;
-  const save = async () => {
-    if (!$('modal-form').reportValidity()) return false;
-    const epoch = modalEpoch, settings = { volumeLeveling: $('volume-leveling').checked, trackChangeNotice: $('track-change-notice').checked, autoThumbnailEnabled: $('auto-thumbnail').checked, autoThumbnailMinutes: Number($('auto-thumbnail-minutes').value) };
-    UpdateDownloads(await api.preferSaved($('playback-source').value === 'saved'));
-    return SaveSettingsSection(settings, epoch);
-  };
-  OpenModal('再生・表示', `
-    <label class="field">再生するデータの優先<select id="playback-source"><option value="saved">保存済みの動画・音声を優先</option><option value="online">オンラインを優先</option></select><small>保存済みを優先すると、対応するファイルがある曲はPCから再生します。変更は次の曲の読み込みから反映します。</small></label>
-    <label class="field">プレイリスト欄の幅<input id="sidebar-width" type="range" min="170" max="400" step="1"><output id="sidebar-width-value"></output><small>変更はすぐに反映・保存されます。</small></label>
-    <label class="check-row"><input id="volume-leveling" type="checkbox">曲ごとの音量差を自動で揃える（小さい曲を上げ、大きい曲を下げます）</label>
-    <p class="form-note">保存曲はダウンロード時に測定します。未保存の曲は音声を解析できる場合に再生中に調整します。</p>
-    <p class="form-note">同じメロディーを小さく、大きくの順に流します（約5秒）。試聴すると再生中の曲は一時停止します。</p>
-    <div class="settings-actions"><button type="button" class="button secondary" id="level-before">▶ 補正前</button><button type="button" class="button secondary" id="level-after">▶ 補正後</button><button type="button" class="button secondary" id="level-stop" disabled>停止</button></div>
-    <div class="form-note" role="status" id="level-status"></div>
-    <label class="check-row"><input id="track-change-notice" type="checkbox">バックグラウンド再生中に曲が変わったらデスクトップ通知する（音なし）</label>
-    <p class="form-note">最小化・トレイ格納中や別アプリ操作中に次の曲へ移ったときだけ通知します。</p>
-    <label class="check-row"><input id="auto-thumbnail" type="checkbox">アプリを前面で使っていない間は、自動で曲モードにする</label>
-    <label class="field">切り替えまでの時間（分）<input id="auto-thumbnail-minutes" type="number" min="1" max="120" step="1" required><small>初期値5分。音声と再生位置を保ったまま切り替え、「動画」で戻せます。</small></label>`, save, '保存して戻る', Settings);
-  $('playback-source').value = downloadInfo.preferSaved === false ? 'online' : 'saved';
-  $('volume-leveling').checked = s.volumeLeveling !== false;
-  const finishSample = SetupLevelSample($, () => state.settings.volume, () => playback?.paused === false ? api.command('pause') : undefined);
-  cancelModal = async () => finishSample();
-  $('track-change-notice').checked = s.trackChangeNotice === true;
-  $('sidebar-width').value = s.sidebarWidth; $('sidebar-width-value').textContent = `${s.sidebarWidth}px`;
-  $('sidebar-width').oninput = () => { const width = Number($('sidebar-width').value); $('sidebar-width-value').textContent = `${width}px`; document.body.style.setProperty('--sidebar-width', `${width}px`); };
-  $('sidebar-width').onchange = () => { const width = Number($('sidebar-width').value); Run(() => Action({ type: 'settings', settings: { sidebarWidth: width } })); };
-  $('auto-thumbnail').checked = s.autoThumbnailEnabled; $('auto-thumbnail-minutes').value = s.autoThumbnailMinutes;
+  const output = SettingsPick('音の出力先', [['', '既定のデバイス']], '', async value => { await api.outputSet(value); }, 'オンライン再生は、いつも既定のデバイスから鳴ります。選んだデバイスがつながっていないときも、既定のデバイスで鳴ります。');
+  const sample = SettingsRow('聞き比べる', '同じメロディーを、小さい音と大きい音で約5秒流します。再生中の曲は一時停止します。');
+  for (const [id, text] of [['level-before', 'そろえる前'], ['level-after', 'そろえた後'], ['level-stop', '停止']]) { const button = RowButton(text, () => {}); button.id = id; sample.append(button); }
+  const sampleStatus = Element('p', 'set-note'); sampleStatus.id = 'level-status'; sampleStatus.setAttribute('role', 'status');
+  const reset = RowButton('リセット', () => Confirm(reset, 'すべての曲の再生回数を0に戻します。元に戻せません。', 'リセットする', async () => { await api.resetPlayCounts(); Toast('再生回数をリセットしました。'); }));
+  SettingsPage('再生',
+    SettingsGroup('', SettingsPick('再生するデータ', [['saved', '保存済みを優先'], ['online', 'オンラインを優先']], downloadInfo.preferSaved === false ? 'online' : 'saved', async value => UpdateDownloads(await api.preferSaved(value === 'saved'))), output),
+    SettingsGroup('音量', Switch('曲ごとの音量をそろえる', s.volumeLeveling !== false, value => SaveSettings({ volumeLeveling: value })), sample, sampleStatus),
+    SettingsGroup('シャッフル', Switch('最近聴いていない曲を優先する', s.weightedShuffle !== false, value => SaveSettings({ weightedShuffle: value }), '再生回数、最後に聴いた日、お気に入りをもとに順番を決めます。同じ曲は、別のリストにあっても1つとして数えます。'), SettingsRow('再生回数', '', reset)));
+  $('level-stop').disabled = true;
+  const finish = SetupLevelSample($, () => state.settings.volume, () => playback?.paused === false ? api.command('pause') : undefined); cancelModal = async () => finish();
+  const epoch = modalEpoch, select = output.querySelector('select');
+  Run(async () => {
+    const chosen = await api.outputGet(); let names = [];
+    try { names = [...new Set((await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audiooutput' && d.label).map(d => d.label))]; } catch { names = []; }
+    if (epoch !== modalEpoch) return;
+    for (const name of [...new Set([...(chosen ? [chosen] : []), ...names])]) select.append(new Option(name, name));
+    output.setValue(chosen || '');
+  });
+}
+function DisplaySettings() {
+  const s = state.settings, width = Element('input'); width.type = 'range'; width.min = 170; width.max = 400; width.value = s.sidebarWidth; width.setAttribute('aria-label', 'プレイリスト欄の幅');
+  width.oninput = () => document.body.style.setProperty('--sidebar-width', `${width.value}px`);
+  width.onchange = () => Run(async () => {
+    const next = Number(width.value);
+    try { await SaveSettings({ sidebarWidth: next }); }
+    catch (error) { width.value = state.settings.sidebarWidth; document.body.style.setProperty('--sidebar-width', `${width.value}px`); throw error; }
+  });
+  const minutes = SettingsPick('切り替えるまでの時間', [...new Set([1, 3, 5, 10, 15, 30, 60, s.autoThumbnailMinutes])].sort((a, b) => a - b).map(n => [String(n), `${n}分`]), s.autoThumbnailMinutes, value => SaveSettings({ autoThumbnailMinutes: Number(value) }));
+  const depend = on => { minutes.classList.toggle('off', !on); minutes.querySelector('select').disabled = !on; };
+  SettingsPage('画面とミニプレイヤー',
+    SettingsGroup('画面', SettingsRow('プレイリスト欄の幅', '', width),
+      Switch('使っていない間はサムネイル表示にする', s.autoThumbnailEnabled, async value => { await SaveSettings({ autoThumbnailEnabled: value }); depend(value); }, '動画の表示を止めて負荷を減らします。音はそのまま続きます。'), minutes,
+      Switch('曲が変わったら通知する', s.trackChangeNotice === true, value => SaveSettings({ trackChangeNotice: value }), '最小化中か、別のアプリを使っているときだけ、音なしで知らせます。')),
+    SettingsGroup('ミニプレイヤー', Switch('タスクバーの中に表示する', s.taskbarEmbed, value => SaveSettings({ taskbarEmbed: value }), '画面右上の下向きの矢印で切り替えます。タスクバーに入れられないときは、小さな画面で開きます。'),
+      SettingsInput('幅', s.taskbarWidth, value => SaveSettings({ taskbarWidth: value }), { type: 'number', min: 260, max: 520, step: 1, required: '' }),
+      SettingsInput('左へずらす量', s.taskbarOffset, value => SaveSettings({ taskbarOffset: value }), { type: 'number', min: 0, max: 1200, step: 1, required: '', tip: '0で通知領域のすぐ左に表示します。次に表示したときから変わります。' }),
+      SettingsRow('うまく表示できないとき', '', RowButton('使い方', () => Run(() => api.taskbarGuide())), RowButton('診断の記録', () => Run(() => api.taskbarLog())))));
+  depend(s.autoThumbnailEnabled);
 }
 function DownloadSettings() {
-  const s = state.settings;
-  const save = () => SaveSettingsSection({ mergeAudioVideo: $('merge-audio-video').checked, audioForStillVideo: $('audio-for-still-video').checked });
-  OpenModal('保存・データ統合', `
-    <section class="settings-block"><h3>音声と動画のデータ統合</h3>
-      <label class="check-row"><input id="merge-audio-video" type="checkbox">音声と動画のデータを統合する</label>
-      <p class="form-note">オンにすると、動画をダウンロードするときに保存済みの音声（M4A）があれば再利用して通信量を抑え、動画保存の完了後に重複する単独音声を自動で整理します。動画のみの保存でも曲モードやバックグラウンド再生時は動画内の音声を再生します。</p>
-    </section>
-    <section class="settings-block"><h3>1枚絵（静止画）動画の判別</h3>
-      <label class="check-row"><input id="audio-for-still-video" type="checkbox">動画保存時に完全な1枚絵のみの動画は音声のみで保存する（既定）</label>
-      <p class="form-note">プレイリスト単位の動画保存や自動動画保存で、サウンドトラック等の静止画のみの動画を自動判別して音声（M4A）で保存し容量を抑えます。1曲指定の個別ダウンロードでは常に指定どおり動画で保存できます。</p>
-    </section>
-    <section class="settings-block"><h3>保存済みの重複音声を削除して容量を軽くする</h3>
-      <p id="settings-dup-status" class="status-detail" role="status" aria-live="polite">重複候補を確認しています…</p>
-      <div class="settings-actions"><button type="button" class="button secondary" id="settings-organize-audio">重複する音声を削除して軽量化</button></div>
-      <p class="form-note">すでに動画と音声の両方が保存されている曲について、動画ファイルに破損のない映像・音声が含まれることをFFmpegで確認できた場合のみ単独音声を削除します。再生中のファイルや破損の疑いがある場合は削除しません。</p>
-    </section>`, save, '保存して戻る', Settings);
-  $('merge-audio-video').checked = s.mergeAudioVideo !== false;
-  $('audio-for-still-video').checked = s.audioForStillVideo !== false;
-  const epoch = modalEpoch;
-  const refreshSummary = async () => {
-    const status = $('settings-dup-status'), btn = $('settings-organize-audio');
-    if (!status || !api.duplicateAudioSummary) {
-      if (status) status.textContent = '動画と音声の両方がある曲の単独音声を安全に確認して整理します。';
-      return;
-    }
-    try {
-      const info = await api.duplicateAudioSummary();
-      if (epoch !== modalEpoch || !$('modal').open) return;
-      status.textContent = info.count > 0
-        ? `重複音声の候補：${info.count}件（最大 約${DownloadBytes(info.bytes)} を削減可能）`
-        : '重複している保存音声はありません。';
-    } catch {
-      if (epoch === modalEpoch && $('modal').open) status.textContent = '重複候補を確認できませんでした。';
-    }
+  const s = state.settings, dup = Element('span', 'set-value', '確認中…'), unused = Element('span', 'set-value', '確認中…');
+  const size = info => info.count ? `${info.count}件（${DownloadBytes(info.bytes)}）` : 'なし';
+  const refresh = async () => {
+    const epoch = modalEpoch; let a = null, b = null;
+    try { a = await api.duplicateAudioSummary(); } catch { a = null; } try { b = await api.unusedDownloadsSummary(); } catch { b = null; }
+    if (epoch !== modalEpoch) return;
+    dup.textContent = a ? size(a) : '確認できませんでした'; unused.textContent = b ? size(b) : '確認できませんでした'; dupButton.disabled = !a?.count; unusedButton.disabled = !b?.count;
   };
-  $('settings-organize-audio').onclick = () => Run(async () => {
-    const btn = $('settings-organize-audio');
-    btn.disabled = true; btn.textContent = '確認・整理中…';
-    try {
-      const message = await api.organizeAudio();
-      if (message) Toast(message);
-      if (epoch === modalEpoch && $('modal').open) {
-        UpdateDownloads(await api.downloads());
-        await refreshSummary();
-      }
-    } finally {
-      if (epoch === modalEpoch && $('modal').open && $('settings-organize-audio')) {
-        $('settings-organize-audio').disabled = false;
-        $('settings-organize-audio').textContent = '重複する音声を削除して軽量化';
-        await refreshSummary();
-      }
-    }
-  });
-  void refreshSummary();
+  const clean = task => async () => { dupButton.disabled = unusedButton.disabled = true; try { const message = await task(); if (message !== '') Toast(typeof message === 'string' ? message : '削除しました。'); /* 空の文字は、確認の画面で取り消したとき */ UpdateDownloads(await api.downloads()); } finally { await refresh(); } };
+  const dupButton = RowButton('削除', () => Confirm(dupButton, '同じ曲の動画が正しく再生できることを確かめてから、音声だけのファイルを削除します。', '音声を削除', clean(() => api.organizeAudio())));
+  const unusedButton = RowButton('削除', () => Confirm(unusedButton, '「最近削除」にある曲の分も削除します。その曲を戻したときは、保存し直しが必要です。', '保存データを削除', clean(() => api.organizeUnusedDownloads())));
+  dupButton.disabled = unusedButton.disabled = true;
+  SettingsPage('保存', SettingsGroup('保存するとき',
+    Switch('音声と動画を1つのファイルにまとめる', s.mergeAudioVideo !== false, value => SaveSettings({ mergeAudioVideo: value }), '保存済みの音声があれば使い回し、動画の保存が終わると、音声だけのファイルを消します。'),
+    Switch('静止画だけの動画は音声で保存する', s.audioForStillVideo !== false, value => SaveSettings({ audioForStillVideo: value }), 'リストの保存と自動保存のときに使います。1曲だけ保存するときは、選んだ形式で保存します。')),
+  SettingsGroup('容量を減らす', SettingsRow('動画と重複する音声', '', dup, dupButton), SettingsRow('どのリストにもない保存データ', '', unused, unusedButton)));
+  void refresh();
 }
 function Favorites() {
   const selected = new Map(); let page = 1, hasMore = true, request = 0, destinations;
-  OpenModal('Bilibiliの保存リストから追加', `<p class="form-note">ログインしたアカウントの「收藏夹」から、追加したい動画を選べます。</p><select id="favorite-folders" aria-label="保存リスト" disabled><option>読み込んでいます…</option></select><p id="favorite-message" class="status-detail"></p><div id="favorite-list" class="favorite-list"></div><div class="favorite-pages"><button id="favorite-prev" type="button" class="button secondary" disabled>前へ</button><span id="favorite-page">1</span><button id="favorite-next" type="button" class="button secondary" disabled>次へ</button></div><div class="settings-actions"><button id="favorite-login" type="button" class="button secondary">ログイン</button><button id="favorite-refresh" type="button" class="button secondary">リストを再取得</button><button id="favorite-official" type="button" class="button secondary">公式の保存リストを開く</button></div>`, async () => {
+  OpenModal('bilibiliの保存リストから追加', `<select id="favorite-folders" aria-label="保存リスト（收藏夹）" disabled><option>読み込んでいます…</option></select><p id="favorite-message" class="status-detail"></p><div id="favorite-list" class="favorite-list"></div><div class="favorite-pages"><button id="favorite-prev" type="button" class="button secondary" disabled>前へ</button><span id="favorite-page">1</span><button id="favorite-next" type="button" class="button secondary" disabled>次へ</button></div><div class="settings-actions"><button id="favorite-login" type="button" class="button secondary">ログイン</button><button id="favorite-refresh" type="button" class="button secondary">リストを再取得</button><button id="favorite-official" type="button" class="button secondary">公式の保存リストを開く</button></div>`, async () => {
     if (!selected.size) throw new Error('追加する動画にチェックしてください。');
     return AddSelected({ type: 'add-videos', videos: [...selected].map(([url, title]) => ({ url, title, duration: videoDetails.get(url)?.duration })) }, destinations());
   }, '選択した動画を追加');

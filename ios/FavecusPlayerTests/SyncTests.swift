@@ -7,6 +7,7 @@ import XCTest
 @MainActor
 final class SyncTests: XCTestCase {
     private var directory: URL!
+    private var sharedCovers: SharedCoverStore? // makeDevice(withExtras: true) で作る
 
     override func setUpWithError() throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("favecus-sync-test-\(UUID().uuidString)")
@@ -38,7 +39,8 @@ final class SyncTests: XCTestCase {
         let counts: PlayCountStore? = withExtras ? PlayCountStore(core: shared, directory: folder, defaults: UserDefaults(suiteName: "favecus-sync-extra-\(UUID().uuidString)")!) : nil
         let favorites: FavoritesStore? = withExtras ? FavoritesStore(defaults: UserDefaults(suiteName: "favecus-sync-fav-\(UUID().uuidString)")!, directory: folder, core: shared) : nil
         let history: PlayHistoryStore? = withExtras ? PlayHistoryStore(core: shared, directory: folder) : nil
-        let host = StoreSyncHost(store: store, directory: store.syncDirectory, vault: vault, counts: counts, favorites: favorites, history: history)
+        sharedCovers = withExtras ? SharedCoverStore(directory: folder) : nil
+        let host = StoreSyncHost(store: store, directory: store.syncDirectory, vault: vault, counts: counts, favorites: favorites, history: history, thumbnails: sharedCovers)
         let sync = SyncCoordinator(store: store, core: try SyncCore(bundle: Bundle(for: SharedCore.self), host: host), host: host, vault: vault)
         return (store, sync, host, counts, favorites, history)
     }
@@ -117,12 +119,16 @@ final class SyncTests: XCTestCase {
         let (store, sync, _, countsOpt, favsOpt, historyOpt) = try await makeDevice(withExtras: true)
         let counts = try XCTUnwrap(countsOpt), favorites = try XCTUnwrap(favsOpt), history = try XCTUnwrap(historyOpt)
         let kA1 = "bili:BV1xxxxxxxx1:p1", kB1 = "bili:BV1xxxxxxxx3:p1", kG1 = "bili:BV1xxxxxxxx6:p1"
+        // サムネイルに選んだ場面：A1は同じ強さなので先に送ったWindowsのもの、B1はiPhoneだけが決めたもの
+        let covers = try XCTUnwrap(sharedCovers), rule = ThumbnailRule.version
+        covers.rows = { [SharedCover.Row(key: kA1, rule: rule, grade: 1, view: SharedCover.View(at: 1000)), SharedCover.Row(key: kB1, rule: rule, grade: 1, view: .cover)].filter { SharedCover.stronger($0, than: covers.decision(for: $0.key)) } }
         try await signIn(sync, env)
         try await wait(env, "windows-1.done")
         try await sync.enable()
         XCTAssertEqual(sync.status.state, .idle, sync.status.message)
         XCTAssertEqual(sync.status.extrasNotice, "", sync.status.extrasNotice)
         XCTAssertTrue(favorites.contains(kA1), "Windows-1のお気に入りが届く")
+        XCTAssertEqual(covers.decision(for: kA1)?.view, SharedCover.View(at: 82_000, crop: [200, 200, 600, 600]), "Windows-1の場面が届く")
         let initialCountA1 = await counts.count(for: kA1)
         XCTAssertEqual(initialCountA1, 2)
         // オフライン（同期を止めて）で編集する
@@ -152,7 +158,8 @@ final class SyncTests: XCTestCase {
         let iosExtras: [String: Any] = [
             "favorites": favorites.keys.sorted(),
             "counts": [kA1: await counts.count(for: kA1), kB1: await counts.count(for: kB1), kG1: await counts.count(for: kG1)],
-            "history": await history.keys(limit: 20)
+            "history": await history.keys(limit: 20),
+            "thumbnails": Dictionary(uniqueKeysWithValues: [kA1, kB1, kG1].map { ($0, covers.decision(for: $0)?.view.at ?? -1) }) // -1：公開されているサムネイル
         ]
         try JSONSerialization.data(withJSONObject: iosExtras, options: [.prettyPrinted, .sortedKeys]).write(to: env.folder.appendingPathComponent("ios-extras.json"))
         try Data().write(to: env.folder.appendingPathComponent("ios-B.done"))

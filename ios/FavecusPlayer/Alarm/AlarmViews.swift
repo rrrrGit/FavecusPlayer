@@ -1,302 +1,8 @@
 import Combine
 import SwiftUI
+import UIKit
 
-/// アラームの一覧（設定タブから開く）。追加・編集・有効／無効・削除。
-struct AlarmListView: View {
-    @ObservedObject var service: AlarmService
-    let catalog: AlarmSongCatalog?
-    /// 画面確認用：開いてすぐ、編集の画面を出す。
-    var startEditing = false
-    @State private var editing: AlarmItem?
-    @State private var editingIsNew = false
-    @State private var pendingDelete: AlarmItem?
-    @State private var songTitles: [String: String] = [:]
-    @State private var showDiagnostics = false
-
-    static let weekdayNames = ["日", "月", "火", "水", "木", "金", "土"]
-
-    var body: some View {
-        List {
-            if service.alarms.isEmpty {
-                Text("アラームはまだありません").foregroundStyle(Theme.muted)
-            }
-            ForEach(sorted) { item in
-                HStack(spacing: 12) {
-                    Button {
-                        editingIsNew = false
-                        editing = item
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(Self.timeText(item)).font(.system(size: 32, weight: .regular)).monospacedDigit()
-                            Text((item.useNotification ? "通常通知 ・ " : "") + Self.summary(item))
-                                .font(.footnote).foregroundStyle(Theme.muted)
-                            HStack(spacing: 5) {
-                                Image(systemName: item.randomSound ? "dice" : (item.sound != nil ? "music.note" : "bell")).imageScale(.small)
-                                Text(Self.soundSummary(item) { songTitles[$0] }).lineLimit(1)
-                            }
-                            .font(.footnote)
-                            .foregroundStyle(item.hasSound ? Theme.accent : Theme.muted)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    Toggle("有効", isOn: Binding(get: { item.enabled }, set: { value in Task { await service.setEnabled(id: item.id, value) } }))
-                        .labelsHidden()
-                }
-                .opacity(item.enabled ? 1 : 0.5)
-                .swipeActions {
-                    Button("削除", role: .destructive) { pendingDelete = item }
-                }
-            }
-            if let notice = service.notice {
-                Text(notice).font(.footnote).foregroundStyle(Theme.warning)
-            }
-            Section {
-                Button {
-                    showDiagnostics = true
-                } label: {
-                    HStack {
-                        Label("OS予約の確認・整理", systemImage: "stethoscope")
-                            .foregroundStyle(Theme.text)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Theme.faint)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            } footer: {
-                Text("アラームはiOS 26以降で、消音や集中モードでも鳴ります。通常通知はiPhoneの通知設定に従います。設定していない時刻に鳴る場合は「OS予約の確認・整理」から不要な予約を解除できます。")
-            }
-        }
-        .scrollContentBackground(.hidden)
-        .background(Theme.background)
-        .navigationTitle("アラーム")
-        .navigationBarTitleDisplayMode(.inline)
-        .tint(Theme.accent)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    editingIsNew = true
-                    editing = AlarmItem(hour: 7, minute: 0)
-                } label: { Image(systemName: "plus") }
-                    .accessibilityLabel("アラームを追加")
-            }
-        }
-        .sheet(item: $editing) { item in
-            AlarmEditor(item: item, isNew: editingIsNew, catalog: catalog) { saved in Task { await service.save(saved) } }
-        }
-        .sheet(isPresented: $showDiagnostics) {
-            NavigationStack {
-                AlarmDiagnosticsView(service: service)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("閉じる") { showDiagnostics = false }
-                        }
-                    }
-            }
-            .tint(Theme.accent)
-        }
-        .confirmationDialog("このアラームを削除しますか", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
-            Button("削除する", role: .destructive) {
-                if let target = pendingDelete { Task { await service.remove(id: target.id) } }
-                pendingDelete = nil
-            }
-            Button("キャンセル", role: .cancel) { pendingDelete = nil }
-        }
-        .task {
-            await service.resync()
-            refreshSongTitles()
-            if startEditing, editing == nil {
-                editingIsNew = service.alarms.isEmpty
-                editing = service.alarms.first ?? AlarmItem(hour: 7, minute: 0)
-            }
-        }
-        .onAppear { refreshSongTitles() }
-        .onChange(of: service.alarms) { _ in refreshSongTitles() }
-        .onReceive(documentChanges) { _ in Task { @MainActor in refreshSongTitles() } }
-        .onReceive(keyChanges) { _ in Task { @MainActor in refreshSongTitles() } }
-    }
-
-    private func refreshSongTitles() {
-        songTitles = catalog?.titlesByKey() ?? [:]
-    }
-
-    private var documentChanges: AnyPublisher<Void, Never> {
-        guard let store = catalog?.store else { return Empty(completeImmediately: false).eraseToAnyPublisher() }
-        return store.$document.dropFirst().map { _ in () }.eraseToAnyPublisher()
-    }
-
-    private var keyChanges: AnyPublisher<Void, Never> {
-        guard let downloads = catalog?.downloads else { return Empty(completeImmediately: false).eraseToAnyPublisher() }
-        return downloads.$entryKeys.dropFirst().map { _ in () }.eraseToAnyPublisher()
-    }
-
-    private var sorted: [AlarmItem] {
-        service.alarms.sorted { ($0.hour, $0.minute) < ($1.hour, $1.minute) }
-    }
-
-    static func timeText(_ item: AlarmItem) -> String {
-        String(format: "%d:%02d", item.hour, item.minute)
-    }
-
-    static func summary(_ item: AlarmItem) -> String {
-        let days: String
-        if item.weekdays.isEmpty { days = "1回だけ" }
-        else if item.weekdays.count == 7 { days = "毎日" }
-        else { days = item.weekdays.sorted().compactMap { weekdayNames.indices.contains($0 - 1) ? weekdayNames[$0 - 1] : nil }.joined(separator: " ") }
-        return item.label.isEmpty ? days : "\(item.label)・\(days)"
-    }
-
-    static func soundSummary(_ item: AlarmItem, titleOf: (String) -> String?) -> String {
-        if item.randomSound {
-            if let key = item.sound?.mediaKey {
-                return titleOf(key).map { "ランダム：\($0)" } ?? "ランダム（曲未取得）"
-            }
-            return "ランダム（既定の音）"
-        }
-        if let key = item.sound?.mediaKey {
-            return titleOf(key) ?? "曲が見つかりません"
-        }
-        return "既定の音"
-    }
-}
-
-/// 1件の編集（時刻・曜日・ラベル）。
-struct AlarmEditor: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var item: AlarmItem
-    @State private var showSoundPicker = false
-    let isNew: Bool
-    let catalog: AlarmSongCatalog?
-    let onSave: (AlarmItem) -> Void
-
-    init(item: AlarmItem, isNew: Bool = false, catalog: AlarmSongCatalog?, onSave: @escaping (AlarmItem) -> Void) {
-        self.isNew = isNew
-        self.catalog = catalog
-        var initial = item
-        if isNew { initial.enabled = true }
-        _item = State(initialValue: initial)
-        self.onSave = onSave
-    }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                // 時刻は、端末の12時間／24時間の設定に関係なく、0〜23時・0〜59分の24時間表示で選ぶ
-                HStack(spacing: 0) {
-                    Picker("時", selection: $item.hour) {
-                        ForEach(0..<24, id: \.self) { Text("\($0)").tag($0) }
-                    }
-                    .pickerStyle(.wheel)
-                    .labelsHidden()
-                    Text("時").foregroundStyle(Theme.muted)
-                    Picker("分", selection: $item.minute) {
-                        ForEach(0..<60, id: \.self) { Text(String(format: "%02d", $0)).tag($0) }
-                    }
-                    .pickerStyle(.wheel)
-                    .labelsHidden()
-                    Text("分").foregroundStyle(Theme.muted)
-                }
-                .frame(height: 160)
-                .clipped()
-                Section("繰り返し") {
-                    HStack(spacing: 8) {
-                        ForEach(1...7, id: \.self) { day in
-                            let on = item.weekdays.contains(day)
-                            Button {
-                                if on { item.weekdays.remove(day) } else { item.weekdays.insert(day) }
-                            } label: {
-                                Text(AlarmListView.weekdayNames[day - 1])
-                                    .font(.subheadline.weight(.medium))
-                                    .frame(maxWidth: .infinity, minHeight: 40)
-                                    .background(on ? Theme.accent : Theme.control, in: Circle())
-                                    .foregroundStyle(on ? Theme.accentText : Theme.text)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(AlarmListView.weekdayNames[day - 1] + "曜日")
-                            .accessibilityAddTraits(on ? .isSelected : [])
-                        }
-                    }
-                    Text("選ばないと、次の1回だけ鳴ります。").font(.footnote).foregroundStyle(Theme.muted)
-                }
-                if let catalog {
-                    Section("音") {
-                        // 曲・範囲を決めたら、この編集の画面に戻る（画面全体は閉じない）。アラームは「保存」で作られる。
-                        Button { showSoundPicker = true } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("曲と範囲").foregroundStyle(Theme.text)
-                                    Text(item.randomSound ? "ランダム（保存済みの曲の最初の30秒）" : Self.soundText(item.sound, catalog)).font(.footnote).foregroundStyle(Theme.muted).lineLimit(2)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.faint)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                Section("鳴らし方") {
-                    Picker("方式", selection: $item.useNotification) {
-                        Text("アラーム").tag(false)
-                        Text("通常通知").tag(true)
-                    }.pickerStyle(.segmented)
-                    Text(item.useNotification
-                         ? "通知・消音・集中モードの設定に従います。音は最長29秒で1回だけ鳴り、停止・曲を再生ボタンはありません。"
-                         : "システムのアラームとして鳴ります。").font(.footnote).foregroundStyle(Theme.muted)
-                }
-                Section("ラベル") {
-                    TextField("アラーム", text: $item.label)
-                }
-                Section {
-                    Toggle("アラームを有効にする", isOn: $item.enabled)
-                } footer: {
-                    Text(item.enabled ? "保存すると設定した時刻で予約されます。" : "オフのまま保存すると予約されません。")
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .background(Theme.background)
-            .navigationTitle(isNew ? "アラームの追加" : "アラームの編集")
-            .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(isPresented: $showSoundPicker) {
-                if let catalog {
-                    AlarmSoundPicker(catalog: catalog, current: item.randomSound ? nil : item.sound, randomSelected: item.randomSound, onPick: { picked in
-                        item.sound = picked
-                        item.randomSound = false
-                        item.rolledFor = nil
-                        showSoundPicker = false
-                    }, onRandom: {
-                        item.randomSound = true // 曲は、保存のときに抽選して決まる
-                        item.sound = nil
-                        showSoundPicker = false
-                    })
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        onSave(item)
-                        dismiss()
-                    }
-                }
-            }
-        }
-        .tint(Theme.accent)
-        .presentationDetents([.large])
-    }
-
-    static func soundText(_ sound: AlarmSound?, _ catalog: AlarmSongCatalog) -> String {
-        guard let sound else { return "既定の音" }
-        let title = catalog.title(forKey: sound.mediaKey) ?? "（曲が見つかりません）"
-        return "\(title)・\(AlarmRangeEditor.clock(sound.startSeconds))から\(Int(sound.durationSeconds))秒"
-    }
-}
-
-/// タブ「アラーム」（保存と設定の間）。
+/// アラームのタブ（保存と設定の間）。
 struct AlarmTab: View {
     @ObservedObject var store: LibraryStore
     let services: Services
@@ -310,111 +16,316 @@ struct AlarmTab: View {
     }
 }
 
-/// OS 側（AlarmKit / 通常通知）に残っているアラーム予約を確認し、不要・不一致な予約を整理する画面。
-struct AlarmDiagnosticsView: View {
+/// アラームの一覧。行を押すと編集する。
+struct AlarmListView: View {
     @ObservedObject var service: AlarmService
-    @State private var report: AlarmService.DiagnosticReport?
-    @State private var busy = false
-    @State private var statusMessage: String?
+    let catalog: AlarmSongCatalog
+    /// 画面確認用：開いてすぐ、編集の画面を出す。
+    var startEditing = false
+    @State private var editing: AlarmItem?
+    @State private var editingIsNew = false
+    @State private var songTitles: [String: String] = [:]
+
+    static let weekdayNames = ["日", "月", "火", "水", "木", "金", "土"]
 
     var body: some View {
-        List {
-            Section("概要") {
-                if let report {
-                    row("アプリ内で有効なアラーム", "\(report.enabledAlarmCount)件")
-                    row("OSのアラーム予約（AlarmKit）", report.osAlarmKitCount.map { "\($0)件" } ?? "取得不可")
-                    row("OSの通常通知予約", report.osNotificationCount.map { "\($0)件" } ?? "取得不可")
-                    row("不要・時刻不一致の予約", "\(report.issueCount)件", highlight: report.issueCount > 0)
-                } else {
-                    HStack(spacing: 10) {
-                        ProgressView().tint(Theme.accent)
-                        Text("OSの予約を確認しています…").foregroundStyle(Theme.muted)
+        SettingsPage("アラーム") {
+            if let notice = service.notice { Note(notice, warning: true) }
+            if service.alarms.isEmpty {
+                VStack(spacing: 8) {
+                    Note("アラームはまだありません。")
+                    Button("アラームを追加", action: add).buttonStyle(SmallButtonStyle(kind: .main, fills: true))
+                }
+            } else {
+                RowGroup {
+                    ForEach(service.alarms.sorted { ($0.hour, $0.minute) < ($1.hour, $1.minute) }) { row($0) }
+                }
+            }
+            NavigationLink { AlarmTroublePage(service: service) } label: { LinkRow("鳴らないとき") }.buttonStyle(.plain)
+        }
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button(action: add) { Image(systemName: "plus").font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44) }
+                    .accessibilityLabel("アラームを追加")
+            }
+        }
+        .sheet(item: $editing) { item in
+            AlarmEditor(item: item, isNew: editingIsNew, catalog: catalog, onSave: save) { Task { await service.remove(id: item.id) } }
+        }
+        .task {
+            await service.resync()
+            refreshSongTitles()
+            if startEditing, editing == nil {
+                editingIsNew = service.alarms.isEmpty
+                editing = service.alarms.first ?? AlarmItem(hour: 7, minute: 0)
+            }
+        }
+        .onAppear { refreshSongTitles() }
+        .onChange(of: service.alarms) { _ in refreshSongTitles() }
+        .onReceive(catalog.store.$document.dropFirst()) { _ in Task { @MainActor in refreshSongTitles() } }
+        .onReceive(keyChanges) { _ in Task { @MainActor in refreshSongTitles() } }
+    }
+
+    private func row(_ item: AlarmItem) -> some View {
+        HStack(spacing: 12) {
+            Button {
+                editingIsNew = false
+                editing = item
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(Self.timeText(item)).font(.system(size: 32, weight: .light)).monospacedDigit().foregroundStyle(Theme.text)
+                    Text(Self.summary(item)).font(.system(size: 13)).foregroundStyle(Theme.muted)
+                    Text(Self.soundSummary(item) { songTitles[$0] }).font(.system(size: 13)).foregroundStyle(Theme.muted).lineLimit(1)
+                }
+                .opacity(item.enabled ? 1 : 0.45)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("アラームを編集します")
+            Toggle("\(Self.timeText(item))のアラーム", isOn: Binding(get: { item.enabled }, set: { value in Task { await service.setEnabled(id: item.id, value) } }))
+                .labelsHidden().tint(Theme.switchOn)
+        }
+        .padding(.vertical, 6)
+        .rowCard()
+    }
+
+    private func add() {
+        editingIsNew = true
+        editing = AlarmItem(hour: 7, minute: 0)
+    }
+
+    private func save(_ item: AlarmItem) {
+        Task {
+            await service.save(item)
+            // 予約できなかったときは、オフのまま理由が出る
+            if service.alarms.first(where: { $0.id == item.id })?.enabled == true { Toast.show("\(Self.timeText(item))に鳴らします。") }
+        }
+    }
+
+    private func refreshSongTitles() { songTitles = catalog.titlesByKey() }
+
+    private var keyChanges: AnyPublisher<Void, Never> {
+        guard let downloads = catalog.downloads else { return Empty(completeImmediately: false).eraseToAnyPublisher() }
+        return downloads.$entryKeys.dropFirst().map { _ in () }.eraseToAnyPublisher()
+    }
+
+    // MARK: 表示する言葉
+
+    static func timeText(_ item: AlarmItem) -> String { String(format: "%d:%02d", item.hour, item.minute) }
+
+    static func daysText(_ days: Set<Int>) -> String {
+        if days.isEmpty { return "1回だけ" }
+        if days == Set(1...7) { return "毎日" }
+        if days == Set(2...6) { return "平日" }
+        if days == Set([1, 7]) { return "土日" }
+        return days.sorted().compactMap { weekdayNames.indices.contains($0 - 1) ? weekdayNames[$0 - 1] : nil }.joined(separator: "、")
+    }
+
+    static func summary(_ item: AlarmItem) -> String {
+        [item.label, daysText(item.weekdays), item.useNotification ? "通知" : ""].filter { !$0.isEmpty }.joined(separator: "、")
+    }
+
+    static func soundSummary(_ item: AlarmItem, titleOf: (String) -> String?) -> String {
+        if item.randomSound { return "保存した曲からランダム" }
+        guard let key = item.sound?.mediaKey else { return "最初から入っている音" }
+        return titleOf(key) ?? "曲が見つかりません"
+    }
+}
+
+/// 1件の編集（時刻・繰り返し・音・名前・鳴らし方）。保存すると、オンになる。
+struct AlarmEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var item: AlarmItem
+    @State private var showSoundPicker = false
+    @State private var showsHelp = false
+    let isNew: Bool
+    let catalog: AlarmSongCatalog
+    let onSave: @MainActor (AlarmItem) -> Void
+    let onDelete: @MainActor () -> Void
+
+    init(item: AlarmItem, isNew: Bool, catalog: AlarmSongCatalog, onSave: @escaping @MainActor (AlarmItem) -> Void, onDelete: @escaping @MainActor () -> Void) {
+        _item = State(initialValue: item)
+        self.isNew = isNew
+        self.catalog = catalog
+        self.onSave = onSave
+        self.onDelete = onDelete
+    }
+
+    var body: some View {
+        NavigationStack {
+            SettingsPage(isNew ? "アラームを追加" : "アラームの編集") {
+                wheels
+                RowGroup("繰り返し") {
+                    weekdays
+                    Text(AlarmListView.daysText(item.weekdays)).font(.system(size: 13)).foregroundStyle(Theme.muted).padding(.horizontal, 2)
+                }
+                RowGroup("音") {
+                    // 曲と鳴らす部分を決めたら、この編集の画面に戻る。アラームは「保存」で作られる。
+                    Button { showSoundPicker = true } label: { LinkRow(soundText) }.buttonStyle(.plain)
+                }
+                RowGroup("名前") {
+                    TextField("なし", text: $item.label).submitLabel(.done).fieldStyle().accessibilityLabel("名前")
+                        .onChange(of: item.label) { if $0.count > 40 { item.label = String($0.prefix(40)) } }
+                }
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 8) {
+                        SectionLabel(text: "鳴らし方")
+                        HelpMark(title: "鳴らし方", open: $showsHelp)
+                    }
+                    .padding(.horizontal, 2)
+                    if showsHelp { HelpText(text: "アラームは、消音や集中モードでも鳴ります（iOS 26以降）。通知は、iPhoneの通知の設定に従い、音は最長29秒で1回だけ鳴ります。") }
+                    Chips([(false, "アラーム"), (true, "通知")], value: item.useNotification) { item.useNotification = $0 }
+                }
+                if !isNew {
+                    ConfirmButton(label: "アラームを削除", kind: .danger, fills: true, title: "アラームを削除", message: "\(AlarmListView.timeText(item))のアラームを削除します。元に戻せません。", button: "削除") {
+                        onDelete()
+                        dismiss()
                     }
                 }
             }
-            Section {
+            .navigationDestination(isPresented: $showSoundPicker) {
+                AlarmSoundPicker(catalog: catalog, current: item.randomSound ? nil : item.sound, randomSelected: item.randomSound, onPick: { picked in
+                    item.sound = picked
+                    item.randomSound = false
+                    item.rolledFor = nil
+                    showSoundPicker = false
+                }, onRandom: {
+                    item.randomSound = true // 曲は、保存のときに抽選して決まる
+                    item.sound = nil
+                    showSoundPicker = false
+                })
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        item.enabled = true
+                        onSave(item)
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .tint(Theme.accent)
+        .preferredColorScheme(.dark)
+    }
+
+    /// 時刻は、端末の12時間／24時間の設定に関係なく、0〜23時の24時間表示で選ぶ。
+    private var wheels: some View {
+        HStack(spacing: 0) {
+            Picker("時", selection: $item.hour) { ForEach(0..<24, id: \.self) { Text("\($0)").tag($0) } }
+                .pickerStyle(.wheel)
+            Text("時").foregroundStyle(Theme.muted)
+            Picker("分", selection: $item.minute) { ForEach(0..<60, id: \.self) { Text(String(format: "%02d", $0)).tag($0) } }
+                .pickerStyle(.wheel)
+            Text("分").foregroundStyle(Theme.muted)
+        }
+        .padding(.horizontal, 18)
+        .frame(height: 190)
+        .clipped()
+        .background(RoundedRectangle(cornerRadius: 14).fill(Theme.row))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.rowBorder, lineWidth: 1))
+    }
+
+    private var weekdays: some View {
+        HStack(spacing: 0) {
+            ForEach(1...7, id: \.self) { day in
+                let on = item.weekdays.contains(day), name = AlarmListView.weekdayNames[day - 1]
+                if day > 1 { Spacer(minLength: 0) }
                 Button {
-                    Task { await runRepair() }
+                    if on { item.weekdays.remove(day) } else { item.weekdays.insert(day) }
                 } label: {
-                    HStack {
-                        if busy {
-                            ProgressView().tint(Theme.accent)
-                        } else {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                        }
-                        Text("不要なOS予約を整理して再同期する")
-                    }
+                    Text(name).font(.system(size: 15, weight: .medium)).foregroundStyle(on ? Theme.accentText : Theme.text)
+                        .frame(width: 44, height: 44)
+                        .background(Circle().fill(on ? Theme.accent : Theme.control))
+                        .overlay(Circle().stroke(on ? Theme.accent : Theme.controlLine, lineWidth: 1))
+                        .contentShape(Circle())
                 }
-                .disabled(busy)
-                if let statusMessage {
-                    Text(statusMessage).font(.footnote).foregroundStyle(Theme.mint)
-                }
-            } footer: {
-                Text("アプリに存在しない・オフにしたはずの予約や、時刻・曜日がずれているOS予約を解除し、有効なアラームだけを正しく予約し直します。")
+                .buttonStyle(.plain)
+                .accessibilityLabel(name + "曜日")
+                .accessibilityAddTraits(on ? .isSelected : [])
             }
-            if let report, !report.entries.isEmpty {
-                Section("OS側の予約一覧（\(report.entries.count)件）") {
+        }
+    }
+
+    private var soundText: String {
+        let name = AlarmListView.soundSummary(item) { catalog.title(forKey: $0) }
+        guard !item.randomSound, let sound = item.sound else { return name }
+        return "\(name)（\(AlarmRangeEditor.clock(sound.startSeconds))から\(Int(sound.durationSeconds.rounded()))秒）"
+    }
+}
+
+/// 「鳴らないとき」：iPhoneの許可と、iPhoneに登録されている予約を確かめて、登録し直す。
+struct AlarmTroublePage: View {
+    @ObservedObject var service: AlarmService
+    @Environment(\.openURL) private var openURL
+    @State private var report: AlarmService.DiagnosticReport?
+    @State private var permission: AlarmService.Permission?
+    @State private var busy = true
+    @State private var result: String?
+
+    var body: some View {
+        SettingsPage("鳴らないとき") {
+            RowGroup("iPhoneの設定") {
+                permissionRow("通知", permission?.notification)
+                permissionRow("アラーム", permission?.alarm)
+                if permission?.notification == .denied || permission?.alarm == .denied {
+                    Button("iPhoneの設定を開く") { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }
+                        .buttonStyle(SmallButtonStyle(fills: true))
+                }
+            }
+            RowGroup("iPhoneに登録されているアラーム") {
+                if let report {
+                    ForEach(report.missing) { ValueRow(AlarmListView.timeText($0), value: "登録されていません", warning: true) }
                     ForEach(report.entries) { entry in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(entry.timeText ?? "時刻不明")
-                                    .font(.headline.monospacedDigit())
-                                Text(entry.mode)
-                                    .font(.caption)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Theme.control, in: Capsule())
-                                Spacer()
-                                if entry.isOrphan {
-                                    Text("不要な残留予約").font(.caption.weight(.semibold)).foregroundStyle(Theme.warning)
-                                } else if entry.isMismatched {
-                                    Text("時刻/曜日が不一致").font(.caption.weight(.semibold)).foregroundStyle(Theme.warning)
-                                } else {
-                                    Text("一致").font(.caption).foregroundStyle(Theme.mint)
-                                }
-                            }
-                            Text(entry.matchedLabel ?? "対応する有効アラームなし")
-                                .font(.footnote)
-                                .foregroundStyle(Theme.muted)
-                            Text("状態：\(entry.state) · ID: \(entry.id.uuidString.prefix(8))")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(Theme.faint)
-                        }
-                        .padding(.vertical, 2)
+                        ValueRow(entry.timeText ?? "時刻がわかりません", value: describe(entry), warning: entry.isOrphan || entry.isMismatched)
                     }
+                    if report.unreadable { Note("登録を読み取れないアラームがあります。iPhoneの設定で許可されているか確かめてください。", warning: true) } else if report.entries.isEmpty, report.missing.isEmpty { Note("ありません。") }
+                } else {
+                    ProgressView().frame(maxWidth: .infinity, minHeight: 52)
                 }
             }
+            VStack(alignment: .leading, spacing: 0) {
+                Button(busy && report != nil ? "登録し直しています…" : "登録し直す", action: repair).buttonStyle(SmallButtonStyle(fills: true)).disabled(busy)
+                if let result { Note(result, warning: true) }
+                Note("時刻や曜日が違うもの、消したはずのもの、登録されていないものがあるときは、登録し直すと直ります。")
+            }
         }
-        .scrollContentBackground(.hidden)
-        .background(Theme.background)
-        .navigationTitle("OSアラーム予約の診断")
-        .navigationBarTitleDisplayMode(.inline)
-        .task { await reload() }
-    }
-
-    private func row(_ title: String, _ value: String, highlight: Bool = false) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Text(value)
-                .monospacedDigit()
-                .foregroundStyle(highlight ? Theme.warning : Theme.muted)
+        .task {
+            permission = await service.permission()
+            report = await service.inspectOSSchedules()
+            busy = false
         }
     }
 
-    private func reload() async {
-        busy = true
-        defer { busy = false }
-        report = await service.inspectOSSchedules()
+    private func permissionRow(_ title: String, _ state: AlarmAuthorization?) -> some View {
+        let text: String
+        switch state {
+        case .authorized: text = "許可"
+        case .denied: text = "許可されていません"
+        case .undecided: text = "最初に使うときに確認します"
+        case .unsupported: text = "iOS 26以降で使えます"
+        case nil: text = ""
+        }
+        return ValueRow(title, value: text, warning: state == .denied)
     }
 
-    private func runRepair() async {
+    private func describe(_ entry: AlarmService.DiagnosticEntry) -> String {
+        if entry.isOrphan { return "消したはずのもの" }
+        if entry.isMismatched { return "時刻か曜日が違います" }
+        guard let days = entry.weekdays else { return "" }
+        return AlarmListView.daysText(days)
+    }
+
+    private func repair() {
         busy = true
-        defer { busy = false }
-        let updated = await service.repairOSSchedules()
-        report = updated
-        statusMessage = updated.issueCount == 0
-            ? "OS側の予約を整理し、アプリ設定と一致させました。"
-            : "再同期を完了しました（残り \(updated.issueCount) 件）。"
+        result = nil
+        Task {
+            let updated = await service.repairOSSchedules()
+            report = updated
+            busy = false
+            if updated.unreadable { result = service.notice ?? "登録し直せたか確かめられませんでした。" } else if updated.issueCount == 0 { Toast.show("アラームを登録し直しました。") } else { result = service.notice ?? "\(updated.issueCount)件を直せませんでした。" }
+        }
     }
 }

@@ -19,11 +19,12 @@ class TrashStore {
     }
   }
   Save() { return WriteJsonAtomic(this.file, { version: 1, items: this.items }, { backup: true }); }
-  // 削除の保存に成功したあとに呼ぶ。形が正しくないものは、入れない。
-  Add(item) {
-    if (!Trash.ValidItem(item)) return false;
-    const prev = this.items;
-    this.items = Trash.Prune([item, ...this.items.filter(x => x.id !== item.id)], this.now());
+  // 削除の保存に成功したあとに呼ぶ（1件または配列）。形が正しくないものは、入れない。まとめて外した曲も、保存は1回だけ。
+  Add(input) {
+    const added = [input].flat().filter(Trash.ValidItem);
+    if (!added.length) return false;
+    const prev = this.items, ids = new Set(added.map(item => item.id));
+    this.items = Trash.Prune([...added, ...this.items.filter(x => !ids.has(x.id))], this.now());
     if (!this.Save()) { this.items = prev; return false; }
     return true;
   }
@@ -39,8 +40,8 @@ class TrashStore {
     return this.items.map(item => Trash.Summary(item, this.now()));
   }
   Get(id) { return this.items.find(item => item.id === id) || null; }
-  Remove(id) {
-    const prev = this.items, next = prev.filter(item => item.id !== id);
+  Remove(input) {
+    const ids = new Set([input].flat()), prev = this.items, next = prev.filter(item => !ids.has(item.id));
     if (next.length === prev.length) return true;
     this.items = next;
     if (!this.Save()) { this.items = prev; return false; }

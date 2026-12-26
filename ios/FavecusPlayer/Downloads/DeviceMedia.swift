@@ -25,8 +25,15 @@ struct DeviceMediaRecord: Codable, Equatable, Identifiable {
     var duration: Double = 0
     var message: String?
     var updatedAt: Double = 0
+    /// 保存した動画の映像の形式（hevc・h264）。保存したファイルから読み取った値。以前の記録にはない。
+    var codec: String? = nil
+    /// HEVC優先で保存したのにHEVCにならなかった理由。
+    var codecNote: String? = nil
 
     var id: String { "\(key)|\(kind)" }
+
+    /// 一覧に出す形式の名前。
+    var codecLabel: String? { VideoQuality.codecName(codec) }
 }
 
 /// 保存の記録（Application Support/FavecusPlayer/downloads.json）。原子的に書き、再起動後は、実際のファイルを確認してから状態を決める

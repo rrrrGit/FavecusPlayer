@@ -7,7 +7,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
 const ALLOWED_KINDS = new Set(['audio', 'video']);
-const ALLOWED_HEIGHTS = new Set([360, 720, 1080]);
+const ALLOWED_HEIGHTS = new Set([360, 480, 720, 1080]);
 const ID_RE = /^[a-f0-9-]{36}$/;
 
 function NormalizeRule(input) {

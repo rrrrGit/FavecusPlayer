@@ -125,7 +125,7 @@ test('prune drops >30d items and caps count; capture filters non-deletes; shared
   const kept = Trash.Prune([make('2026-10-01T00:00:00.000Z', 1), make('2026-11-18T00:00:00.000Z', 2), make('2026-11-10T00:00:00.000Z', 3)], NOW);
   assert.deepEqual(kept.map(i => i.id), ['t2', 't3']);
   assert.equal(Trash.Summary(kept[0], NOW).daysLeft, 29);
-  assert.equal(Trash.Prune(Array.from({ length: 250 }, (_, n) => make('2026-11-18T00:00:00.000Z', n)), NOW).length, Trash.MAX_ITEMS);
+  assert.equal(Trash.Prune(Array.from({ length: Trash.MAX_ITEMS + 50 }, (_, n) => make('2026-11-18T00:00:00.000Z', n)), NOW).length, Trash.MAX_ITEMS);
 
   const lib = Library();
   assert.equal(Trash.Capture(lib, lib, { type: 'rename', playlistId: P(2), name: 'x' }, NOW), null);
@@ -218,7 +218,7 @@ test('PC TrashStore persists across restarts, drops damaged/expired items, and c
 test('PC Store keeps successful deletes, restores cleanly, and main/UI wire trash with offline references', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-store-trash-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const kept = [], store = new Store(dir, { trash: item => kept.push(item) });
+  const kept = [], store = new Store(dir, { trash: items => kept.push(...items) });
   store.Apply({ type: 'create', name: '消すリスト', select: false });
   const target = store.data.playlists.find(p => p.name === '消すリスト');
   store.Apply({ type: 'delete', playlistId: target.id });
@@ -235,8 +235,7 @@ test('PC Store keeps successful deletes, restores cleanly, and main/UI wire tras
 
   const read = file => fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
   const main = readMain();
-  assert.match(main, /trash: item => trashStore\.Add\(item\)/);
-  assert.match(main, /store\.Apply\(\{ type: 'restore', item \}\)/);
+  assert.match(main, /trash: items => trashStore\.Add\(items\)/);
   assert.match(main, /referenceData: \(\) => WithTrashedEntries\(store\.SavedData\(\)\)/);
   assert.match(read('src/preloads/ui.cjs'), /trashRestore: invoke\('trash:restore'\)/);
   assert.match(readApp(), /\['trash',\s*'最近削除',\s*TrashSettings/);
@@ -317,7 +316,7 @@ test('子孫込みの再タップで孫まで個別の鍵を解除し、別の�
 test('削除ロック拒否時に対象名と親由来を明示し、一括削除の最近削除ラベルに子孫件数と合計曲数を示す', () => {
   const data = Library();
   Actions.Apply(data, { type: 'playlist-lock', playlistId: P(2), locked: true, includeChildren: true }, ctx);
-  assert.throws(() => Actions.Apply(data, { type: 'delete', playlistId: P(4) }, ctx), /「リスト4」は親リストからロック/);
+  assert.throws(() => Actions.Apply(data, { type: 'delete', playlistId: P(4) }, ctx), /「リスト4」は上のリストでロック/);
   assert.throws(() => Actions.Apply(data, { type: 'delete', playlistId: P(1), includeChildren: true }, ctx), /「リスト2」がロックされているため削除できません/);
   assert.throws(() => Actions.Apply(data, { type: 'delete', playlistId: P(2) }, ctx), /「リスト2」はロックされています/);
 
@@ -381,4 +380,38 @@ test('TrashStore recovers previous items from .bak when main file is corrupted',
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('まとめて外した曲は200曲を超えてもすべて保管され、保存は1回だけで、元の並びに戻せる', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-trash-many-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const trash = new TrashStore(path.join(dir, 'trash.json')), store = new Store(dir, { trash: items => trash.Add(items) });
+  const id = store.data.activePlaylistId, ids = () => store.Playlist(id).entries.map(e => e.id);
+  store.Apply({ type: 'add-videos', playlistId: id, videos: Array.from({ length: 302 }, (_, n) => ({ url: `https://www.bilibili.com/video/av${1000 + n}/`, title: `曲${n}` })) });
+  const original = ids();
+  store.Apply({ type: 'remove', playlistId: id, entryId: original[0] });
+  const removedAt = Date.now(); while (Date.now() <= removedAt); // 次の削除を別の時刻にする（同じ時刻の削除は、1回の操作として元の位置の順に並ぶ）
+  let saves = 0; const save = trash.Save; trash.Save = function () { saves++; return save.call(this); };
+  // 選んだ順がばらばらでも、一覧と復元は元の並びに従う
+  store.Apply({ type: 'remove-many', playlistId: id, entryIds: original.slice(1, 301).reverse() });
+  assert.equal(saves, 1);
+  assert.equal(trash.List().length, 301, '先に外した1曲も押し出されない');
+  assert.equal(new TrashStore(trash.file).List().length, 301);
+  assert.deepEqual(trash.items.slice(0, 2).map(item => item.entry.id), original.slice(1, 3));
+  store.Apply({ type: 'restore', items: [...trash.items].reverse() });
+  assert.deepEqual(ids(), original);
+  assert.throws(() => store.Apply({ type: 'restore', items: trash.items }), /すでに戻っています/);
+  assert.deepEqual(ids(), original);
+});
+
+test('まとめた復元は戻せない項目だけを飛ばし、続けて外した曲も新しい順に戻す', () => {
+  const before = Library(), list = before.playlists.find(p => p.entries.length >= 2), [a, b] = list.entries;
+  const after = clone(before), rest = after.playlists.find(p => p.id === list.id);
+  const first = Trash.Capture(after, after, { type: 'remove', playlistId: list.id, entryId: a.id }, '2026-11-18T00:00:00.000Z'); rest.entries.shift();
+  const second = Trash.Capture(after, after, { type: 'remove', playlistId: list.id, entryId: b.id }, '2026-11-18T00:00:01.000Z'); rest.entries.shift();
+  const orphan = { ...clone(first), id: 'orphan', playlistId: P(99), entry: { ...clone(a), id: E(99) } };
+  Trash.RestoreMany(after, [first, orphan, second]);
+  assert.deepEqual(after, before);
+  assert.throws(() => Trash.RestoreMany(clone(before), [orphan]), /元のプレイリストがない/);
+  assert.throws(() => Trash.RestoreMany(clone(before), []), /正しくない/);
 });

@@ -135,7 +135,7 @@ final class PlayCountTests: XCTestCase {
         await hist.syncApply(String(decoding: try JSONSerialization.data(withJSONObject: incoming), as: UTF8.self))
         let keys = await hist.keys(limit: 10)
         XCTAssertEqual(keys, [other, local], "クリア以前だった song は消え、クリア後の other と端末内 local が残る")
-        await hist.clearAndWait()
+        await hist.clear()
         let empty = await hist.keys(limit: 10)
         XCTAssertEqual(empty, [], "自分のクリア操作はすべて消す")
         hist.resetSync()

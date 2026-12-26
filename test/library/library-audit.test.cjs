@@ -45,7 +45,7 @@ test('Audit never mutates the library, handles malformed input, and wires to PC/
   const read = file => fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
   assert.match(readMain(), /Handle\('library:audit'/);
   assert.match(read('src/preloads/ui.cjs'), /audit: invoke\('library:audit'\)/);
-  assert.match(read('src/ui/app/04-settings.js'), /\['audit',\s*'ライブラリの点検',\s*AuditSettings/);
+  assert.match(read('src/ui/app/04-settings.js'), /\['audit',\s*'重複とリンク切れ',\s*AuditSettings/);
   assert.match(read('ios/FavecusPlayer/Library/AuditViews.swift'), /callAsync\("Audit"/);
-  assert.match(read('ios/FavecusPlayer/Library/OtherTabs.swift'), /AuditView\(store: store/);
+  assert.match(read('ios/FavecusPlayer/Library/SettingsTab.swift'), /AuditPage\(store: store/);
 });

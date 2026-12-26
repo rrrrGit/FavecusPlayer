@@ -21,6 +21,26 @@ module.exports = function RegisterDownloads(ctx) {
       });
     } finally { organizing = false; }
   });
+  // どのリストの曲からも使われていない保存データ：件数・容量の確認と、確認のうえでの整理。
+  const SizeText = bytes => bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(2)} GB` : `${(bytes / 1048576).toFixed(1)} MB`;
+  Handle('downloads:unused-summary', () => S.offline.UnusedSummary());
+  Handle('downloads:organize-unused', async () => {
+    if (organizing) throw new Error('保存データを整理中です。');
+    organizing = true;
+    try {
+      const result = await S.offline.OrganizeUnused(async ({ count, bytes }) => {
+        const answer = await dialog.showMessageBox(S.win, {
+          type: 'warning', buttons: ['キャンセル', '削除して整理'], defaultId: 0, cancelId: 0,
+          message: `どのリストにもない保存データが${count}件（約${SizeText(bytes)}）あります。`,
+          detail: 'リストから外した曲や削除したプレイリストの曲の、保存済みの動画・音声を削除します。再生中・内容を確認できないものは残します。「最近削除」から曲を戻したときは、保存し直しが必要です。元に戻せません。'
+        });
+        return answer.response === 1;
+      });
+      if (!result) return '';
+      if (!result.removed && !result.count) return 'どのリストにもない保存データはありません。';
+      return `${result.removed}件（約${SizeText(result.freed)}）を整理しました。${result.count ? `使用中・確認できない${result.count}件は残しました。` : ''}`;
+    } finally { organizing = false; }
+  });
   Handle('downloads:state', () => S.offline.Snapshot());
   Handle('downloads:auto-get', () => S.autoDownloads ? S.autoDownloads.All() : {});
   Handle('downloads:auto-set', (playlistId, rule) => {
@@ -46,7 +66,7 @@ module.exports = function RegisterDownloads(ctx) {
     if (!options || !Array.isArray(options.entries) || !options.entries.length || options.entries.length > 10000) throw new Error('保存する曲を選んでください。');
     const entries = [];
     for (const ref of options.entries) { const entry = S.store.Entry(String(ref?.playlistId), String(ref?.entryId)); if (entry.type === 'bilibili') entries.push({ ...entry, playlistId: String(ref.playlistId) }); }
-    if (!entries.length) throw new Error('保存できるBilibiliの曲がありません。');
+    if (!entries.length) throw new Error('保存できる曲がありません。');
     return S.offline.Start(entries, { kind: options.kind === 'video' ? 'video' : 'audio', height: Number(options.height) || 720, playlistId: entries[0].playlistId, playlistName: '選んだ曲' });
   });
   Handle('downloads:estimate', options => { const target = downloadTarget(options); return S.offline.Estimate(target.entries, target.options); });

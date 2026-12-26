@@ -3,20 +3,18 @@
 // main.cjs から分けたもの（動作は同じ）。状態（store・current など）は、ctx 経由で、その都度読む（S.store など）。
 module.exports = function RegisterLibrary(ctx) {
   const S = ctx;
-  const { fs, ScanFolder, ReadTags, AcceptPlayback, Configure, CoverImage, Emit, ExpandShortBilibiliURLs, FavoriteIds, Handle, LoadEntry, LoadThumbnail, LocalDuration, MEDIA_EXTENSIONS, RefreshLeveling, RefreshVideo, ScheduleAutoDownload, ShareMode, SmallImage, SyncPlayingQueue, SyncShortcuts, ViewBounds, dialog, nativeImage, path } = ctx;
+  const { fs, ScanFolder, ReadTags, AcceptPlayback, Configure, Emit, ExpandShortBilibiliURLs, FavoriteIds, FollowMovedCurrent, Handle, LoadEntry, LoadThumbnail, LocalDuration, MEDIA_EXTENSIONS, RefreshLeveling, RefreshVideo, ScheduleAutoDownload, ShareMode, SmallImage, SyncPlayingQueue, SyncShortcuts, ViewBounds, dialog, nativeImage, path } = ctx;
   Handle('library:thumbnail', async (playlistId, entryId, scope = S.store.data.activePlaylistId) => {
     const entry = structuredClone(S.store.Entry(playlistId, entryId));
     const saved = S.offline.Find(entry);
     if (saved) {
-      const cacheKey = `saved:${saved.thumbnail?.file || saved.token}:${saved.thumbnailImproved ? 1 : 0}`;
+      const cacheKey = `saved:${saved.thumbnail?.file || saved.token}`; // 画像を差し替えるとファイル名が変わる
+      S.thumbnailRefresh?.Prefer(saved);
       const cachedPreview = S.thumbnails.previews?.get(cacheKey);
       if (cachedPreview && cachedPreview.expires > (S.thumbnails.now ? S.thumbnails.now() : Date.now())) {
         return cachedPreview.image;
       }
-      const isSavedVideo = saved.kind === 'video';
-      let cover = S.offline.Cover(entry);
-      // 条件A：ダウンロード済み動画のみ、表紙が未取得・単色・暗転等のとき動画のベストコマへ差し替える（保存時に確定済みなら上書きしない）。
-      if (isSavedVideo && !saved.thumbnailImproved) cover = await S.thumbnails.Improve(entry, cover, saved.path);
+      const cover = S.offline.Cover(entry);
       return cover ? (S.thumbnails.PreviewFromData ? S.thumbnails.PreviewFromData(cacheKey, cover) : SmallImage(cover, nativeImage)) : null;
     }
     const active = () => !!S.win && !S.win.isDestroyed() && (scope === '*' || scope === S.store.data.activePlaylistId && S.store.Entries(scope).some(e => e.id === entryId)) && !!S.store.data.playlists.find(p => p.id === playlistId)?.entries.some(e => e.id === entryId);
@@ -75,22 +73,15 @@ module.exports = function RegisterLibrary(ctx) {
     PublishLibraryUpdate(result.state); return result;
   });
   Handle('library:cancel-add', id => { S.additionReview.Cancel(id); return true; });
-  const SyncMovedCurrent = target => {
-    S.current.playlistId = target.playlistId; S.current.entryId = target.entryId;
-    S.current.entry = structuredClone(S.store.Entry(target.playlistId, target.entryId));
-    if (S.thumbnail) S.thumbnail.entryId = target.entryId;
-    Emit('current-update', S.current);
-    if (S.playback) { S.playback.title = S.current.entry.title || S.playback.title; AcceptPlayback(S.playback); }
-  };
   Handle('library:transfer', action => {
     const result = S.store.Transfer(action);
-    if (result.moved && S.current?.playlistId === action.playlistId && S.current?.entryId === action.entryId) SyncMovedCurrent(result.destinations[0]);
+    if (result.moved && S.current?.playlistId === action.playlistId && S.current?.entryId === action.entryId) FollowMovedCurrent(result.destinations[0]);
     PublishLibraryUpdate(result.state); return result;
   });
   Handle('library:move-tracks', action => {
     const result = S.store.TransferMany(action);
     const moved = result.mappings.find(m => m.playlistId === S.current?.playlistId && m.entryId === S.current?.entryId);
-    if (moved) SyncMovedCurrent(moved.destinations[0]);
+    if (moved) FollowMovedCurrent(moved.destinations[0]);
     PublishLibraryUpdate(result.state); return result;
   });
   Handle('library:replace-url', async ({ playlistId, entryId, url, applyAll = true } = {}) => {

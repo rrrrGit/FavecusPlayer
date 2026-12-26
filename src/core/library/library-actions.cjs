@@ -73,7 +73,7 @@ function TransferEntries(data, ctx, { playlistId, entryIds, destinationIds, mode
 function Apply(data, action, ctx) {
   if (!action || typeof action !== 'object' || !TYPES.has(action.type)) return false;
   // 最近削除からの復元（規則は trash.cjs）。全部成功か、例外（呼び出し側が操作前へ戻す）。
-  if (action.type === 'restore') { Trash.Restore(data, action.item, ctx.createId); return true; }
+  if (action.type === 'restore') { if (action.items) Trash.RestoreMany(data, action.items, ctx.createId); else Trash.Restore(data, action.item, ctx.createId); return true; }
   if (action.type === 'title-cleanup-words') {
     const words = ValidateTitleWords(action.words);
     data.settings = { ...(data.settings && typeof data.settings === 'object' ? data.settings : {}), titleCleanupWords: words };
@@ -130,7 +130,7 @@ function Apply(data, action, ctx) {
     const lockedLists = data.playlists.filter(list => removing.has(list.id) && (list.locked || inherited.has(list.id)));
     if (lockedLists.length) {
       const ownLocked = lockedLists.filter(list => list.locked);
-      if (!ownLocked.length) throw new Error(`「${p.name}」は親リストからロックされています。先に親のロックを解除してください。`);
+      if (!ownLocked.length) throw new Error(`「${p.name}」は上のリストでロックされています。先に上のリストのロックを解除してください。`);
       if (ownLocked.length === 1 && ownLocked[0].id === p.id) throw new Error(`「${p.name}」はロックされています。先にロックを解除してください。`);
       const shown = ownLocked.slice(0, 3).map(list => `「${list.name}」`).join('・');
       const rest = ownLocked.length - Math.min(ownLocked.length, 3);

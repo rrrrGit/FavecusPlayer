@@ -28,7 +28,7 @@ function RevealPlace() {
   if (ListView(playlistId) && !listViewStats.get(playlistId)) return;
   placeTarget = null;
   const row = entryRows.get(entryId);
-  if (!row) { Toast('この曲は、いまの絞り込みでは表示されていません。「曲の表示」で確認してください。'); return; }
+  if (!row) { Toast('この曲は、いまの絞り込みでは表示されていません。「並べ替え」で確認してください。'); return; }
   queueFollower?.Interact();
   const built = EnsureRowBuilt(row);
   built.scrollIntoView?.({ block: 'center' });
@@ -72,117 +72,21 @@ function CreateCoverVisual(playlistId, className, artworkLoader) {
 }
 let placeArtwork = null;
 function ResetPlaceArtwork() { placeArtwork?.Reset(); placeArtwork = null; }
-function ShowPlaces(entry, found) {
-  OpenModal('この曲があるリスト', '', null);
-  ResetPlaceArtwork();
-  const box = Element('div', 'place-list');
-  box.append(Element('p', 'form-note', `「${EntryTitle(entry)}」が入っているリストです。選ぶと、そのリストを開きます。`));
-  if (window.FavecusListArtwork && api?.entryThumbnail && typeof IntersectionObserver !== 'undefined') {
-    placeArtwork = new window.FavecusListArtwork.ListArtwork({
-      root: $('modal-body'), load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*', 'cover'),
-      observe: (callback, options) => new IntersectionObserver(callback, options)
-    });
-    placeArtwork.SetEnabled(true);
-  }
-  const inherited = tree.InheritedLocks(state);
+function ShowPlaces(entry, found, anchor, at = null) {
   const byId = new Map(state.playlists.map(p => [p.id, p]));
-  for (const item of found) {
-    const target = byId.get(item.playlistId);
-    const label = item.playlistId === entry.playlistId ? `${item.pathText}（この行のリスト）` : item.pathText;
-    const row = Button('', 'button secondary place-row', async () => {
-      CloseModal(); queueFollower?.Interact(); await OpenPlaylist(item.playlistId);
-      // 同じリストに同じ曲が複数あるときは、押した行へ戻る
-      placeTarget = { playlistId: item.playlistId, entryId: item.playlistId === entry.playlistId ? entry.id : item.entryId }; RevealPlace();
-    }, label);
-    const thumb = CreateCoverVisual(item.playlistId, 'place-thumb', placeArtwork);
-    row.append(thumb, Element('span', 'place-row-text', label));
-    if (target && (target.locked || inherited.has(target.id))) row.append(MakeLockBadge(PlaylistLockStatus(target, inherited.has(target.id))));
-    box.append(row);
-  }
-  $('modal-body').append(box);
-}
-let entryContextMenu = null, entryContextAnchor = null;
-function CloseEntryContextMenu(restoreFocus = false) {
-  if (!entryContextMenu) return;
-  entryContextMenu.remove();
-  entryContextMenu = null;
-  const anchor = entryContextAnchor;
-  entryContextAnchor = null;
-  if (typeof SendBounds === 'function') SendBounds();
-  if (restoreFocus) anchor?.focus?.();
-}
-function OpenEntryContextMenu(entry, x, y, anchor = null) {
-  CloseEntryContextMenu(); CloseCrumbPopup?.(); CloseExistingPopup?.(); CloseTransportMenu?.(); window.FavecusHome?.CloseMenu?.($('home'));
-  const ownerId = entry.playlistId || List()?.id;
-  if (!ownerId) return;
-  const menu = Element('div', 'entry-context-menu');
-  menu.setAttribute('role', 'menu');
-  menu.setAttribute('aria-label', `${EntryTitle(entry)}の操作`);
-  entryContextMenu = menu;
-  entryContextAnchor = anchor;
-  const addItem = (label, action, extraClass = '', iconId = '') => {
-    const item = Button(iconId ? '' : label, 'entry-context-item' + (extraClass ? ' ' + extraClass : ''), async () => {
-      CloseEntryContextMenu();
-      await action();
-    });
-    if (iconId) {
-      const icon = Element('span', 'entry-context-icon');
-      icon.innerHTML = `<svg aria-hidden="true"><use href="icons.svg#${iconId}"/></svg>`;
-      item.append(icon, Element('span', '', label));
+  OpenPopup(anchor, 'この曲があるリスト', box => {
+    box.append(Element('p', 'popup-title', 'この曲があるリスト'));
+    if (window.FavecusListArtwork && api?.entryThumbnail && typeof IntersectionObserver !== 'undefined') { placeArtwork = new window.FavecusListArtwork.ListArtwork({ root: box, load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*'), observe: (callback, options) => new IntersectionObserver(callback, options) }); placeArtwork.SetEnabled(true); }
+    for (const item of found) {
+      const here = item.playlistId === entry.playlistId, row = Button('', 'popup-item place-row', async () => {
+        ClosePopup(); queueFollower?.Interact(); await OpenPlaylist(item.playlistId);
+        // 同じリストに同じ曲が複数あるときは、押した行へ戻る
+        placeTarget = { playlistId: item.playlistId, entryId: here ? entry.id : item.entryId }; RevealPlace();
+      }, item.pathText);
+      const path = item.pathText.split(/ [>›＞] |\//), text = Element('span', 'place-row-text'); text.append(Element('strong', '', byId.get(item.playlistId)?.name || path.at(-1))); if (path.length > 1) text.append(Element('small', '', path.slice(0, -1).join(' › ')));
+      row.append(CreateCoverVisual(item.playlistId, 'place-thumb', placeArtwork), text); if (here) row.append(Icon('check')); box.append(row);
     }
-    item.setAttribute('role', 'menuitem');
-    menu.append(item);
-    return item;
-  };
-  const addSep = () => menu.append(Element('div', 'entry-context-sep'));
-  addItem('今すぐ再生', () => PlayEntry(entry), '', 'play');
-  addItem('次に再生', async () => {
-    const r = await api.queueInsert(ownerId, entry.id, 'next');
-    Toast(r?.ok ? '次に再生します。' : r?.idle ? '再生中のときに使えます。' : '追加できませんでした。');
-  }, '', 'play-next');
-  addItem('＋ キューの最後に追加', async () => {
-    const r = await api.queueInsert(ownerId, entry.id, 'end');
-    Toast(r?.ok ? 'キューの最後に追加しました。' : r?.idle ? '再生中のときに使えます。' : '追加できませんでした。');
-  });
-  addSep();
-  const fav = IsFavorite(entry.id);
-  addItem(fav ? '♥ お気に入りから外す' : '♡ お気に入りにする', async () => {
-    await SetFavorite(ownerId, entry.id, !fav);
-    Toast(fav ? 'お気に入りから外しました。' : 'お気に入りにしました。');
-  });
-  addItem('別のリストへ移動・追加', () => TransferEntry(ownerId, entry));
-  const found = PlacesOf(entry);
-  if (found) addItem(`この曲があるリスト（${found.length}件）`, () => ShowPlaces(entry, found));
-  if (entry.type === 'bilibili') {
-    addItem('この動画のみをダウンロード', () => DownloadsDialog({ playlistId: ownerId, entryId: entry.id, entryURL: entry.url }));
-    if (api?.replaceEntryURL) addItem('リンク切れURLを差し替え', () => ReplaceEntryURLDialog(ownerId, entry));
-  }
-  addItem('動画の編集', () => EntryMenu(entry));
-  addSep();
-  addItem('このリストから外す', () => Action({ type: 'remove', playlistId: ownerId, entryId: entry.id }), 'danger');
-
-  menu.addEventListener('keydown', event => {
-    const items = [...menu.querySelectorAll('.entry-context-item')].filter(node => !node.disabled);
-    if (!items.length) return;
-    const at = items.indexOf(document.activeElement);
-    if (event.key === 'ArrowDown') { event.preventDefault(); items[(at + 1) % items.length]?.focus?.({ preventScroll: true }); }
-    else if (event.key === 'ArrowUp') { event.preventDefault(); items[(at - 1 + items.length) % items.length]?.focus?.({ preventScroll: true }); }
-    else if (event.key === 'Home') { event.preventDefault(); items[0]?.focus?.({ preventScroll: true }); }
-    else if (event.key === 'End') { event.preventDefault(); items[items.length - 1]?.focus?.({ preventScroll: true }); }
-  });
-
-  (document.body || $('entries')).append(menu);
-  const vw = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1200;
-  const vh = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 800;
-  const rect = menu.getBoundingClientRect?.();
-  const mw = rect?.width > 0 ? rect.width : 236;
-  const mh = rect?.height > 0 ? rect.height : 320;
-  const left = Math.max(8, Math.min(Number(x) || 0, vw - mw - 8));
-  const top = Math.max(8, Math.min(Number(y) || 0, vh - mh - 8));
-  menu.style.left = `${left}px`;
-  menu.style.top = `${top}px`;
-  if (typeof SendBounds === 'function') SendBounds();
-  menu.querySelector('.entry-context-item')?.focus?.({ preventScroll: true });
+  }, { className: 'popup-places', at, onClose: ResetPlaceArtwork });
 }
 let crumbPopup = null, crumbTrigger = null, crumbArtwork = null;
 function CloseCrumbPopup(restoreFocus = false) {
@@ -191,12 +95,12 @@ function CloseCrumbPopup(restoreFocus = false) {
   crumbPopup.remove(); crumbPopup = null;
   const trigger = crumbTrigger; crumbTrigger = null;
   trigger?.setAttribute?.('aria-expanded', 'false');
-  if (typeof SendBounds === 'function') SendBounds();
+  SendBounds();
   if (restoreFocus) trigger?.focus?.();
 }
 function OpenCrumbPopup(trigger, ids, currentId) {
   if (crumbPopup && crumbTrigger === trigger) { CloseCrumbPopup(true); return; }
-  CloseCrumbPopup(); CloseExistingPopup?.(); CloseTransportMenu?.(); window.FavecusHome?.CloseMenu?.($('home'));
+  CloseMenus();
   const menu = Element('div', 'crumb-jump-menu');
   menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', '同じ階層のプレイリスト');
@@ -206,14 +110,14 @@ function OpenCrumbPopup(trigger, ids, currentId) {
   const searchWrap = Element('div', 'crumb-jump-search-wrap');
   const search = Element('input', 'crumb-jump-search');
   search.type = 'search';
-  search.placeholder = '同じ階層のプレイリストを検索';
+  search.placeholder = 'リスト名で検索';
   search.setAttribute('aria-label', '同じ階層のプレイリストを検索');
   searchWrap.append(search);
 
   const listBox = Element('div', 'crumb-jump-list');
   if (window.FavecusListArtwork && api?.entryThumbnail && typeof IntersectionObserver !== 'undefined') {
     crumbArtwork = new window.FavecusListArtwork.ListArtwork({
-      root: listBox, load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*', 'cover'),
+      root: listBox, load: (playlistId, entryId) => api.entryThumbnail(playlistId, entryId, '*'),
       observe: (callback, options) => new IntersectionObserver(callback, options)
     });
     crumbArtwork.SetEnabled(true);
@@ -250,7 +154,7 @@ function OpenCrumbPopup(trigger, ids, currentId) {
     const tokens = NormalizeFilterText(query).trim().split(/\s+/).filter(Boolean);
     const matched = tokens.length ? entries.filter(e => tokens.every(t => e.normName.includes(t))) : entries;
     if (!matched.length) {
-      listBox.append(Element('p', 'crumb-jump-empty', '一致するプレイリストがありません'));
+      listBox.append(Element('p', 'crumb-jump-empty', '見つかりませんでした。'));
       return;
     }
     let currentIdx = -1;
@@ -301,7 +205,7 @@ function OpenCrumbPopup(trigger, ids, currentId) {
   menu.style.top = `${bounds.bottom + 6}px`;
   menu.style.left = `${Math.max(8, Math.min(bounds.left, maxLeft))}px`;
   // ElectronのWebContentsViewと重ならないよう表示境界を更新する。
-  if (typeof SendBounds === 'function') SendBounds();
+  SendBounds();
   search.focus?.({ preventScroll: true });
 }
 // 上部の現在地。親は「↑」ボタンと同じ経路（共有の子は最初の親）。長い経路は末尾の3段を出す。

@@ -110,13 +110,15 @@ async function SampleSegmentFrames({ fetch, ffmpeg, stream, header, seconds, ref
 }
 
 // 戻り値：true = 完全な1枚絵（ほぼ静止画）、false = 動きあり、null = 判定不能（安全側で動画保存する）
-async function DetectStillImageVideo({ fetch, ffmpeg, stream, duration, referer = '', signal = null, decodeSegment = null, width = PROBE_W, height = PROBE_H, channels = 3 }) {
+// report：判定できなかった理由（診断の記録用）
+async function DetectStillImageVideo({ fetch, ffmpeg, stream, duration, referer = '', signal = null, report = () => {}, decodeSegment = null, width = PROBE_W, height = PROBE_H, channels = 3 }) {
   const stages = StillImageProbeStages(duration);
   if (!stages.stage1.length || !stream) return null;
   let header;
   try {
     header = await LoadDashHeader(fetch, stream, referer, signal);
   } catch (error) {
+    if (!signal?.aborted) report(error);
     if (signal?.aborted || error?.stopBatch) throw error;
     return null;
   }
@@ -136,6 +138,7 @@ async function DetectStillImageVideo({ fetch, ffmpeg, stream, duration, referer 
       try {
         sampled = await SampleSegmentFrames({ fetch, ffmpeg, stream, header, seconds: sec, referer, signal, decodeSegment });
       } catch (error) {
+        if (!signal?.aborted) report(error);
         if (signal?.aborted || error?.stopBatch) throw error;
         return null;
       }

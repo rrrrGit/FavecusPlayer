@@ -252,7 +252,7 @@ class Store {
   }
   KeepDeleted(before, action) {
     if (!this.options.trash || !['delete', 'remove', 'remove-many'].includes(action?.type)) return;
-    try { for (const item of Trash.CaptureMany(before, this.data, action, new Date().toISOString())) this.options.trash(item); } catch { /* 保管できなくても、削除は成功のまま */ }
+    try { const items = Trash.CaptureMany(before, this.data, action, new Date().toISOString()); if (items.length) this.options.trash(items); } catch { /* 保管できなくても、削除は成功のまま */ }
   }
   ActionContext() { return { createId: randomUUID, now: () => new Date().toISOString(), cleanTitle: value => this.CleanTitle(value) }; }
   ApplyAction(action) {

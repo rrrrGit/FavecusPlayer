@@ -17,31 +17,26 @@ struct LibraryRootView: View {
     var onDocumentChanged: () async -> Void = {}
 
     private enum ActiveModal: Identifiable, Equatable {
-        case diagnostics
         case alarmDemo(AlarmDemoMode)
-        case insightsDemo(String)
-        case bilibili
-        case sync
-        case export
+        case bilibiliLogin
         case importZip
         case sharedAdd(SharedAddRequest)
+        case library(LibrarySheet)
 
         var id: String {
             switch self {
-            case .diagnostics: return "diagnostics"
             case .alarmDemo(let mode): return "alarmDemo-\(mode.rawValue)"
-            case .insightsDemo(let mode): return "insightsDemo-\(mode)"
-            case .bilibili: return "bilibili"
-            case .sync: return "sync"
-            case .export: return "export"
+            case .bilibiliLogin: return "bilibiliLogin"
             case .importZip: return "importZip"
             case .sharedAdd(let req): return "sharedAdd-\(req.id.uuidString)"
+            case .library(let sheet): return "library-\(sheet.id.uuidString)"
             }
         }
     }
 
     @State private var tab = 0
     @State private var path = NavigationPath()
+    @State private var settingsPath: [SettingsRoute] = []
     @State private var showPlayer = false
     /// 再生画面から「ライブラリで表示」が押された：再生画面を閉じたあとで、タブ・階層・曲の位置を切り替える（閉じている最中に切り替えると、無視されることがある）。
     @State private var pendingReveal: RevealTarget?
@@ -55,6 +50,12 @@ struct LibraryRootView: View {
     @State private var lastHandledText = ""
 
     private var services: Services { Services(player: player, downloads: downloads, artwork: artwork) }
+    private var library: LibraryActions {
+        LibraryActions(store: store, services: services, open: { activeModal = .library($0) }, reveal: { chain, entryId in
+            guard let last = chain.last else { return }
+            show(RevealTarget(chain: chain, listId: last, entryId: entryId))
+        })
+    }
 
     var body: some View {
         Group {
@@ -65,10 +66,13 @@ struct LibraryRootView: View {
                 BlockedView(message: message)
             case .ready:
                 TabView(selection: $tab) {
-                    LibraryTab(store: store, services: services, path: $path, showPlayer: $showPlayer, reveal: $reveal)
+                    LibraryTab(store: store, library: library, path: $path, showPlayer: $showPlayer, reveal: $reveal)
                         .tabItem { Label("ライブラリ", systemImage: "books.vertical.fill") }
                         .tag(0)
-                    DownloadsTab(store: store, services: services, showPlayer: $showPlayer)
+                    DownloadsTab(store: store, library: library, showPlayer: $showPlayer) {
+                        settingsPath = [.download]
+                        tab = 3
+                    }
                         .tabItem { Label("保存", systemImage: "arrow.down.circle.fill") }
                         .tag(1)
                     AlarmTab(store: store, services: services, showPlayer: $showPlayer)
@@ -76,19 +80,15 @@ struct LibraryRootView: View {
                         .tag(2)
                     SettingsTab(
                         store: store,
-                        hasImporter: importer != nil,
-                        hasExporter: exporter != nil,
-                        hasSync: sync != nil,
-                        hasBilibili: bilibili != nil,
                         services: services,
+                        importer: importer,
+                        exporter: exporter,
                         sync: sync,
                         bilibili: bilibili,
+                        path: $settingsPath,
                         showPlayer: $showPlayer,
                         openPicker: { showPicker = true },
-                        openExport: { activeModal = .export },
-                        openSync: { activeModal = .sync },
-                        openBilibili: { activeModal = .bilibili },
-                        openDiagnostics: { activeModal = .diagnostics }
+                        openLogin: { activeModal = .bilibiliLogin }
                     )
                     .tabItem { Label("設定", systemImage: "gearshape.fill") }
                     .tag(3)
@@ -96,11 +96,12 @@ struct LibraryRootView: View {
             }
         }
         .environmentObject(observer)
+        .notices(downloads)
         .tint(Theme.accent)
         .background(Theme.background.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .background {
-            if let player { RootPlayerAlert(player: player, showPlayer: showPlayer) }
+            NoticeAlert(store: store, player: player, enabled: !showPlayer && activeModal == nil && !showPicker)
         }
         .task {
             await store.load()
@@ -110,7 +111,7 @@ struct LibraryRootView: View {
             player?.restoreLast() // 前回の曲を、一時停止の状態で表示する（鳴らさない）
             if let downloads, !downloads.isStarted { await downloads.start() } // 保存の記録を先に読み込み、アラーム再生やオフライン再生を待たせない
             await downloads?.refreshKeys(entries: initialEntries)
-            downloads?.ensureLocalFrames(entries: initialEntries, mediaDirectory: store.mediaDirectory)
+            downloads?.refreshThumbnails(entries: initialEntries, mediaDirectory: store.mediaDirectory)
             await onLibraryLoaded()
             await sync?.start() // 同期が有効なら、状態を読み込んで同期を始める
             // 画面確認用（シミュレーターのスクリーンショット）：起動引数で、タブ・階層・再生画面を指定する。通常の起動では何もしない。
@@ -120,9 +121,8 @@ struct LibraryRootView: View {
                 for id in raw.split(separator: ",") { path.append(String(id)) }
             }
             if defaults.object(forKey: "FavecusDemoTab") != nil { tab = defaults.integer(forKey: "FavecusDemoTab") }
-            if defaults.bool(forKey: "FavecusDemoSync") { activeModal = .sync }
+            if let raw = defaults.string(forKey: "FavecusDemoSettings"), let route = SettingsRoute(rawValue: raw) { settingsPath = [route]; tab = 3 }
             if let raw = defaults.string(forKey: "FavecusDemoAlarm"), let mode = AlarmDemoMode(rawValue: raw) { activeModal = .alarmDemo(mode) }
-            if let raw = defaults.string(forKey: "FavecusDemoInsights") { activeModal = .insightsDemo(raw) }
             if defaults.bool(forKey: "FavecusDemoMini") { player?.showDemo(title: "朝のピアノ", position: 62, duration: 257) }
             if defaults.bool(forKey: "FavecusDemoPlayer") {
                 // 所在の表示を確かめるため、模擬ライブラリの深い階層のリスト（作業用BGM ＞ 集中 ＞ 試験前）を持つ曲として表示する
@@ -137,7 +137,7 @@ struct LibraryRootView: View {
             let entries = document?.playlists.flatMap(\.entries) ?? []
             Task {
                 await downloads?.refreshKeys(entries: entries)
-                downloads?.ensureLocalFrames(entries: entries, mediaDirectory: store.mediaDirectory)
+                downloads?.refreshThumbnails(entries: entries, mediaDirectory: store.mediaDirectory)
                 await onDocumentChanged()
             }
         }
@@ -173,11 +173,12 @@ struct LibraryRootView: View {
         .onReceive(NotificationCenter.default.publisher(for: .openFullPlayer)) { _ in showPlayer = true } // 再生ボタンを押したとき、再生画面を大きく開く
         .fullScreenCover(isPresented: $showPlayer, onDismiss: { applyReveal(); finishModalDismissal() }) {
             if let player {
-                FullPlayerView(player: player, services: services, isPresented: $showPlayer) { chain, entryId in
+                FullPlayerView(player: player, services: services, store: store, isPresented: $showPlayer) { chain, entryId in
                     guard let last = chain.last else { return }
                     pendingReveal = RevealTarget(chain: chain, listId: last, entryId: entryId)
                     showPlayer = false
                 }
+                .environmentObject(observer)
                 .tint(Theme.accent).preferredColorScheme(.dark)
             }
         }
@@ -188,53 +189,21 @@ struct LibraryRootView: View {
                 avoidFloatingButton: tab == 0 && !path.isEmpty
             )
         }
-        .alert("お知らせ", isPresented: Binding(get: { store.notice != nil }, set: { if !$0 { store.notice = nil } })) {
-            Button("コピー") { Clipboard.copy(store.notice ?? ""); store.notice = nil }
-            Button("閉じる", role: .cancel) { store.notice = nil }
-        } message: {
-            Text(store.notice ?? "")
-        }
-    }
-
-    private var modalDismissBinding: Binding<Bool> {
-        Binding(get: { activeModal != nil }, set: { if !$0 { activeModal = nil } })
     }
 
     @ViewBuilder
     private func modalContent(_ modal: ActiveModal) -> some View {
         switch modal {
-        case .diagnostics:
-            AppDiagnosticsView(store: store, services: services, sync: sync, alarms: AppEnvironment.shared.alarms)
         case .alarmDemo(let mode):
-            AlarmDemoView(mode: mode, store: store, downloads: downloads)
-        case .insightsDemo(let mode):
-            NavigationStack {
-                switch mode {
-                case "auto": if let autoSettings = player?.autoSettings { AutoListSettingsView(store: autoSettings, player: player) }
-                case "audit": AuditView(store: store, player: player)
-                default: StatsView(player: player)
-                }
-            }
-            .tint(Theme.accent)
-            .preferredColorScheme(.dark)
-        case .bilibili:
-            if let bilibili { BilibiliSheet(account: bilibili, isPresented: modalDismissBinding) }
-        case .sync:
-            if let sync { SyncSheet(sync: sync, isPresented: modalDismissBinding) }
-        case .export:
-            if let exporter { ExportSheet(coordinator: exporter, isPresented: modalDismissBinding) }
+            AlarmDemoView(mode: mode, store: store, services: services)
+        case .bilibiliLogin:
+            if let bilibili { BilibiliLoginSheet(account: bilibili) }
         case .importZip:
-            if let importer { ImportSheet(coordinator: importer, isPresented: modalDismissBinding) }
+            if let importer { ImportSheet(coordinator: importer) }
         case .sharedAdd(let request):
-            AddSongSheet(
-                store: store,
-                downloads: downloads,
-                playlistId: "",
-                playlistName: "",
-                isPresented: modalDismissBinding,
-                initialText: request.rawText,
-                allowPlaylistSelection: true
-            )
+            SharedAddSheet(store: store, services: services, text: request.rawText)
+        case .library(let sheet):
+            LibrarySheetView(sheet: sheet, store: store, services: services)
         }
     }
 }
@@ -256,13 +225,13 @@ extension LibraryRootView {
         if case .importZip = activeModal { return }
         pendingImport = true
         pendingSharedAdd = nil
-        dismissOtherModals(keepImport: true, keepSharedAdd: false)
+        Popup.close { dismissOtherModals(keepImport: true, keepSharedAdd: false) }
     }
 
     private func requestSharedAddPresentation(rawText: String) {
         pendingSharedAdd = SharedAddRequest(rawText: rawText)
         pendingImport = false
-        dismissOtherModals(keepImport: false, keepSharedAdd: false)
+        Popup.close { dismissOtherModals(keepImport: false, keepSharedAdd: false) }
     }
 
     private func dismissOtherModals(keepImport: Bool, keepSharedAdd: Bool) {
@@ -305,9 +274,14 @@ extension LibraryRootView {
         presentPendingModal()
     }
 
-    fileprivate func applyReveal() {
+    private func applyReveal() {
         guard let target = pendingReveal else { return }
         pendingReveal = nil
+        show(target)
+    }
+
+    /// ライブラリのタブで、その場所を開く。
+    private func show(_ target: RevealTarget) {
         tab = 0
         path = NavigationPath(target.chain)
         reveal = target
@@ -339,7 +313,7 @@ private struct UndoBannerWithPlayer: View {
     }
 }
 
-private struct UndoBannerView: View {
+struct UndoBannerView: View {
     @ObservedObject var store: LibraryStore
     let hasMiniPlayer: Bool
     let avoidFloatingButton: Bool
@@ -358,7 +332,8 @@ private struct UndoBannerView: View {
                         .foregroundStyle(Theme.accent)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(Capsule().fill(Color(hex: 0x2E2647)))
+                        .frame(minHeight: 32)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.selected))
                         .buttonStyle(.plain)
                     Button { store.dismissUndoBanner() } label: {
                         Image(systemName: "xmark")
@@ -372,9 +347,8 @@ private struct UndoBannerView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(hex: 0x222536)))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.accent.opacity(0.45), lineWidth: 1))
-                .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
+                .background(RoundedRectangle(cornerRadius: 12).fill(Theme.control))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.controlLine, lineWidth: 1))
                 .padding(.horizontal, 14)
                 .padding(.bottom, (hasMiniPlayer ? 116 : 62) + (avoidFloatingButton ? 68 : 0))
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -384,17 +358,42 @@ private struct UndoBannerView: View {
     }
 }
 
-/// 各タブで同時に提示せず、再生画面が閉じている間だけルートが通知を受け持つ。
-private struct RootPlayerAlert: View {
-    @ObservedObject var player: PlaybackEngine
-    let showPlayer: Bool
+/// ライブラリと再生のお知らせ。同時に出さないよう、再生画面を開いている間は再生画面が、閉じている間は全体の画面が受け持つ。
+/// ポップアップが出ている間は重ねて出せないため、閉じてから出す。
+struct NoticeAlert: View {
+    @ObservedObject var store: LibraryStore
+    let player: PlaybackEngine?
+    let enabled: Bool
 
     var body: some View {
-        Color.clear
-            .alert("お知らせ", isPresented: Binding(get: { player.message != nil && !showPlayer }, set: { if !$0 && !showPlayer { player.message = nil } })) {
-                Button("コピー") { Clipboard.copy(player.message ?? ""); player.message = nil }
-                Button("閉じる", role: .cancel) { player.message = nil }
-            } message: { Text(player.message ?? "") }
+        ZStack {
+            Color.clear.modifier(NoticeAlertModifier(text: enabled ? store.notice : nil) { store.notice = nil })
+            if let player { PlayerNoticeAlert(player: player, enabled: enabled) }
+        }
+    }
+}
+
+private struct PlayerNoticeAlert: View {
+    @ObservedObject var player: PlaybackEngine
+    let enabled: Bool
+
+    var body: some View {
+        Color.clear.modifier(NoticeAlertModifier(text: enabled ? player.message : nil) { player.message = nil })
+    }
+}
+
+private struct NoticeAlertModifier: ViewModifier {
+    let text: String?
+    let close: () -> Void
+    @StateObject private var popup = Popup.shared
+
+    func body(content: Content) -> some View {
+        content
+            .alert("お知らせ", isPresented: Binding(get: { text != nil && !popup.isOpen }, set: { if !$0, text != nil, !popup.isOpen { close() } })) {
+                Button("コピー") { Clipboard.copy(text ?? ""); close() }
+                Button("閉じる", role: .cancel, action: close)
+            } message: { Text(text ?? "") }
+            .onChange(of: text) { if $0 != nil { Popup.makeWay() } }
     }
 }
 

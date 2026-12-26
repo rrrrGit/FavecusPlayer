@@ -43,11 +43,8 @@ struct AlarmSongCatalog {
         return downloads?.savedFile(key: key) ?? downloads?.savedFile(key: key, kind: "video")
     }
 
-    /// 曲のサムネイル画像とスマートクロップ焦点（範囲選択画面のジャケット・背景用）。
-    func artworkInfo(forKey key: String) -> (image: UIImage, focus: ArtworkFocus?)? {
-        guard let artwork, let image = artwork.image(for: key) else { return nil }
-        return (image, artwork.focus(for: key))
-    }
+    /// 曲のサムネイル画像（範囲選択画面のジャケット・背景用）。
+    func cover(forKey key: String) -> UIImage? { artwork?.image(for: key) }
 
     /// メディアキーの曲の曲名（鳴動画面のタイトル表示用。空なら nil）。
     func title(forKey key: String) -> String? {
@@ -146,109 +143,109 @@ struct AlarmSongCatalog {
     }
 }
 
-/// 曲を選び、続けて範囲（開始・長さ）を選ぶ。
+/// 音を選ぶ。曲を選んだときは、続けて鳴らす部分を決める。
 struct AlarmSoundPicker: View {
-    let catalog: AlarmSongCatalog
-    let current: AlarmSound?
-    /// 「ランダム」を選んでいる（保存済みの曲から、抽選で選ぶ）。
-    var randomSelected = false
-    let onPick: (AlarmSound?) -> Void
-    let onRandom: () -> Void
-    @State private var query = ""
-    @State private var cachedSongs: [String: AlarmSong] = [:]
-    @State private var loadingSongs = true
-    @State private var path: [String] = []
-
-    private var searching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-
-    private var visibleSongs: [AlarmSong] {
-        guard let document = catalog.store.document else { return [] }
-        let lists = !searching && !path.isEmpty ? path.suffix(1).compactMap { document.playlist($0) } : document.playlists
-        var seen = Set<String>()
-        return lists.flatMap { list -> [AlarmSong] in
-            let entries = searching ? PlaylistEntryFilter.filter(list.entries, query: query) : list.entries
-            return entries.compactMap { entry -> AlarmSong? in
-                guard let song = cachedSongs[entry.id], seen.insert(song.key).inserted else { return nil }
-                return song
-            }
-        }
+    /// 選べる曲と、入っているリスト。同じ曲は1つにまとめる。
+    private struct Choice: Identifiable {
+        let song: AlarmSong
+        let listName: String
+        var search: String
+        var id: String { song.key }
     }
 
-    @ViewBuilder private var folders: some View {
-        if let doc = catalog.store.document, !searching {
-            let children = doc.children(of: path.last)
-            if !children.isEmpty || !path.isEmpty {
-                Section("プレイリスト") {
-                    if !path.isEmpty {
-                        Button { path.removeLast() } label: {
-                            Label("ホーム ＞ " + path.compactMap { doc.playlist($0)?.name }.joined(separator: " ＞ "), systemImage: "arrow.up")
-                                .lineLimit(1).truncationMode(.head)
-                        }.accessibilityHint("1つ上へ戻る")
-                    }
-                    ForEach(children) { list in
-                        Button { path.append(list.id) } label: {
-                            HStack {
-                                Label(list.name, systemImage: "folder")
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    let catalog: AlarmSongCatalog
+    let current: AlarmSound?
+    /// 保存した曲から、抽選で選ぶ。
+    var randomSelected = false
+    let onPick: @MainActor (AlarmSound?) -> Void
+    let onRandom: @MainActor () -> Void
+    @State private var query = ""
+    @State private var choices: [Choice]?
+    @State private var limit = 50
+    @State private var showsHelp = false
+
+    private var found: [Choice] {
+        let words = PlaylistEntryFilter.normalize(query).split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else { return choices ?? [] }
+        return (choices ?? []).filter { choice in words.allSatisfy { choice.search.contains($0) } }
     }
 
     var body: some View {
-        let songs = visibleSongs
-        List {
-            Button { onPick(nil) } label: {
-                HStack { Text("既定の音"); Spacer(); if current == nil && !randomSelected { Image(systemName: "checkmark") } }
-            }
-            // 保存済みの曲から、完全にランダム（お気に入りは、少しだけ選ばれやすい）。音は、選ばれた曲の最初の30秒
-            Button { onRandom() } label: {
+        let found = self.found
+        SettingsPage("音") {
+            RowGroup {
+                Button { onPick(nil) } label: { fixedRow("最初から入っている音", on: current == nil && !randomSelected) }.buttonStyle(.plain)
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack { Text("ランダム（保存済みの曲から）"); Spacer(); if randomSelected { Image(systemName: "checkmark") } }
-                    Text("曲の最初の30秒。お気に入りは、少しだけ選ばれやすくなります。鳴ったあとにアプリを開くと、次の曲を選び直します。").font(.footnote).foregroundStyle(Theme.muted)
+                    HStack(spacing: 0) {
+                        Button(action: onRandom) { fixedRow("保存した曲からランダム", on: randomSelected) }.buttonStyle(.plain)
+                        HelpMark(title: "保存した曲からランダム", open: $showsHelp).padding(.leading, 12)
+                    }
+                    if showsHelp { HelpText(text: "曲の最初の30秒を鳴らします。お気に入りの曲は、少し選ばれやすくなります。") }
                 }
             }
-            folders
-            Section(searching ? "すべてのリストの検索結果" : path.isEmpty ? "すべての保存済みの曲" : "このリストの保存済みの曲") {
-                if loadingSongs {
-                    HStack(spacing: 10) {
-                        ProgressView().tint(Theme.accent)
-                        Text("保存済みの曲を読み込んでいます…").foregroundStyle(Theme.muted)
-                    }
-                } else if songs.isEmpty {
-                    Text(searching ? "一致する保存済みの曲はありません" : "保存済みの曲がありません").foregroundStyle(Theme.muted)
+            RowGroup("保存した曲") {
+                SearchField(prompt: "曲名・リスト名で検索", text: $query)
+                if choices == nil {
+                    ProgressView().frame(maxWidth: .infinity).padding(.top, 20)
+                } else if found.isEmpty {
+                    Note(query.isEmpty ? "保存した曲はありません。" : "見つかりませんでした。")
                 }
-                ForEach(songs) { song in
-                    NavigationLink {
-                        AlarmRangeEditor(
-                            song: song,
-                            initial: current?.mediaKey == song.key ? current : nil,
-                            catalog: catalog
-                        ) { onPick($0) }
-                    } label: {
-                        HStack { Text(song.title).lineLimit(1); Spacer(); if current?.mediaKey == song.key { Image(systemName: "checkmark") } }
+                LazyVStack(spacing: 0) {
+                    ForEach(found.prefix(limit)) { choice in
+                        NavigationLink {
+                            AlarmRangeEditor(song: choice.song, initial: current?.mediaKey == choice.id ? current : nil, catalog: catalog) { onPick($0) }
+                        } label: {
+                            songRow(choice)
+                        }
+                        .buttonStyle(.plain)
                     }
+                }
+                if found.count > limit { Button("さらに表示") { limit += 50 }.buttonStyle(SmallButtonStyle(fills: true)) }
+            }
+        }
+        .onChange(of: query) { _ in limit = 50 }
+        .task { choices = await load() }
+    }
+
+    private func fixedRow(_ title: String, on: Bool) -> some View {
+        ValueRow(title) {
+            if on { Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.accent) }
+        }
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func songRow(_ choice: Choice) -> some View {
+        HStack(spacing: 10) {
+            if let artwork = catalog.artwork { SongArtworkTile(loader: artwork.rows, key: choice.id, side: 78, corner: 7) }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(choice.song.title.isEmpty ? "（無題）" : choice.song.title).font(.system(size: 14.5, weight: .semibold)).foregroundStyle(Theme.text)
+                Text(choice.listName).font(.system(size: 12)).foregroundStyle(Theme.muted)
+            }
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: current?.mediaKey == choice.id ? "checkmark" : "chevron.right").font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(current?.mediaKey == choice.id ? Theme.accent : Theme.faint)
+        }
+        .frame(minHeight: 64)
+        .contentShape(Rectangle())
+        .overlay(alignment: .bottom) { Theme.rowLine.frame(height: 1) }
+    }
+
+    private func load() async -> [Choice] {
+        let songs = await catalog.songsByEntryId()
+        var positions: [String: Int] = [:], result: [Choice] = []
+        for list in catalog.store.document?.playlists ?? [] {
+            for entry in list.entries {
+                guard let song = songs[entry.id] else { continue }
+                if let position = positions[song.key] {
+                    result[position].search += " " + PlaylistEntryFilter.normalize(list.name)
+                } else {
+                    positions[song.key] = result.count
+                    result.append(Choice(song: song, listName: list.name, search: PlaylistEntryFilter.normalize("\(song.title) \(entry.videoId ?? "") \(list.name)")))
                 }
             }
         }
-        .searchable(text: $query, prompt: "すべてのリストから曲名・動画IDを検索")
-        .scrollContentBackground(.hidden)
-        .background(Theme.background)
-        .navigationTitle("アラームの音")
-        .navigationBarTitleDisplayMode(.inline)
-        .tint(Theme.accent)
-        .task {
-            loadingSongs = true
-            let loaded = await catalog.songsByEntryId()
-            if !Task.isCancelled {
-                cachedSongs = loaded
-                loadingSongs = false
-            }
-        }
+        return result
     }
 }
 
@@ -257,15 +254,12 @@ struct AlarmRangeEditor: View {
     let song: AlarmSong
     let initial: AlarmSound?
     let artwork: UIImage?
-    let artworkFocus: ArtworkFocus?
     let catalog: AlarmSongCatalog?
     let onDone: (AlarmSound) -> Void
 
     @State private var loadedArtwork: UIImage?
-    @State private var loadedFocus: ArtworkFocus?
     @State private var range = AlarmRangeState(totalDuration: 0, startSeconds: 0, durationSeconds: AlarmSound.maxDuration)
     @State private var waveform: [Float] = []
-    @State private var loadingWaveform = false
     @State private var failed = false
 
     @State private var player: AVAudioPlayer?
@@ -283,20 +277,17 @@ struct AlarmRangeEditor: View {
     private enum DragSide { case scroll, left, right }
 
     private var displayArtwork: UIImage? { artwork ?? loadedArtwork }
-    private var displayFocus: ArtworkFocus? { artwork != nil ? artworkFocus : loadedFocus }
 
     init(
         song: AlarmSong,
         initial: AlarmSound?,
         artwork: UIImage? = nil,
-        artworkFocus: ArtworkFocus? = nil,
         catalog: AlarmSongCatalog? = nil,
         onDone: @escaping (AlarmSound) -> Void
     ) {
         self.song = song
         self.initial = initial
         self.artwork = artwork
-        self.artworkFocus = artworkFocus
         self.catalog = catalog
         self.onDone = onDone
     }
@@ -311,10 +302,7 @@ struct AlarmRangeEditor: View {
                         .padding(.horizontal, 24)
 
                     if failed {
-                        Text("この曲を読み込めません")
-                            .font(.subheadline)
-                            .foregroundStyle(Theme.warning)
-                            .padding(.vertical, 40)
+                        Note("この曲を読み込めませんでした。", warning: true).padding(24)
                     } else if range.totalDuration > 0 {
                         minimapSection
                             .padding(.horizontal, 20)
@@ -327,12 +315,6 @@ struct AlarmRangeEditor: View {
                             .padding(.top, 6)
                         playbackControls
                             .padding(.top, compact ? 10 : 16)
-                        Text("波形を左右にドラッグで位置移動 ・ 丸つまみで長さ調整（\(Int(AlarmSound.minDuration))〜\(Int(AlarmSound.maxDuration))秒）")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.faint)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 20)
-                            .padding(.top, 10)
                             .padding(.bottom, 16)
                     } else {
                         ProgressView("曲を読み込んでいます…")
@@ -345,18 +327,20 @@ struct AlarmRangeEditor: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaInset(edge: .bottom) {
-            saveButton
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 14)
-                .background(Theme.background.opacity(0.92))
-        }
         .background {
             AlarmRangeBackdrop(artwork: displayArtwork).equatable()
         }
-        .navigationTitle("範囲を選ぶ")
+        .navigationTitle("鳴らす部分")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("決定") {
+                    stopPreview()
+                    onDone(AlarmSound(mediaKey: song.key, startSeconds: range.startSeconds, durationSeconds: range.durationSeconds).normalized())
+                }
+                .disabled(range.totalDuration <= 0)
+            }
+        }
         .tint(Theme.accent)
         .task { await load() }
         .onDisappear { stopPreview() }
@@ -375,7 +359,7 @@ struct AlarmRangeEditor: View {
             ZStack {
                 Theme.panel
                 if let displayArtwork {
-                    FocusedCoverImage(image: displayArtwork, focus: displayFocus)
+                    FilledCoverImage(image: displayArtwork)
                 } else {
                     Image(systemName: "music.note")
                         .font(.system(size: 46, weight: .medium))
@@ -397,7 +381,7 @@ struct AlarmRangeEditor: View {
     private var minimapSection: some View {
         VStack(spacing: 5) {
             HStack {
-                Text(loadingWaveform ? "波形を読み込み中…" : "曲全体（タップ・ドラッグで素早く移動）")
+                Text("曲全体")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.muted)
                 Spacer()
@@ -535,7 +519,7 @@ struct AlarmRangeEditor: View {
                                 }
                                 .onEnded { _ in finishInteractiveDrag() }
                         )
-                        .accessibilityLabel("開始位置ハンドル")
+                        .accessibilityLabel("鳴らし始める位置")
                 }
 
                 // 右ハンドル（終了位置：ヒット領域を右寄せ）
@@ -555,7 +539,7 @@ struct AlarmRangeEditor: View {
                                 }
                                 .onEnded { _ in finishInteractiveDrag() }
                         )
-                        .accessibilityLabel("終了位置ハンドル")
+                        .accessibilityLabel("鳴らし終わる位置")
                 }
             }
             .coordinateSpace(name: "waveformArea")
@@ -596,7 +580,7 @@ struct AlarmRangeEditor: View {
         .contentShape(Rectangle())
     }
 
-    // MARK: - 時刻・コントロール・保存
+    // MARK: - 時刻・コントロール
 
     private var timeRow: some View {
         HStack {
@@ -604,7 +588,7 @@ struct AlarmRangeEditor: View {
                 .font(.system(size: 13).monospacedDigit())
                 .foregroundStyle(Theme.muted)
             Spacer()
-            Text("\(Int(range.durationSeconds.rounded()))秒（最大\(Int(AlarmSound.maxDuration))秒）")
+            Text("\(Int(range.durationSeconds.rounded()))秒")
                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
                 .foregroundStyle(Theme.text)
                 .padding(.horizontal, 10)
@@ -626,7 +610,7 @@ struct AlarmRangeEditor: View {
                 playheadSeconds = updated.startSeconds
                 if wasPlaying { startPreview() }
             } label: {
-                Text("−1秒")
+                Text("1秒前へ")
                     .font(.system(size: 13, weight: .medium).monospacedDigit())
                     .foregroundStyle(Theme.text)
                     .padding(.horizontal, 14)
@@ -647,7 +631,7 @@ struct AlarmRangeEditor: View {
                     .overlay(Circle().stroke(Color.white.opacity(0.20), lineWidth: 1))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(isPlaying ? "試聴を止める" : "選択範囲を試聴")
+            .accessibilityLabel(isPlaying ? "止める" : "聴いてみる")
 
             Button {
                 let updated = range.nudged(by: 1)
@@ -656,7 +640,7 @@ struct AlarmRangeEditor: View {
                 playheadSeconds = updated.startSeconds
                 if wasPlaying { startPreview() }
             } label: {
-                Text("+1秒")
+                Text("1秒後へ")
                     .font(.system(size: 13, weight: .medium).monospacedDigit())
                     .foregroundStyle(Theme.text)
                     .padding(.horizontal, 14)
@@ -668,30 +652,10 @@ struct AlarmRangeEditor: View {
         }
     }
 
-    private var saveButton: some View {
-        Button {
-            stopPreview()
-            onDone(AlarmSound(mediaKey: song.key, startSeconds: range.startSeconds, durationSeconds: range.durationSeconds).normalized())
-        } label: {
-            Text("保存")
-                .font(.system(size: 16, weight: .bold))
-                .foregroundStyle(Theme.accentText)
-                .frame(maxWidth: .infinity)
-                .frame(height: 52)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.accent))
-                .opacity(range.totalDuration > 0 ? 1 : 0.45)
-        }
-        .buttonStyle(.plain)
-        .disabled(range.totalDuration <= 0)
-    }
-
     // MARK: - データ読込・操作ヘルパー・試聴
 
     private func load() async {
-        if artwork == nil, let info = catalog?.artworkInfo(forKey: song.key) {
-            loadedArtwork = info.image
-            loadedFocus = info.focus
-        }
+        if artwork == nil { loadedArtwork = catalog?.cover(forKey: song.key) }
         let seconds = (try? await AVURLAsset(url: song.file).load(.duration).seconds) ?? 0
         guard seconds.isFinite, seconds > 0 else { failed = true; return }
         let initialStart = initial?.startSeconds ?? 0
@@ -699,12 +663,8 @@ struct AlarmRangeEditor: View {
         range = AlarmRangeState(totalDuration: seconds, startSeconds: initialStart, durationSeconds: initialDuration)
         playheadSeconds = range.startSeconds
 
-        loadingWaveform = true
         let extracted = await AudioWaveform.extract(from: song.file)
-        if !Task.isCancelled {
-            waveform = extracted
-            loadingWaveform = false
-        }
+        if !Task.isCancelled { waveform = extracted }
     }
 
     private func sampleAmplitude(atRatio ratio: Double) -> Float {

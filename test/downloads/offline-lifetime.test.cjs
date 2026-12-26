@@ -82,3 +82,32 @@ test('busy entries at the front of a cleanup queue do not starve later entries',
   } finally { mock.mock.restore(); }
   h.library.FlushCleanup(); assert.equal(h.library.cleanupRecords.length, 0);
 });
+const Checked = library => [...library.records.values()].filter(r => library.File(r.token)).map(r => r.url), Listed = library => library.AvailableRecords().map(r => r.url);
+const LinkFolder = (target, link) => { fs.mkdirSync(path.dirname(link), { recursive: true }); fs.symlinkSync(target, link, 'junction'); };
+test('the saved list matches the per-file check for missing, changed and linked folders', t => {
+  const h = Fixture(t), l = h.library, disk = r => l.ResolvePath(r.file), kept = h.seed('av1');
+  fs.rmSync(disk(h.seed('av2'))); fs.rmSync(path.dirname(disk(h.seed('av3'))), { recursive: true }); fs.writeFileSync(disk(h.seed('av4')), 'changed');
+  const replaced = disk(h.seed('av5')); fs.rmSync(replaced); fs.mkdirSync(replaced);
+  // 保存先の外を指すフォルダーのリンクは使わず、保存先の中を指すリンクは今までどおり使える。
+  const outside = path.dirname(disk(h.seed('av6'))), away = path.join(h.root, 'away'); fs.renameSync(outside, away); LinkFolder(away, outside);
+  const inside = path.dirname(disk(h.seed('av7'))), moved = path.join(l.directory, 'moved'); fs.renameSync(inside, moved); LinkFolder(moved, inside);
+  assert.ok(fs.existsSync(path.join(outside, path.basename(l.records.get(Key(ParseBilibili('av6').url, 'video') + '.mp4').file))));
+  assert.deepEqual(Listed(l), [kept.url, ParseBilibili('av7').url]); assert.deepEqual(Listed(l), Checked(l));
+  assert.deepEqual([...new Set(l.Snapshot().available.map(v => v.url))].sort(), [kept.url, ParseBilibili('av7').url].sort());
+});
+test('a file link is listed only when it stays inside the saved folder', { skip: Needs.symlink }, t => {
+  const h = Fixture(t), l = h.library;
+  for (const [id, directory] of [['av1', h.root], ['av2', l.directory]]) { const file = l.ResolvePath(h.seed(id).file), target = path.join(directory, `${id}.mp4`); fs.renameSync(file, target); fs.symlinkSync(target, file); }
+  assert.deepEqual(Listed(l), [ParseBilibili('av2').url]); assert.deepEqual(Listed(l), Checked(l));
+});
+test('a saved folder replaced by a link, or removed, lists nothing until it is read again', t => {
+  const h = Fixture(t), l = h.library; h.seed('av1'); assert.equal(Listed(l).length, 1);
+  const moved = path.join(h.root, 'moved'); fs.renameSync(l.directory, moved); assert.deepEqual(Listed(l), []); assert.deepEqual(Listed(l), Checked(l));
+  LinkFolder(moved, l.directory); assert.deepEqual(Listed(l), []); assert.deepEqual(Listed(l), Checked(l));
+  l.ReadIndex(); assert.equal(Listed(l).length, 1); assert.deepEqual(Listed(l), Checked(l));
+});
+test('the saved list resolves the real path once, not per file, and never keeps an old result', t => {
+  const h = Fixture(t), l = h.library, records = Array.from({ length: 30 }, (_, i) => h.seed(`av${i + 1}`)), realpath = fs.realpathSync;
+  const mock = t.mock.method(fs, 'realpathSync', file => realpath(file)); assert.ok(l.Snapshot().available.length >= 30); assert.equal(mock.mock.callCount(), 1); mock.mock.restore();
+  const file = l.ResolvePath(records[0].file); fs.rmSync(file); assert.equal(Listed(l).length, 29); fs.writeFileSync(file, 'media'); assert.equal(Listed(l).length, 30);
+});

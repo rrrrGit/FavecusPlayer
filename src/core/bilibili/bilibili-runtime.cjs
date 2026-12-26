@@ -3,7 +3,7 @@
 // （Cookieの付与・接続先の制限・通信そのものはSwift側。api.bilibili.com 宛てだけにCookieを付ける）。
 // 規則は、Windows版と共通の bilibili-resolve.cjs。ここは、ステータスの扱いと、結果の整形だけ。
 // 方針：ログイン要・リスク制御（412・-352など）では、方法を変えて再試行せず、停止して知らせる。保護された動画・試聴用は扱わない。
-const { ResolveWith, ApiData, ViewQuery, ImageURL, FrameTarget, ShotCell } = require('./bilibili-resolve.cjs');
+const { ResolveWith, ApiData, ViewQuery, CoverURL } = require('./bilibili-resolve.cjs');
 const { ParseBilibili } = require('./urls.cjs');
 
 const Host = () => { const host = globalThis.__favecusHost; if (!host) throw new Error('通信の接続先（host）が用意されていません。'); return host; };
@@ -13,6 +13,7 @@ const Fail = error => ({
   ...(error && error.httpStatus ? { httpStatus: error.httpStatus } : {}),
   ...(error && Number.isInteger(error.apiCode) ? { apiCode: error.apiCode } : {}),
   ...(error && error.retryable ? { retryable: true } : {}),
+  ...(error && error.unsupported ? { unsupported: true } : {}),
 });
 const Encode = query => typeof query === 'string' ? query : Object.keys(query).map(key => `${encodeURIComponent(key)}=${encodeURIComponent(String(query[key]))}`).join('&');
 
@@ -39,10 +40,19 @@ function Requester() {
   };
 }
 
-// 配信先を決める。options：{ url, kind: 'audio'|'video', height }。戻り値：{ resolved, verified } または { error, stopBatch?, httpStatus? }
+// 直前に取得した動画の情報。表紙の確認に続けて、同じ動画の場面の配信を調べるとき（scene）だけ使い、もう一度は問い合わせない。
+const VIEW_LIFE_MS = 60000, MAX_VIEWS = 8, views = new Map();
+function RememberView(id, details) { views.delete(id); views.set(id, { at: Date.now(), details }); while (views.size > MAX_VIEWS) views.delete(views.keys().next().value); }
+function SceneRequester(video) {
+  const request = Requester(), known = views.get(video.videoId); views.delete(video.videoId);
+  if (!known || Date.now() - known.at >= VIEW_LIFE_MS) return request;
+  return async (endpoint, query) => endpoint === '/x/web-interface/view' ? { code: 0, data: known.details } : request(endpoint, query);
+}
+// 配信先を決める。options：{ url, kind: 'audio'|'video', height, preferHevc?, hevcFailed?, scene? }。scene：サムネイルの1場面だけが目的。戻り値：{ resolved, verified } または { error, stopBatch?, httpStatus?, apiCode?, unsupported? }
 async function Resolve(options) {
   try {
-    const result = await ResolveWith(Requester(), ParseBilibili(options.url), options.kind, options.height || 720);
+    const video = ParseBilibili(options.url), scene = options.scene === true;
+    const result = await ResolveWith(scene ? SceneRequester(video) : Requester(), video, options.kind, options.height || 720, Date.now(), { preferHevc: options.preferHevc === true, hevcFailed: options.hevcFailed === true, scene });
     return { resolved: result.resolved, verified: result.verified };
   } catch (error) { return Fail(error); }
 }
@@ -61,27 +71,11 @@ async function Profile() {
 async function Info(options) {
   try {
     const video = ParseBilibili(options.url);
-    const details = ApiData(await Requester()('/x/web-interface/view', ViewQuery(video)));
+    const details = ApiData(await Requester()('/x/web-interface/view', ViewQuery(video))); RememberView(video.videoId, details);
     const page = (details.pages || []).find(p => p.page === video.part) || {};
     const base = String(details.title || '').trim();
     const title = (video.part > 1 && page.part ? `${base} P${video.part} ${page.part}` : base).slice(0, 200);
-    let thumbnailURL = null; try { thumbnailURL = ImageURL(page.first_frame || details.pic); } catch { /* サムネイルは任意 */ }
-    return { title, duration: Number(page.duration || details.duration) || 0, thumbnailURL };
+    return { title, duration: Number(page.duration || details.duration) || 0, thumbnailURL: CoverURL(details, page) };
   } catch (error) { return Fail(error); }
 }
-// 動画の特定の場面（60秒付近）の1コマの場所（公式のプレビュー画像 videoshot の中）。view と videoshot だけを呼ぶ。options：{ url }。
-// 戻り値：{ cell: { sheet, x, y, width, height, time } } または { error }（プレビュー画像のない動画は error）
-async function Shots(options) {
-  try {
-    const video = ParseBilibili(options.url), request = Requester();
-    const details = ApiData(await request('/x/web-interface/view', ViewQuery(video)));
-    const page = (details.pages || []).find(p => p.page === video.part);
-    if (!page || !page.cid || !details.bvid) throw new Error('動画の情報を確認できません。');
-    const duration = Number(page.duration || details.duration) || 0;
-    const shot = ApiData(await request('/x/player/videoshot', { bvid: details.bvid, cid: page.cid, index: 1 }));
-    const cell = ShotCell(shot, FrameTarget(duration), duration);
-    if (!cell) throw new Error('この動画には、場面のプレビュー画像がありません。');
-    return { cell };
-  } catch (error) { return Fail(error); }
-}
-module.exports = { Resolve, Profile, Info, Shots };
+module.exports = { Resolve, Profile, Info };

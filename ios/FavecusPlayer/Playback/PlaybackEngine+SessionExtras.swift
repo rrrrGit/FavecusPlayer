@@ -276,6 +276,7 @@ extension PlaybackEngine {
 
     func refresh() {
         isPlaying = backend.isPlaying
+        noteResumedFromPiP()
         position = backend.position
         if isPlaying && position > 0 { playedBeforeMove = true }
         duration = backend.duration

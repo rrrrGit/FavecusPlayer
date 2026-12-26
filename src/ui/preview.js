@@ -3,10 +3,10 @@
 if (!window.favecusApp && location.hostname === '127.0.0.1' && location.search === '?preview=1') {
   const note = document.createElement('div'); note.className = 'preview-note'; note.textContent = '開発用プレビュー：動画再生・Discord接続はデスクトップ版で使用'; document.body.append(note);
   const listeners = new Set(), previewViews = {};
-  // 模擬のサムネイル（実機と同じ128x72以内のPNG）。実際の動画画像は取得しない。
-  const Thumbnail = (id, variant) => { let h = 0; for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) >>> 0; const canvas = document.createElement('canvas'); const cover = variant === 'cover'; canvas.width = cover ? 300 : 128; canvas.height = cover ? 300 : 72; const g = canvas.getContext('2d'), hue = h % 360;
+  // 模擬のサムネイル（実機と同じ、長辺320px）。実際の動画画像は取得しない。
+  const Thumbnail = id => { let h = 0; for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) >>> 0; const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 180; const g = canvas.getContext('2d'), hue = h % 360;
     const gradient = g.createLinearGradient(0, 0, canvas.width, canvas.height); gradient.addColorStop(0, `hsl(${hue} 70% 55%)`); gradient.addColorStop(1, `hsl(${(hue + 60) % 360} 70% 35%)`); g.fillStyle = gradient; g.fillRect(0, 0, canvas.width, canvas.height);
-    g.fillStyle = '#ffffff55'; g.font = cover ? 'bold 52px sans-serif' : 'bold 22px sans-serif'; g.fillText('PREVIEW', cover ? 30 : 14, cover ? 160 : 42); return canvas.toDataURL(cover ? 'image/jpeg' : 'image/png', 0.85); };
+    g.fillStyle = '#ffffff55'; g.font = 'bold 52px sans-serif'; g.fillText('PREVIEW', 38, 108); return canvas.toDataURL('image/jpeg', 0.85); };
   const send = async (name, ...args) => {
     const response = await fetch('/api', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, args }) });
     const result = await response.json(); if (!result.ok) throw new Error(result.error); return result.value;
@@ -33,7 +33,7 @@ if (!window.favecusApp && location.hostname === '127.0.0.1' && location.search =
   let previewAutoListSettings = { limits: { frequent: 50, recent: 50, unplayed: 50, favorites: 50, history: 50 }, frequentMin: 1, recentDays: 0 };
   window.favecusApp = {
     sync: syncApi, state: () => send('state'), action: action => send('action', action),
-    entryThumbnail: async (playlistId, entryId, scope, variant) => Thumbnail(entryId, variant),
+    entryThumbnail: async (_playlistId, entryId) => Thumbnail(entryId),
     accounts: async () => ({}),
     listViewSet: async (id, view) => { const EV = window.FavecusEntryView, v = EV.Normalize(view); if (!EV.IsActive(v)) delete previewViews[id]; else previewViews[id] = v; return previewViews[id] || null; },
     listStats: async id => { const result = {}; const data = (await send('state')).state; const list = data.playlists.find(p => p.id === id); (list ? list.entries : []).forEach((entry, i) => { result[entry.id] = { count: (i * 7) % 5, favorite: i % 4 === 0, saved: i % 3 === 0 }; }); return result; },
@@ -54,6 +54,8 @@ if (!window.favecusApp && location.hostname === '127.0.0.1' && location.search =
     autoDownloadsSet: async (playlistId, rule) => { if (rule) previewAutoRules[playlistId] = rule; else delete previewAutoRules[playlistId]; return { ...previewAutoRules }; },
     duplicateAudioSummary: async () => ({ count: 0, bytes: 0 }),
     organizeAudio: async () => '重複音声の候補はありません。',
+    unusedDownloadsSummary: async () => ({ count: 3, bytes: 52428800, held: 0 }),
+    organizeUnusedDownloads: async () => '3件（約50.0 MB）を整理しました。',
     saveSelected: async () => ({}),
     moveTracks: async () => ({ state: (await send('state')).state, mappings: [] }),
     speed: async value => { listeners.forEach(cb => cb({ type: 'speed', value })); return value; },
@@ -67,7 +69,7 @@ if (!window.favecusApp && location.hostname === '127.0.0.1' && location.search =
     'downloads', 'estimateDownload', 'cancelDownloadEstimate', 'downloadPlaylist', 'cancelDownload', 'downloadDirectory', 'openDownloads', 'revealSavedFile', 'preferSaved',
     'prepareAdd', 'prepareFiles', 'prepareFolder', 'commitAdd', 'cancelAdd',
     'importLibrary', 'commitImport', 'cancelImport', 'exportLibrary', 'transferEntry', 'replaceEntryURL', 'resolveURL',
-    'play', 'shufflePlay', 'playEverything', 'autoPlay', 'resumeLast',
+    'play', 'playInParent', 'shufflePlay', 'playEverything', 'autoPlay', 'resumeLast',
     'queueReorder', 'queueRemove', 'queueClear', 'queueJump', 'queueInsert',
     'browseBilibili', 'command', 'openOfficial', 'help', 'discordPortal', 'discordGuide', 'discordImage', 'taskbarLog', 'taskbarGuide',
     'login', 'favoriteFolders', 'favoriteVideos', 'playlistSources', 'playlistVideos', 'playlistParts', 'volume', 'mini'

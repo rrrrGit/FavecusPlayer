@@ -1,4 +1,3 @@
-import SwiftUI
 import AVFoundation
 import Foundation
 import UIKit
@@ -168,13 +167,4 @@ struct ShareChoice: Identifiable {
 
 extension MediaShareFile.Prepared: Identifiable {
     var id: URL { fileURL }
-}
-
-/// 表示中の曲メニューから直接開く。閉じかけの別の画面を探索しない。
-struct MediaShareSheet: UIViewControllerRepresentable {
-    let item: MediaShareFile.Prepared
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [item.fileURL], applicationActivities: nil)
-    }
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

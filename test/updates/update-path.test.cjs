@@ -12,7 +12,7 @@ const { Install, Hash } = require('../../scripts/install-core.cjs');
 
 const ROOT = path.join(__dirname, '../..');
 // v0.6.2 のタグは、READMEだけの最初のコミットで、ソースがない。ソースのある最古のタグは v0.6.6。それ以前の形（0.1.0〜0.4.x）は、test/integration/revision.test.cjs が、模擬の構成で確認している。
-const TAGS = ['v0.6.6', 'v0.6.7', 'v0.7.0', 'v0.7.1', 'v0.7.2', 'v0.7.3', 'v0.7.4', 'v0.7.5', 'v0.7.6', 'v0.7.7', 'v0.7.8', 'v0.7.9'];
+const TAGS = ['v0.6.6', 'v0.6.7', 'v0.7.0', 'v0.7.1', 'v0.7.2', 'v0.7.3', 'v0.7.4', 'v0.7.5', 'v0.7.6', 'v0.7.7', 'v0.7.8', 'v0.7.9', 'v0.8.0', 'v0.8.1'];
 const deps = { runtimes: async () => {} }; // Electron・ffmpegの取得は、版が同じなら行われない（ここでは省く）
 
 function Temp(t) { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-update-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); return dir; }

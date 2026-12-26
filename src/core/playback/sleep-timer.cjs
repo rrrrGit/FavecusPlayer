@@ -39,11 +39,5 @@ class SleepTimer {
     if (this.mode !== 'song') return false;
     this.Reset(); this.onChange(this.State()); return true;
   }
-  // 画面のボタン用：オフ→15→…→90→曲の終わりまで→オフ の順に、次の指定を返す。
-  static NextCommand(state) {
-    const steps = [...MINUTES.map(minutes => ({ minutes })), { song: true }, { cancel: true }];
-    const index = state?.mode === 'minutes' ? MINUTES.indexOf(state.minutes) : state?.mode === 'song' ? MINUTES.length : steps.length - 1;
-    return steps[(index + 1) % steps.length];
-  }
 }
 module.exports = { SleepTimer, MINUTES, FADE_MS, TICK_MS };

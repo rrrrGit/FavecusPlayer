@@ -8,15 +8,15 @@
     function node(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
     function button(text, cls, click) { const b = node('button', cls, text); b.type = 'button'; b.onclick = click; return b; }
     const normal = text => tree.Normalize(text).trim();
-    const searchLabel = node('label', 'parent-search-label', options.label || '親プレイリストを検索');
-    const search = node('input', 'parent-search'); search.type = 'search'; search.placeholder = 'プレイリスト名を入力'; searchLabel.append(search);
+    const searchLabel = node('label', 'parent-search-label');
+    const search = node('input', 'parent-search'); search.type = 'search'; search.placeholder = 'リスト名で検索'; search.setAttribute('aria-label', options.label || 'リスト名で検索'); searchLabel.append(search);
     const tools = node('div', 'parent-search-tools'), status = node('span', 'parent-search-status'); status.setAttribute('role', 'status');
     const previous = button('↑', 'icon-button', () => jump(-1)), next = button('↓', 'icon-button', () => jump(1));
     previous.setAttribute('aria-label', '前の検索結果へ'); next.setAttribute('aria-label', '次の検索結果へ'); tools.append(status, previous, next);
     const selection = node('p', 'parent-selection'); selection.setAttribute('role', 'status');
-    const rootLabel = options.rootLabel || '最上位（親なし）';
+    const rootLabel = options.rootLabel || 'いちばん上の階層';
     const top = button(rootLabel, 'parent-root', () => choose(null));
-    const choices = node('div', 'parent-choices'); choices.setAttribute('role', 'group'); choices.setAttribute('aria-label', options.label || '親プレイリストの階層');
+    const choices = node('div', 'parent-choices'); choices.setAttribute('role', 'group'); choices.setAttribute('aria-label', options.label || 'リストの一覧');
     top.hidden = options.allowRoot === false;
     container.classList.add('parent-picker'); container.replaceChildren(searchLabel, tools, selection, top, choices);
     function reveal(id) { tree.ExpandTo(data, id, expanded); }
@@ -35,9 +35,9 @@
       options.onBeforeRender?.();
       choices.replaceChildren(); rows = []; names = new Map(); arrows = new Map();
       const highlighted = new Set(matches), focusId = matches[matchIndex];
-      const label = selected ? tree.Path(data, selected).map(p => p.name).join('/') : options.allowRoot === false ? 'なし（選択できるプレイリストがありません）' : rootLabel;
-      selection.textContent = `選択中：${label}`; selection.title = label; top.setAttribute('aria-pressed', String(!selected));
-      status.textContent = query ? (matches.length ? `${matchIndex + 1} / ${matches.length}件` : '該当するプレイリストはありません') : '矢印で子プレイリストを開けます';
+      const label = selected ? tree.Path(data, selected).map(p => p.name).join(' › ') : options.allowRoot === false ? '選べるリストがありません' : rootLabel;
+      selection.textContent = label; selection.title = label; top.setAttribute('aria-pressed', String(!selected));
+      status.textContent = query ? (matches.length ? `${matchIndex + 1} / ${matches.length}件` : '見つかりませんでした') : ''; tools.hidden = !query;
       previous.disabled = next.disabled = matches.length < 2;
       const visit = (id, path, depth, ancestors) => {
         const p = map.get(id); if (!p || ancestors.has(id)) return;
@@ -45,7 +45,7 @@
         row.classList.toggle('selected', selected === id); row.classList.toggle('search-match', highlighted.has(id)); row.classList.toggle('search-current', id === focusId);
         const children = tree.Ordered(data, p.childIds || []), open = expanded.has(path);
         const arrow = button(open ? '⌄' : '›', 'tree-expand', () => { open ? expanded.delete(path) : expanded.add(path); render(); arrows.get(path)?.focus({ preventScroll: true }); });
-        arrow.disabled = !children.length; arrow.setAttribute('aria-expanded', String(open)); arrow.setAttribute('aria-label', `${p.name}の子プレイリストを${open ? '閉じる' : '開く'}`);
+        arrow.disabled = !children.length; arrow.setAttribute('aria-expanded', String(open)); arrow.setAttribute('aria-label', `${p.name}の中のリストを${open ? '閉じる' : '開く'}`);
         const name = button(p.name, 'parent-name', () => choose(id, path)); name.title = path.split('/').map(part => map.get(part)?.name || '').join('/'); name.setAttribute('aria-pressed', String(selected === id));
         name.disabled = excluded.has(id);
         row.append(arrow);

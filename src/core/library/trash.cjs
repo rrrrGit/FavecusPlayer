@@ -8,7 +8,7 @@ const { MAX_PLAYLISTS, MAX_ENTRIES, ValidatePlaylistCount } = require('./library
 const { LibraryMediaKey, MEDIA_ID } = require('./library-identity.cjs');
 
 const RETENTION_DAYS = 30;
-const MAX_ITEMS = 200;
+const MAX_ITEMS = MAX_ENTRIES; // 曲ごとに1件と数えるため、一度に外せる最大の曲数（全リスト合計の上限）まで保管する
 const UUID = /^[a-f0-9-]{36}$/;
 const KINDS = ['playlist', 'entry'];
 
@@ -76,12 +76,11 @@ function ValidItem(item) {
   } catch { return false; }
 }
 
-// 元に戻す。library をその場で書き換える（失敗したときは、例外を投げる。呼び出し側が、操作前の状態へ戻す）。
-function Restore(library, item, createId = null) {
-  if (!ValidItem(item)) throw new Error('保管されたデータが正しくないため、元に戻せません。');
+// 復元の判定に使う索引。曲を続けて戻すときは使い回し、1曲ごとに全曲を調べ直さない。
+function RestoreIndex(library) {
   const keyOf = LibraryMediaKey(library.videoAliases || []);
-  const mediaIds = new Map(), usedMediaIds = new Set(), existingEntryIds = new Set(), playlistIds = new Set();
-  let totalEntries = 0, fallbackSeq = 0;
+  const mediaIds = new Map(), usedMediaIds = new Set(), existingEntryIds = new Set(), playlistIds = new Set(), listKeys = new Map();
+  let totalEntries = 0;
   for (const p of library.playlists) {
     playlistIds.add(p.id);
     for (const e of p.entries) {
@@ -93,6 +92,16 @@ function Restore(library, item, createId = null) {
       }
     }
   }
+  const KeysOf = list => { if (!listKeys.has(list.id)) listKeys.set(list.id, new Set(list.entries.map(keyOf))); return listKeys.get(list.id); };
+  return { keyOf, mediaIds, usedMediaIds, existingEntryIds, playlistIds, KeysOf, totalEntries };
+}
+
+// 元に戻す。library をその場で書き換える（失敗したときは、例外を投げる。呼び出し側が、操作前の状態へ戻す）。
+// index は、曲の復元のあとは次へ使い回せる（プレイリストの復元のあとは、作り直す）。
+function Restore(library, item, createId = null, index = RestoreIndex(library)) {
+  if (!ValidItem(item)) throw new Error('保管されたデータが正しくないため、元に戻せません。');
+  const { keyOf, mediaIds, usedMediaIds, existingEntryIds, playlistIds } = index;
+  let totalEntries = index.totalEntries, fallbackSeq = 0;
   const nextMediaId = seed => {
     if (typeof createId === 'function') {
       for (let i = 0; i < 64; i++) {
@@ -131,10 +140,11 @@ function Restore(library, item, createId = null) {
     const list = library.playlists.find(p => p.id === item.playlistId);
     if (!list) throw new Error('元のプレイリストがないため、曲を戻せません。先にプレイリストを戻してください。');
     if (existingEntryIds.has(item.entry.id)) throw new Error('この曲は、すでに戻っています。');
-    const targetKey = keyOf(item.entry);
-    if (list.entries.some(e => keyOf(e) === targetKey)) throw new Error('同じ動画が、そのプレイリストにすでにあります。');
+    const targetKey = keyOf(item.entry), listKeys = index.KeysOf(list);
+    if (listKeys.has(targetKey)) throw new Error('同じ動画が、そのプレイリストにすでにあります。');
     if (totalEntries + 1 > MAX_ENTRIES) throw new Error('登録数の上限は全リスト合計10000件です。');
     list.entries.splice(Math.min(item.index, list.entries.length), 0, restoreEntry(item.entry));
+    existingEntryIds.add(item.entry.id); listKeys.add(targetKey); index.totalEntries++;
     return;
   }
   if (item.subtree) {
@@ -207,10 +217,26 @@ function Restore(library, item, createId = null) {
   Tree.ValidateGraph(library.playlists, library.rootPlaylistIds);
 }
 
-// 保管の期限（30日）・件数（200件）で整理する。新しいものを残す。
+// 復元する順（一覧の順も同じ）：新しい削除が先。同じ操作で外した曲は、元の位置が小さい順（この順に戻すと、元の並びになる）。
+const RestoreOrder = (a, b) => Date.parse(b.deletedAt) - Date.parse(a.deletedAt) || (a.index ?? 0) - (b.index ?? 0);
+
+// まとめて元に戻す。戻せない項目は飛ばし、1件も戻せないときだけ、最初の理由を投げる。
+function RestoreMany(library, items, createId = null) {
+  if (!Array.isArray(items) || !items.length || items.length > MAX_ITEMS || !items.every(ValidItem)) throw new Error('保管されたデータが正しくないため、元に戻せません。');
+  let restored = 0, failure = null, index = RestoreIndex(library);
+  for (const item of [...items].sort(RestoreOrder)) {
+    const backup = item.kind === 'playlist' ? Clone(library) : null; // 曲の復元は、書き換える前にすべて検証する
+    try { Restore(library, item, createId, index); restored++; }
+    catch (error) { if (backup) Object.assign(library, backup); failure ||= error; }
+    if (backup) index = RestoreIndex(library);
+  }
+  if (!restored) throw failure;
+}
+
+// 保管の期限（30日）・件数（MAX_ITEMS）で整理する。新しいものを残す。
 function Prune(items, now) {
   const limit = Date.parse(now) - RETENTION_DAYS * 24 * 60 * 60 * 1000;
-  return items.filter(item => Date.parse(item.deletedAt) > limit).sort((a, b) => Date.parse(b.deletedAt) - Date.parse(a.deletedAt)).slice(0, MAX_ITEMS);
+  return items.filter(item => Date.parse(item.deletedAt) > limit).sort(RestoreOrder).slice(0, MAX_ITEMS);
 }
 
 // 画面に出す一覧用の要約（残り日数つき）。
@@ -219,4 +245,4 @@ function Summary(item, now) {
   return { id: item.id, kind: item.kind, label: item.label, deletedAt: item.deletedAt, daysLeft: left };
 }
 
-module.exports = { Capture, CaptureMany, Restore, ValidItem, Prune, Summary, RETENTION_DAYS, MAX_ITEMS };
+module.exports = { Capture, CaptureMany, Restore, RestoreMany, ValidItem, Prune, Summary, RETENTION_DAYS, MAX_ITEMS };

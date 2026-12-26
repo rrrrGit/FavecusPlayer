@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import XCTest
 @testable import FavecusPlayer
 
@@ -75,7 +76,7 @@ final class DownloadTests: XCTestCase {
         var duration = 3
     }
 
-    private func environment(_ fixture: Fixture, loggedIn: Bool = true, mediaStatus: Int = 200, disallowed: Bool = false, root: URL? = nil, maxRetries: Int = 4, retryDelayNanoseconds: UInt64 = 10_000_000) throws -> (DownloadService, DownloadCatalog) {
+    private func environment(_ fixture: Fixture, loggedIn: Bool = true, mediaStatus: Int = 200, disallowed: Bool = false, root: URL? = nil, maxRetries: Int = 4, retryDelayNanoseconds: UInt64 = 10_000_000, aliases: [[String: String]] = []) throws -> (DownloadService, DownloadCatalog) {
         let root = root ?? directory!
         let cookies = BilibiliCookieVault(vault: MemoryVault())
         if loggedIn { try cookies.store(["SESSDATA": "test-session"]) }
@@ -107,7 +108,7 @@ final class DownloadTests: XCTestCase {
         let media = root.appendingPathComponent("downloads", isDirectory: true)
         let catalog = DownloadCatalog(url: root.appendingPathComponent("downloads.json"), mediaDirectory: media)
         let core = try SharedCore(bundle: Bundle(for: SharedCore.self))
-        let service = DownloadService(catalog: catalog, bilibili: BilibiliService(core: biliCore), downloader: MediaDownloader(configuration: StubProtocol.session().configuration), transfers: BackgroundTransfers(configuration: StubProtocol.session().configuration, identifier: "test-\(UUID().uuidString)", jobsDirectory: root.appendingPathComponent("download-jobs", isDirectory: true), stagingRoot: media), core: core, directory: media, cacheDirectory: root.appendingPathComponent("cache", isDirectory: true), maxRetries: maxRetries, retryDelayNanoseconds: retryDelayNanoseconds)
+        let service = DownloadService(catalog: catalog, bilibili: BilibiliService(core: biliCore), downloader: MediaDownloader(configuration: StubProtocol.session().configuration), transfers: BackgroundTransfers(configuration: StubProtocol.session().configuration, identifier: "test-\(UUID().uuidString)", jobsDirectory: root.appendingPathComponent("download-jobs", isDirectory: true), stagingRoot: media), core: core, directory: media, cacheDirectory: root.appendingPathComponent("cache", isDirectory: true), aliasesProvider: { aliases }, maxRetries: maxRetries, retryDelayNanoseconds: retryDelayNanoseconds)
         return (service, catalog)
     }
 
@@ -254,6 +255,28 @@ final class DownloadTests: XCTestCase {
         let playCalls = StubProtocol.requests.filter { $0.url?.path == "/x/player/playurl" }.count
         XCTAssertEqual(playCalls, 5, "初回＋再試行4回でresolveからやり直す")
         XCTAssertEqual(mediaAttempts, 5)
+    }
+
+    /// 失敗から再試行待ちへ移る途中（記録を書いている間）に取り消しても、待機後に保存を再開しない。
+    func testCancellingWhileARetryIsBeingScheduledDoesNotResumeTheDownload() async throws {
+        let audio = try makeAudio(seconds: 2)
+        let (service, _) = try environment(Fixture(audio: audio), mediaStatus: 503, maxRetries: 4, retryDelayNanoseconds: 10_000_000)
+        await service.start()
+        let key = try await requireKey(service)
+        var cancelled = false
+        let watch = service.$records.sink { records in
+            guard !cancelled, records["\(key)|audio"]?.message?.hasPrefix("再試行待機中") == true else { return }
+            cancelled = true
+            service.cancel(key: key)
+        }
+        defer { watch.cancel() }
+        service.save(entry: entry)
+        _ = try await wait(service, key: key, [.cancelled, .completed, .failed])
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertTrue(cancelled, "再試行待ちの記録が出たときに取り消している")
+        XCTAssertEqual(service.record(key: key)?.state, .cancelled)
+        XCTAssertEqual(StubProtocol.requests.filter { $0.url?.path.hasPrefix("/a/") == true }.count, 1, "取り消したあとに、もう一度取得しない")
+        XCTAssertTrue(leftovers(service).isEmpty)
     }
 
     func testHttp403ExceedingMaxRetriesFailsOnlyThatSongAndContinuesBatch() async throws {
@@ -723,6 +746,37 @@ final class DownloadTests: XCTestCase {
         XCTAssertTrue(DownloadService.heightChoices.contains(DownloadService.preferredHeight))
     }
 
+    /// 曲の追加：通信に失敗したあとは、次の確認で曲名を取り直す。拒否・制限されたあとは、もう要求を送らない。
+    func testAddingSongsAsksForTitlesAgainAfterAFailureButNotAfterARefusal() async throws {
+        let (service, _) = try environment(Fixture(audio: Data()))
+        await service.start()
+        let store = LibraryStore(core: try SharedCore(bundle: Bundle(for: SharedCore.self)), directory: directory)
+        await store.load()
+        let list = try XCTUnwrap(store.document?.playlists.first?.id)
+        let info: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "title": "テスト曲", "duration": 4, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 4]]]]
+        let body = try JSONSerialization.data(withJSONObject: info)
+        func answer(_ status: Int) { StubProtocol.install { $0.url?.path == "/x/web-interface/view" ? (status, body) : (404, Data()) } }
+
+        let model = AddSongModel(store: store, downloads: service, text: "BV1aaaaaaaaa")
+        answer(500)
+        await model.check(listId: list)
+        XCTAssertEqual(model.items.first?.known, false)
+        XCTAssertNotNil(model.problem, "取得できなかったことを知らせる")
+        answer(200)
+        await model.check(listId: list)
+        XCTAssertEqual(model.items.first?.title, "テスト曲")
+        XCTAssertNil(model.problem)
+
+        let stopped = AddSongModel(store: store, downloads: service, text: "BV1aaaaaaaaa")
+        answer(429)
+        await stopped.check(listId: list)
+        XCTAssertNotNil(stopped.problem)
+        answer(200)
+        await stopped.check(listId: list)
+        XCTAssertTrue(StubProtocol.requests.isEmpty, "制限されたら、続けて要求を送らない")
+        XCTAssertNotNil(stopped.problem)
+    }
+
     func testRemovingAllOfflineDataDeletesOnlyTheRecordedFilesAndKeepsTheRest() async throws {
         let audio = try makeAudio(seconds: 2)
         let (service, catalog) = try environment(Fixture(audio: audio))
@@ -877,6 +931,511 @@ final class DownloadTests: XCTestCase {
         XCTAssertLessThanOrEqual(lock.withLock { peakMedia }, 4, "配信先への同時ストリームも上限内に収まる")
         XCTAssertNil(service.batch)
         XCTAssertEqual(service.queuedDownloadCount, 0)
+    }
+
+    func testARefusalWhileFetchingAThumbnailStopsTheWaitingSongsAndSaysWhy() async throws {
+        let (service, _) = try environment(Fixture(audio: try makeAudio(seconds: 1)))
+        await service.start()
+        service.stopBatchAfterRefusal()
+        XCTAssertNil(service.message, "待っている曲がなければ、知らせない")
+        let entries = (1...6).map { EntryItem(id: "w\($0)", title: "曲\($0)", type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/\(String(format: "BV1q%08d", $0))/") }
+        service.saveAll(entries: entries, kind: "audio")
+        service.stopBatchAfterRefusal()
+        XCTAssertTrue(service.message?.contains("制限の応答") == true, service.message ?? "")
+        let deadline = Date().addingTimeInterval(10)
+        while service.batch != nil, Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertNil(service.batch)
+        XCTAssertEqual(service.queuedDownloadCount, 0)
+        XCTAssertTrue(service.records.isEmpty, "止めたあとに、新しい保存を始めない")
+    }
+
+    func test480pQualityUsesQn32AndHevcMergeFailureFallsBackToH264() async throws {
+        XCTAssertEqual(DownloadService.heightChoices, [360, 480, 720, 1080])
+        let prevHevc = UserDefaults.standard.object(forKey: "downloadPreferHEVC")
+        defer {
+            if let prevHevc { UserDefaults.standard.set(prevHevc, forKey: "downloadPreferHEVC") }
+            else { UserDefaults.standard.removeObject(forKey: "downloadPreferHEVC") }
+        }
+        UserDefaults.standard.removeObject(forKey: "downloadPreferHEVC")
+        XCTAssertFalse(DownloadService.preferHEVCEnabled, "HEVC優先の初期値はオフ")
+        UserDefaults.standard.set(true, forKey: "downloadPreferHEVC")
+        XCTAssertTrue(DownloadService.preferHEVCEnabled)
+
+        let audio = try makeAudio(seconds: 2)
+        let video = try await makeVideo(seconds: 2)
+        let (service, _) = try environment(Fixture(audio: audio, video: video, duration: 2))
+        let view: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "duration": 2, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 2]]]]
+        let play: [String: Any] = [
+            "code": 0,
+            "data": [
+                "dash": [
+                    "audio": [["id": 30280, "bandwidth": 64000, "codecs": "mp4a.40.2", "baseUrl": "https://upos.bilivideo.com/a/30280.m4s", "size": audio.count]],
+                    "video": [
+                        ["id": 32, "height": 480, "bandwidth": 250000, "codecs": "avc1.64001f", "baseUrl": "https://upos.bilivideo.com/v/480-avc.m4s", "size": video.count],
+                        ["id": 32, "height": 480, "bandwidth": 140000, "codecs": "hev1.1.6.L93.90", "baseUrl": "https://upos.bilivideo.com/v/480-hevc.m4s", "size": 16]
+                    ]
+                ],
+                "timelength": 2000
+            ]
+        ]
+        StubProtocol.install { request in
+            switch (request.url?.host, request.url?.path ?? "") {
+            case ("api.bilibili.com", "/x/web-interface/view"): return (200, try! JSONSerialization.data(withJSONObject: view))
+            case ("api.bilibili.com", "/x/player/playurl"): return (200, try! JSONSerialization.data(withJSONObject: play))
+            case ("upos.bilivideo.com", "/a/30280.m4s"): return (200, audio)
+            case ("upos.bilivideo.com", "/v/480-hevc.m4s"): return (200, Data(repeating: 0, count: 16)) // 不正HEVC → H.264へ自動フォールバック
+            case ("upos.bilivideo.com", "/v/480-avc.m4s"): return (200, video)
+            default: return (404, Data())
+            }
+        }
+
+        await service.start()
+        let key = try await requireKey(service)
+        service.save(entry: entry, kind: "video", height: 480)
+        let record = try await wait(service, key: key, kind: "video", [.completed, .failed])
+        XCTAssertEqual(record.state, .completed, record.message ?? "")
+        XCTAssertEqual(record.quality, 480)
+        let playQueries = StubProtocol.requests.filter { $0.url?.path == "/x/player/playurl" }.compactMap { URLComponents(url: $0.url!, resolvingAgainstBaseURL: false)?.queryItems }
+        XCTAssertTrue(playQueries.contains { items in items.first { $0.name == "qn" }?.value == "32" }, "480p指定は qn=32 を送信する")
+        XCTAssertTrue(StubProtocol.requests.contains { $0.url?.path == "/v/480-hevc.m4s" }, "HEVC優先オン時はまずHEVCストリームを選ぶ")
+        XCTAssertTrue(StubProtocol.requests.contains { $0.url?.path == "/v/480-avc.m4s" }, "HEVC結合失敗時は自動でH.264へフォールバックして完了する")
+        XCTAssertEqual(record.codec, "h264")
+        XCTAssertTrue(record.codecNote?.contains("HEVCを結合できず") == true, record.codecNote ?? "理由なし")
+    }
+
+    /// 本物のHEVC（x265で作った合成映像。Bilibiliの配信と同じ分割mp4・hvc1）。
+    private func hevcVideo() throws -> Data {
+        try Data(contentsOf: XCTUnwrap(Bundle(for: DownloadTests.self).url(forResource: "hevc-dash", withExtension: "mp4")))
+    }
+
+    func testRealHevcStreamMergesWithoutReencodingForBothSampleEntryTags() async throws {
+        let original = try hevcVideo(), audio = directory.appendingPathComponent("a.m4a")
+        try makeAudio(seconds: 3).write(to: audio)
+        let tag = try XCTUnwrap(original.range(of: Data("hvc1".utf8)))
+        for name in ["hvc1", "hev1"] {
+            var data = original
+            data.replaceSubrange(tag, with: Data(name.utf8))
+            let video = directory.appendingPathComponent("\(name).mp4"), output = directory.appendingPathComponent("\(name)-out.mp4")
+            try data.write(to: video)
+            let duration = try await MediaProcessor.mergeVideo(video: video, audio: audio, output: output, expectedDuration: 3)
+            XCTAssertEqual(duration, 3, accuracy: 0.3, name)
+            let codec = await MediaProcessor.videoCodec(of: output)
+            XCTAssertEqual(codec, "hevc", name)
+        }
+    }
+
+    func testPlayerShowsTheQualityReadFromTheVideoFile() async throws {
+        let file = directory.appendingPathComponent("quality.mp4")
+        try hevcVideo().write(to: file)
+        let quality = await VideoQuality.load(file)
+        XCTAssertEqual(quality?.text, "180p・HEVC")
+        let missing = await VideoQuality.load(directory.appendingPathComponent("none.mp4"))
+        XCTAssertNil(missing)
+        let sizes: [(Double, Double, Int)] = [(1280, 720, 720), (720, 1280, 720), (1280, 536, 720), (960, 720, 720), (852, 480, 480), (640, 360, 360), (1920, 1080, 1080)]
+        for (width, height, expected) in sizes {
+            XCTAssertEqual(VideoQuality.nominalHeight(width: width, height: height), expected, "\(width)x\(height)")
+        }
+    }
+
+    func testHevcIsKeptWhenOnlyTheSavedAudioCouldNotBeReused() async throws {
+        let previous = UserDefaults.standard.object(forKey: "downloadPreferHEVC")
+        defer {
+            if let previous { UserDefaults.standard.set(previous, forKey: "downloadPreferHEVC") }
+            else { UserDefaults.standard.removeObject(forKey: "downloadPreferHEVC") }
+        }
+        UserDefaults.standard.set(true, forKey: "downloadPreferHEVC")
+        let audio = try makeAudio(seconds: 3), hevc = try hevcVideo()
+        let (service, _) = try environment(Fixture(audio: audio, duration: 3))
+        await service.start()
+        let key = try await requireKey(service)
+        service.save(entry: entry, kind: "audio")
+        _ = try await wait(service, key: key, kind: "audio", [.completed])
+        let savedAudio = try XCTUnwrap(service.savedFile(key: key))
+        let view: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "duration": 3, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 3]]]]
+        let videos: [[String: Any]] = [["id": 32, "height": 480, "bandwidth": 140000, "codecs": "hvc1.1.6.L120.90", "baseUrl": "https://upos.bilivideo.com/v/hevc.m4s", "size": hevc.count]]
+        let audios: [[String: Any]] = [["id": 30280, "bandwidth": 64000, "codecs": "mp4a.40.2", "baseUrl": "https://upos.bilivideo.com/a/a.m4s", "size": audio.count]]
+        let play: [String: Any] = ["code": 0, "data": ["dash": ["audio": audios, "video": videos], "timelength": 3000] as [String: Any]]
+        StubProtocol.install { request in
+            switch (request.url?.host, request.url?.path ?? "") {
+            case ("api.bilibili.com", "/x/web-interface/view"): return (200, try! JSONSerialization.data(withJSONObject: view))
+            case ("api.bilibili.com", "/x/player/playurl"): return (200, try! JSONSerialization.data(withJSONObject: play))
+            case ("upos.bilivideo.com", "/a/a.m4s"): return (200, audio)
+            case ("upos.bilivideo.com", "/v/hevc.m4s"):
+                try? FileManager.default.removeItem(at: savedAudio) // 映像の取得中に、使う予定の保存音声がなくなった
+                return (200, hevc)
+            default: return (404, Data())
+            }
+        }
+        service.save(entry: entry, kind: "video", height: 480)
+        let record = try await wait(service, key: key, kind: "video", [.completed, .failed])
+        XCTAssertEqual(record.state, .completed, record.message ?? "")
+        XCTAssertEqual(record.codec, "hevc", record.codecNote ?? "理由なし")
+        XCTAssertNil(record.codecNote)
+    }
+
+    func testSavedVideoRecordsItsActualCodecAndWhyHevcWasNotUsed() async throws {
+        let previous = UserDefaults.standard.object(forKey: "downloadPreferHEVC")
+        defer {
+            if let previous { UserDefaults.standard.set(previous, forKey: "downloadPreferHEVC") }
+            else { UserDefaults.standard.removeObject(forKey: "downloadPreferHEVC") }
+        }
+        let audio = try makeAudio(seconds: 3), avc = try await makeVideo(seconds: 3), hevc = try hevcVideo()
+        let view: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "duration": 3, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 3]]]]
+        // （HEVC優先, HEVCの配信, 期待する形式, 期待する画質, 理由に含まれる文）。指定はどれも720p
+        let cases: [(Bool, String, String, Int, String?)] = [
+            (true, "ok", "hevc", 720, nil),
+            (false, "ok", "h264", 720, nil),
+            (true, "none", "h264", 480, "HEVCの配信がないため、480pのH.264"),
+            (true, "broken", "h264", 480, "HEVCを結合できず、480pのH.264")
+        ]
+        for (index, item) in cases.enumerated() {
+            let (prefer, offered, expected, quality, note) = item
+            UserDefaults.standard.set(prefer, forKey: "downloadPreferHEVC")
+            let (service, _) = try environment(Fixture(audio: audio), root: directory.appendingPathComponent("case-\(index)", isDirectory: true))
+            let hevcBody = offered == "broken" ? Data(repeating: 0, count: 16) : hevc
+            var videos: [[String: Any]] = [
+                ["id": 32, "height": 480, "bandwidth": 250000, "codecs": "avc1.64001f", "baseUrl": "https://upos.bilivideo.com/v/avc.m4s", "size": avc.count],
+                ["id": 64, "height": 720, "bandwidth": 500000, "codecs": "avc1.64001f", "baseUrl": "https://upos.bilivideo.com/v/avc.m4s", "size": avc.count]
+            ]
+            if offered != "none" { videos.append(["id": 64, "height": 720, "bandwidth": 300000, "codecs": "hvc1.1.6.L120.90", "baseUrl": "https://upos.bilivideo.com/v/hevc.m4s", "size": hevcBody.count]) }
+            let audios: [[String: Any]] = [["id": 30280, "bandwidth": 64000, "codecs": "mp4a.40.2", "baseUrl": "https://upos.bilivideo.com/a/a.m4s", "size": audio.count]]
+            let play: [String: Any] = ["code": 0, "data": ["dash": ["audio": audios, "video": videos], "timelength": 3000] as [String: Any]]
+            StubProtocol.install { request in
+                switch (request.url?.host, request.url?.path ?? "") {
+                case ("api.bilibili.com", "/x/web-interface/view"): return (200, try! JSONSerialization.data(withJSONObject: view))
+                case ("api.bilibili.com", "/x/player/playurl"): return (200, try! JSONSerialization.data(withJSONObject: play))
+                case ("upos.bilivideo.com", "/a/a.m4s"): return (200, audio)
+                case ("upos.bilivideo.com", "/v/hevc.m4s"): return (200, hevcBody)
+                case ("upos.bilivideo.com", "/v/avc.m4s"): return (200, avc)
+                default: return (404, Data())
+                }
+            }
+            await service.start()
+            let key = try await requireKey(service)
+            service.save(entry: entry, kind: "video", height: 720)
+            let record = try await wait(service, key: key, kind: "video", [.completed, .failed])
+            XCTAssertEqual(record.state, .completed, record.message ?? "")
+            XCTAssertEqual(record.quality, quality, "\(index)")
+            XCTAssertEqual(record.codec, expected, "\(index): \(record.codecNote ?? "理由なし")")
+            if let note { XCTAssertTrue(record.codecNote?.contains(note) == true, "\(index): \(record.codecNote ?? "理由なし")") }
+            else { XCTAssertNil(record.codecNote, "\(index)") }
+        }
+    }
+
+    private func playlist(_ entries: [EntryItem]) throws -> LibraryDocument {
+        let list = try JSONDecoder().decode(PlaylistItem.self, from: Data(#"{"id":"p","name":"リスト","childIds":[],"entries":[]}"#.utf8))
+        var filled = list
+        filled.entries = entries
+        return LibraryDocument(rootPlaylistIds: ["p"], playlists: [filled], activePlaylistId: "p")
+    }
+
+    func testUnreferencedDownloadsAreFoundAndRemovedWithoutTouchingUsedPlayingOrUnknownFiles() async throws {
+        let (service, catalog) = try environment(Fixture(audio: Data([1])))
+        try FileManager.default.createDirectory(at: service.directory, withIntermediateDirectories: true)
+        let used = try await requireKey(service)
+        for (key, kind, name) in [(used, "audio", "used.m4a"), ("bili:BV1bbbbbbbbb:p1", "audio", "gone.m4a"), ("bili:BV1bbbbbbbbb:p1", "video", "gone.mp4"), ("bili:BV1ccccccccc:p2", "audio", "playing.m4a"), ("strange", "audio", "strange.m4a")] {
+            try Data([1, 2, 3]).write(to: service.directory.appendingPathComponent(name))
+            var record = DeviceMediaRecord(key: key, kind: kind, state: .completed)
+            record.fileName = name; record.bytes = 3
+            try await catalog.upsert(record)
+        }
+        try Data([9]).write(to: service.directory.appendingPathComponent("not-managed.txt"))
+        service.inUseFileNames = { ["playing.m4a"] }
+        await service.start()
+        let document = try playlist([entry])
+
+        let unknown = await service.unreferencedDownloads(in: nil)
+        XCTAssertNil(unknown, "曲の一覧がなければ何も対象にしない")
+        let broken = await service.unreferencedDownloads(in: try playlist([entry, EntryItem(id: "x", title: "x", type: "bilibili", fileName: nil, url: "https://example.com/")]))
+        XCTAssertNil(broken, "キーを求められない曲があれば何も対象にしない")
+
+        let first = await service.unreferencedDownloads(in: document)
+        let found = try XCTUnwrap(first)
+        XCTAssertEqual(found, DownloadService.Unreferenced(keys: ["bili:BV1bbbbbbbbb:p1"], count: 2, bytes: 6))
+        let removed = await service.removeUnreferenced(found, document: { document })
+        XCTAssertEqual(removed?.count, 2)
+        XCTAssertEqual(removed?.bytes, 6)
+        for name in ["gone.m4a", "gone.mp4"] { XCTAssertFalse(FileManager.default.fileExists(atPath: service.directory.appendingPathComponent(name).path)) }
+        for name in ["used.m4a", "playing.m4a", "strange.m4a", "not-managed.txt"] { XCTAssertTrue(FileManager.default.fileExists(atPath: service.directory.appendingPathComponent(name).path), name) }
+    }
+
+    func testUnreferencedThumbnailsAreRemovedButUsedPlayingAndUnknownImagesAreKept() async throws {
+        let (service, catalog) = try environment(Fixture(audio: Data([1])))
+        let covers = directory.appendingPathComponent("art/thumbnails", isDirectory: true)
+        let artwork = ArtworkStore(directory: covers)
+        service.artwork = artwork
+        try FileManager.default.createDirectory(at: service.directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
+        let used = try await requireKey(service)
+        let gone = "bili:BV1bbbbbbbbb:p1", playing = "bili:BV1ccccccccc:p2", oldAv = "bili-av:123:p1"
+        for key in [used, gone, playing, oldAv, "local:keep.mp4", "local:gone.mp4"] { try Data([1, 2]).write(to: artwork.coverFile(key)) }
+        let unknown = covers.appendingPathComponent("my-photo.jpg")
+        try Data([9]).write(to: unknown)
+        for (key, name) in [(gone, "gone.m4a"), (playing, "playing.m4a")] {
+            try Data([1, 2, 3]).write(to: service.directory.appendingPathComponent(name))
+            var record = DeviceMediaRecord(key: key, kind: "audio", state: .completed)
+            record.fileName = name; record.bytes = 3
+            try await catalog.upsert(record)
+        }
+        service.inUseFileNames = { ["playing.m4a"] }
+        await service.start()
+        artwork.remember(ArtworkStore.Pick(found: .person), for: gone)
+        let document = try playlist([entry, EntryItem(id: "l", title: "l", type: "local", fileName: "keep.mp4", url: nil)])
+
+        let first = await service.unreferencedDownloads(in: document)
+        let found = try XCTUnwrap(first)
+        XCTAssertEqual(found.keys, [gone])
+        XCTAssertEqual(found.images, Set([gone, oldAv, "local:gone.mp4"].map { ArtworkStore.name($0) }))
+        XCTAssertEqual(found.imageBytes, 6)
+        let removed = await service.removeUnreferenced(found, document: { document })
+        XCTAssertEqual(removed?.count, 1)
+        XCTAssertEqual(removed?.images, 3)
+        XCTAssertEqual(removed?.imageBytes, 6)
+        for key in [gone, oldAv, "local:gone.mp4"] { XCTAssertFalse(artwork.hasCover(for: key), key) }
+        for key in [used, playing, "local:keep.mp4"] { XCTAssertTrue(artwork.hasCover(for: key), key) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unknown.path))
+        try Data([1]).write(to: artwork.coverFile(gone))
+        XCTAssertFalse(artwork.isJudged(gone, hasVideo: false), "取り直した画像を、評価済みとして扱わない")
+    }
+
+    func testThumbnailsOfDownloadsThatRemainAreKeptEvenWhenTheirKeyUsesAnOlderAlias() async throws {
+        let (service, catalog) = try environment(Fixture(audio: Data([1])), aliases: [["aid": "123", "bvid": "BV1ddddddddd"]])
+        let covers = directory.appendingPathComponent("art/thumbnails", isDirectory: true)
+        let artwork = ArtworkStore(directory: covers)
+        service.artwork = artwork
+        try FileManager.default.createDirectory(at: service.directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
+        let recordKey = "bili-av:123:p1", imageKey = "bili:BV1ddddddddd:p1"
+        try Data([1, 2]).write(to: artwork.coverFile(imageKey))
+        try Data([1, 2, 3]).write(to: service.directory.appendingPathComponent("a.m4a"))
+        var record = DeviceMediaRecord(key: recordKey, kind: "audio", state: .completed)
+        record.fileName = "a.m4a"; record.bytes = 3
+        try await catalog.upsert(record)
+        await service.start()
+        let document = try playlist([entry])
+
+        let first = await service.unreferencedDownloads(in: document)
+        XCTAssertEqual(first?.keys, [recordKey])
+        XCTAssertEqual(first?.images, [ArtworkStore.name(imageKey)])
+        let remaining = await service.unreferencedDownloads(in: document, keepingSavedImages: true)
+        XCTAssertEqual(remaining?.images, [], "保存データが消えずに残ったら、画像も残す")
+        service.inUseFileNames = { ["a.m4a"] }
+        let playing = await service.unreferencedDownloads(in: document)
+        XCTAssertEqual(playing, DownloadService.Unreferenced(), "再生中の曲は、キーの表記が違っても画像を残す")
+    }
+
+    func testSongAddedBackAfterConfirmationIsNotRemoved() async throws {
+        let (service, catalog) = try environment(Fixture(audio: Data([1])))
+        try FileManager.default.createDirectory(at: service.directory, withIntermediateDirectories: true)
+        let key = try await requireKey(service)
+        try Data([1]).write(to: service.directory.appendingPathComponent("a.m4a"))
+        var record = DeviceMediaRecord(key: key, kind: "audio", state: .completed)
+        record.fileName = "a.m4a"; record.bytes = 1
+        try await catalog.upsert(record)
+        await service.start()
+        let empty = try playlist([]), restored = try playlist([entry])
+        let first = await service.unreferencedDownloads(in: empty)
+        let found = try XCTUnwrap(first)
+        XCTAssertEqual(found.count, 1)
+        let removed = await service.removeUnreferenced(found, document: { restored })
+        XCTAssertEqual(removed?.count, 0)
+        XCTAssertNotNil(service.savedFile(key: key))
+    }
+
+    func testSaveButtonsAlwaysReactAndWaitingSongsAreVisibleAndCancellable() async throws {
+        let audio = try makeAudio(seconds: 1)
+        let (service, _) = try environment(Fixture(audio: audio, duration: 1))
+        service.maxConcurrentDownloads = 1
+        service.interStartDelayNanoseconds = 0
+        service.stallWatchdogIntervalNanoseconds = 0
+        let gate = DispatchSemaphore(value: 0)
+        let view: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "duration": 1, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 1]]]]
+        // 1曲目を配信情報の確認で止めておき、後の曲を待たせる
+        StubProtocol.install { request in
+            if request.url?.path == "/x/web-interface/view" { _ = gate.wait(timeout: .now() + 20); return (200, try! JSONSerialization.data(withJSONObject: view)) }
+            return (404, Data())
+        }
+        defer { for _ in 0..<10 { gate.signal() } }
+        await service.start()
+        func song(_ id: String) -> EntryItem { EntryItem(id: id, title: id, type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/BV1\(String(repeating: id, count: 9))/") }
+        func notice(containing text: String) async throws {
+            let end = Date().addingTimeInterval(10)
+            while Date() < end { if service.saveNotice?.text.contains(text) == true { return }; try await Task.sleep(nanoseconds: 20_000_000) }
+            XCTFail("「\(text)」の知らせが出ない: \(service.saveNotice?.text ?? "なし")")
+        }
+        service.save(entry: song("a"), kind: "audio")
+        try await notice(containing: "音声の保存を始めました")
+        let end = Date().addingTimeInterval(10)
+        while service.queuedDownloadCount > 0, Date() < end { try await Task.sleep(nanoseconds: 20_000_000) }
+        service.save(entry: song("b"), kind: "video")
+        try await notice(containing: "動画を保存待ちに追加しました（1番目）")
+        service.save(entry: song("b"), kind: "video")
+        try await notice(containing: "すでに保存待ち")
+        service.save(entry: song("a"), kind: "audio")
+        try await notice(containing: "すでに保存中")
+        service.save(entry: song("c"), kind: "audio")
+        try await notice(containing: "（2番目）")
+        XCTAssertEqual(service.downloadQueue.map(\.entry.id), ["b", "c"])
+        let first = try XCTUnwrap(service.downloadQueue.first)
+        XCTAssertTrue(service.isWaiting(key: first.key, kind: "video"))
+        service.cancel(key: first.key, kind: "video")
+        XCTAssertEqual(service.downloadQueue.map(\.entry.id), ["c"])
+        service.cancelWaiting()
+        XCTAssertTrue(service.downloadQueue.isEmpty)
+        XCTAssertEqual(service.activeDownloadCount, 1, "保存中のものは続ける")
+        service.cancelAll()
+    }
+
+    func testHevcFallbackThatCannotStartStillKeepsAudio() async throws {
+        let prevHevc = UserDefaults.standard.object(forKey: "downloadPreferHEVC")
+        defer {
+            if let prevHevc { UserDefaults.standard.set(prevHevc, forKey: "downloadPreferHEVC") }
+            else { UserDefaults.standard.removeObject(forKey: "downloadPreferHEVC") }
+        }
+        UserDefaults.standard.set(true, forKey: "downloadPreferHEVC")
+
+        let audio = try makeAudio(seconds: 2)
+        let (service, _) = try environment(Fixture(audio: audio, duration: 2))
+        let view: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "duration": 2, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 2]]]]
+        let audios: [[String: Any]] = [["id": 30280, "bandwidth": 64000, "codecs": "mp4a.40.2", "baseUrl": "https://upos.bilivideo.com/a/30280.m4s", "size": audio.count]]
+        let videos: [[String: Any]] = [["id": 64, "height": 720, "bandwidth": 140000, "codecs": "hvc1.1.6.L120.90", "baseUrl": "https://upos.bilivideo.com/v/720-hevc.m4s", "size": 16]]
+        let play: [String: Any] = ["code": 0, "data": ["dash": ["audio": audios, "video": videos], "timelength": 2000]]
+        let refused: [String: Any] = ["code": -403, "message": "denied"]
+        StubProtocol.install { request in
+            switch (request.url?.host, request.url?.path ?? "") {
+            case ("api.bilibili.com", "/x/web-interface/view"): return (200, try! JSONSerialization.data(withJSONObject: view))
+            case ("api.bilibili.com", "/x/player/playurl"):
+                // 1回目はHEVCの配信先を返し、H.264での取り直し（2回目以降）は失敗させる
+                let count = StubProtocol.requests.filter { $0.url?.path == "/x/player/playurl" }.count
+                return (200, try! JSONSerialization.data(withJSONObject: count <= 1 ? play : refused))
+            case ("upos.bilivideo.com", "/a/30280.m4s"): return (200, audio)
+            case ("upos.bilivideo.com", "/v/720-hevc.m4s"): return (200, Data(repeating: 0, count: 16))
+            default: return (404, Data())
+            }
+        }
+
+        await service.start()
+        let key = try await requireKey(service)
+        service.save(entry: entry, kind: "video", height: 720)
+        let saved = try await wait(service, key: key, kind: "audio", [.completed])
+        XCTAssertNotNil(saved.fileName)
+        XCTAssertEqual(service.record(key: key, kind: "video")?.state, .failed)
+    }
+
+    func testNormalizeHevcBoxTagRewritesValidHev1ToHvc1AndIgnoresInvalidOrAvc() throws {
+        func box(_ type: String, payload: Data) -> Data {
+            var out = Data()
+            var size = UInt32(8 + payload.count).bigEndian
+            out.append(Data(bytes: &size, count: 4))
+            out.append(type.data(using: .isoLatin1)!)
+            out.append(payload)
+            return out
+        }
+        func makeMp4(codec: String, hvcCNumArrays: UInt8?) -> Data {
+            var samplePayload = Data(repeating: 0, count: 78)
+            if let numArrays = hvcCNumArrays {
+                var hvcCPayload = Data(repeating: 0, count: 23)
+                hvcCPayload[22] = numArrays
+                samplePayload.append(box("hvcC", payload: hvcCPayload))
+            }
+            var stsdPayload = Data(repeating: 0, count: 8)
+            stsdPayload[7] = 1 // entry_count = 1
+            stsdPayload.append(box(codec, payload: samplePayload))
+            let stbl = box("stbl", payload: box("stsd", payload: stsdPayload))
+            let minf = box("minf", payload: stbl)
+            let mdia = box("mdia", payload: minf)
+            let trak = box("trak", payload: mdia)
+            let moov = box("moov", payload: trak)
+            return box("ftyp", payload: Data("isom".utf8)) + moov
+        }
+
+        // 1) 有効な hvcC を持つ hev1 → hvc1 へ書き換わる
+        let validHev1 = directory.appendingPathComponent("valid-hev1.mp4")
+        try makeMp4(codec: "hev1", hvcCNumArrays: 3).write(to: validHev1)
+        XCTAssertTrue(MediaProcessor.normalizeHevcBoxTagIfNeeded(at: validHev1))
+        let patched = try Data(contentsOf: validHev1)
+        XCTAssertNotNil(patched.range(of: Data("hvc1".utf8)))
+        XCTAssertNil(patched.range(of: Data("hev1".utf8)))
+        XCTAssertFalse(MediaProcessor.normalizeHevcBoxTagIfNeeded(at: validHev1), "すでに hvc1 なら再書き込みしない")
+
+        // 2) numOfArrays == 0（hvcC にパラメータセットなし）の hev1 は書き換えない
+        let emptyHvcC = directory.appendingPathComponent("empty-hvcc.mp4")
+        let emptyBytes = makeMp4(codec: "hev1", hvcCNumArrays: 0)
+        try emptyBytes.write(to: emptyHvcC)
+        XCTAssertFalse(MediaProcessor.normalizeHevcBoxTagIfNeeded(at: emptyHvcC))
+        XCTAssertEqual(try Data(contentsOf: emptyHvcC), emptyBytes)
+
+        // 3) avc1 ファイルは変更しない
+        let avcFile = directory.appendingPathComponent("avc1.mp4")
+        let avcBytes = makeMp4(codec: "avc1", hvcCNumArrays: nil)
+        try avcBytes.write(to: avcFile)
+        XCTAssertFalse(MediaProcessor.normalizeHevcBoxTagIfNeeded(at: avcFile))
+        XCTAssertEqual(try Data(contentsOf: avcFile), avcBytes)
+
+        // 4) 箱の長さが極端に大きい壊れたファイルでも、落ちずに走査をやめる
+        let brokenFile = directory.appendingPathComponent("broken-size.mp4")
+        var broken = box("ftyp", payload: Data("isom".utf8))
+        broken.append(contentsOf: [0, 0, 0, 1])
+        broken.append(Data("free".utf8))
+        broken.append(Data(repeating: 0xFF, count: 8))
+        try broken.write(to: brokenFile)
+        XCTAssertFalse(MediaProcessor.normalizeHevcBoxTagIfNeeded(at: brokenFile))
+        XCTAssertEqual(try Data(contentsOf: brokenFile), broken)
+    }
+
+    func testStillImageFallbackToAudioSurvivesReconcileAndCancelsViaBatchCancelAll() async throws {
+        let audio = try makeAudio(seconds: 4)
+        let video = try await makeVideo(seconds: 4)
+        let (service, _) = try environment(Fixture(audio: audio, video: video, duration: 4), retryDelayNanoseconds: 5_000_000_000) // 再試行を待つ間に取り消せるよう、アプリと同じ長さで待つ
+        let view: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "duration": 4, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 4]]]]
+        let play: [String: Any] = [
+            "code": 0,
+            "data": [
+                "dash": [
+                    "audio": [["id": 30280, "bandwidth": 64000, "codecs": "mp4a.40.2", "baseUrl": "https://upos.bilivideo.com/a/30280.m4s", "size": audio.count]],
+                    "video": [
+                        ["id": 16, "height": 360, "bandwidth": 200000, "codecs": "avc1.64001e", "baseUrl": "https://upos.bilivideo.com/v/360.m4s", "size": video.count, "segment_base": ["initialization": "0-100", "index_range": "101-200"]],
+                        ["id": 64, "height": 720, "bandwidth": 500000, "codecs": "avc1.640028", "baseUrl": "https://upos.bilivideo.com/v/64.m4s", "size": video.count, "segment_base": ["initialization": "0-100", "index_range": "101-200"]]
+                    ]
+                ],
+                "timelength": 4000
+            ]
+        ]
+        let lock = NSLock()
+        nonisolated(unsafe) var failAudioOnce = false
+        StubProtocol.install { request in
+            switch (request.url?.host, request.url?.path ?? "") {
+            case ("api.bilibili.com", "/x/web-interface/view"): return (200, try! JSONSerialization.data(withJSONObject: view))
+            case ("api.bilibili.com", "/x/player/playurl"): return (200, try! JSONSerialization.data(withJSONObject: play))
+            case ("upos.bilivideo.com", let media) where media.hasPrefix("/a/"):
+                let fail = lock.withLock { failAudioOnce }
+                return fail ? (503, Data()) : (200, audio)
+            case ("upos.bilivideo.com", let media) where media.hasPrefix("/v/"): return (200, video)
+            default: return (404, Data())
+            }
+        }
+        service.stillImageDetector = { _, _, _ in
+            try await Task.sleep(nanoseconds: 80_000_000)
+            return true
+        }
+        await service.start()
+        let key = try await requireKey(service)
+
+        // 1) 1枚絵判定〜音声保存への切替途中に reconcile が走っても誤って失敗にならない
+        service.saveAll(entries: [entry], kind: "video", height: 720, audioForStillVideo: true)
+        try await Task.sleep(nanoseconds: 40_000_000)
+        await service.reconcile(idleFor: 45)
+        let saved = try await wait(service, key: key, kind: "audio", [.completed, .failed])
+        XCTAssertEqual(saved.state, .completed, saved.message ?? "")
+        await service.remove(key: key, kind: "audio")
+
+        // 2) video バッチで audio に切り替わった進行中ジョブも cancelAll() で取り消せる
+        lock.withLock { failAudioOnce = true }
+        service.saveAll(entries: [entry], kind: "video", height: 720, audioForStillVideo: true)
+        _ = try await wait(service, key: key, kind: "audio", [.preparing, .downloading])
+        service.cancelAll()
+        let cancelled = try await wait(service, key: key, kind: "audio", [.cancelled, .completed, .failed])
+        XCTAssertEqual(cancelled.state, .cancelled)
     }
 }
 

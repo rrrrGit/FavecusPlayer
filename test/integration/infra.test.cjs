@@ -160,9 +160,9 @@ test('UI app scripts and main IPC modules follow loading order, protocol allowli
   }
 });
 
-test('library:duration passes ctx.ffmpeg to LocalDuration and library:move-tracks updates playback title', async () => {
+test('library:duration passes ctx.ffmpeg to LocalDuration and library:move-tracks follows the playing track', async () => {
   const register = require('../../src/main/ipc-library.cjs');
-  const handlers = new Map(), emitted = [], accepted = [];
+  const handlers = new Map(), followed = [];
   let savedCount = 0, syncCount = 0, gotFfmpeg = null, gotFile = null;
   const entry = { id: 'e1', type: 'local', fileName: 'song.mp3', title: '移動前の曲' };
   const movedEntry = { id: 'e2', type: 'local', fileName: 'song.mp3', title: '移動後の曲' };
@@ -170,8 +170,8 @@ test('library:duration passes ctx.ffmpeg to LocalDuration and library:move-track
   const ctx = {
     path, fs, MEDIA_EXTENSIONS: new Set(['.mp3']), ffmpeg: '/custom/ffmpeg',
     Handle: (ch, fn) => handlers.set(ch, fn),
-    Emit: (name, value) => emitted.push({ name, value }),
-    AcceptPlayback: value => accepted.push({ ...value }),
+    Emit: () => {},
+    FollowMovedCurrent: target => { assert.equal(syncCount, 0, 'キューの同期より先に所属を合わせる'); followed.push(target); },
     SyncPlayingQueue: () => { syncCount++; },
     LocalDuration: async (ff, file) => { gotFfmpeg = ff; gotFile = file; return 185; },
     offline: { Find: () => null },
@@ -206,13 +206,8 @@ test('library:duration passes ctx.ffmpeg to LocalDuration and library:move-track
   assert.equal(savedCount, 1);
 
   await handlers.get('library:move-tracks')({ entries: [{ playlistId: 'p1', entryId: 'e1' }], destinationIds: ['p2'] });
-  assert.equal(ctx.current.playlistId, 'p2');
-  assert.equal(ctx.current.entryId, 'e2');
-  assert.equal(ctx.thumbnail.entryId, 'e2');
-  assert.equal(ctx.playback.title, '移動後の曲');
-  assert.equal(accepted.at(-1)?.title, '移動後の曲');
+  assert.deepEqual(followed, [{ playlistId: 'p2', entryId: 'e2' }]);
   assert.equal(syncCount, 1);
-  assert.ok(emitted.some(e => e.name === 'current-update'));
 });
 
 test('local stores roll back in-memory state when WriteJsonAtomic fails', t => {
@@ -331,9 +326,10 @@ test('ReadJsonProtected and auxiliary stores preserve damaged files and recover 
 test('CI workflows, build script, and documentation invariants stay consistent', () => {
   const iosYml = read('.github/workflows/ios.yml');
   const winYml = read('.github/workflows/windows-build.yml');
+  const nodeYml = read('.github/workflows/node-tests.yml');
   assert.match(iosYml, /release\/v(?:\*|0\.7\.6)/);
   assert.match(iosYml, /permissions:\s*\r?\n\s*contents:\s*read/);
-  for (const workflow of [iosYml, winYml]) assert.match(workflow, /node-version:\s*"24\.24\.0"/);
+  for (const workflow of [iosYml, winYml, nodeYml]) assert.match(workflow, /node-version:\s*"24\.24\.0"/);
   assert.ok(winYml.includes('https://nodejs.org/dist/v24.24.0/node-v24.24.0-x64.msi'));
   assert.match(winYml, /release\/v(?:\*|0\.7\.6)/);
 

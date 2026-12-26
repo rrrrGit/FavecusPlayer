@@ -89,7 +89,7 @@ test('PC wiring: volumeLeveling defaults to on, persists, multiplies volume with
   const main = readMain();
   assert.match(main, /store\.data\.settings\.volume \* factor \* \(store\.data\.settings\.volumeLeveling === false \? 1 : songGain\)/);
   assert.match(main, /void LevelCurrent\(request, saved \? offline\.ResolvePath\(saved\.file\) : entry\.type === 'local'/);
-  assert.match(readApp(), /volumeLeveling: \$\('volume-leveling'\)\.checked/);
+  assert.match(readApp(), /SaveSettings\(\{ volumeLeveling: value \}\)/);
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-level-store-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

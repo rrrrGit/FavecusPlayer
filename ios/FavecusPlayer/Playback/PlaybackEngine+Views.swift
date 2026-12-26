@@ -3,13 +3,13 @@ import Foundation
 // 曲の並べ替え・絞り込み（共通JSの ArrangeEntries ＝ ui/entry-view.js。PC版と同じ規則）。表示と、再生順の両方に使う。
 // 本体（PlaybackEngine.swift）から分けたもの。
 extension PlaybackEngine {
-    /// 選んだ曲を、まとめて、お気に入りにする・外す（曲のメディア単位。キーが分からない曲は、飛ばす）。戻り値：変えた曲の数。
+    /// 選んだ曲を、まとめて、お気に入りに追加する・外す（曲のメディア単位。キーが分からない曲は、飛ばす）。戻り値：変えた曲の数。
     @discardableResult
     func setFavorites(entries: [EntryItem], _ value: Bool) async -> Int {
         let keys = await countKeys(for: entries)
         var changed = 0
         for key in Set(keys.compactMap { $0 }) where favorites.set(key, value) { changed += 1 }
-        message = changed > 0 ? (value ? "お気に入りにしました" : "お気に入りから外しました") : "お気に入りにできる曲がありませんでした"
+        if changed == 0 { message = value ? "お気に入りに追加できる曲がありませんでした。" : "お気に入りから外せる曲がありませんでした。" }
         return changed
     }
 
@@ -26,6 +26,22 @@ extension PlaybackEngine {
         }
         if onlyIncluded { for id in document.rootPlaylistIds { visit(id) } } else { visit(scope) }
         return result
+    }
+
+    /// 子のリストから、親のリスト全体（同じ親の、ほかの子も含む）を再生する。
+    /// shuffled は親全体から選ぶ。通常再生は、選んだ曲（なければ、親の絞り込みに合う子のリストの最初の曲）から始めて、親の順に続ける。
+    func playInParent(_ parentId: String, from childId: String, entryId: String? = nil, shuffled: Bool = false) async {
+        if shuffled {
+            await play(entryId: nil, scope: parentId)
+            return
+        }
+        var start = entryId
+        if start == nil {
+            let ids = await scopeArrangedIds(childId) ?? entriesInScope(childId).map(\.id)
+            let included = Set(await scopeArrangedIds(parentId) ?? entriesInScope(parentId).map(\.id))
+            start = ids.first { id in included.contains(id) && (entry(id).map { canPlay($0) } ?? false) }
+        }
+        await play(entryId: start, scope: parentId, fromStart: start == nil, setShuffle: entryId == nil ? false : nil)
     }
 
     /// 画面と同じ規則：リストごとに、そのリスト自身の曲へ、そのリスト自身の選択を適用し、リストの順（親→子）に並べた、再生順の曲のID。どのリストにも選択がなければ nil（保存した順のまま）。

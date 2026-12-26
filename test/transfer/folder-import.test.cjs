@@ -133,5 +133,5 @@ test('PC wiring: the folder dialog, scan and button preserve existing notes', ()
   assert.doesNotMatch(main, /notesStore|pendingArtists|song-notes\.json/);
   assert.match(read('src/preloads/ui.cjs'), /prepareFolder: invoke\('library:prepare-folder'\)/);
   assert.doesNotMatch(read('src/ui/index.html'), /id="add-folder"/);
-  assert.match(read('src/ui/app/02-add.js'), /CloseModal\(\); AddLocalFolder\(\)/);
+  assert.match(read('src/ui/app/02-add.js'), /api\.prepareFolder\(ids\)/);
 });

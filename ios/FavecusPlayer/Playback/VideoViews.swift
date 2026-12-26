@@ -259,6 +259,7 @@ struct VideoSurface: UIViewRepresentable {
         private var resumeInlineOnActivation = false
         private var shouldContinueAfterPiPStop = false
         private var lastActivePlaybackAt: Date?
+        private var wasPlaying = false
 
         private func resumeInlineIfNeeded() {
             guard resumeInlineOnActivation, UIApplication.shared.applicationState == .active else { return }
@@ -288,10 +289,12 @@ struct VideoSurface: UIViewRepresentable {
             isPiPStarting || (pipController?.isPictureInPictureActive == true)
         }
 
-        private func recordPlaybackActivity(oldStatus: AVPlayer.TimeControlStatus?, newStatus: AVPlayer.TimeControlStatus, rate: Float) {
-            if newStatus != .paused || rate > 0 || (oldStatus != nil && oldStatus != .paused) {
-                lastActivePlaybackAt = now()
-            }
+        /// 再生中と、再生中から一時停止へ変わった瞬間の時刻を残す。
+        /// timeControlStatus の変更通知では前後の値（oldValue / newValue）が nil になるため、直前の状態は自分で覚える。
+        private func recordPlaybackActivity(status: AVPlayer.TimeControlStatus, rate: Float) {
+            let playing = status != .paused || rate > 0
+            if playing || wasPlaying { lastActivePlaybackAt = now() }
+            wasPlaying = playing
         }
 
         /// PiP を閉じる直前に再生中だったかを判定する。
@@ -309,22 +312,20 @@ struct VideoSurface: UIViewRepresentable {
                 timeControlObservation?.invalidate()
                 timeControlObservation = nil
                 lastActivePlaybackAt = nil
+                wasPlaying = false
                 currentPlayer = player
                 if let player {
-                    if player.timeControlStatus != .paused || player.rate > 0 {
-                        lastActivePlaybackAt = now()
-                    }
-                    timeControlObservation = player.observe(\.timeControlStatus, options: [.old, .new]) { [weak self] observed, change in
-                        let oldStatus = change.oldValue
-                        let newStatus = change.newValue ?? observed.timeControlStatus
+                    recordPlaybackActivity(status: player.timeControlStatus, rate: player.rate)
+                    timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] observed, _ in
+                        let status = observed.timeControlStatus
                         let rate = observed.rate
                         if Thread.isMainThread {
                             MainActor.assumeIsolated {
-                                self?.recordPlaybackActivity(oldStatus: oldStatus, newStatus: newStatus, rate: rate)
+                                self?.recordPlaybackActivity(status: status, rate: rate)
                             }
                         } else {
                             Task { @MainActor [weak self] in
-                                self?.recordPlaybackActivity(oldStatus: oldStatus, newStatus: newStatus, rate: rate)
+                                self?.recordPlaybackActivity(status: status, rate: rate)
                             }
                         }
                     }

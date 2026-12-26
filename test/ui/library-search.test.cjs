@@ -86,3 +86,36 @@ test('App.SongPlaces returns one list worth of places and is wired for iPhone', 
   assert.match(read('scripts', 'build-shared-bundle.cjs'), /SongPlaces: function \(json\)/);
   assert.match(read('shared', 'runtime', 'fixture-runner.js'), /const SongPlaces = json =>/);
 });
+test('App.ListSearch follows the PC list search: collapsed descendants, list names, hidden non-matching lists', () => {
+  const App = require('../../src/core/library/library-app.cjs'), Tree = require('../../src/ui/library-tree.js');
+  const song = (id, title, extra) => ({ id, type: 'bilibili', title, url: `https://www.bilibili.com/video/${id}/`, ...extra });
+  const data = { version: 3, rootPlaylistIds: ['top'], settings: { playlistSort: 'name' }, playlists: [
+    { id: 'top', name: '全曲', childIds: ['z', 'a', 'named', 'none'], entries: [song('t1', 'ホシゾラ'), song('t2', '別の曲'), song('t3', '星空 ほしぞら', { part: 2 })] },
+    { id: 'z', name: 'Z', childIds: ['deep', 'shared'], entries: [song('z1', '朝')] }, { id: 'a', name: 'A', childIds: ['shared'], entries: [] },
+    { id: 'named', name: 'ほしぞら集', childIds: [], entries: [song('n1', '夜')] }, { id: 'none', name: '対象外', childIds: [], entries: [song('x1', '昼')] },
+    { id: 'deep', name: '孫', childIds: [], entries: [song('d1', '昼'), song('d2', 'ﾎｼｿﾞﾗの歌')] }, { id: 'shared', name: '共有', childIds: [], entries: [song('s1', 'ほしぞら共有')] }
+  ] };
+  const text = JSON.stringify(data), run = options => App.ListSearch({ text, playlistId: 'top', query: 'ほしぞら', ...options }).rows, short = rows => rows.map(r => r.list || r.entry);
+  const rows = run();
+  // PC版の「リスト内を検索」（library-tree.js の Rows。並べ替えなし）と、行・順番・深さが同じ
+  const pc = Tree.Rows({ ...data, settings: {} }, 'top', new Set(), 'ほしぞら');
+  assert.deepEqual(rows.map(r => [r.list || r.entry, r.owner || null, r.depth]), pc.map(r => [r.playlist?.id || r.entry.id, r.entry?.playlistId || null, r.depth]));
+  assert.deepEqual(short(rows), ['z', 'deep', 'd2', 'shared', 's1', 'a', 'shared', 's1', 'named', 't1', 't3']);
+  assert.deepEqual(rows[1], { key: 'top/z/deep', depth: 1, list: 'deep', chain: ['top', 'z', 'deep'] });
+  assert.deepEqual(rows[2], { key: 'd2', depth: 2, entry: 'd2', owner: 'deep', number: 2 });
+  assert.equal(new Set(rows.map(r => r.key)).size, rows.length); // 共有の子は2回出るが、行の印は重ならない
+  // 画面の子リストの順・絞り込みと、曲の並べ替え・絞り込みに合わせる。このリストの子でないIDは無視する
+  assert.deepEqual(short(run({ children: { top: ['a', 'z', 'other'] } })), ['a', 'shared', 's1', 'z', 'deep', 'd2', 'shared', 's1', 't1', 't3']);
+  assert.deepEqual(short(run({ ids: ['t3', 's1', 't1'], children: { top: ['a'] } })), ['a', 'shared', 's1', 't3', 't1']);
+  assert.deepEqual(short(run({ children: { z: ['shared', 'deep'] } })).slice(0, 5), ['z', 'shared', 's1', 'deep', 'd2']); // 孫から先の順も指定できる
+  // 空白区切りのAND・パート番号・URL
+  assert.deepEqual(short(run({ query: '　歌 ほしぞら ' })), ['z', 'deep', 'd2']); assert.deepEqual(short(run({ query: 'ホシゾラ P2' })), ['t3']); assert.deepEqual(short(run({ query: 'video/x1' })), ['none', 'x1']);
+  assert.deepEqual(run({ query: ' 　' }), []); assert.deepEqual(run({ query: '見つからない' }), []); assert.deepEqual(run({ playlistId: 'missing' }), []);
+  assert.ok(App.ListSearch({ text: '{', query: 'a' }).error); assert.equal(JSON.stringify(data), text);
+});
+test('App.SongPlaces covers collapsed descendants only when asked', () => {
+  const App = require('../../src/core/library/library-app.cjs'), entry = (id, video) => ({ id, type: 'bilibili', title: id, url: `https://www.bilibili.com/video/${video}/` });
+  const text = JSON.stringify({ version: 3, rootPlaylistIds: ['p1', 'p3'], playlists: [{ id: 'p1', name: '親', childIds: ['p2'], entries: [entry('solo', 'av6')] }, { id: 'p2', name: '子', childIds: [], entries: [entry('b', 'av5')] }, { id: 'p3', name: '別', childIds: [], entries: [entry('c', 'av5')] }], settings: {} });
+  assert.deepEqual(App.SongPlaces({ text, playlistId: 'p1' }).entries, {});
+  assert.deepEqual(App.SongPlaces({ text, playlistId: 'p1', includeChildren: true }).entries.b.map(p => p.playlistId), ['p2', 'p3']);
+});

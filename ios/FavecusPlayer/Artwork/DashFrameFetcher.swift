@@ -1,6 +1,4 @@
-import AVFoundation
 import Foundation
-import UIKit
 
 /// Bilibili DASH 動画の高画質サムネイル取得用ストリーム情報（共通JS BiliResolve から受け取る）。
 /// 署名つき URL を含むため、ダウンロードの作業情報（非バックアップ）以外へは保存しない。
@@ -13,7 +11,7 @@ struct ThumbnailVideoStream: Codable, Equatable, Sendable {
     var indexEnd: Int
 }
 
-/// ISO BMFF (fMP4) の sidx ボックス解析と HTTP Range による 1080p 1コマ切り出し（動画全体は取得しない）。
+/// ISO BMFF (fMP4) の sidx ボックスを解析し、HTTP Range で、必要な時刻の区間だけを取得する（動画全体は取得しない）。
 enum DashFrameFetcher {
     struct SidxSegment: Equatable, Sendable {
         var startTime: Double
@@ -137,31 +135,45 @@ enum DashFrameFetcher {
         return last
     }
 
-    /// 音声のみ保存で表紙が未取得・不良のときに試す代表 3 時点（PC版 mp4-sidx.cjs と同一規則）。
-    nonisolated static func representativeSeconds(duration: Double) -> [Double] {
-        guard duration.isFinite, duration > 0 else { return [25, 60, 100] }
-        if duration < 2 { return [0] }
-        let maxSecond = max(1, floor(duration) - 1)
-        var seen: Set<Double> = []
-        var out: [Double] = []
-        for ratio in [0.28, 0.54, 0.75] {
-            let sec = max(1, min(maxSecond, floor(duration * ratio)))
-            if seen.insert(sec).inserted { out.append(sec) }
-        }
-        return out
+    /// 配信から取得した、再生できる1区間（ヘッダを付けた、映像だけのファイル）。start・end：動画全体の中での時刻。
+    struct Clip: Sendable { var file: URL, start: Double, end: Double }
+
+    /// 取得した区間。refused：制限の応答があった（続けて要求しない）。failed：取得できなかった（あとで取り直せる）。
+    struct Clips: Sendable {
+        var items: [Clip] = []
+        var refused = false
+        var failed = false
     }
 
-    /// 複数時点の高画質フレームを 1080p DASH ストリームから Range 取得する（init + sidx は 1 回だけ取得）。
-    nonisolated static func fetchFrames(
+    private struct Refused: Error {}
+
+    /// 指定した時刻を含む区間を、Range で取得して folder に置く（init + sidx は 1 回だけ取得）。folder は、使い終わったら呼び出し側が消す。
+    nonisolated static func fetchClips(
         stream: ThumbnailVideoStream,
         referer: String?,
-        secondsList: [Double],
-        maxSide: CGFloat = 1920,
+        times: [Double],
+        folder: URL,
         configuration: URLSessionConfiguration = .ephemeral
-    ) async -> [(seconds: Double, image: UIImage)] {
-        guard !secondsList.isEmpty, !stream.urls.isEmpty else { return [] }
+    ) async -> Clips {
+        var clips = Clips()
+        do {
+            try await readClips(stream: stream, referer: referer, times: times, folder: folder, configuration: configuration, into: &clips)
+        } catch is Refused { clips.refused = true; clips.failed = true } catch { clips.failed = true }
+        return clips
+    }
+
+    /// 投げるのは、制限の応答（Refused）と、一時ファイルを書けないときだけ。それまでに取得した区間は、clips に残る。
+    nonisolated private static func readClips(
+        stream: ThumbnailVideoStream,
+        referer: String?,
+        times: [Double],
+        folder: URL,
+        configuration: URLSessionConfiguration,
+        into clips: inout Clips
+    ) async throws {
+        guard !times.isEmpty, !stream.urls.isEmpty else { return }
         guard stream.initStart >= 0, stream.initEnd >= stream.initStart,
-              stream.indexStart >= 0, stream.indexEnd >= stream.indexStart else { return [] }
+              stream.indexStart >= 0, stream.indexEnd >= stream.indexStart else { return }
 
         let copy = configuration.copy() as? URLSessionConfiguration ?? .ephemeral
         copy.httpCookieStorage = nil
@@ -175,75 +187,33 @@ enum DashFrameFetcher {
         let maxEnd = max(stream.initEnd, stream.indexEnd)
         let initData: Data
         let indexData: Data
-        if maxEnd - minStart + 1 <= maxHeaderBytes {
-            guard let merged = await fetchRange(session: session, urls: stream.urls, start: minStart, end: maxEnd, referer: referer, maxBytes: maxHeaderBytes) else { return [] }
+        if maxEnd - minStart < maxHeaderBytes {
+            guard let merged = try await fetchRange(session: session, urls: stream.urls, start: minStart, end: maxEnd, referer: referer, maxBytes: maxHeaderBytes) else { clips.failed = true; return }
             let iStart = stream.initStart - minStart, iEnd = stream.initEnd - minStart + 1
             let xStart = stream.indexStart - minStart, xEnd = stream.indexEnd - minStart + 1
-            guard iStart >= 0, iEnd <= merged.count, xStart >= 0, xEnd <= merged.count else { return [] }
+            guard iStart >= 0, iEnd <= merged.count, xStart >= 0, xEnd <= merged.count else { return }
             initData = merged.subdata(in: iStart..<iEnd)
             indexData = merged.subdata(in: xStart..<xEnd)
         } else {
-            guard let iData = await fetchRange(session: session, urls: stream.urls, start: stream.initStart, end: stream.initEnd, referer: referer, maxBytes: maxHeaderBytes),
-                  let xData = await fetchRange(session: session, urls: stream.urls, start: stream.indexStart, end: stream.indexEnd, referer: referer, maxBytes: maxHeaderBytes) else { return [] }
+            guard let iData = try await fetchRange(session: session, urls: stream.urls, start: stream.initStart, end: stream.initEnd, referer: referer, maxBytes: maxHeaderBytes),
+                  let xData = try await fetchRange(session: session, urls: stream.urls, start: stream.indexStart, end: stream.indexEnd, referer: referer, maxBytes: maxHeaderBytes) else { clips.failed = true; return }
             initData = iData
             indexData = xData
         }
-        guard !initData.isEmpty, let sidx = parseSidx(indexData, indexEnd: stream.indexEnd) else { return [] }
+        guard !initData.isEmpty, let sidx = parseSidx(indexData, indexEnd: stream.indexEnd) else { return }
 
-        var results: [(seconds: Double, image: UIImage)] = []
-        var fetchedSegments: Set<Int> = []
-        for seconds in secondsList {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var fetched: Set<Int> = []
+        for seconds in times {
             if Task.isCancelled { break }
-            guard let seg = pickSegment(in: sidx, at: seconds),
-                  seg.endByte - seg.startByte + 1 <= maxSegmentBytes else { continue }
-            if !fetchedSegments.insert(seg.startByte).inserted { continue }
-            guard let segData = await fetchRange(session: session, urls: stream.urls, start: seg.startByte, end: seg.endByte, referer: referer, maxBytes: maxSegmentBytes) else { continue }
-            if let image = await decodeFrame(initData: initData, segmentData: segData, targetSeconds: seconds, segmentStart: seg.startTime, maxSide: maxSide) {
-                results.append((seconds, image))
-            }
+            guard let segment = pickSegment(in: sidx, at: seconds), segment.startByte >= 0, segment.endByte >= segment.startByte, segment.endByte - segment.startByte < maxSegmentBytes,
+                  fetched.insert(segment.startByte).inserted else { continue }
+            // 取得できなければ、残りの時点も要求しない
+            guard let data = try await fetchRange(session: session, urls: stream.urls, start: segment.startByte, end: segment.endByte, referer: referer, maxBytes: maxSegmentBytes) else { clips.failed = true; break }
+            let file = folder.appendingPathComponent("\(clips.items.count).mp4")
+            try (initData + data).write(to: file)
+            clips.items.append(Clip(file: file, start: segment.startTime, end: segment.endTime))
         }
-        return results
-    }
-
-    nonisolated static func fetchFrame(
-        stream: ThumbnailVideoStream,
-        referer: String?,
-        seconds: Double,
-        maxSide: CGFloat = 1920,
-        configuration: URLSessionConfiguration = .ephemeral
-    ) async -> UIImage? {
-        await fetchFrames(stream: stream, referer: referer, secondsList: [seconds], maxSide: maxSide, configuration: configuration).first?.image
-    }
-
-    nonisolated static func decodeFrame(initData: Data, segmentData: Data, targetSeconds: Double, segmentStart: Double, maxSide: CGFloat = 1920) async -> UIImage? {
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("favecus-dash-thumb-\(UUID().uuidString.lowercased()).mp4")
-        defer { try? FileManager.default.removeItem(at: tmp) }
-        do {
-            FileManager.default.createFile(atPath: tmp.path, contents: nil)
-            let handle = try FileHandle(forWritingTo: tmp)
-            defer { try? handle.close() }
-            try handle.write(contentsOf: initData)
-            try handle.write(contentsOf: segmentData)
-        } catch { return nil }
-
-        let asset = AVURLAsset(url: tmp)
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: maxSide, height: maxSide)
-        generator.requestedTimeToleranceBefore = CMTime(seconds: 8, preferredTimescale: 600)
-        generator.requestedTimeToleranceAfter = CMTime(seconds: 8, preferredTimescale: 600)
-
-        let candidates: [CMTime] = [
-            CMTime(seconds: max(0, targetSeconds), preferredTimescale: 600),
-            CMTime(seconds: max(0, segmentStart), preferredTimescale: 600),
-            .zero
-        ]
-        for time in candidates {
-            if let result = try? await generator.image(at: time) {
-                return UIImage(cgImage: result.image)
-            }
-        }
-        return nil
     }
 
     nonisolated private static func fetchRange(
@@ -253,9 +223,8 @@ enum DashFrameFetcher {
         end: Int,
         referer: String?,
         maxBytes: Int
-    ) async -> Data? {
-        let wanted = end - start + 1
-        guard start >= 0, end >= start, wanted <= maxBytes else { return nil }
+    ) async throws -> Data? {
+        guard start >= 0, end >= start, end - start < maxBytes else { return nil }
         var seen: Set<String> = []
         var unique: [String] = []
         for raw in urls where seen.insert(raw).inserted {
@@ -274,7 +243,7 @@ enum DashFrameFetcher {
                 let (fileURL, response) = try await session.download(for: request)
                 defer { try? FileManager.default.removeItem(at: fileURL) }
                 guard let http = response as? HTTPURLResponse else { continue }
-                if [401, 412, 429].contains(http.statusCode) { return nil }
+                if [401, 412, 429].contains(http.statusCode) { throw Refused() }
                 let fileSize = (try? FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? NSNumber)?.int64Value ?? -1
                 guard fileSize > 0, fileSize <= Int64(maxBytes) else { continue }
                 if http.statusCode == 206 {
@@ -283,9 +252,11 @@ enum DashFrameFetcher {
                 }
                 if http.statusCode == 200 {
                     guard fileSize > Int64(start), let data = try? Data(contentsOf: fileURL), data.count > start, data.count <= maxBytes else { continue }
-                    let sliceEnd = min(data.count, end + 1)
+                    let sliceEnd = end < Int.max ? min(data.count, end + 1) : data.count
                     return data.subdata(in: start..<sliceEnd)
                 }
+            } catch let error as Refused {
+                throw error
             } catch {
                 continue
             }

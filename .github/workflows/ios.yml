@@ -8,6 +8,7 @@ on:
       - "ios/**"
       - "shared/**"
       - "src/core/media/lbpcascade_animeface.json"
+      - "src/core/media/scene-net.json"
       - "scripts/build-shared-bundle.cjs"
       - "scripts/make-test-archive.cjs"
       - "scripts/fake-supabase-server.cjs"
@@ -30,11 +31,16 @@ on:
       - "src/core/downloads/download-errors.cjs"
       - "src/core/downloads/download-estimate.cjs"
       - "src/core/downloads/download-transfer.cjs"
+      - "src/core/downloads/duplicate-audio.cjs"
       - "src/core/downloads/offline-cleanup.cjs"
       - "src/core/downloads/offline-layout.cjs"
       - "src/core/downloads/offline-library.cjs"
       - "src/core/downloads/offline-migration.cjs"
       - "src/core/media/anime-face.cjs"
+      - "src/core/media/dash-frame.cjs"
+      - "src/core/media/scene-net.cjs"
+      - "src/core/media/scene-shots.cjs"
+      - "src/core/media/shared-cover-store.cjs"
       - "src/core/media/thumbnail.cjs"
       - "src/ui/keybindings.js"
       - ".github/workflows/ios.yml"
@@ -42,6 +48,8 @@ on:
       - "src/core/library/library-data.cjs"
       - "src/core/library/library-identity.cjs"
       - "src/core/media/device-media.cjs"
+      - "src/core/media/thumbnail-rule.cjs"
+      - "src/core/media/shared-cover.cjs"
       - "src/core/library/library-actions.cjs"
       - "src/core/bilibili/urls.cjs"
       - "src/core/library/library-app.cjs"
@@ -163,11 +171,13 @@ jobs:
           export TEST_RUNNER_FAVECUS_SYNC_KEY="$(node -e "console.log(require('../test/support/fake-supabase.cjs').KEY)")"
           export TEST_RUNNER_FAVECUS_CROSS_DIR="$CROSS"
           set +e
+          # 1件のテストが10分を超えて終わらないときは、そのテストを失敗にして次へ進む（全体の上限まで止まり続けないように）
           xcodebuild test \
             -project FavecusPlayer.xcodeproj \
             -scheme FavecusPlayer \
             -destination "id=$SIM_UDID" \
             -derivedDataPath build/sim \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 \
             CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES 2>&1 | tee build/test.log
           XC=${PIPESTATUS[0]}
           if [ "$XC" -ne 0 ] || [ ! -f "$CROSS/ios-B.done" ] || grep -qE "TEST FAILED|Test Case .* failed|: error: " build/test.log; then kill $DRIVER_PID 2>/dev/null || true; fi
@@ -234,18 +244,23 @@ jobs:
           shot 6-player -FavecusDemoPlayer YES
           shot 7-menu -FavecusDemoPath $P1 -FavecusDemoMenu YES
           shot 8-edit -FavecusDemoPath $P1 -FavecusDemoEdit YES
-          shot 9-add -FavecusDemoPath $P1 -FavecusDemoAdd YES
-          shot 12-save -FavecusDemoPath $P1 -FavecusDemoSave YES
+          shot 9-add -FavecusDemoPath $P1 -FavecusDemoPopup add
+          shot 12-save -FavecusDemoPath $P1 -FavecusDemoSheet save
           shot 13-playing -FavecusDemoPath $P1 -FavecusDemoMini YES
           shot 14-search -FavecusDemoSearch Lo-fi
+          shot 27-list-search -FavecusDemoPath $P1 -FavecusDemoListSearch ノイズ
           shot 10-home-edit -FavecusDemoHomeEdit YES
-          shot 11-sync -FavecusDemoSync YES
           shot 20-select -FavecusDemoPath $P1 -FavecusDemoSelect YES
-          shot 21-sort-sheet -FavecusDemoPath $P1 -FavecusDemoView YES
-          shot 23-bulk-add -FavecusDemoPath $P1 -FavecusDemoBulkAdd YES
-          shot 24-stats -FavecusDemoInsights stats
-          shot 25-auto-settings -FavecusDemoInsights auto
-          shot 26-audit -FavecusDemoInsights audit
+          shot 21-sort -FavecusDemoPath $P1 -FavecusDemoPopup sort
+          shot 22-where -FavecusDemoPath $P1,$P2 -FavecusDemoPopup where
+          shot 23-list-menu -FavecusDemoPath $P1 -FavecusDemoPopup menu
+          shot 28-new-list -FavecusDemoPopup new
+          shot 29-pick -FavecusDemoPath $P1 -FavecusDemoSheet pick
+          shot 30-move -FavecusDemoPath $P1,$P2 -FavecusDemoSheet move
+          shot 31-transfer -FavecusDemoPath $P1 -FavecusDemoSheet transfer
+          for PAGE in bilibili sync syncSetup share playback download stats auto words audit transfer artwork trash trouble; do
+            shot settings-$PAGE -FavecusDemoSettings $PAGE
+          done
           shot 15-alarm-list -FavecusDemoAlarm list
           shot 16-alarm-edit -FavecusDemoAlarm edit
           shot 17-alarm-picker -FavecusDemoAlarm picker

@@ -23,7 +23,7 @@ async function ExportDownloads(library, playlists) {
     const aliases = [...new Set([url, ...(record.aliases || [])].map(value => ParseBilibili(value)).filter(v => v.part === ParseBilibili(url).part).map(v => v.url))].slice(0, 2);
     items.push({ name: media, file: local });
     const saved = { token: record.token, url, aliases, media, kind: record.kind, bytes: record.bytes, duration: Number.isFinite(record.duration) && record.duration > 0 ? Math.min(record.duration, 604800) : 0,
-      height: [360, 480, 720, 1080].includes(record.height) ? record.height : null, requestedHeight: [360, 720, 1080].includes(record.requestedHeight) ? record.requestedHeight : 720 };
+      height: [360, 480, 720, 1080].includes(record.height) ? record.height : null, requestedHeight: [360, 480, 720, 1080].includes(record.requestedHeight) ? record.requestedHeight : 720 };
     if (thumbnail && library.Cover(record.token)) {
       const cover = `downloads/covers/${record.token}${path.extname(thumbnail.file)}`;
       items.push({ name: cover, file: library.ResolvePath(thumbnail.file) }); saved.cover = { file: cover, bytes: thumbnail.bytes };
@@ -62,7 +62,7 @@ async function ReadDownloads(zip) {
     }
     let thumbnailURL = null; try { thumbnailURL = ImageURL(r.thumbnailURL); } catch {}
     return { token, url, aliases, media, cover, kind: r.kind, bytes: r.bytes, duration: Number.isFinite(r.duration) && r.duration > 0 ? r.duration : 0,
-      height: [360, 480, 720, 1080].includes(r.height) ? r.height : null, requestedHeight: [360, 720, 1080].includes(r.requestedHeight) ? r.requestedHeight : 720, thumbnailURL };
+      height: [360, 480, 720, 1080].includes(r.height) ? r.height : null, requestedHeight: [360, 480, 720, 1080].includes(r.requestedHeight) ? r.requestedHeight : 720, thumbnailURL };
   });
 }
 function DownloadMatches(record, entry, keyOf) { return entry.type === 'bilibili' && ([record.url, ...(record.aliases || [])].includes(ParseBilibili(entry.url).url) || keyOf && keyOf({ type: 'bilibili', url: record.url }) === keyOf(entry)); }

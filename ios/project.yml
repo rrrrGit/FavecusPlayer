@@ -7,7 +7,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.8.1"
+    MARKETING_VERSION: "0.8.2"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   FavecusPlayer:
@@ -20,6 +20,9 @@ targets:
         buildPhase: resources
       # PC・iPhone共通のアニメ顔LBPカスケードデータ（MIT、出典・SHA-256は docs/ANIMEFACE-LICENSE.txt）
       - path: ../src/core/media/lbpcascade_animeface.json
+        buildPhase: resources
+      # PC・iPhone共通の、題名ロゴと人物を見分ける判別器の重み（自作・学習。docs/DESIGN.md）
+      - path: ../src/core/media/scene-net.json
         buildPhase: resources
     # ファイルアプリ・共有シートの「このアプリで開く」にZIPを出すための宣言（App拡張は作らない：AltStoreのApp ID上限のため）。
     # 生成するplistは、GENERATE_INFOPLIST_FILE の項目と統合される。
@@ -61,6 +64,8 @@ targets:
       - FavecusPlayerTests
       # Windows版（Node）と共有するテストデータ
       - path: ../shared/fixtures/cases.json
+        buildPhase: resources
+      - path: ../shared/fixtures/scenes.json
         buildPhase: resources
     dependencies:
       - target: FavecusPlayer

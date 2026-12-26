@@ -2894,6 +2894,330 @@
   }
  },
  {
+  "name": "list search: descendants, list names and shared children",
+  "call": "ListSearch",
+  "args": [
+   {
+    "library": {
+     "version": 3,
+     "identityVersion": 2,
+     "videoAliases": [],
+     "rootPlaylistIds": [
+      "00000001-0000-4000-8000-000000000001"
+     ],
+     "playlists": [
+      {
+       "id": "00000001-0000-4000-8000-000000000001",
+       "name": "全曲",
+       "childIds": [
+        "00000001-0000-4000-8000-000000000002",
+        "00000001-0000-4000-8000-000000000003",
+        "00000001-0000-4000-8000-000000000004"
+       ],
+       "entries": [
+        {
+         "id": "00000002-0000-4000-8000-000000000001",
+         "mediaId": "00000003-0000-4000-8000-000000000001",
+         "type": "bilibili",
+         "title": "ホシゾラ",
+         "url": "https://www.bilibili.com/video/av1/"
+        },
+        {
+         "id": "00000002-0000-4000-8000-000000000002",
+         "mediaId": "00000003-0000-4000-8000-000000000002",
+         "type": "bilibili",
+         "title": "別の曲",
+         "url": "https://www.bilibili.com/video/av2/"
+        }
+       ]
+      },
+      {
+       "id": "00000001-0000-4000-8000-000000000002",
+       "name": "親",
+       "childIds": [
+        "00000001-0000-4000-8000-000000000005"
+       ],
+       "entries": [
+        {
+         "id": "00000002-0000-4000-8000-000000000003",
+         "mediaId": "00000003-0000-4000-8000-000000000003",
+         "type": "bilibili",
+         "title": "朝",
+         "url": "https://www.bilibili.com/video/av3/"
+        }
+       ]
+      },
+      {
+       "id": "00000001-0000-4000-8000-000000000003",
+       "name": "ほしぞら集",
+       "childIds": [
+        "00000001-0000-4000-8000-000000000005"
+       ],
+       "entries": []
+      },
+      {
+       "id": "00000001-0000-4000-8000-000000000004",
+       "name": "対象外",
+       "childIds": [],
+       "entries": [
+        {
+         "id": "00000002-0000-4000-8000-000000000004",
+         "mediaId": "00000003-0000-4000-8000-000000000004",
+         "type": "bilibili",
+         "title": "昼",
+         "url": "https://www.bilibili.com/video/av4/"
+        }
+       ]
+      },
+      {
+       "id": "00000001-0000-4000-8000-000000000005",
+       "name": "共有の孫",
+       "childIds": [],
+       "entries": [
+        {
+         "id": "00000002-0000-4000-8000-000000000005",
+         "mediaId": "00000003-0000-4000-8000-000000000005",
+         "type": "bilibili",
+         "title": "ﾎｼｿﾞﾗの歌",
+         "url": "https://www.bilibili.com/video/av5/",
+         "part": 2
+        }
+       ]
+      }
+     ]
+    },
+    "playlistId": "00000001-0000-4000-8000-000000000001",
+    "query": "ほしぞら"
+   }
+  ],
+  "expect": {
+   "rows": [
+    {
+     "key": "00000001-0000-4000-8000-000000000001/00000001-0000-4000-8000-000000000002",
+     "depth": 0,
+     "list": "00000001-0000-4000-8000-000000000002",
+     "chain": [
+      "00000001-0000-4000-8000-000000000001",
+      "00000001-0000-4000-8000-000000000002"
+     ]
+    },
+    {
+     "key": "00000001-0000-4000-8000-000000000001/00000001-0000-4000-8000-000000000002/00000001-0000-4000-8000-000000000005",
+     "depth": 1,
+     "list": "00000001-0000-4000-8000-000000000005",
+     "chain": [
+      "00000001-0000-4000-8000-000000000001",
+      "00000001-0000-4000-8000-000000000002",
+      "00000001-0000-4000-8000-000000000005"
+     ]
+    },
+    {
+     "key": "00000002-0000-4000-8000-000000000005",
+     "depth": 2,
+     "entry": "00000002-0000-4000-8000-000000000005",
+     "owner": "00000001-0000-4000-8000-000000000005",
+     "number": 1
+    },
+    {
+     "key": "00000001-0000-4000-8000-000000000001/00000001-0000-4000-8000-000000000003",
+     "depth": 0,
+     "list": "00000001-0000-4000-8000-000000000003",
+     "chain": [
+      "00000001-0000-4000-8000-000000000001",
+      "00000001-0000-4000-8000-000000000003"
+     ]
+    },
+    {
+     "key": "00000001-0000-4000-8000-000000000001/00000001-0000-4000-8000-000000000003/00000001-0000-4000-8000-000000000005",
+     "depth": 1,
+     "list": "00000001-0000-4000-8000-000000000005",
+     "chain": [
+      "00000001-0000-4000-8000-000000000001",
+      "00000001-0000-4000-8000-000000000003",
+      "00000001-0000-4000-8000-000000000005"
+     ]
+    },
+    {
+     "key": "00000002-0000-4000-8000-000000000005#1",
+     "depth": 2,
+     "entry": "00000002-0000-4000-8000-000000000005",
+     "owner": "00000001-0000-4000-8000-000000000005",
+     "number": 1
+    },
+    {
+     "key": "00000002-0000-4000-8000-000000000001",
+     "depth": 0,
+     "entry": "00000002-0000-4000-8000-000000000001",
+     "owner": "00000001-0000-4000-8000-000000000001",
+     "number": 1
+    }
+   ]
+  }
+ },
+ {
+  "name": "list search: terms, shown order and arranged songs",
+  "call": "ListSearch",
+  "args": [
+   {
+    "library": {
+     "version": 3,
+     "identityVersion": 2,
+     "videoAliases": [],
+     "rootPlaylistIds": [
+      "00000001-0000-4000-8000-000000000001"
+     ],
+     "playlists": [
+      {
+       "id": "00000001-0000-4000-8000-000000000001",
+       "name": "全曲",
+       "childIds": [
+        "00000001-0000-4000-8000-000000000002",
+        "00000001-0000-4000-8000-000000000003",
+        "00000001-0000-4000-8000-000000000004"
+       ],
+       "entries": [
+        {
+         "id": "00000002-0000-4000-8000-000000000001",
+         "mediaId": "00000003-0000-4000-8000-000000000001",
+         "type": "bilibili",
+         "title": "ホシゾラ",
+         "url": "https://www.bilibili.com/video/av1/"
+        },
+        {
+         "id": "00000002-0000-4000-8000-000000000002",
+         "mediaId": "00000003-0000-4000-8000-000000000002",
+         "type": "bilibili",
+         "title": "別の曲",
+         "url": "https://www.bilibili.com/video/av2/"
+        }
+       ]
+      },
+      {
+       "id": "00000001-0000-4000-8000-000000000002",
+       "name": "親",
+       "childIds": [
+        "00000001-0000-4000-8000-000000000005"
+       ],
+       "entries": [
+        {
+         "id": "00000002-0000-4000-8000-000000000003",
+         "mediaId": "00000003-0000-4000-8000-000000000003",
+         "type": "bilibili",
+         "title": "朝",
+         "url": "https://www.bilibili.com/video/av3/"
+        }
+       ]
+      },
+      {
+       "id": "00000001-0000-4000-8000-000000000003",
+       "name": "ほしぞら集",
+       "childIds": [
+        "00000001-0000-4000-8000-000000000005"
+       ],
+       "entries": []
+      },
+      {
+       "id": "00000001-0000-4000-8000-000000000004",
+       "name": "対象外",
+       "childIds": [],
+       "entries": [
+        {
+         "id": "00000002-0000-4000-8000-000000000004",
+         "mediaId": "00000003-0000-4000-8000-000000000004",
+         "type": "bilibili",
+         "title": "昼",
+         "url": "https://www.bilibili.com/video/av4/"
+        }
+       ]
+      },
+      {
+       "id": "00000001-0000-4000-8000-000000000005",
+       "name": "共有の孫",
+       "childIds": [],
+       "entries": [
+        {
+         "id": "00000002-0000-4000-8000-000000000005",
+         "mediaId": "00000003-0000-4000-8000-000000000005",
+         "type": "bilibili",
+         "title": "ﾎｼｿﾞﾗの歌",
+         "url": "https://www.bilibili.com/video/av5/",
+         "part": 2
+        }
+       ]
+      }
+     ]
+    },
+    "playlistId": "00000001-0000-4000-8000-000000000001",
+    "query": "ほしぞら　歌 P2",
+    "children": {
+     "00000001-0000-4000-8000-000000000001": [
+      "00000001-0000-4000-8000-000000000003",
+      "00000001-0000-4000-8000-000000000002"
+     ]
+    },
+    "ids": [
+     "00000002-0000-4000-8000-000000000005"
+    ]
+   }
+  ],
+  "expect": {
+   "rows": [
+    {
+     "key": "00000001-0000-4000-8000-000000000001/00000001-0000-4000-8000-000000000003",
+     "depth": 0,
+     "list": "00000001-0000-4000-8000-000000000003",
+     "chain": [
+      "00000001-0000-4000-8000-000000000001",
+      "00000001-0000-4000-8000-000000000003"
+     ]
+    },
+    {
+     "key": "00000001-0000-4000-8000-000000000001/00000001-0000-4000-8000-000000000003/00000001-0000-4000-8000-000000000005",
+     "depth": 1,
+     "list": "00000001-0000-4000-8000-000000000005",
+     "chain": [
+      "00000001-0000-4000-8000-000000000001",
+      "00000001-0000-4000-8000-000000000003",
+      "00000001-0000-4000-8000-000000000005"
+     ]
+    },
+    {
+     "key": "00000002-0000-4000-8000-000000000005",
+     "depth": 2,
+     "entry": "00000002-0000-4000-8000-000000000005",
+     "owner": "00000001-0000-4000-8000-000000000005",
+     "number": 1
+    },
+    {
+     "key": "00000001-0000-4000-8000-000000000001/00000001-0000-4000-8000-000000000002",
+     "depth": 0,
+     "list": "00000001-0000-4000-8000-000000000002",
+     "chain": [
+      "00000001-0000-4000-8000-000000000001",
+      "00000001-0000-4000-8000-000000000002"
+     ]
+    },
+    {
+     "key": "00000001-0000-4000-8000-000000000001/00000001-0000-4000-8000-000000000002/00000001-0000-4000-8000-000000000005",
+     "depth": 1,
+     "list": "00000001-0000-4000-8000-000000000005",
+     "chain": [
+      "00000001-0000-4000-8000-000000000001",
+      "00000001-0000-4000-8000-000000000002",
+      "00000001-0000-4000-8000-000000000005"
+     ]
+    },
+    {
+     "key": "00000002-0000-4000-8000-000000000005#1",
+     "depth": 2,
+     "entry": "00000002-0000-4000-8000-000000000005",
+     "owner": "00000001-0000-4000-8000-000000000005",
+     "number": 1
+    }
+   ]
+  }
+ },
+ {
   "name": "import: preserve ids, no existing",
   "call": "ImportPlan",
   "args": [
@@ -16044,6 +16368,465 @@
   "expectError": "保存可能な動画配信先が見つかりません。"
  },
  {
+  "name": "bilibili select: 480p：H.264の480pを選ぶ",
+  "call": "BiliSelect",
+  "args": [
+   {
+    "dash": {
+     "video": [
+      {
+       "id": 16,
+       "height": 360,
+       "codecs": "avc1.64001E",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/16-avc1.m4s"
+      },
+      {
+       "id": 32,
+       "height": 480,
+       "codecs": "avc1.64001F",
+       "bandwidth": 320000,
+       "baseUrl": "https://upos.bilivideo.com/32-avc1.m4s"
+      },
+      {
+       "id": 32,
+       "height": 480,
+       "codecs": "hev1.1.6.L120.90",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/32-hev1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "avc1.640028",
+       "bandwidth": 600000,
+       "baseUrl": "https://upos.bilivideo.com/64-avc1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "hev1.1.6.L120.90",
+       "bandwidth": 380000,
+       "baseUrl": "https://upos.bilivideo.com/64-hev1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "hvc1.1.6.L120.90",
+       "bandwidth": 390000,
+       "baseUrl": "https://upos.bilivideo.com/64-hvc1.m4s"
+      }
+     ],
+     "audio": [
+      {
+       "id": 30280,
+       "codecs": "mp4a.40.2",
+       "bandwidth": 192000,
+       "baseUrl": "https://upos.bilivideo.com/a.m4s"
+      }
+     ]
+    }
+   },
+   "video",
+   480
+  ],
+  "expect": {
+   "layout": "dash",
+   "streams": [
+    {
+     "urls": [
+      "https://upos.bilivideo.com/32-avc1.m4s"
+     ],
+     "bandwidth": 320000,
+     "size": 0
+    },
+    {
+     "urls": [
+      "https://upos.bilivideo.com/a.m4s"
+     ],
+     "bandwidth": 192000,
+     "size": 0
+    }
+   ],
+   "height": 480
+  }
+ },
+ {
+  "name": "bilibili select: 480p：配信がなければ360p",
+  "call": "BiliSelect",
+  "args": [
+   {
+    "dash": {
+     "video": [
+      {
+       "id": 16,
+       "height": 360,
+       "codecs": "avc1.64001E",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/16-avc1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "avc1.640028",
+       "bandwidth": 600000,
+       "baseUrl": "https://upos.bilivideo.com/64-avc1.m4s"
+      }
+     ],
+     "audio": [
+      {
+       "id": 30280,
+       "codecs": "mp4a.40.2",
+       "bandwidth": 192000,
+       "baseUrl": "https://upos.bilivideo.com/a.m4s"
+      }
+     ]
+    }
+   },
+   "video",
+   480
+  ],
+  "expect": {
+   "layout": "dash",
+   "streams": [
+    {
+     "urls": [
+      "https://upos.bilivideo.com/16-avc1.m4s"
+     ],
+     "bandwidth": 200000,
+     "size": 0
+    },
+    {
+     "urls": [
+      "https://upos.bilivideo.com/a.m4s"
+     ],
+     "bandwidth": 192000,
+     "size": 0
+    }
+   ],
+   "height": 360
+  }
+ },
+ {
+  "name": "bilibili select: HEVC優先：720pの hvc1 を選ぶ",
+  "call": "BiliSelect",
+  "args": [
+   {
+    "dash": {
+     "video": [
+      {
+       "id": 16,
+       "height": 360,
+       "codecs": "avc1.64001E",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/16-avc1.m4s"
+      },
+      {
+       "id": 32,
+       "height": 480,
+       "codecs": "avc1.64001F",
+       "bandwidth": 320000,
+       "baseUrl": "https://upos.bilivideo.com/32-avc1.m4s"
+      },
+      {
+       "id": 32,
+       "height": 480,
+       "codecs": "hev1.1.6.L120.90",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/32-hev1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "avc1.640028",
+       "bandwidth": 600000,
+       "baseUrl": "https://upos.bilivideo.com/64-avc1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "hev1.1.6.L120.90",
+       "bandwidth": 380000,
+       "baseUrl": "https://upos.bilivideo.com/64-hev1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "hvc1.1.6.L120.90",
+       "bandwidth": 390000,
+       "baseUrl": "https://upos.bilivideo.com/64-hvc1.m4s"
+      }
+     ],
+     "audio": [
+      {
+       "id": 30280,
+       "codecs": "mp4a.40.2",
+       "bandwidth": 192000,
+       "baseUrl": "https://upos.bilivideo.com/a.m4s"
+      }
+     ]
+    }
+   },
+   "video",
+   720,
+   {
+    "preferHevc": true
+   }
+  ],
+  "expect": {
+   "layout": "dash",
+   "streams": [
+    {
+     "urls": [
+      "https://upos.bilivideo.com/64-hvc1.m4s"
+     ],
+     "bandwidth": 390000,
+     "size": 0
+    },
+    {
+     "urls": [
+      "https://upos.bilivideo.com/a.m4s"
+     ],
+     "bandwidth": 192000,
+     "size": 0
+    }
+   ],
+   "height": 720,
+   "codec": "hevc"
+  }
+ },
+ {
+  "name": "bilibili select: HEVC優先：hvc1 がなければ hev1",
+  "call": "BiliSelect",
+  "args": [
+   {
+    "dash": {
+     "video": [
+      {
+       "id": 16,
+       "height": 360,
+       "codecs": "avc1.64001E",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/16-avc1.m4s"
+      },
+      {
+       "id": 32,
+       "height": 480,
+       "codecs": "avc1.64001F",
+       "bandwidth": 320000,
+       "baseUrl": "https://upos.bilivideo.com/32-avc1.m4s"
+      },
+      {
+       "id": 32,
+       "height": 480,
+       "codecs": "hev1.1.6.L120.90",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/32-hev1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "avc1.640028",
+       "bandwidth": 600000,
+       "baseUrl": "https://upos.bilivideo.com/64-avc1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "hev1.1.6.L120.90",
+       "bandwidth": 380000,
+       "baseUrl": "https://upos.bilivideo.com/64-hev1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "hvc1.1.6.L120.90",
+       "bandwidth": 390000,
+       "baseUrl": "https://upos.bilivideo.com/64-hvc1.m4s"
+      }
+     ],
+     "audio": [
+      {
+       "id": 30280,
+       "codecs": "mp4a.40.2",
+       "bandwidth": 192000,
+       "baseUrl": "https://upos.bilivideo.com/a.m4s"
+      }
+     ]
+    }
+   },
+   "video",
+   480,
+   {
+    "preferHevc": true
+   }
+  ],
+  "expect": {
+   "layout": "dash",
+   "streams": [
+    {
+     "urls": [
+      "https://upos.bilivideo.com/32-hev1.m4s"
+     ],
+     "bandwidth": 200000,
+     "size": 0
+    },
+    {
+     "urls": [
+      "https://upos.bilivideo.com/a.m4s"
+     ],
+     "bandwidth": 192000,
+     "size": 0
+    }
+   ],
+   "height": 480,
+   "codec": "hevc"
+  }
+ },
+ {
+  "name": "bilibili select: HEVC優先：HEVCがなければH.264",
+  "call": "BiliSelect",
+  "args": [
+   {
+    "dash": {
+     "video": [
+      {
+       "id": 16,
+       "height": 360,
+       "codecs": "avc1.64001E",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/16-avc1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "avc1.640028",
+       "bandwidth": 600000,
+       "baseUrl": "https://upos.bilivideo.com/64-avc1.m4s"
+      }
+     ],
+     "audio": [
+      {
+       "id": 30280,
+       "codecs": "mp4a.40.2",
+       "bandwidth": 192000,
+       "baseUrl": "https://upos.bilivideo.com/a.m4s"
+      }
+     ]
+    }
+   },
+   "video",
+   720,
+   {
+    "preferHevc": true
+   }
+  ],
+  "expect": {
+   "layout": "dash",
+   "streams": [
+    {
+     "urls": [
+      "https://upos.bilivideo.com/16-avc1.m4s"
+     ],
+     "bandwidth": 200000,
+     "size": 0
+    },
+    {
+     "urls": [
+      "https://upos.bilivideo.com/a.m4s"
+     ],
+     "bandwidth": 192000,
+     "size": 0
+    }
+   ],
+   "height": 360
+  }
+ },
+ {
+  "name": "bilibili select: HEVC優先なし：HEVCがあってもH.264",
+  "call": "BiliSelect",
+  "args": [
+   {
+    "dash": {
+     "video": [
+      {
+       "id": 16,
+       "height": 360,
+       "codecs": "avc1.64001E",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/16-avc1.m4s"
+      },
+      {
+       "id": 32,
+       "height": 480,
+       "codecs": "avc1.64001F",
+       "bandwidth": 320000,
+       "baseUrl": "https://upos.bilivideo.com/32-avc1.m4s"
+      },
+      {
+       "id": 32,
+       "height": 480,
+       "codecs": "hev1.1.6.L120.90",
+       "bandwidth": 200000,
+       "baseUrl": "https://upos.bilivideo.com/32-hev1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "avc1.640028",
+       "bandwidth": 600000,
+       "baseUrl": "https://upos.bilivideo.com/64-avc1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "hev1.1.6.L120.90",
+       "bandwidth": 380000,
+       "baseUrl": "https://upos.bilivideo.com/64-hev1.m4s"
+      },
+      {
+       "id": 64,
+       "height": 720,
+       "codecs": "hvc1.1.6.L120.90",
+       "bandwidth": 390000,
+       "baseUrl": "https://upos.bilivideo.com/64-hvc1.m4s"
+      }
+     ],
+     "audio": [
+      {
+       "id": 30280,
+       "codecs": "mp4a.40.2",
+       "bandwidth": 192000,
+       "baseUrl": "https://upos.bilivideo.com/a.m4s"
+      }
+     ]
+    }
+   },
+   "video",
+   720
+  ],
+  "expect": {
+   "layout": "dash",
+   "streams": [
+    {
+     "urls": [
+      "https://upos.bilivideo.com/64-avc1.m4s"
+     ],
+     "bandwidth": 600000,
+     "size": 0
+    },
+    {
+     "urls": [
+      "https://upos.bilivideo.com/a.m4s"
+     ],
+     "bandwidth": 192000,
+     "size": 0
+    }
+   ],
+   "height": 720
+  }
+ },
+ {
   "name": "bilibili resolve: view then playurl gives an audio stream",
   "call": "BiliResolve",
   "args": [
@@ -17831,156 +18614,6 @@
   }
  },
  {
-  "name": "bilibili frame target: 60 seconds, or 30 percent of a short video",
-  "call": "BiliFrameTarget",
-  "args": [
-   300
-  ],
-  "expect": 60
- },
- {
-  "name": "bilibili frame target: short video",
-  "call": "BiliFrameTarget",
-  "args": [
-   20
-  ],
-  "expect": 6
- },
- {
-  "name": "bilibili shot cell: picks the preview cell nearest to the target on the right sheet",
-  "call": "BiliShotCell",
-  "args": [
-   {
-    "shot": {
-     "index": [
-      0,
-      10,
-      20,
-      30,
-      40,
-      50,
-      60,
-      70,
-      80,
-      90,
-      100,
-      110
-     ],
-     "image": [
-      "//i0.hdslb.com/bfs/videoshot/a.jpg",
-      "//i0.hdslb.com/bfs/videoshot/b.jpg"
-     ],
-     "img_x_len": 5,
-     "img_y_len": 2,
-     "img_x_size": 160,
-     "img_y_size": 90
-    },
-    "target": 60,
-    "duration": 400
-   }
-  ],
-  "expect": {
-   "sheet": "https://i0.hdslb.com/bfs/videoshot/a.jpg",
-   "x": 160,
-   "y": 90,
-   "width": 160,
-   "height": 90,
-   "time": 60
-  }
- },
- {
-  "name": "bilibili shot cell: later cell lands on the second sheet",
-  "call": "BiliShotCell",
-  "args": [
-   {
-    "shot": {
-     "index": [
-      0,
-      10,
-      20,
-      30,
-      40,
-      50,
-      60,
-      70,
-      80,
-      90,
-      100,
-      110
-     ],
-     "image": [
-      "//i0.hdslb.com/bfs/videoshot/a.jpg",
-      "//i0.hdslb.com/bfs/videoshot/b.jpg"
-     ],
-     "img_x_len": 5,
-     "img_y_len": 2,
-     "img_x_size": 160,
-     "img_y_size": 90
-    },
-    "target": 60,
-    "duration": 100
-   }
-  ],
-  "expect": {
-   "sheet": "https://i0.hdslb.com/bfs/videoshot/a.jpg",
-   "x": 0,
-   "y": 90,
-   "width": 160,
-   "height": 90,
-   "time": 50
-  }
- },
- {
-  "name": "bilibili shot cell: refuses a non-Bilibili image host and a malformed preview",
-  "call": "BiliShotCell",
-  "args": [
-   {
-    "shot": {
-     "index": [
-      0,
-      10,
-      20,
-      30,
-      40,
-      50,
-      60,
-      70,
-      80,
-      90,
-      100,
-      110
-     ],
-     "image": [
-      "https://evil.example.com/a.jpg",
-      "https://evil.example.com/b.jpg"
-     ],
-     "img_x_len": 5,
-     "img_y_len": 2,
-     "img_x_size": 160,
-     "img_y_size": 90
-    },
-    "target": 60,
-    "duration": 400
-   }
-  ],
-  "expect": null
- },
- {
-  "name": "bilibili shot cell: malformed preview is null",
-  "call": "BiliShotCell",
-  "args": [
-   {
-    "shot": {
-     "index": [],
-     "image": []
-    },
-    "target": 60,
-    "duration": 400
-   }
-  ],
-  "expect": null
- },
- {
   "name": "favorites merge: migrates v1 keys at t=1, resolves ties to fav=true, clamps future time, excludes local",
   "call": "FavoritesMerge",
   "args": [
@@ -18727,5 +19360,3442 @@
     ]
    }
   }
+ },
+ {
+  "name": "thumbnail: a published cover with a clear title is kept over a slightly better scene",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "title": 0.7,
+    "person": 0.1,
+    "total": 0.745,
+    "flat": false,
+    "quality": 0,
+    "same": false,
+    "official": true
+   },
+   [
+    {
+     "title": 0.85,
+     "person": 0.1,
+     "total": 0.895,
+     "flat": false,
+     "quality": 0,
+     "same": false
+    },
+    {
+     "title": 0.2,
+     "person": 0.6,
+     "total": 0.642,
+     "flat": false,
+     "quality": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "cover",
+   "index": -1,
+   "found": "title"
+  }
+ },
+ {
+  "name": "thumbnail: a much better scene, with both the title and a person, replaces a published cover",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "title": 0.5,
+    "person": 0.1,
+    "total": 0.545,
+    "flat": false,
+    "quality": 0,
+    "same": false,
+    "official": true
+   },
+   [
+    {
+     "title": 0.9,
+     "person": 0.8,
+     "total": 1.26,
+     "flat": false,
+     "quality": 0,
+     "same": false
+    },
+    {
+     "title": 0.6,
+     "person": 0.1,
+     "total": 0.645,
+     "flat": false,
+     "quality": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 0,
+   "found": "title"
+  }
+ },
+ {
+  "name": "thumbnail: a picture that is not a published cover gets no extra points",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "title": 0.7,
+    "person": 0.1,
+    "total": 0.745,
+    "flat": false,
+    "quality": 0,
+    "same": false,
+    "official": false
+   },
+   [
+    {
+     "title": 0.85,
+     "person": 0.1,
+     "total": 0.895,
+     "flat": false,
+     "quality": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 0,
+   "found": "title"
+  }
+ },
+ {
+  "name": "thumbnail: a title is chosen from the scenes when the cover shows neither",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "title": 0.1,
+    "person": 0.2,
+    "total": 0.229,
+    "flat": false,
+    "quality": 0,
+    "same": false,
+    "official": true
+   },
+   [
+    {
+     "title": 0.2,
+     "person": 0.3,
+     "total": 0.366,
+     "flat": false,
+     "quality": 0,
+     "same": false
+    },
+    {
+     "title": 0.8,
+     "person": 0.1,
+     "total": 0.845,
+     "flat": false,
+     "quality": 0,
+     "same": false
+    },
+    {
+     "title": 0.1,
+     "person": 0.6,
+     "total": 0.597,
+     "flat": false,
+     "quality": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 1,
+   "found": "title"
+  }
+ },
+ {
+  "name": "thumbnail: a clear person is chosen when there is no title",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "title": 0.1,
+    "person": 0.2,
+    "total": 0.229,
+    "flat": false,
+    "quality": 0,
+    "same": false,
+    "official": true
+   },
+   [
+    {
+     "title": 0.2,
+     "person": 0.3,
+     "total": 0.366,
+     "flat": false,
+     "quality": 0,
+     "same": false
+    },
+    {
+     "title": 0.1,
+     "person": 0.9,
+     "total": 0.873,
+     "flat": false,
+     "quality": 0,
+     "same": false
+    },
+    {
+     "title": 0.1,
+     "person": 0.6,
+     "total": 0.597,
+     "flat": false,
+     "quality": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 1,
+   "found": "person"
+  }
+ },
+ {
+  "name": "thumbnail: the scene showing the title and a person wins over either alone",
+  "call": "ThumbnailPick",
+  "args": [
+   null,
+   [
+    {
+     "title": 0.9,
+     "person": 0.1,
+     "total": 0.945,
+     "flat": false,
+     "quality": 0,
+     "same": false
+    },
+    {
+     "title": 0.1,
+     "person": 0.95,
+     "total": 0.919,
+     "flat": false,
+     "quality": 0,
+     "same": false
+    },
+    {
+     "title": 0.8,
+     "person": 0.7,
+     "total": 1.115,
+     "flat": false,
+     "quality": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 2,
+   "found": "title"
+  }
+ },
+ {
+  "name": "thumbnail: the cover is kept when the best scene is the same picture",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "title": 0.3,
+    "person": 0.2,
+    "total": 0.39,
+    "flat": false,
+    "quality": 0,
+    "same": false,
+    "official": true
+   },
+   [
+    {
+     "title": 0.9,
+     "person": 0.1,
+     "total": 0.945,
+     "flat": false,
+     "quality": 0,
+     "same": true
+    },
+    {
+     "title": 0.6,
+     "person": 0.1,
+     "total": 0.645,
+     "flat": false,
+     "quality": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "cover",
+   "index": -1,
+   "found": "title"
+  }
+ },
+ {
+  "name": "thumbnail: a flat cover is not kept for a scene that is the same picture",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "title": 0,
+    "person": 0,
+    "total": 0,
+    "flat": true,
+    "quality": 0,
+    "same": false,
+    "official": true
+   },
+   [
+    {
+     "title": 0.9,
+     "person": 0.1,
+     "total": 0.945,
+     "flat": false,
+     "quality": 0,
+     "same": true
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 0,
+   "found": "title"
+  }
+ },
+ {
+  "name": "thumbnail: without a cover the best scene is used",
+  "call": "ThumbnailPick",
+  "args": [
+   null,
+   [
+    {
+     "title": 0.1,
+     "person": 0.1,
+     "total": 0.145,
+     "flat": false,
+     "quality": 0,
+     "same": false
+    },
+    {
+     "title": 0.6,
+     "person": 0.2,
+     "total": 0.69,
+     "flat": false,
+     "quality": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 1,
+   "found": "title"
+  }
+ },
+ {
+  "name": "thumbnail: an unclear title is not enough while the cover is as good",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "title": 0.3,
+    "person": 0.1,
+    "total": 0.345,
+    "flat": false,
+    "quality": 0,
+    "same": false,
+    "official": true
+   },
+   [
+    {
+     "title": 0.4,
+     "person": 0.1,
+     "total": 0.445,
+     "flat": false,
+     "quality": 50,
+     "same": false,
+     "real": 0
+    }
+   ]
+  ],
+  "expect": {
+   "use": "cover",
+   "index": -1,
+   "found": null
+  }
+ },
+ {
+  "name": "thumbnail: an unclear title is used when the cover shows nothing",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "title": 0.05,
+    "person": 0.05,
+    "total": 0.0725,
+    "flat": false,
+    "quality": 0,
+    "same": false,
+    "official": true
+   },
+   [
+    {
+     "title": 0.4,
+     "person": 0.1,
+     "total": 0.445,
+     "flat": false,
+     "quality": 50,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0.1,
+     "person": 0.1,
+     "total": 0.145,
+     "flat": false,
+     "quality": 90,
+     "same": false,
+     "real": 0
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 0,
+   "found": null
+  }
+ },
+ {
+  "name": "thumbnail: real faces on the cover are kept when nothing else is clear",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "title": 0.1,
+    "person": 0.1,
+    "total": 0.145,
+    "flat": false,
+    "quality": 0,
+    "same": false,
+    "official": true,
+    "real": 46
+   },
+   [
+    {
+     "title": 0.3,
+     "person": 0.1,
+     "total": 0.345,
+     "flat": false,
+     "quality": 50,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "cover",
+   "index": -1,
+   "found": "real"
+  }
+ },
+ {
+  "name": "thumbnail: real faces found in several scenes are used, choosing the best looking one",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "title": 0.1,
+    "person": 0.1,
+    "total": 0.145,
+    "flat": false,
+    "quality": 0,
+    "same": false,
+    "official": true,
+    "real": 0
+   },
+   [
+    {
+     "title": 0.1,
+     "person": 0.1,
+     "total": 0.145,
+     "flat": false,
+     "quality": 20,
+     "same": false,
+     "real": 40
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 99,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 60,
+     "same": false,
+     "real": 45
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 200,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 2,
+   "found": "real"
+  }
+ },
+ {
+  "name": "thumbnail: one real face among the scenes is not trusted",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "title": 0.1,
+    "person": 0.1,
+    "total": 0.145,
+    "flat": false,
+    "quality": 0,
+    "same": false,
+    "official": true,
+    "real": 0
+   },
+   [
+    {
+     "title": 0.1,
+     "person": 0.1,
+     "total": 0.145,
+     "flat": false,
+     "quality": 20,
+     "same": false,
+     "real": 40
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 99,
+     "same": false,
+     "real": 0
+    }
+   ]
+  ],
+  "expect": {
+   "use": "cover",
+   "index": -1,
+   "found": null
+  }
+ },
+ {
+  "name": "thumbnail: real faces in less than a tenth of the scenes are not trusted",
+  "call": "ThumbnailPick",
+  "args": [
+   null,
+   [
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 0,
+     "same": false,
+     "real": 40
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 1,
+     "same": false,
+     "real": 40
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 2,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 3,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 4,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 5,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 6,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 7,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 8,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 9,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 10,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 11,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 12,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 13,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 14,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 15,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 16,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 17,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 18,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 19,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 20,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 21,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 22,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 23,
+     "same": false,
+     "real": 0
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 23,
+   "found": null
+  }
+ },
+ {
+  "name": "thumbnail: real faces in enough of the scenes are used",
+  "call": "ThumbnailPick",
+  "args": [
+   null,
+   [
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 0,
+     "same": false,
+     "real": 40
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 1,
+     "same": false,
+     "real": 40
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 2,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 3,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 4,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 5,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 6,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 7,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 8,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 9,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 10,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 11,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 12,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 13,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 14,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 15,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 16,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 17,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 18,
+     "same": false,
+     "real": 0
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 19,
+     "same": false,
+     "real": 0
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 1,
+   "found": "real"
+  }
+ },
+ {
+  "name": "thumbnail: a flat scene is not chosen for its real face",
+  "call": "ThumbnailPick",
+  "args": [
+   null,
+   [
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": true,
+     "quality": 90,
+     "same": false,
+     "real": 49
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 10,
+     "same": false,
+     "real": 40
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 5,
+     "same": false,
+     "real": 38
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 1,
+   "found": "real"
+  }
+ },
+ {
+  "name": "thumbnail: the cover stays when nothing is clear anywhere",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "title": 0.1,
+    "person": 0.1,
+    "total": 0.145,
+    "flat": false,
+    "quality": 0,
+    "same": false,
+    "official": true
+   },
+   [
+    {
+     "title": 0.1,
+     "person": 0.05,
+     "total": 0.1225,
+     "flat": false,
+     "quality": 90,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "cover",
+   "index": -1,
+   "found": null
+  }
+ },
+ {
+  "name": "thumbnail: a flat cover gives way to the best looking scene",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "title": 0,
+    "person": 0,
+    "total": 0,
+    "flat": true,
+    "quality": 0,
+    "same": false,
+    "official": true
+   },
+   [
+    {
+     "title": 0.1,
+     "person": 0.05,
+     "total": 0.1225,
+     "flat": false,
+     "quality": 40,
+     "same": false
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 90,
+     "same": false
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": true,
+     "quality": 99,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "scene",
+   "index": 1,
+   "found": null
+  }
+ },
+ {
+  "name": "thumbnail: a flat cover stays when every scene is flat",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "title": 0,
+    "person": 0,
+    "total": 0,
+    "flat": true,
+    "quality": 0,
+    "same": false,
+    "official": true
+   },
+   [
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": true,
+     "quality": 40,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "cover",
+   "index": -1,
+   "found": null
+  }
+ },
+ {
+  "name": "thumbnail: a dark cover with a weak title is still a picture",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "title": 0.3,
+    "person": 0,
+    "total": 0.3,
+    "flat": true,
+    "quality": 0,
+    "same": false,
+    "official": true
+   },
+   [
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": false,
+     "quality": 40,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "cover",
+   "index": -1,
+   "found": null
+  }
+ },
+ {
+  "name": "thumbnail: flat scenes with real faces do not return an invalid scene index",
+  "call": "ThumbnailPick",
+  "args": [
+   null,
+   [
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": true,
+     "quality": 0,
+     "real": 45,
+     "same": false
+    },
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": true,
+     "quality": 0,
+     "real": 42,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "none",
+   "index": -1,
+   "found": null
+  }
+ },
+ {
+  "name": "thumbnail: nothing to use",
+  "call": "ThumbnailPick",
+  "args": [
+   null,
+   [
+    {
+     "title": 0,
+     "person": 0,
+     "total": 0,
+     "flat": true,
+     "quality": 0,
+     "same": false
+    }
+   ]
+  ],
+  "expect": {
+   "use": "none",
+   "index": -1,
+   "found": null
+  }
+ },
+ {
+  "name": "thumbnail: no scenes and no cover",
+  "call": "ThumbnailPick",
+  "args": [
+   null,
+   []
+  ],
+  "expect": {
+   "use": "none",
+   "index": -1,
+   "found": null
+  }
+ },
+ {
+  "name": "thumbnail: no scenes",
+  "call": "ThumbnailPick",
+  "args": [
+   {
+    "title": 0.2,
+    "person": 0.2,
+    "total": 0.29,
+    "flat": false,
+    "quality": 0,
+    "same": false,
+    "official": true
+   },
+   []
+  ],
+  "expect": {
+   "use": "cover",
+   "index": -1,
+   "found": null
+  }
+ },
+ {
+  "name": "thumbnail: candidates: the best six titles and the best fourteen people",
+  "call": "ThumbnailShortlist",
+  "args": [
+   [
+    {
+     "title": 0,
+     "brand": 0,
+     "person": 0,
+     "held": 1,
+     "lyric": 0
+    },
+    {
+     "title": 0.175,
+     "brand": 0,
+     "person": 0.275,
+     "held": 2,
+     "lyric": 0.02
+    },
+    {
+     "title": 0.35,
+     "brand": 0,
+     "person": 0.55,
+     "held": 3,
+     "lyric": 0.04
+    },
+    {
+     "title": 0.525,
+     "brand": 0,
+     "person": 0.825,
+     "held": 4,
+     "lyric": 0.06
+    },
+    {
+     "title": 0.7,
+     "brand": 0,
+     "person": 0.1,
+     "held": 1,
+     "lyric": 0.08
+    },
+    {
+     "title": 0.875,
+     "brand": 0,
+     "person": 0.375,
+     "held": 2,
+     "lyric": 0
+    },
+    {
+     "title": 0.05,
+     "brand": 0,
+     "person": 0.65,
+     "held": 3,
+     "lyric": 0.02
+    },
+    {
+     "title": 0.225,
+     "brand": 0,
+     "person": 0.925,
+     "held": 4,
+     "lyric": 0.04
+    },
+    {
+     "title": 0.4,
+     "brand": 0,
+     "person": 0.2,
+     "held": 1,
+     "lyric": 0.06
+    },
+    {
+     "title": 0.575,
+     "brand": 0,
+     "person": 0.475,
+     "held": 2,
+     "lyric": 0.08
+    },
+    {
+     "title": 0.75,
+     "brand": 0,
+     "person": 0.75,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.925,
+     "brand": 0,
+     "person": 0.025,
+     "held": 4,
+     "lyric": 0.02
+    },
+    {
+     "title": 0.1,
+     "brand": 0,
+     "person": 0.3,
+     "held": 1,
+     "lyric": 0.04
+    },
+    {
+     "title": 0.275,
+     "brand": 0,
+     "person": 0.575,
+     "held": 2,
+     "lyric": 0.06
+    },
+    {
+     "title": 0.45,
+     "brand": 0,
+     "person": 0.85,
+     "held": 3,
+     "lyric": 0.08
+    },
+    {
+     "title": 0.625,
+     "brand": 0,
+     "person": 0.125,
+     "held": 4,
+     "lyric": 0
+    },
+    {
+     "title": 0.8,
+     "brand": 0,
+     "person": 0.4,
+     "held": 1,
+     "lyric": 0.02
+    },
+    {
+     "title": 0.975,
+     "brand": 0,
+     "person": 0.675,
+     "held": 2,
+     "lyric": 0.04
+    },
+    {
+     "title": 0.15,
+     "brand": 0,
+     "person": 0.95,
+     "held": 3,
+     "lyric": 0.06
+    },
+    {
+     "title": 0.325,
+     "brand": 0,
+     "person": 0.225,
+     "held": 4,
+     "lyric": 0.08
+    },
+    {
+     "title": 0.5,
+     "brand": 0,
+     "person": 0.5,
+     "held": 1,
+     "lyric": 0
+    },
+    {
+     "title": 0.675,
+     "brand": 0,
+     "person": 0.775,
+     "held": 2,
+     "lyric": 0.02
+    },
+    {
+     "title": 0.85,
+     "brand": 0,
+     "person": 0.05,
+     "held": 3,
+     "lyric": 0.04
+    },
+    {
+     "title": 0.025,
+     "brand": 0,
+     "person": 0.325,
+     "held": 4,
+     "lyric": 0.06
+    },
+    {
+     "title": 0.2,
+     "brand": 0,
+     "person": 0.6,
+     "held": 1,
+     "lyric": 0.08
+    },
+    {
+     "title": 0.375,
+     "brand": 0,
+     "person": 0.875,
+     "held": 2,
+     "lyric": 0
+    },
+    {
+     "title": 0.55,
+     "brand": 0,
+     "person": 0.15,
+     "held": 3,
+     "lyric": 0.02
+    },
+    {
+     "title": 0.725,
+     "brand": 0,
+     "person": 0.425,
+     "held": 4,
+     "lyric": 0.04
+    },
+    {
+     "title": 0.9,
+     "brand": 0,
+     "person": 0.7,
+     "held": 1,
+     "lyric": 0.06
+    },
+    {
+     "title": 0.075,
+     "brand": 0,
+     "person": 0.975,
+     "held": 2,
+     "lyric": 0.08
+    },
+    {
+     "title": 0.25,
+     "brand": 0,
+     "person": 0.25,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.425,
+     "brand": 0,
+     "person": 0.525,
+     "held": 4,
+     "lyric": 0.02
+    },
+    {
+     "title": 0.6,
+     "brand": 0,
+     "person": 0.8,
+     "held": 1,
+     "lyric": 0.04
+    },
+    {
+     "title": 0.775,
+     "brand": 0,
+     "person": 0.075,
+     "held": 2,
+     "lyric": 0.06
+    },
+    {
+     "title": 0.95,
+     "brand": 0,
+     "person": 0.35,
+     "held": 3,
+     "lyric": 0.08
+    },
+    {
+     "title": 0.125,
+     "brand": 0,
+     "person": 0.625,
+     "held": 4,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.9,
+     "held": 1,
+     "lyric": 0.02
+    },
+    {
+     "title": 0.475,
+     "brand": 0,
+     "person": 0.175,
+     "held": 2,
+     "lyric": 0.04
+    },
+    {
+     "title": 0.65,
+     "brand": 0,
+     "person": 0.45,
+     "held": 3,
+     "lyric": 0.06
+    },
+    {
+     "title": 0.825,
+     "brand": 0,
+     "person": 0.725,
+     "held": 4,
+     "lyric": 0.08
+    }
+   ]
+  ],
+  "expect": [
+   3,
+   5,
+   6,
+   7,
+   10,
+   11,
+   14,
+   17,
+   18,
+   21,
+   22,
+   25,
+   29,
+   32,
+   34,
+   35,
+   36,
+   39
+  ]
+ },
+ {
+  "name": "thumbnail: candidates: company logos, very short scenes and subtitles count for less",
+  "call": "ThumbnailShortlist",
+  "args": [
+   [
+    {
+     "title": 0.9,
+     "brand": 1,
+     "person": 0.1,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.8,
+     "brand": 0,
+     "person": 0.1,
+     "held": 0.5,
+     "lyric": 0
+    },
+    {
+     "title": 0.7,
+     "brand": 0,
+     "person": 0.1,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.1,
+     "brand": 0,
+     "person": 0.9,
+     "held": 3,
+     "lyric": 0.4
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.5,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.51,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.52,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.53,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.54,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.55,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.56,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.5700000000000001,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.58,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.59,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.6,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.61,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.62,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.63,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.64,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.65,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.66,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.67,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.6799999999999999,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.69,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.7,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.3,
+     "brand": 0,
+     "person": 0.71,
+     "held": 3,
+     "lyric": 0
+    }
+   ]
+  ],
+  "expect": [
+   1,
+   2,
+   4,
+   5,
+   6,
+   7,
+   12,
+   13,
+   14,
+   15,
+   16,
+   17,
+   18,
+   19,
+   20,
+   21,
+   22,
+   23,
+   24,
+   25
+  ]
+ },
+ {
+  "name": "thumbnail: candidates: every scene of a short video",
+  "call": "ThumbnailShortlist",
+  "args": [
+   [
+    {
+     "title": 0.1,
+     "brand": 0.1,
+     "person": 0.1,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.1,
+     "brand": 0.1,
+     "person": 0.1,
+     "held": 3,
+     "lyric": 0
+    },
+    {
+     "title": 0.9,
+     "brand": 0,
+     "person": 0.1,
+     "held": 3,
+     "lyric": 0
+    }
+   ]
+  ],
+  "expect": [
+   0,
+   1,
+   2
+  ]
+ },
+ {
+  "name": "thumbnail: score: a clear title alone",
+  "call": "ThumbnailScore",
+  "args": [
+   {
+    "title": 0.95,
+    "brand": 0,
+    "person": 0.05,
+    "held": 4,
+    "sharp": 160,
+    "lyric": 0,
+    "face": 0
+   }
+  ],
+  "expect": [
+   0.95,
+   0.0225,
+   0.960125,
+   true
+  ]
+ },
+ {
+  "name": "thumbnail: score: a company logo is not a title",
+  "call": "ThumbnailScore",
+  "args": [
+   {
+    "title": 0.9,
+    "brand": 1,
+    "person": 0,
+    "held": 4,
+    "sharp": 160,
+    "lyric": 0,
+    "face": 0
+   }
+  ],
+  "expect": [
+   0,
+   0,
+   0,
+   false
+  ]
+ },
+ {
+  "name": "thumbnail: score: a title seen for half a second",
+  "call": "ThumbnailScore",
+  "args": [
+   {
+    "title": 0.95,
+    "brand": 0,
+    "person": 0,
+    "held": 0.5,
+    "sharp": 160,
+    "lyric": 0,
+    "face": 0
+   }
+  ],
+  "expect": [
+   0.855,
+   0,
+   0.855,
+   true
+  ]
+ },
+ {
+  "name": "thumbnail: score: a blurred title with subtitles",
+  "call": "ThumbnailScore",
+  "args": [
+   {
+    "title": 0.95,
+    "brand": 0,
+    "person": 0,
+    "held": 4,
+    "sharp": 50,
+    "lyric": 0.12,
+    "face": 0
+   }
+  ],
+  "expect": [
+   0.415183,
+   0,
+   0.415183,
+   false
+  ]
+ },
+ {
+  "name": "thumbnail: score: a person with a detected face",
+  "call": "ThumbnailScore",
+  "args": [
+   {
+    "title": 0,
+    "brand": 0,
+    "person": 0.95,
+    "held": 4,
+    "sharp": 160,
+    "lyric": 0,
+    "face": 62
+   }
+  ],
+  "expect": [
+   0,
+   0.95,
+   0.874,
+   false
+  ]
+ },
+ {
+  "name": "thumbnail: score: a person without a detected face",
+  "call": "ThumbnailScore",
+  "args": [
+   {
+    "title": 0,
+    "brand": 0,
+    "person": 0.95,
+    "held": 4,
+    "sharp": 160,
+    "lyric": 0,
+    "face": 0
+   }
+  ],
+  "expect": [
+   0,
+   0.4275,
+   0.3933,
+   false
+  ]
+ },
+ {
+  "name": "thumbnail: score: a person half detected",
+  "call": "ThumbnailScore",
+  "args": [
+   {
+    "title": 0,
+    "brand": 0,
+    "person": 0.9,
+    "held": 1,
+    "sharp": 100,
+    "lyric": 0.05,
+    "face": 46
+   }
+  ],
+  "expect": [
+   0,
+   0.470072,
+   0.432466,
+   false
+  ]
+ },
+ {
+  "name": "thumbnail: score: a title with a person",
+  "call": "ThumbnailScore",
+  "args": [
+   {
+    "title": 0.9,
+    "brand": 0,
+    "person": 0.9,
+    "held": 4,
+    "sharp": 160,
+    "lyric": 0,
+    "face": 70
+   }
+  ],
+  "expect": [
+   0.9,
+   0.9,
+   1.305,
+   false
+  ]
+ },
+ {
+  "name": "thumbnail: score: weak title with slight person is not logo-only",
+  "call": "ThumbnailScore",
+  "args": [
+   {
+    "title": 0.58,
+    "brand": 0,
+    "person": 0.25,
+    "held": 4,
+    "sharp": 160,
+    "lyric": 0,
+    "face": 70
+   }
+  ],
+  "expect": [
+   0.406,
+   0.25,
+   0.5185,
+   false
+  ]
+ },
+ {
+  "name": "thumbnail: score: nothing",
+  "call": "ThumbnailScore",
+  "args": [
+   {
+    "title": 0,
+    "brand": 0,
+    "person": 0,
+    "held": 0.5,
+    "sharp": 0,
+    "lyric": 0,
+    "face": 0
+   }
+  ],
+  "expect": [
+   0,
+   0,
+   0,
+   false
+  ]
+ },
+ {
+  "name": "thumbnail: probe times for 240 seconds",
+  "call": "ThumbnailTimes",
+  "args": [
+   240
+  ],
+  "expect": [
+   2,
+   12,
+   17,
+   22,
+   32,
+   42,
+   72,
+   108,
+   203,
+   233
+  ]
+ },
+ {
+  "name": "thumbnail: probe times for 95 seconds",
+  "call": "ThumbnailTimes",
+  "args": [
+   95
+  ],
+  "expect": [
+   2,
+   12,
+   17,
+   22,
+   32,
+   42,
+   58,
+   72,
+   88
+  ]
+ },
+ {
+  "name": "thumbnail: probe times for 43 seconds",
+  "call": "ThumbnailTimes",
+  "args": [
+   43
+  ],
+  "expect": [
+   2,
+   6,
+   12,
+   17,
+   22,
+   32,
+   36,
+   42
+  ]
+ },
+ {
+  "name": "thumbnail: probe times for 20 seconds",
+  "call": "ThumbnailTimes",
+  "args": [
+   20
+  ],
+  "expect": [
+   2,
+   12,
+   17
+  ]
+ },
+ {
+  "name": "thumbnail: probe times for 5 seconds",
+  "call": "ThumbnailTimes",
+  "args": [
+   5
+  ],
+  "expect": [
+   2
+  ]
+ },
+ {
+  "name": "thumbnail: probe times for 1 seconds",
+  "call": "ThumbnailTimes",
+  "args": [
+   1
+  ],
+  "expect": [
+   0
+  ]
+ },
+ {
+  "name": "thumbnail: probe times for 0 seconds",
+  "call": "ThumbnailTimes",
+  "args": [
+   0
+  ],
+  "expect": [
+   2,
+   12,
+   17,
+   22,
+   32,
+   42,
+   72
+  ]
+ },
+ {
+  "name": "thumbnail: probe times for null seconds",
+  "call": "ThumbnailTimes",
+  "args": [
+   null
+  ],
+  "expect": [
+   2,
+   12,
+   17,
+   22,
+   32,
+   42,
+   72
+  ]
+ },
+ {
+  "name": "thumbnail: real face score of width 0.04 at 0.5",
+  "call": "ThumbnailRealFace",
+  "args": [
+   0.04,
+   0.5
+  ],
+  "expect": 0
+ },
+ {
+  "name": "thumbnail: real face score of width 0.05 at 0.5",
+  "call": "ThumbnailRealFace",
+  "args": [
+   0.05,
+   0.5
+  ],
+  "expect": 37.994
+ },
+ {
+  "name": "thumbnail: real face score of width 0.2 at 0.5",
+  "call": "ThumbnailRealFace",
+  "args": [
+   0.2,
+   0.5
+  ],
+  "expect": 46.904
+ },
+ {
+  "name": "thumbnail: real face score of width 0.2 at 0.8",
+  "call": "ThumbnailRealFace",
+  "args": [
+   0.2,
+   0.8
+  ],
+  "expect": 42.64
+ },
+ {
+  "name": "thumbnail: real face score of width 0.34 at 0.2",
+  "call": "ThumbnailRealFace",
+  "args": [
+   0.34,
+   0.2
+  ],
+  "expect": 50
+ },
+ {
+  "name": "thumbnail: real face score of width 0.6 at 0.5",
+  "call": "ThumbnailRealFace",
+  "args": [
+   0.6,
+   0.5
+  ],
+  "expect": 46.2
+ },
+ {
+  "name": "thumbnail: real face score of width 0.9 at 0.5",
+  "call": "ThumbnailRealFace",
+  "args": [
+   0.9,
+   0.5
+  ],
+  "expect": 46.2
+ },
+ {
+  "name": "thumbnail: the same picture",
+  "call": "ThumbnailSamePrint",
+  "args": [
+   "283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c7344940554c61766d82798ea39aafa6bb283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c770857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb766d82978ea39aafc4bbd0c7dcf1e8fd6a7f768ba097aca3b8cdc4d9d0e5faf17c73887f94a9a0b5acc1d6cde2d9eeff70857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb",
+   "283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c7344940554c61766d82798ea39aafa6bb283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c770857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb766d82978ea39aafc4bbd0c7dcf1e8fd6a7f768ba097aca3b8cdc4d9d0e5faf17c73887f94a9a0b5acc1d6cde2d9eeff70857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb"
+  ],
+  "expect": true
+ },
+ {
+  "name": "thumbnail: the same picture, darker, with a line of lyrics",
+  "call": "ThumbnailSamePrint",
+  "args": [
+   "283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c7344940554c61766d82798ea39aafa6bb283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c770857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb766d82978ea39aafc4bbd0c7dcf1e8fd6a7f768ba097aca3b8cdc4d9d0e5faf17c73887f94a9a0b5acc1d6cde2d9eeff70857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb",
+   "2031423a4b4455665e6f68798a82938c2e27384942524b5c6d66766f80918a9a25362e3f50495a5263746d7e76879891332c3d36465750615a6a7b74857e8e9f2a3a33443d4e5e57686172827b8c85962031423a4b4455665e6f68798a82938c2e27384942524b5c6d66766f80918a9a25362e3f50495a5263746d7e76879891332c3d36465750615a6a7b74857e8e9f5a6a63746d7e8e879891a2b2abbcb5c65061726a7b7485968e9f98a9bab2c3bc5e57687972827b8c9d96a69fb0c1baca55665e6f80798a8293a49daea6b7c8c1635c6d66768780918a9aaba4b5aebecf5a6a63746df0f0f0f0f0f0b2abbcb5c65061726a7b7485968e9f98a9bab2c3bc"
+  ],
+  "expect": true
+ },
+ {
+  "name": "thumbnail: a different picture",
+  "call": "ThumbnailSamePrint",
+  "args": [
+   "283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c7344940554c61766d82798ea39aafa6bb283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c770857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb766d82978ea39aafc4bbd0c7dcf1e8fd6a7f768ba097aca3b8cdc4d9d0e5faf17c73887f94a9a0b5acc1d6cde2d9eeff70857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb",
+   "c8bfb6ada49b928980776e655c534a41cac1b8afa69d948b827970675e554c43ccc3bab1a89f968d847b726960574e45cec5bcb3aaa1988f867d746b62595047d0c7beb5aca39a91887f766d645b5249d2c9c0b7aea59c938a81786f665d544bd4cbc2b9b0a79e958c837a71685f564dd6cdc4bbb2a9a0978e857c736a61584fd8cfc6bdb4aba29990877e756c635a51dad1c8bfb6ada49b928980776e655c53dcd3cac1b8afa69d948b827970675e55ded5ccc3bab1a89f968d847b72696057e0d7cec5bcb3aaa1988f867d746b6259e2d9d0c7beb5aca39a91887f766d645be4dbd2c9c0b7aea59c938a81786f665de6ddd4cbc2b9b0a79e958c837a71685f"
+  ],
+  "expect": false
+ },
+ {
+  "name": "thumbnail: one flat colour is never the same picture",
+  "call": "ThumbnailSamePrint",
+  "args": [
+   "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+   "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+  ],
+  "expect": false
+ },
+ {
+  "name": "thumbnail: a broken print is never the same picture",
+  "call": "ThumbnailSamePrint",
+  "args": [
+   "283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c7344940554c61766d82798ea39aafa6bb283d52495e556a7f768b8297aca3b8af3a31465b52675e73887f948ba0b5acc12e433a4f645b70677c91889d94a9beb540374c43586d647970859a91a69db2c770857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb766d82978ea39aafc4bbd0c7dcf1e8fd6a7f768ba097aca3b8cdc4d9d0e5faf17c73887f94a9a0b5acc1d6cde2d9eeff70857c91889db2a9beb5cadfd6ebe2f764798e859a91a6bbb2c7bed3e8dff4eb",
+   "00ff"
+  ],
+  "expect": false
+ },
+ {
+  "name": "shared cover: a scene with a crop",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 82000,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": {
+   "rule": 3,
+   "grade": 1,
+   "view": {
+    "at": 82000,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  }
+ },
+ {
+  "name": "shared cover: the published thumbnail",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 0,
+    "at": null,
+    "crop": null
+   }
+  ],
+  "expect": {
+   "rule": 3,
+   "grade": 0,
+   "view": {
+    "at": null,
+    "crop": null
+   }
+  }
+ },
+ {
+  "name": "shared cover: the first moment without a crop",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 0
+   }
+  ],
+  "expect": {
+   "rule": 3,
+   "grade": 1,
+   "view": {
+    "at": 0,
+    "crop": null
+   }
+  }
+ },
+ {
+  "name": "shared cover: refused: no rule",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": null,
+    "grade": 1,
+    "at": 82000,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: rule zero",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 0,
+    "grade": 1,
+    "at": 82000,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a fraction of a rule",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 1.5,
+    "grade": 1,
+    "at": 82000,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: an unknown grade",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 2,
+    "at": 82000,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: no grade",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": null,
+    "at": 82000,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a negative time",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": -1,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a fraction of a millisecond",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 1.5,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a time as text",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": "82000",
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a time that is too late",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 1000000001,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a crop without a time",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": null,
+    "crop": [
+     200,
+     200,
+     600,
+     600
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a crop of three numbers",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 82000,
+    "crop": [
+     0,
+     0,
+     500
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: an empty crop",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 82000,
+    "crop": [
+     0,
+     0,
+     0,
+     500
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a crop past the right edge",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 82000,
+    "crop": [
+     500,
+     0,
+     501,
+     500
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a crop past the bottom edge",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 82000,
+    "crop": [
+     0,
+     500,
+     500,
+     501
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a fraction in a crop",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 82000,
+    "crop": [
+     0.5,
+     0,
+     500,
+     500
+    ]
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: a crop as text",
+  "call": "SharedCoverClean",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "at": 82000,
+    "crop": "0,0,500,500"
+   }
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: refused: nothing",
+  "call": "SharedCoverClean",
+  "args": [
+   null
+  ],
+  "expect": null
+ },
+ {
+  "name": "shared cover: seconds and a crop as whole numbers",
+  "call": "SharedCoverView",
+  "args": [
+   187.458313,
+   [
+    0.1234,
+    0.0006,
+    0.7499,
+    0.5
+   ]
+  ],
+  "expect": {
+   "view": {
+    "at": 187458,
+    "crop": [
+     123,
+     1,
+     750,
+     500
+    ]
+   },
+   "scene": {
+    "seconds": 187.458,
+    "crop": [
+     0.123,
+     0.001,
+     0.75,
+     0.5
+    ]
+   }
+  }
+ },
+ {
+  "name": "shared cover: a whole picture",
+  "call": "SharedCoverView",
+  "args": [
+   42,
+   null
+  ],
+  "expect": {
+   "view": {
+    "at": 42000,
+    "crop": null
+   },
+   "scene": {
+    "seconds": 42,
+    "crop": null
+   }
+  }
+ },
+ {
+  "name": "shared cover: a crop that would pass the edge after rounding",
+  "call": "SharedCoverView",
+  "args": [
+   0.0004,
+   [
+    0.3336,
+    0.9999,
+    0.6668,
+    0.0001
+   ]
+  ],
+  "expect": {
+   "view": {
+    "at": 0,
+    "crop": [
+     334,
+     999,
+     666,
+     1
+    ]
+   },
+   "scene": {
+    "seconds": 0,
+    "crop": [
+     0.334,
+     0.999,
+     0.666,
+     0.001
+    ]
+   }
+  }
+ },
+ {
+  "name": "shared cover: use: nothing chosen here yet",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   null,
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   true,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: another scene of the same strength: the shared one wins",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 2000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   false,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: the same scene is already used",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   false,
+   true,
+   false
+  ]
+ },
+ {
+  "name": "shared cover: use: the same scene with another crop",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": [
+      0,
+      0,
+      500,
+      500
+     ]
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   false,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: the published thumbnail instead of a scene",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": null,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   false,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: a scene chosen from sound only is not used for a video",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 0,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   null,
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   true,
+   false,
+   false
+  ]
+ },
+ {
+  "name": "shared cover: use: a scene chosen from sound only is used for sound only",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 0,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 0,
+    "view": {
+     "at": null,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": false
+   }
+  ],
+  "expect": [
+   false,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: a video looked through to the end wins for sound only",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 0,
+    "view": {
+     "at": null,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": false
+   }
+  ],
+  "expect": [
+   true,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: own video looked through to the end is not replaced",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 0,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 2000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": false
+   }
+  ],
+  "expect": [
+   false,
+   false,
+   false
+  ]
+ },
+ {
+  "name": "shared cover: use: an older rule is not used",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 2,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   null,
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   true,
+   false,
+   false
+  ]
+ },
+ {
+  "name": "shared cover: use: an older rule does not beat a new choice",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 2,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 0,
+    "view": {
+     "at": 2000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": false
+   }
+  ],
+  "expect": [
+   false,
+   false,
+   false
+  ]
+ },
+ {
+  "name": "shared cover: use: a newer rule is used",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 4,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 2000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   true,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: an own choice by an older rule gives way",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 2,
+    "grade": 1,
+    "view": {
+     "at": 2000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   true,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: a scene this device could not use is not tried again",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 2000,
+     "crop": null
+    },
+    "declined": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   false,
+   false,
+   false
+  ]
+ },
+ {
+  "name": "shared cover: use: another scene is tried after one that could not be used",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 4,
+    "grade": 1,
+    "view": {
+     "at": 2000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": null,
+     "crop": null
+    },
+    "declined": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   true,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: an own choice without a known scene",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": null
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   false,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: nothing shared",
+  "call": "SharedCoverUse",
+  "args": [
+   null,
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   false,
+   false,
+   false
+  ]
+ },
+ {
+  "name": "shared cover: use: the same scene chosen by an older rule is settled without looking again",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 2,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   true,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: the same scene chosen from sound only is settled by the video",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 0,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": false
+   }
+  ],
+  "expect": [
+   true,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: the same scene chosen by a newer rule is already settled",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 4,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   true,
+   true,
+   false
+  ]
+ },
+ {
+  "name": "shared cover: use: the same scene settles a song still waiting for its cover",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    },
+    "wait": true
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   false,
+   true,
+   true
+  ]
+ },
+ {
+  "name": "shared cover: use: the same scene, cover already checked",
+  "call": "SharedCoverUse",
+  "args": [
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    }
+   },
+   {
+    "rule": 3,
+    "grade": 1,
+    "view": {
+     "at": 1000,
+     "crop": null
+    },
+    "wait": false
+   },
+   {
+    "rule": 3,
+    "hasVideo": true
+   }
+  ],
+  "expect": [
+   false,
+   true,
+   false
+  ]
+ },
+ {
+  "name": "bilibili cover: a single video uses its published thumbnail",
+  "call": "BiliCoverURL",
+  "args": [
+   {
+    "pic": "http://i0.hdslb.com/bfs/archive/pic.jpg",
+    "pages": [
+     {
+      "page": 1,
+      "cid": 1,
+      "first_frame": "http://i1.hdslb.com/bfs/storyff/1.jpg"
+     }
+    ]
+   },
+   1
+  ],
+  "expect": "https://i0.hdslb.com/bfs/archive/pic.jpg"
+ },
+ {
+  "name": "bilibili cover: a single video without a published thumbnail uses the first frame",
+  "call": "BiliCoverURL",
+  "args": [
+   {
+    "pages": [
+     {
+      "page": 1,
+      "cid": 1,
+      "first_frame": "http://i1.hdslb.com/bfs/storyff/1.jpg"
+     }
+    ]
+   },
+   1
+  ],
+  "expect": "https://i1.hdslb.com/bfs/storyff/1.jpg"
+ },
+ {
+  "name": "bilibili cover: each part of a multi-part video uses its own first frame",
+  "call": "BiliCoverURL",
+  "args": [
+   {
+    "pic": "http://i0.hdslb.com/bfs/archive/pic.jpg",
+    "pages": [
+     {
+      "page": 1,
+      "cid": 1,
+      "first_frame": "http://i1.hdslb.com/bfs/storyff/1.jpg"
+     },
+     {
+      "page": 2,
+      "cid": 2,
+      "first_frame": "http://i1.hdslb.com/bfs/storyff/2.jpg"
+     }
+    ]
+   },
+   2
+  ],
+  "expect": "https://i1.hdslb.com/bfs/storyff/2.jpg"
+ },
+ {
+  "name": "bilibili cover: a part without a first frame uses the published thumbnail",
+  "call": "BiliCoverURL",
+  "args": [
+   {
+    "pic": "http://i0.hdslb.com/bfs/archive/pic.jpg",
+    "pages": [
+     {
+      "page": 1,
+      "cid": 1,
+      "first_frame": "http://i1.hdslb.com/bfs/storyff/1.jpg"
+     },
+     {
+      "page": 2,
+      "cid": 2
+     }
+    ]
+   },
+   2
+  ],
+  "expect": "https://i0.hdslb.com/bfs/archive/pic.jpg"
+ },
+ {
+  "name": "bilibili cover: a host that is not allowed is skipped",
+  "call": "BiliCoverURL",
+  "args": [
+   {
+    "pic": "https://example.com/pic.jpg",
+    "pages": [
+     {
+      "page": 1,
+      "cid": 1,
+      "first_frame": "http://i1.hdslb.com/bfs/storyff/1.jpg"
+     }
+    ]
+   },
+   1
+  ],
+  "expect": "https://i1.hdslb.com/bfs/storyff/1.jpg"
+ },
+ {
+  "name": "bilibili cover: no picture at all",
+  "call": "BiliCoverURL",
+  "args": [
+   {
+    "pages": [
+     {
+      "page": 1,
+      "cid": 1
+     }
+    ]
+   },
+   1
+  ],
+  "expect": null
  }
 ]

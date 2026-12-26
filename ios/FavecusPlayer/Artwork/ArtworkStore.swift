@@ -2,19 +2,10 @@ import AVFoundation
 import Foundation
 import ImageIO
 import UIKit
-import Vision
 
-/// 正方形カード・ヒーロー枠で中心に据える注目焦点（左上原点・0.0〜1.0）。
-struct ArtworkFocus: Codable, Equatable, Sendable {
-    var x: Double
-    var y: Double
-
-    static let center = ArtworkFocus(x: 0.5, y: 0.5)
-}
-
-/// 曲のサムネイル（表紙優先・1曲1枚キャッシュ統一・PC版と統一）。
-/// ・採用したサムネイルは1曲につき covers/ の1枚（最大1920px JPEG）のみ保存し、1:1枠は表示時に中央の一定座標で切り抜く。
-/// ・ダウンロード済み動画／ローカル動画（条件A）：表紙が未取得・単色・暗転・弱い構図のとき動画の複数時点から最良の1コマを採用し、covers/ の1枚へ上書き統合する。
+/// 曲のサムネイル（1曲1枚）。どの画像を使うかは ThumbnailRule（PC版と同じ規則）：公開されているサムネイルと、保存した動画の中の場面のうち、作品の題名ロゴか人物がはっきり分かるもの。
+/// ・採用したサムネイルは1曲につき covers/ の1枚（最大1920px JPEG）のみ保存し、枠への収め方は表示する側で決める。
+/// ・新しい画像を用意できてから差し替える。取得や選び直しに失敗した曲は、今の画像を残す。
 /// ・旧版で残った video-frames/・frames/・focus/ は安全に整理・統合し、曲本体やメディアファイルには触れない。
 @MainActor
 final class ArtworkStore: ObservableObject {
@@ -24,11 +15,12 @@ final class ArtworkStore: ObservableObject {
     private let videoFrames: URL // 旧版の動画フレーム保存先（移行・フォールバック読取と .none マーカー用）
     private let frames: URL      // 旧版（videoshot 等）の保存先（フォールバック読取・整理用）
     private let focuses: URL     // 旧版のスマートクロップ焦点保存先（整理・削除用）
-    private let stateFile: URL   // 動画サムネイル評価済みキーを集約する単一メタデータ（曲別ファイルを作らない）
-    private var improvedKeys: Set<String> = []
+    private let stateFile: URL   // 決めた結果（picks）を集約する単一メタデータ（曲別ファイルを作らない）
+    private var picks: [String: Pick] = [:]
+    private static let stateQueue = DispatchQueue(label: "dev.favecus.player.artwork-state", qos: .utility) // 書き込みの順番を守る
     private var legacyConsolidated = false
     let configuration: URLSessionConfiguration
-    var inFlight: [String: Task<Void, Never>] = [:]
+    private var inFlight: [String: Task<Bool, Never>] = [:]
     private let cache = NSCache<NSString, UIImage>()
     private let thumbnailCache = NSCache<NSString, UIImage>()
     var existingImageKeys: Set<String> = []
@@ -42,10 +34,14 @@ final class ArtworkStore: ObservableObject {
     private var keyEpochs: [String: Int] = [:]
     private let maxConcurrentThumbnailDecodes = 6
     private let maxPendingThumbnailDecodes = 120
+    /// 一覧の行・再生キュー用の、小さいサムネイルの読み込み。
+    private(set) lazy var rows: RowThumbnailLoader = RowThumbnailLoader { [weak self] key in
+        guard let self else { return [] }
+        return [self.videoFrameFile(key), self.coverFile(key), self.frameFile(key)]
+    }
     nonisolated static let maxSavedSide: CGFloat = 1920
     nonisolated static let listThumbnailMaxPixel: CGFloat = 320
     nonisolated static let limit = 4 * 1024 * 1024
-    nonisolated static let strongFaceThreshold: Double = 42.0
 
     /// directory：採用済みサムネイルの保存先。旧版フォルダのフォールバック参照・統合にも使う。
     init(directory: URL, configuration: URLSessionConfiguration = .ephemeral) {
@@ -65,45 +61,94 @@ final class ArtworkStore: ObservableObject {
         cache.totalCostLimit = 64 * 1024 * 1024 // 1920px デコード画像のメモリ上限（64 MB）
         thumbnailCache.countLimit = 400
         thumbnailCache.totalCostLimit = 24 * 1024 * 1024 // 一覧用の縮小サムネイル上限（24 MB）
-        improvedKeys = Self.loadImprovedKeys(from: stateFile)
+        picks = Self.loadPicks(from: stateFile)
     }
 
+    /// version 1（0.8.1まで）は、規則が違うため読まない。画像は残したまま、裏で1回ずつ選び直す。
     private struct StateDocument: Codable {
         var version: Int
-        var improvedKeys: [String]
+        var picks: [String: Pick]
     }
 
-    private static func loadImprovedKeys(from url: URL) -> Set<String> {
+    private static func loadPicks(from url: URL) -> [String: Pick] {
         guard let data = try? Data(contentsOf: url),
               let doc = try? JSONDecoder().decode(StateDocument.self, from: data),
-              doc.version == 1 else { return [] }
-        return Set(doc.improvedKeys)
+              doc.version == 2 else { return [:] }
+        return doc.picks
     }
 
-    private func persistImprovedKeys() {
-        let keys = Array(improvedKeys).sorted()
-        let url = stateFile
-        Task.detached(priority: .utility) {
-            guard let data = try? JSONEncoder().encode(StateDocument(version: 1, improvedKeys: keys)) else { return }
+    private func savePicks() {
+        let document = StateDocument(version: 2, picks: picks), url = stateFile
+        Self.stateQueue.async {
+            guard let data = try? JSONEncoder().encode(document) else { return }
             try? Self.ensureDirectory(url.deletingLastPathComponent())
             try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }
     }
 
-    func markVideoImproved(for key: String) {
-        if improvedKeys.insert(key).inserted {
-            persistImprovedKeys()
+    func pick(for key: String) -> Pick? { picks[key] }
+
+    // MARK: ほかの端末が選んだ場面（SharedCover）
+
+    /// 受け取った決定。なければ（同期を使わなければ）、この端末だけで選ぶ。
+    var sharedCovers: SharedCoverStore?
+    /// この端末で1曲を決め終えた知らせ（まとめて送る合図）。
+    var onDecided: (() -> Void)?
+
+    /// ほかの端末が選んだ、まだこの曲に反映していない決定（なければ nil）。hasVideo：動画を保存しているか。
+    func pendingShared(_ key: String, hasVideo: Bool) -> SharedCover.Decision? {
+        guard let shared = sharedCovers?.decision(for: key) else { return nil }
+        return SharedCover.pending(shared, own: ownDecision(key), rule: ThumbnailRule.version, hasVideo: hasVideo) ? shared : nil
+    }
+
+    private func ownDecision(_ key: String) -> SharedCover.Own? {
+        picks[key].map { SharedCover.Own(rule: $0.rule, grade: $0.scanned ? 1 : 0, view: $0.currentView, wait: $0.wait == true, declined: $0.declined) }
+    }
+
+    /// 届いた決定と同じ画像で、決め終えているか。
+    private func followsShared(_ key: String, hasVideo: Bool) -> Bool {
+        guard isJudged(key, hasVideo: hasVideo), let own = ownDecision(key), let shared = sharedCovers?.decision(for: key) else { return false }
+        return own.view == shared.view && SharedCover.adopts(shared, own: own, rule: ThumbnailRule.version, hasVideo: hasVideo)
+    }
+
+    /// 送る行：この端末で決め終えていて、受け取った決定より優先されるもの。
+    /// 公開されているサムネイルをまだ確かめられていない曲（wait）と、今の画像がどの場面か分からない曲は送らない。multiPart：公開されているサムネイルでは見分けられない曲。
+    /// 題名も人物も見つからず、動画の中も調べ終えていない表紙も送らない（ほかの端末が、配信を調べて選んだ場面を置き換えてしまうため）。
+    func sharedRows(songs: Set<String>, multiPart: Set<String>) -> [SharedCover.Row] {
+        songs.sorted().compactMap { key in
+            guard FavoritesStore.isSyncKey(key), let pick = picks[key], hasCheckedCover(key), let view = pick.currentView,
+                  view != .cover || (!multiPart.contains(key) && (pick.scanned || pick.found != nil)) else { return nil }
+            let row = SharedCover.Row(key: key, rule: pick.rule, grade: pick.scanned ? 1 : 0, view: view), known = sharedCovers?.decision(for: key)
+            guard row.decision.isValid, SharedCover.stronger(row, than: known) else { return nil }
+            return row
         }
     }
 
-    /// ダウンロード済み動画またはローカル動画のサムネイル判別・保存が完了しているか。
-    func isVideoArtworkReady(for key: String?) -> Bool {
-        guard let key else { return false }
-        if key.hasPrefix("local:") {
-            return hasCover(for: key) || hasVideoFrame(for: key)
-        }
-        return (hasCover(for: key) || hasVideoFrame(for: key)) && improvedKeys.contains(key)
+    func remember(_ pick: Pick, for key: String) {
+        guard picks[key] != pick else { return }
+        picks[key] = pick
+        savePicks()
     }
+
+    /// 決めた結果を忘れ、次の機会に選び直す（画像は残す）。
+    func forgetPicks(for keys: [String]) {
+        let before = picks
+        // 高画質の場面の取得待ち（rough・crop）と、どの場面か（published・view）は、今の画像の印なので、画像を替えるまで残す
+        for key in keys {
+            guard let old = picks[key] else { continue }
+            picks[key] = old.rough == nil && old.published == nil && old.view == nil ? nil : Pick(rule: 0, published: old.published, rough: old.rough, crop: old.crop, view: old.view)
+        }
+        if picks != before { savePicks() }
+    }
+
+    /// 今の規則で決め終えているか。hasVideo：動画を保存している曲・動画ファイルの曲は、動画の中まで調べ終えていること。
+    func isJudged(_ key: String?, hasVideo: Bool) -> Bool {
+        guard let key, let pick = picks[key], pick.rule == ThumbnailRule.version, hasKnownImage(for: key) else { return false }
+        return !hasVideo || pick.scanned
+    }
+
+    /// 今の画像が、公開されているサムネイルを確かめたうえで決めたものか。
+    func hasCheckedCover(_ key: String) -> Bool { isJudged(key, hasVideo: false) && picks[key]?.wait != true }
 
     /// 配信先（サムネイル）として許可するURL（PC版 thumbnail.cjs と一致）。
     nonisolated static func isAllowed(_ url: URL) -> Bool {
@@ -111,7 +156,8 @@ final class ArtworkStore: ObservableObject {
         return host == "hdslb.com" || host.hasSuffix(".hdslb.com") || host == "bilibili.com" || host.hasSuffix(".bilibili.com")
     }
 
-    private static func name(_ key: String) -> String {
+    /// キーから決まる画像のファイル名（拡張子なし）。
+    nonisolated static func name(_ key: String) -> String {
         var out = ""
         out.reserveCapacity(key.count)
         for ch in key { out.append(ch.isLetter || ch.isNumber ? ch : "_") }
@@ -131,15 +177,6 @@ final class ArtworkStore: ObservableObject {
     func hasVideoFrame(for key: String?) -> Bool {
         guard let key else { return false }
         return FileManager.default.fileExists(atPath: videoFrameFile(key).path)
-    }
-
-    func hasFrame(for key: String?) -> Bool {
-        guard let key else { return false }
-        return hasVideoFrame(for: key) || FileManager.default.fileExists(atPath: frameFile(key).path)
-    }
-
-    func hasFocus(for key: String?) -> Bool {
-        isVideoArtworkReady(for: key)
     }
 
     /// 旧版で別フォルダへ二重保存されていた video-frames/*.jpg・重複 frames/*.jpg・不要な focus/*.json を
@@ -193,6 +230,7 @@ final class ArtworkStore: ObservableObject {
             thumbnailCache.removeAllObjects()
             existingImageKeys.removeAll()
             missingImageKeys.removeAll()
+            rows.invalidateAll()
             revision += 1
         }
     }
@@ -208,12 +246,7 @@ final class ArtworkStore: ObservableObject {
         return hasVideoFrame(for: key) || hasCover(for: key) || FileManager.default.fileExists(atPath: frameFile(key).path)
     }
 
-    /// アプリ管理下のサムネイル画像キャッシュ件数と合計容量を返す（重複なしの採用画像ベース）。
-    func cacheSummary() -> (files: Int, bytes: Int64) {
-        Self.computeCacheSummary(directories: [covers, videoFrames, frames])
-    }
-
-    /// メインスレッドを塞がずバックグラウンドでキャッシュ件数・容量を集計する（P1-27）。
+    /// アプリ管理下のサムネイル画像の件数と合計容量（重複なしの採用画像）。メインスレッドを塞がず、バックグラウンドで集計する（P1-27）。
     func cacheSummaryAsync() async -> (files: Int, bytes: Int64) {
         await consolidateLegacyCaches()
         let dirs = [covers, videoFrames, frames]
@@ -245,22 +278,6 @@ final class ArtworkStore: ObservableObject {
         return (files, bytes)
     }
 
-    /// リスト単位で更新するときは、対象曲のキーから求めた画像だけを削除する。
-    func clearArtwork(for key: String) async {
-        inFlight[key]?.cancel()
-        await inFlight[key]?.value
-        guard !Task.isCancelled else { return }
-        for file in [coverFile(key), videoFrameFile(key), frameFile(key), focusFile(key),
-                     noFrameMarker(key), frameFile(key).deletingPathExtension().appendingPathExtension("none")] {
-            guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
-                  values.isRegularFile == true, values.isSymbolicLink != true else { continue }
-            try? FileManager.default.removeItem(at: file)
-        }
-        invalidateMemoryCache(for: key)
-        if improvedKeys.remove(key) != nil { persistImprovedKeys() }
-        revision += 1
-    }
-
     func invalidateMemoryCache(for key: String) {
         keyEpochs[key, default: 0] += 1
         cache.removeObject(forKey: key as NSString)
@@ -271,51 +288,48 @@ final class ArtworkStore: ObservableObject {
         if thumbnailInFlight.contains(key) {
             thumbnailReloadNeeded.insert(key)
         }
+        rows.invalidate(key)
     }
 
-    /// 古い低画質画像（旧 frames/ を含む）とキャッシュ済みサムネイル・焦点をすべて安全に削除する。
-    /// アプリ管理下の拡張子（.jpg / .json / .none）の通常ファイルのみを削除し、曲本体やメディアファイルには触れない。
-    @discardableResult
-    func clearAll() -> (files: Int, bytes: Int64) {
-        for task in inFlight.values { task.cancel() }
-        inFlight.removeAll()
-        let allowedExtensions: Set<String> = ["jpg", "json", "none"]
-        let manager = FileManager.default
-        var removedFiles = 0
-        var removedBytes: Int64 = 0
-        for dir in [covers, videoFrames, frames, focuses] {
-            guard let items = try? manager.contentsOfDirectory(
-                at: dir,
-                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
-                options: []
-            ) else { continue }
-            for url in items {
-                guard allowedExtensions.contains(url.pathExtension.lowercased()),
-                      let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
-                      values.isRegularFile == true,
-                      values.isSymbolicLink != true else { continue }
-                let size = Int64(values.fileSize ?? 0)
-                if (try? manager.removeItem(at: url)) != nil {
-                    removedFiles += 1
-                    removedBytes += size
+    /// 保存済みの画像のファイル名（拡張子なし）と容量。整理の候補を調べるために使う。
+    func storedImages() async -> [String: Int64] {
+        await consolidateLegacyCaches()
+        let folders = [covers, videoFrames, frames]
+        return await Task.detached(priority: .utility) { () -> [String: Int64] in
+            var result: [String: Int64] = [:]
+            for folder in folders {
+                let items = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey], options: [])) ?? []
+                for url in items where url.pathExtension.lowercased() == "jpg" {
+                    guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                          values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+                    result[url.deletingPathExtension().lastPathComponent, default: 0] += Int64(values.fileSize ?? 0)
                 }
             }
+            return result
+        }.value
+    }
+
+    /// 指定したファイル名（拡張子なし）の画像と付属ファイルだけを削除する。取得中のものは残す。戻り値：削除した画像の数と容量。
+    func removeImages(named names: Set<String>) -> (count: Int, bytes: Int64) {
+        let removable = names.subtracting(inFlight.keys.map(Self.name))
+        guard !removable.isEmpty else { return (0, 0) }
+        let manager = FileManager.default
+        var removed: Set<String> = []
+        var bytes: Int64 = 0
+        for name in removable {
+            for (folder, ext) in [(covers, "jpg"), (videoFrames, "jpg"), (videoFrames, "none"), (frames, "jpg"), (frames, "none"), (focuses, "json")] {
+                let file = folder.appendingPathComponent(name + "." + ext)
+                guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                      values.isRegularFile == true, values.isSymbolicLink != true,
+                      (try? manager.removeItem(at: file)) != nil, ext == "jpg" else { continue }
+                removed.insert(name)
+                bytes += Int64(values.fileSize ?? 0)
+            }
         }
-        cacheEpoch += 1
-        keyEpochs.removeAll()
-        cache.removeAllObjects()
-        thumbnailCache.removeAllObjects()
-        existingImageKeys.removeAll()
-        missingImageKeys.removeAll()
-        if !improvedKeys.isEmpty {
-            improvedKeys.removeAll()
-            try? manager.removeItem(at: stateFile)
-        }
-        thumbnailPendingQueue.removeAll()
-        thumbnailPendingSet.removeAll()
-        thumbnailReloadNeeded.removeAll()
-        revision += 1
-        return (removedFiles, removedBytes)
+        for key in existingImageKeys.union(picks.keys) where removed.contains(Self.name(key)) { invalidateMemoryCache(for: key) }
+        forgetPicks(for: picks.keys.filter { removed.contains(Self.name($0)) })
+        if !removed.isEmpty { rows.invalidateAll(); revision += 1 }
+        return (removed.count, bytes)
     }
 
     private static func imageCost(_ image: UIImage) -> Int {
@@ -438,32 +452,74 @@ final class ArtworkStore: ObservableObject {
         return nil
     }
 
-    /// 1:1切り抜きは中央の一定座標へ統一したため、常に nil（中央）を返す。
-    func focus(for key: String?) -> ArtworkFocus? {
-        nil
+    // MARK: サムネイルの決定と差し替え
+
+    /// 配信先から制限の応答があった。この一括保存の残りでは、配信から場面を取得しない（表紙と、保存した動画だけで選ぶ）。
+    var scenesOff = false
+
+    /// 材料から規則どおりに決め、新しい画像を用意できたら差し替える。同じ曲の処理が動いていれば、終わってから始める。
+    /// 戻り値：決め終えて、画像があるとき true。失敗・中止のときは、今の画像も、決めた結果も変えない。
+    @discardableResult
+    func choose(_ request: ThumbnailRequest, for key: String) async -> Bool {
+        await waitForWork(on: key)
+        guard !Task.isCancelled, canSharpen(request.sharpens, key: key) else { return false }
+        let files = [videoFrameFile(key), coverFile(key), frameFile(key)], config = configuration
+        var request = request
+        request.old = picks[key]
+        if request.sharpens == nil {
+            request.shared = pendingShared(key, hasVideo: request.file != nil)
+            // 順番を待つ間に、届いた決定に合わせ終えていた曲は、選び直さない
+            if request.shared == nil, followsShared(key, hasVideo: request.file != nil) { return true }
+        }
+        if scenesOff {
+            request.scenesOff = request.thumbnailVideo != nil || request.sceneStream != nil
+            request.probeVideo = nil; request.thumbnailVideo = nil; request.sceneStream = nil
+        }
+        let material = request
+        let worker = Task.detached(priority: .utility) { await Self.decide(material, current: files, configuration: config) }
+        let task = Task { @MainActor [weak self] () -> Bool in
+            let decided = await worker.value
+            guard let self else { return false }
+            defer { self.inFlight[key] = nil }
+            if decided?.refused == true { self.scenesOff = true }
+            guard let decision = decided, !Task.isCancelled, self.canSharpen(material.sharpens, key: key) else { return false }
+            var pick = decision.pick
+            if let image = decision.image {
+                guard await self.storeCanonicalImage(image, key: key) else { return false }
+            }
+            guard self.hasImage(for: key) else { return false }
+            if decision.postponed { return true }
+            if decision.image == nil, material.sharpens == nil, let old = self.pick(for: key) { pick.published = old.published; pick.rough = old.rough; pick.crop = old.crop; pick.view = old.currentView } // 今の画像のまま
+            self.remember(pick, for: key)
+            if !decision.adopted, material.sharpens == nil, pick.wait != true { self.onDecided?() }
+            return true
+        }
+        inFlight[key] = task
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            worker.cancel()
+            task.cancel()
+        }
     }
 
-    /// 正常な既存表紙の高画質アドバンテージ（PC版 COVER_BONUS と同値）。
-    nonisolated static let coverBonus: Double = 15.0
-
-    struct ImageAnalysis: Sendable {
-        var flat: Bool
-        var baseScore: Double
-        var faceBonus: Double
-        var totalScore: Double
-        var hasFace: Bool
-        var strongFace: Bool
-        var isPillarbox: Bool
+    /// 画像だけの取り直し（sharpens）は、待っている間に選び直された曲・画像を整理した曲には行わない。
+    private func canSharpen(_ sharpens: Pick?, key: String) -> Bool {
+        sharpens == nil || (picks[key] == sharpens && hasImage(for: key))
     }
 
-    // MARK: ダウンロード済み動画・音声・ローカル動画の判定（音声・動画共通方針＋1枚キャッシュ統一）
+    private func waitForWork(on key: String) async {
+        while let running = inFlight[key] { _ = await running.value }
+    }
 
-    /// ダウンロード済み動画のサムネイル確定（音声のみ保存と同一基準・PC版と統一）：
-    /// 1) すでに確定済み（音声保存時等）かつ covers/ に画像がある場合は再判定せずそのまま維持する
-    /// 2) 表紙が未取得なら coverURL から高画質表紙（1920px上限）を covers/ へ取得
-    /// 3) 既存表紙が正常（!flat）なら追加探索せず公式表紙を維持する（音声のみ保存時とサムネイルが変わらない）
-    /// 4) 表紙が未取得・不良（暗転・白飛び・単色等）のときだけ動画の2段階探索（6→12候補）で最良の秒数 t を決定し、
-    ///    保存画質より高画質な DASH ストリーム（最大1080p）があれば t 秒の 1 セグメントを Range 取得して covers/ の1枚へ保存する。
+    /// 表紙を取得して保存する（すでに画像があれば何もしない）。失敗しても、曲の保存・再生には影響しない。
+    func fetch(key: String, urlString: String?) async {
+        await waitForWork(on: key)
+        guard let urlString, !hasCover(for: key) else { return }
+        await choose(ThumbnailRequest(coverURL: urlString), for: key)
+    }
+
+    /// 動画を保存したとき。すでに動画の中まで調べて決めていれば、そのまま使う。
     func prepareForDownloadedVideo(
         file: URL,
         key: String,
@@ -473,106 +529,41 @@ final class ArtworkStore: ObservableObject {
         thumbnailVideo: ThumbnailVideoStream? = nil,
         referer: String? = nil
     ) async {
-        if isVideoArtworkReady(for: key), hasCover(for: key) {
-            return
-        }
-        if !hasCover(for: key), let coverURL {
-            await fetch(key: key, urlString: coverURL)
-        }
-        let coverPath = coverFile(key).path
-        let coverAnalysis: ImageAnalysis? = await Task.detached(priority: .utility) {
-            guard let existingCover = UIImage(contentsOfFile: coverPath) else { return nil }
-            return Self.analyzeImage(existingCover)
-        }.value
-        if let coverAnalysis, !coverAnalysis.flat {
-            markVideoImproved(for: key)
-            return
-        }
-
-        let picked = await Self.bestFrame(from: file, duration: duration)
-        guard let picked else {
-            if coverAnalysis != nil { markVideoImproved(for: key) }
-            return
-        }
-
-        var chosenImage = picked.image
-        if let tv = thumbnailVideo, tv.height > videoHeight {
-            let config = configuration
-            let targetSec = picked.seconds
-            let upgraded = await Task.detached(priority: .utility) { () -> UIImage? in
-                guard let hiRes = await DashFrameFetcher.fetchFrame(stream: tv, referer: referer, seconds: targetSec, maxSide: Self.maxSavedSide, configuration: config) else { return nil }
-                let info = Self.analyzeImage(hiRes)
-                guard !info.flat else { return nil }
-                return hiRes
-            }.value
-            if let upgraded {
-                chosenImage = upgraded
-            }
-        }
-        if await storeCanonicalImage(chosenImage, key: key) {
-            markVideoImproved(for: key)
-        }
+        await waitForWork(on: key)
+        if isJudged(key, hasVideo: true) { return }
+        let checked = hasCheckedCover(key) && pendingShared(key, hasVideo: true)?.view != .cover
+        await choose(ThumbnailRequest(coverURL: checked ? nil : coverURL, file: file, duration: duration, height: videoHeight, thumbnailVideo: thumbnailVideo, referer: referer, wait: !checked && coverURL == nil), for: key)
     }
 
-    /// 音声のみ保存のサムネイル確定（動画保存と同一基準・PC版と統一）：
-    /// 1) すでに確定済みかつ covers/ に画像がある場合は再処理せず維持
-    /// 2) 表紙が未取得なら coverURL から高画質表紙（1920px上限）を取得
-    /// 3) 既存表紙が正常（!flat）なら追加通信ゼロで表紙を維持
-    /// 4) 表紙が未取得・不良（単色・暗転・白飛び等）のときだけ、代表 3 時点を 1080p DASH から Range 取得して最良 1 コマを covers/ へ上書き保存する。
+    /// 音声だけを保存したとき。表紙で題名も人物も分からなければ、配信から数か所だけを部分取得して調べる。
     func prepareForDownloadedAudio(
         key: String,
         coverURL: String? = nil,
         duration: Double = 0,
+        probeVideo: ThumbnailVideoStream? = nil,
         thumbnailVideo: ThumbnailVideoStream? = nil,
         referer: String? = nil
     ) async {
-        if isVideoArtworkReady(for: key), hasCover(for: key) {
-            return
+        await waitForWork(on: key)
+        let pending = pendingShared(key, hasVideo: false)
+        let checked = hasCheckedCover(key) && pending?.view != .cover
+        if checked {
+            let pick = picks[key]
+            let canProbe = !scenesOff && (probeVideo != nil || thumbnailVideo != nil)
+            let needsProbe = canProbe && pick?.found == nil && pick?.scanned != true && pick?.probed != true && (pick?.currentView == nil || pick?.currentView == .cover)
+            if !needsProbe, pending == nil { return }
         }
-        if !hasCover(for: key), let coverURL {
-            await fetch(key: key, urlString: coverURL)
-        }
-        let coverPath = coverFile(key).path
-        let coverAnalysis: ImageAnalysis? = await Task.detached(priority: .utility) {
-            guard let existingCover = UIImage(contentsOfFile: coverPath) else { return nil }
-            return Self.analyzeImage(existingCover)
-        }.value
-        if let coverAnalysis, !coverAnalysis.flat {
-            markVideoImproved(for: key)
-            return
-        }
-        guard let tv = thumbnailVideo else { return }
-        let config = configuration
-        let picked = await Task.detached(priority: .utility) { () -> UIImage? in
-            let times = DashFrameFetcher.representativeSeconds(duration: duration)
-            let frames = await DashFrameFetcher.fetchFrames(stream: tv, referer: referer, secondsList: times, maxSide: Self.maxSavedSide, configuration: config)
-            var best: (image: UIImage, analysis: ImageAnalysis)?
-            for item in frames {
-                let info = Self.analyzeImage(item.image)
-                guard !info.flat else { continue }
-                if best == nil || info.totalScore > best!.analysis.totalScore {
-                    best = (item.image, info)
-                }
-            }
-            return best?.image
-        }.value
-        if let picked, await storeCanonicalImage(picked, key: key) {
-            markVideoImproved(for: key)
-        }
+        await choose(ThumbnailRequest(coverURL: checked ? nil : coverURL, duration: duration, probeVideo: probeVideo, thumbnailVideo: thumbnailVideo, referer: referer, wait: !checked && coverURL == nil), for: key)
     }
 
-    /// ローカル動画ファイルから、2段階探索の最良 1 コマを作って covers/ に 1 枚だけ保存する。
+    /// 動画ファイルの曲（ローカル）のサムネイル。戻り値：画像があるとき true。force：決め終えていても、選び直す。
     @discardableResult
     func makeFrame(fromFile file: URL, key: String, duration: Double = 0, force: Bool = false) async -> Bool {
-        if !force, hasCover(for: key) || hasVideoFrame(for: key) {
-            return true
-        }
-        if !force, knownWithoutFrame(key) { return false }
-        guard let picked = await Self.bestFrame(from: file, duration: duration) else {
-            if let tracks = try? await AVURLAsset(url: file).loadTracks(withMediaType: .video), tracks.isEmpty { markNoFrame(key) }
-            return false
-        }
-        return await storeCanonicalImage(picked.image, key: key)
+        if !force, isJudged(key, hasVideo: true) { return true }
+        if !force, knownWithoutFrame(key) { return hasImage(for: key) }
+        if await choose(ThumbnailRequest(file: file, duration: duration), for: key) { return true }
+        if !hasImage(for: key), let tracks = try? await AVURLAsset(url: file).loadTracks(withMediaType: .video), tracks.isEmpty { markNoFrame(key) }
+        return hasImage(for: key)
     }
 
     private func markNoFrame(_ key: String) {

@@ -86,7 +86,7 @@ test('remove-many captures individual trash items and shared App.Apply supports 
 test('Windows Store TransferEntries is all-or-nothing and remove-many archives per song', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-bulk-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const kept = [], store = new Store(dir, { trash: item => kept.push(item) });
+  const kept = [], store = new Store(dir, { trash: items => kept.push(...items) });
   const first = store.data.playlists[0].id;
   store.Apply({ type: 'add', playlistId: first, urls: 'https://www.bilibili.com/video/BV1aaaaaaaaa/\nhttps://www.bilibili.com/video/BV1bbbbbbbbb/\nhttps://www.bilibili.com/video/BV1ccccccccc/', title: '曲' });
   store.Apply({ type: 'create', name: '先', select: false });
@@ -109,11 +109,11 @@ test('iPhone bulk action wiring allocates sufficient IDs, stores all trash items
   assert.match(librarySwift, /ids\.count\s*\*\s*destinations\.count\s*\+\s*4/);
   assert.match(librarySwift, /trashItems[\s\S]{0,160}trash\.add\s*\(\s*json:/);
   for (const type of ['entries-transfer', 'remove-many', '"title"']) assert.ok(librarySwift.includes(type), `iOS Library wiring missing ${type}`);
-  assert.match(librarySwift, /\bstruct\s+TransferRequest\b/);
-  assert.match(librarySwift, /\bsongActions\s*\(/);
-  assert.match(librarySwift, /\bstruct\s+PlaylistPickerSheet\b/);
+  assert.match(librarySwift, /\bstruct\s+LibrarySheet\b/);
+  assert.match(librarySwift, /\.transfer\(listId:/);
   assert.match(librarySwift, /\bmaxLinks\s*=\s*100\b/);
-  assert.match(librarySwift, /isRefusal\s*==\s*true\s*\|\|\s*error\s+is\s+URLError/);
+  assert.match(librarySwift, /stopBatch\s*==\s*true\s*\|\|[^{\n]*isRefusal\s*==\s*true\s*\{\s*refused\s*=\s*true/); // 拒否・制限：この画面では、もう送らない
+  assert.match(librarySwift, /if\s+refused\s*\|\|[^{\n]*error\s+is\s+URLError\s*\{\s*asksInfo\s*=\s*false/); // 通信の失敗：その回は続けて送らない
 
   // 100件上限は Store.InputItems の実動作としても検証する
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-bulk-limit-'));

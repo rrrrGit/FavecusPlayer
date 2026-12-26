@@ -241,22 +241,43 @@ final class LibraryStore: ObservableObject {
         chain = Task { [weak self] in
             await previous?.value
             guard let self else { return }
-            var foundAny = false
-            var restored = 0
-            for id in ids {
-                guard let item = self.trash.item(id: id) else { continue }
-                foundAny = true
-                if await self.run(["type": "restore", "item": item], recordUndo: false) {
-                    self.trash.remove(id: id)
-                    restored += 1
-                }
-            }
-            if !foundAny {
+            // まとめて外した曲は、1回の編集・保存で戻す（戻す順は共通JSが決める）
+            let items = ids.compactMap { self.trash.item(id: $0) }
+            guard let first = items.first else {
                 self.notice = "この項目は、保管の期限が切れたか、なくなっています。"
-            } else if restored > 0 && notifyAlert {
+                return
+            }
+            let before = self.presentIds()
+            let action: [String: Any] = items.count == 1 ? ["type": "restore", "item": first] : ["type": "restore", "items": items]
+            guard await self.run(action, recordUndo: false) else { return } // 理由は run が知らせる
+            let after = self.presentIds()
+            let restored = items.filter { item in
+                guard let id = Self.trashedId(item) else { return false }
+                return !before.contains(id) && after.contains(id)
+            }
+            self.trash.remove(ids: Set(restored.compactMap { $0["id"] as? String }))
+            if restored.count < items.count {
+                self.notice = "\(restored.count)件を元に戻しました。戻せなかった\(items.count - restored.count)件は「最近削除」に残っています。"
+            } else if notifyAlert {
                 self.notice = "元に戻しました。"
             }
         }
+    }
+
+    /// いまのライブラリにある、プレイリストと曲のID。
+    private func presentIds() -> Set<String> {
+        var ids = Set<String>()
+        for list in document?.playlists ?? [] {
+            ids.insert(list.id)
+            for entry in list.entries { ids.insert(entry.id) }
+        }
+        return ids
+    }
+
+    /// 最近削除の項目が表す、曲またはプレイリストのID。
+    private static func trashedId(_ item: [String: Any]) -> String? {
+        let target = (item["entry"] ?? item["playlist"]) as? [String: Any]
+        return target?["id"] as? String
     }
 
     func dismissUndoBanner() {
@@ -430,7 +451,7 @@ final class LibraryStore: ObservableObject {
         guard let core, state == .ready else { return nil }
         let beforeDocument = document
         do {
-            let request: [String: Any] = ["text": text, "action": action, "ids": Self.freshIds(count: Self.idsNeeded(for: action)), "now": Self.now(), "keepTrash": keepTrash]
+            let request: [String: Any] = ["text": text, "action": action, "ids": Self.freshIds(count: Self.idsNeeded(for: action)), "now": Self.now(for: action), "keepTrash": keepTrash]
             let response = try await core.callAsync("LibraryApply", try Self.json(request))
             let result = try JSONDecoder().decode(ApplyResult.self, from: Data(response.utf8))
             if let message = result.error {
@@ -446,7 +467,7 @@ final class LibraryStore: ObservableObject {
             try show(updated, decoded: decoded, bySync: bySync)
             // 削除は、保存に成功したあとに、最近削除へ保管する（複数の曲を外したときは、曲ごと）
             let beforeTrashIds = Set(trash.items.map(\.id))
-            if let items = result.trashItems { for kept in items { trash.add(json: kept) } } else if let kept = result.trash { trash.add(json: kept) }
+            if let items = result.trashItems { trash.batch { for kept in items { trash.add(json: kept) } } } else if let kept = result.trash { trash.add(json: kept) }
             let addedTrashIds = trash.items.map(\.id).filter { !beforeTrashIds.contains($0) }
             if !bySync && recordUndo, let (message, undo) = buildUndo(for: action, before: beforeDocument, after: decoded, trashIds: addedTrashIds) {
                 presentUndoBanner(message: message, undo: undo)
@@ -506,18 +527,33 @@ final class LibraryStore: ObservableObject {
         if let entries = action["entries"] as? [Any] { needed = max(needed, entries.count + 4) }
         if let ids = action["entryIds"] as? [Any], let destinations = action["destinationIds"] as? [Any] { needed = max(needed, ids.count * destinations.count + 4) }
         if (action["type"] as? String) == "restore" {
-            var restoreCount = 16
-            if let item = action["item"] as? [String: Any], let lists = item["playlists"] as? [[String: Any]] {
-                let entryCount = lists.reduce(0) { $0 + (($1["entries"] as? [Any])?.count ?? 0) }
-                restoreCount = max(restoreCount, lists.count + entryCount + 16)
+            let rawItems: [[String: Any]]
+            if let many = action["items"] as? [[String: Any]] { rawItems = many }
+            else if let single = action["item"] as? [String: Any] { rawItems = [single] }
+            else { rawItems = [] }
+            var count = 0
+            for item in rawItems {
+                if let lists = (item["subtree"] as? [[String: Any]]) ?? (item["playlists"] as? [[String: Any]]) {
+                    count += lists.count + lists.reduce(0) { $0 + (($1["entries"] as? [Any])?.count ?? 0) }
+                } else {
+                    count += 1
+                }
             }
-            needed = max(needed, restoreCount)
+            needed = max(needed, count + 16)
         }
         return min(needed, 20500)
     }
 
     nonisolated private static let isoFormatterLock = NSLock()
     nonisolated(unsafe) private static let isoFormatter = ISO8601DateFormatter()
+
+    /// 操作の時刻。削除は、続けて外した順を最近削除で区別できるよう、ミリ秒まで付ける（PC版と同じ）。
+    private static func now(for action: [String: Any]) -> String {
+        guard let type = action["type"] as? String, ["remove", "remove-many", "delete"].contains(type) else { return now() }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: Date())
+    }
 
     nonisolated static func now() -> String {
         isoFormatterLock.withLock { isoFormatter.string(from: Date()) }

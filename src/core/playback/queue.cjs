@@ -90,9 +90,12 @@ class Queue {
     if (!activeIds.includes(id)) activeIds.unshift(id);
     this.extra = new Set(extras);
     this.available = available; this.shuffle = !!shuffle; this.index = this.ids.indexOf(id);
+    this.DropStaleFuture();
+    return id;
+  }
+  DropStaleFuture() {
     const future = this.cycles[this.cycleIndex + 1];
     if (future && future.seen.size <= 1 && future.anchor !== this.ids.at(-1)) this.cycles.splice(this.cycleIndex + 1);
-    return id;
   }
   PrepareNextCycle(at = this.cycleIndex) {
     if (at < this.cycles.length - 1) return;
@@ -140,6 +143,7 @@ class Queue {
     const [moved] = rest.splice(from, 1); rest.splice(to, 0, moved);
     const cycle = this.cycles[this.cycleIndex];
     cycle.ids = [...cycle.ids.slice(0, this.index + 1), ...rest]; cycle.custom = true;
+    this.DropStaleFuture();
     return true;
   }
   // これから再生する曲のうち、idの曲へ移る（その手前の曲は、再生済みの扱いにしない）。なければ null。
@@ -198,6 +202,7 @@ class Queue {
     this.dismissed.delete(id);
     if (where === 'next') cycle.ids.splice(this.index + 1, 0, id); else cycle.ids.push(id);
     cycle.custom = true;
+    this.DropStaleFuture();
     return true;
   }
   // これから再生する曲から、at番目（0始まり）の1曲を外す（再生中の曲・再生済みの曲は外さない）。
@@ -209,8 +214,7 @@ class Queue {
     cycle.custom = true;
     this.dismissed.add(removed);
     if (!cycle.ids.includes(removed)) this.extra.delete(removed);
-    const future = this.cycles[this.cycleIndex + 1];
-    if (future && future.seen.size <= 1 && future.anchor !== this.ids.at(-1)) this.cycles.splice(this.cycleIndex + 1);
+    this.DropStaleFuture();
     return true;
   }
   // 再生中の曲はそのままに、これから再生する予定の曲をすべて空にする。
@@ -230,6 +234,25 @@ class Queue {
     this.cleared = true;
     if (current) this.extra.add(current);
     cycle.custom = true;
+    return true;
+  }
+  // 移動先に同じ動画があり、曲のIDが変わったとき：キューの中の位置を保ったまま、新しいIDへ置き換える。
+  Replace(id, entry) {
+    const next = entry?.id;
+    if (this.index < 0 || !next || id === next || !this.ids.includes(id)) return false;
+    const playing = this.ids[this.index], future = this.cycles[this.cycleIndex + 1];
+    // 次の周が、この曲の次として抽選済みなら引き直す（統合先の曲が先頭にあると、同じ曲が続けて流れるため）
+    if (future && future.seen.size <= 1 && future.anchor === id) this.cycles.splice(this.cycleIndex + 1);
+    const Swap = list => (list.includes(id) ? list.filter(x => x !== next).map(x => (x === id ? next : x)) : list);
+    for (const cycle of this.cycles) {
+      cycle.ids = Swap(cycle.ids);
+      if (cycle.seen.delete(id)) cycle.seen.add(next);
+      if (cycle.anchor === id) cycle.anchor = next;
+    }
+    this.available = Swap(this.available); this.history = this.history.map(x => (x === id ? next : x));
+    if (this.extra.delete(id) && !this.available.includes(next)) this.extra.add(next);
+    this.dismissed.delete(next); this.catalog.delete(id); this.catalog.set(next, { ...entry });
+    this.index = this.ids.indexOf(playing === id ? next : playing);
     return true;
   }
   Remember(id) { this.history.push(id); if (this.history.length > 1000) this.history.shift(); }

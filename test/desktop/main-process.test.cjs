@@ -229,7 +229,7 @@ async function MainHarness(t, options = {}) {
     const directory = path.join(root, 'downloads'); options.setupDownloads?.({ store: activeStore, directory });
     super({ ...settings, directory, ...options.downloadOptions }); activeOffline = this;
   } }
-  const src=path.resolve(__dirname,'../../src'),context={require:name=>name==='electron'?electron:name==='./core/library/store.cjs'?{...storeModule,Store:TestStore}:name==='./core/downloads/offline-library.cjs'?{...offlineModule,OfflineLibrary:TestOffline}:name==='./core/desktop/background-mode.cjs'?{BackgroundMode}:name==='./core/playback/player-recovery.cjs'?{PlayerRecovery}:name==='./core/desktop/mini-player.cjs'?{MiniPlayer:Mini}:name==='./core/media/thumbnail.cjs'?{...require('../../src/core/media/thumbnail.cjs'),Thumbnails}:name==='./core/desktop/discord.cjs'?{...require('../../src/core/desktop/discord.cjs'),DiscordPresence:Presence}:require(name.startsWith('.')?path.join(src,name):name),__dirname:src,process:{...process,platform:'linux',env:{},on(){}},URL,Response,Date,structuredClone,setImmediate,clearImmediate,setTimeout,clearTimeout,setInterval:()=>({unref(){}})};
+  const src=path.resolve(__dirname,'../../src'),context={require:name=>name==='electron'?electron:name==='./core/library/store.cjs'?{...storeModule,Store:TestStore}:name==='./core/downloads/offline-library.cjs'?{...offlineModule,OfflineLibrary:TestOffline}:name==='./core/desktop/background-mode.cjs'?{BackgroundMode}:name==='./core/playback/player-recovery.cjs'?{PlayerRecovery}:name==='./core/desktop/mini-player.cjs'?{MiniPlayer:Mini}:name==='./core/downloads/thumbnail-refresh.cjs'&&options.ThumbnailRefresh?{ThumbnailRefresh:options.ThumbnailRefresh}:name==='./core/media/thumbnail.cjs'?{...require('../../src/core/media/thumbnail.cjs'),Thumbnails}:name==='./core/desktop/discord.cjs'?{...require('../../src/core/desktop/discord.cjs'),DiscordPresence:Presence}:require(name.startsWith('.')?path.join(src,name):name),__dirname:src,process:{...process,platform:'linux',env:{},on(){}},URL,Response,Date,structuredClone,setImmediate,clearImmediate,setTimeout,clearTimeout,setInterval:()=>({unref(){}})};
   vm.runInNewContext(fs.readFileSync(path.join(src,'main.cjs'),'utf8'),context);await ready;
   const main=windows[0],event={sender:main.webContents,senderFrame:main.webContents.mainFrame};
   t.after(()=>app.emit('before-quit'));
@@ -275,6 +275,25 @@ test('Bilibili browser notice preserves playback and the native view stays insid
   h.ipcMain.emit('view:bounds', h.event, { x: 100.25, y: 120.25, width: 500.5, height: 400.5, visible: true });
   assert.equal(view.bounds.height, 399); assert.equal(view.visible, true);
   assert.equal(h.views.length, 1); assert.equal((await h.invoke('app:state')).playback.position, 22);
+});
+
+test('playing in the parent starts from the child list and continues into its siblings', async t => {
+  const h = await MainHarness(t); await h.invoke('app:state');
+  const Make = async (name, parentId, urls) => { const id = (await h.invoke('library:action', { type: 'create', name, parentId })).activePlaylistId; if (urls) await h.invoke('library:action', { type: 'add', playlistId: id, urls }); return id; };
+  const parent = await Make('親', null), first = await Make('子1', parent, 'av101\nav102'), second = await Make('子2', parent, 'av201\nav202'), third = await Make('子3', parent, 'av301');
+  const Current = async () => (await h.invoke('app:state')).current.entry.videoId;
+  // 子だけの再生は、これまでどおり子の中で終わる
+  await h.invoke('player:play', second); assert.equal(await Current(), 'av201');
+  await h.invoke('player:command', 'next'); await h.invoke('player:command', 'next'); assert.equal(['av201', 'av202'].includes(await Current()), true);
+  // 親全体の再生は、子の最初の曲から始まり、次の子の曲へ続く
+  await h.invoke('player:play-in-parent', second); assert.equal(await Current(), 'av201');
+  await h.invoke('player:command', 'next'); assert.equal(await Current(), 'av202');
+  await h.invoke('player:command', 'next'); assert.equal(await Current(), 'av301');
+  // 曲を選んで始めた場合も、前の子の曲へ戻れる
+  await h.invoke('player:play-in-parent', second, h.store.Playlist(second).entries[1].id); assert.equal(await Current(), 'av202');
+  await h.invoke('player:command', 'previous'); await h.invoke('player:command', 'previous'); assert.equal(await Current(), 'av102');
+  await assert.rejects(h.invoke('player:play-in-parent', parent), /ほかのリストに入っていません/);
+  assert.ok(first && third);
 });
 
 test('phrase changes refresh the playing title and Discord without replacing the view or seeking', async t => {
@@ -906,6 +925,30 @@ test('オフライン保存済みBilibili曲でもDiscordサムネイル有効�
   assert.equal(h.activities.at(-1)?.assets?.large_image, 'https://i0.hdslb.com/bfs/archive/fresh-cover.jpg');
 });
 
+test('一覧は保存済みの画像をそのまま返し、裏で選び直した画像は同じ曲のすべての行と再生中の表示へ反映する', async t => {
+  let settings; const preferred = [], calls = [];
+  class ThumbnailRefresh { constructor(value) { settings = value; } Start(delay) { calls.push(['start', delay]); } Prefer(record) { preferred.push(record.token); } Close() { calls.push(['close']); } }
+  const h = await MainHarness(t, { ThumbnailRefresh });
+  let s = (await h.invoke('app:state')).state; const id = s.activePlaylistId;
+  s = await h.invoke('library:action', { type: 'add', playlistId: id, urls: 'av123\nav456' }); s = await h.invoke('library:action', { type: 'create', name: '別のリスト' });
+  const other = s.playlists.find(p => p.id !== id); s = await h.invoke('library:action', { type: 'add', playlistId: other.id, urls: 'av123' });
+  const [entry] = s.playlists.find(p => p.id === id).entries, [copy] = s.playlists.find(p => p.id === other.id).entries;
+  const directory = path.join(h.root, 'downloads-art'), png = fs.readFileSync(path.join(__dirname, '../../build/music.png')); fs.mkdirSync(directory);
+  fs.writeFileSync(path.join(directory, 'saved.mp4'), 'media'); fs.writeFileSync(path.join(directory, 'cover.png'), png);
+  const token = require('../../src/core/downloads/offline-library.cjs').Key(entry.url, 'video') + '.mp4';
+  fs.writeFileSync(path.join(directory, 'index.json'), JSON.stringify({ version: 1, files: [{ token, kind: 'video', url: entry.url, file: 'saved.mp4', bytes: 5, height: 720, thumbnail: { file: 'cover.png', bytes: png.length } }] }));
+  h.chooseFiles([directory]); await h.invoke('downloads:directory');
+  assert.ok(settings.library === h.offline); assert.ok(calls.some(([name]) => name === 'start'), '起動後に自動で始まる');
+  await h.invoke('library:thumbnail', id, entry.id); assert.deepEqual(preferred, [token], '表示中の曲を先に選び直す');
+
+  await h.invoke('player:play', id, entry.id); await h.invoke('library:action', { type: 'settings', settings: { thumbnailMode: true } }); await FlushPlayer();
+  const sent = h.main.webContents.sent.length; settings.changed(h.offline.records.get(token)); await FlushPlayer();
+  const events = h.main.webContents.sent.slice(sent).map(message => message.value);
+  assert.deepEqual([...events.find(event => event.type === 'thumbnails').value].sort(), [entry.id, copy.id].sort());
+  assert.match(events.find(event => event.type === 'thumbnail').value.image, /^data:image\/png/);
+  h.app.emit('before-quit'); assert.deepEqual(calls.at(-1), ['close']);
+});
+
 test('保存曲の音量を測定している間も保存先を変更でき、再生中は引き続き断る', async t => {
   const { LoudnessStore } = require('../../src/core/playback/loudness.cjs'), { Key } = require('../../src/core/downloads/offline-library.cjs');
   const measuring = []; t.mock.method(LoudnessStore.prototype, 'GainFor', file => { measuring.push(file); return new Promise(() => {}); });
@@ -960,4 +1003,98 @@ test('P0-7/P0-8: Bilibili保存曲のdownloads:revealが開き、再生中Bilibi
   assert.match(newView.webContents.getURL(), /BV1yy411c7mD/);
   h.ipcMain.emit('media:state', { sender: newView.webContents, senderFrame: newView.webContents.mainFrame }, { url: 'https://www.bilibili.com/video/BV1yy411c7mD/', title: '新動画', position: 12, duration: 180, paused: false });
   assert.equal((await h.invoke('app:state')).playback?.position, 12);
+});
+
+for (const shuffle of [false, true]) test(`ほかのリストから割り込ませた曲の再生中にライブラリを変えても元のキューを保つ（シャッフル${shuffle ? 'オン' : 'オフ'}）`, async t => {
+  const h = await MainHarness(t), A = h.store.data.activePlaylistId;
+  await h.invoke('library:action', { type: 'add', playlistId: A, urls: 'av101\nav102\nav103\nav104' });
+  await h.invoke('library:action', { type: 'create', name: '別のリスト' }); const B = h.store.data.activePlaylistId;
+  await h.invoke('library:action', { type: 'add', playlistId: B, urls: 'av201\nav202' });
+  await h.invoke('library:action', { type: 'settings', settings: { shuffle } });
+  const own = h.store.Playlist(A).entries.map(e => e.id), [x] = h.store.Playlist(B).entries, queue = async () => (await h.invoke('app:state')).queue;
+  await h.invoke('player:play', A, own[0]);
+  await h.invoke('queue:insert', B, x.id, 'next'); await h.invoke('player:command', 'next');
+  const before = await queue(); assert.equal(before.timeline.current.id, x.id); assert.equal(before.playlistId, A);
+  await h.invoke('library:action', { type: 'title', playlistId: B, entryId: x.id, title: '新しい曲名' });
+  await h.invoke('library:favorite', A, own[2], true);
+  const after = await queue();
+  assert.equal(after.playlistId, A); assert.equal(after.timeline.current.id, x.id); assert.equal(after.timeline.current.title, '新しい曲名');
+  assert.deepEqual(after.timeline.upcoming.map(e => e.id), before.timeline.upcoming.map(e => e.id));
+  assert.deepEqual([...after.timeline.upcoming.map(e => e.id)].sort(), own.slice(1).sort());
+  await h.invoke('player:command', 'next'); assert.equal((await queue()).timeline.current.id, before.timeline.upcoming[0].id);
+  // 割り込んだ曲そのものを消したときは、これまでどおり止まる
+  await h.invoke('queue:insert', B, x.id, 'next'); await h.invoke('player:command', 'next');
+  await h.invoke('library:action', { type: 'remove', playlistId: B, entryId: x.id });
+  assert.equal((await h.invoke('app:state')).current, null);
+});
+
+test('trash:restore は配列でまとめて元の並びへ戻し、戻せなかった項目だけを保管に残す', async t => {
+  const h = await MainHarness(t), id = h.store.data.activePlaylistId;
+  await h.invoke('library:action', { type: 'add', playlistId: id, urls: 'av101\nav102\nav103\nav104\nav105' });
+  const entries = h.store.Playlist(id).entries.map(e => ({ id: e.id, url: e.url })), order = () => h.store.Playlist(id).entries.map(e => e.id);
+  const removed = entries.slice(1, 4).map(e => e.id);
+  await h.invoke('library:action', { type: 'remove-many', playlistId: id, entryIds: removed });
+  let trashed = (await h.invoke('trash:list')).map(item => item.id);
+  assert.equal((await h.invoke('trash:restore', [...trashed].reverse())).length, 0);
+  assert.deepEqual(order(), entries.map(e => e.id));
+  // 最近削除の画面から上から1件ずつ戻しても、元の並びになる
+  await h.invoke('library:action', { type: 'remove-many', playlistId: id, entryIds: removed });
+  for (const item of await h.invoke('trash:list')) await h.invoke('trash:restore', item.id);
+  assert.deepEqual(order(), entries.map(e => e.id));
+  // 外した曲と同じ動画を登録し直した場合、その曲だけ戻せない
+  await h.invoke('library:action', { type: 'remove-many', playlistId: id, entryIds: removed });
+  await h.invoke('library:action', { type: 'add', playlistId: id, urls: entries[2].url });
+  trashed = (await h.invoke('trash:list')).map(item => item.id);
+  const left = await h.invoke('trash:restore', trashed);
+  assert.equal(left.length, 1); assert.ok(left[0].id.endsWith(entries[2].id));
+  await assert.rejects(h.invoke('trash:restore', [left[0].id]), /同じ動画/);
+  await assert.rejects(h.invoke('trash:restore', ['missing']), /期限が切れたか/);
+  assert.equal((await h.invoke('trash:list')).length, 1);
+});
+
+for (const shuffle of [false, true]) for (const how of ['画面からの移動', '同じ動画があるリストへの移動', '同期で受け取った移動']) test(`割り込み再生中の曲を別のリストへ移しても再生と元のキューを保つ（${how}・シャッフル${shuffle ? 'オン' : 'オフ'}）`, async t => {
+  const h = await MainHarness(t), A = h.store.data.activePlaylistId, act = action => h.invoke('library:action', action);
+  await act({ type: 'add', playlistId: A, urls: 'av101\nav102\nav103\nav104' });
+  await act({ type: 'create', name: '元のリスト' }); const B = h.store.data.activePlaylistId; await act({ type: 'add', playlistId: B, urls: 'av201\nav202' });
+  await act({ type: 'create', name: '移動先' }); const C = h.store.data.activePlaylistId; await act({ type: 'add', playlistId: C, urls: how.startsWith('同じ動画') ? 'av301\nav201' : 'av301' });
+  await act({ type: 'settings', settings: { shuffle } });
+  const own = h.store.Playlist(A).entries, x = h.store.Playlist(B).entries[0], move = { playlistId: B, entryId: x.id, destinationIds: [C], mode: 'move' };
+  await h.invoke('player:play', A, own[0].id); await h.invoke('queue:insert', B, x.id, 'next'); await h.invoke('player:command', 'next');
+  const before = (await h.invoke('app:state')).queue; assert.equal(before.timeline.upcoming.length, 3);
+  if (how.startsWith('同期')) { h.store.Transfer(move); await h.invoke('library:favorite', A, own[2].id, true); }
+  else await h.invoke('library:transfer', move);
+  const after = await h.invoke('app:state'), moved = h.store.Playlist(C).entries.find(e => e.url === x.url);
+  assert.equal(after.current.playlistId, C); assert.equal(after.current.entryId, moved.id);
+  assert.equal(after.queue.playlistId, A); assert.equal(after.queue.timeline.current.id, moved.id);
+  assert.deepEqual(after.queue.timeline.upcoming.map(e => e.id), before.timeline.upcoming.map(e => e.id));
+  await h.invoke('player:command', 'next'); assert.equal((await h.invoke('app:state')).current.entryId, before.timeline.upcoming[0].id);
+});
+
+test('再生中の曲が移動先の同じ動画と統合されたら、曲名・再生表示・サムネイルの対象も移動先の曲に合わせる', async t => {
+  const h = await MainHarness(t), A = h.store.data.activePlaylistId;
+  await h.invoke('library:action', { type: 'add', playlistId: A, urls: 'av123', title: '移動前の曲' });
+  await h.invoke('library:action', { type: 'create', name: '移動先' }); const B = h.store.data.activePlaylistId;
+  await h.invoke('library:action', { type: 'add', playlistId: B, urls: 'av123', title: '移動後の曲' });
+  const entry = h.store.Playlist(A).entries[0], kept = h.store.Playlist(B).entries[0];
+  await h.invoke('player:play', A, entry.id); await FlushPlayer(); const view = h.views[0];
+  h.ipcMain.emit('media:state', { sender: view.webContents, senderFrame: view.webContents.mainFrame }, { url: entry.url, title: entry.title, position: 83, duration: 311, paused: false });
+  await h.invoke('library:action', { type: 'settings', settings: { thumbnailMode: true } }); await h.finishThumbnail('data:image/png;base64,valid');
+  assert.equal((await h.invoke('app:state')).playback.title, '移動前の曲');
+  await h.invoke('library:move-tracks', { entries: [{ playlistId: A, entryId: entry.id }], destinationIds: [B] });
+  const after = await h.invoke('app:state');
+  assert.equal(after.current.playlistId, B); assert.equal(after.current.entryId, kept.id); assert.equal(after.current.entry.title, '移動後の曲');
+  assert.equal(after.playback.title, '移動後の曲'); assert.equal(after.playback.position, 83); assert.equal(after.thumbnail.entryId, kept.id);
+  assert.equal(h.views.length, 1);
+});
+
+test('通常再生中の曲が同期で別のリストへ移っても再生を続け、曲そのものが消えたら止まる', async t => {
+  const h = await MainHarness(t), A = h.store.data.activePlaylistId, act = action => h.invoke('library:action', action);
+  await act({ type: 'add', playlistId: A, urls: 'av101\nav102' });
+  await act({ type: 'create', name: '移動先' }); const C = h.store.data.activePlaylistId; await act({ type: 'add', playlistId: C, urls: 'av301' });
+  const [first, second] = h.store.Playlist(A).entries;
+  await h.invoke('player:play', A, first.id);
+  h.store.Transfer({ playlistId: A, entryId: first.id, destinationIds: [C], mode: 'move' }); await h.invoke('library:favorite', A, second.id, true);
+  const state = await h.invoke('app:state'); assert.equal(state.current.entryId, first.id); assert.equal(state.current.playlistId, C); assert.equal(state.queue.playlistId, C);
+  h.store.Apply({ type: 'remove', playlistId: C, entryId: first.id }); await h.invoke('library:favorite', A, second.id, false);
+  assert.equal((await h.invoke('app:state')).current, null);
 });

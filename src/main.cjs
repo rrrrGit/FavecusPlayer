@@ -18,6 +18,7 @@ const Keys = require('./ui/keybindings.js');
 const { DriveURL } = require('./core/desktop/releases.cjs');
 const { OfflineLibrary } = require('./core/downloads/offline-library.cjs');
 const { DownloadFetch } = require('./core/downloads/download-fetch.cjs');
+const { BilibiliDownloadSource } = require('./core/bilibili/bilibili-download.cjs');
 const { BackgroundMode } = require('./core/desktop/background-mode.cjs');
 const { AdditionReview } = require('./core/library/addition-review.cjs');
 const { ExpandShortBilibiliURLs } = require('./core/bilibili/short-url.cjs');
@@ -38,8 +39,13 @@ const { MiniPlayer } = require('./core/desktop/mini-player.cjs');
 const { MediaResponse } = require('./core/storage/files.cjs');
 const { ConvertWma } = require('./core/transfer/audio-import.cjs');
 const { BilibiliAccount } = require('./core/bilibili/bilibili.cjs');
-const { Thumbnails, SmallImage, CoverImage, AnalyzeImage, FlatImage, ScoreImage } = require('./core/media/thumbnail.cjs');
-const { ImproveDownloadedThumbnail } = require('./core/media/dash-frame.cjs');
+const { Thumbnails, SmallImage, SceneImage, RemoteImage } = require('./core/media/thumbnail.cjs');
+const { ThumbnailPicker } = require('./core/media/thumbnail-picker.cjs');
+const { ScenePicks } = require('./core/media/scene-picks.cjs');
+const { ThumbnailRefresh } = require('./core/downloads/thumbnail-refresh.cjs');
+const { DownloadDiagnostic } = require('./core/downloads/download-errors.cjs');
+const { ImproveDownloadedThumbnail, SharpScene, IsOfficialCover } = require('./core/media/dash-frame.cjs');
+const { SharedCoverStore, CoverBatch } = require('./core/media/shared-cover-store.cjs');
 const { SleepTimer } = require('./core/playback/sleep-timer.cjs');
 const { ResumeStore } = require('./core/playback/resume-point.cjs');
 const AutoListsCore = require('./core/library/auto-lists.cjs');
@@ -67,7 +73,7 @@ let win, store, presence, remoteView, mini, volumeSaveTimer, backgroundMode, syn
 const autoDownloadAttempted = new Set();
 let viewVisible = false;
 let current = null, playback = null;
-let thumbnails, thumbnail = null, sleepTimer = null, resumeStore = null, trashStore = null, loudness = null, songGain = 1, favorites = null, speedStore = null, mediaKeys = null, listViews = null, historyStore = null, playTimeStore = null, autoListSettings = null, outputStore = null;
+let thumbnails, thumbnailPicker = null, thumbnailRefresh = null, sharedCovers = null, coverBatch = null, thumbnail = null, sleepTimer = null, resumeStore = null, trashStore = null, loudness = null, songGain = 1, favorites = null, speedStore = null, mediaKeys = null, listViews = null, historyStore = null, playTimeStore = null, autoListSettings = null, outputStore = null;
 let visibleBounds = { x: 0, y: 0, width: 0, height: 0, visible: false };
 let statuses = { discord: { code: 'off', text: 'Discord連携はオフです' }, taskbar: { code: 'off', text: '下向き矢印を押すと埋め込みを試します' } };
 let playCounts;
@@ -404,17 +410,17 @@ function UpdatePresence() {
     : null;
   presence?.SetActivity(BuildActivity(internal ? { ...internal, source: entry?.type || internal.source, thumbnailURL, videoURL: store.data.settings.discordVideoLink && entry?.type === 'bilibili' ? entry.url : null } : null, store.data.settings.hideWhenPaused, Date.now(), store.data.settings.discordImageKey, store.data.settings.discordThumbnailSize));
 }
+// 裏で選び直した画像を、開いている画面に反映する。
+function ThumbnailReplaced(record) {
+  const keyOf = LibraryMediaKey(store.data.videoAliases), key = keyOf({ type: 'bilibili', url: record.url });
+  Emit('thumbnails', store.data.playlists.flatMap(p => p.entries).filter(entry => entry.type === 'bilibili' && keyOf(entry) === key).map(entry => entry.id));
+  if (current?.offline && current.entry?.type === 'bilibili' && keyOf(current.entry) === key) void LoadThumbnail();
+}
 async function LoadThumbnail() {
   try {
     if (!current || (!store.data.settings.thumbnailMode && current.offline?.kind !== 'audio') || !thumbnails) return;
     if (current.offline) {
-      const gen = generation;
-      const savedFile = offline?.File(current.offline.token);
-      let image = offline?.Cover(current.offline.token);
-      if (current.offline.kind === 'video' && savedFile?.path && !savedFile.thumbnailImproved) {
-        image = await thumbnails.Improve(current.entry, image, savedFile.path);
-        if (!current || generation !== gen) return;
-      }
+      const image = offline?.Cover(current.offline.token);
       thumbnail = { entryId: current.entryId, image, pending: false }; Emit('thumbnail', thumbnail); return;
     }
     const gen = generation;
@@ -772,14 +778,29 @@ async function Step(direction, automatic = false) {
   const skippedKey = !automatic && playedBeforeMove && current.entryId !== id ? playCounts?.KeyOf(current.entry) : null;
   await RunWithQueueRollback(previousQueue, () => LoadEntry(next.playlistId, id, false, { skippedKey }));
 }
+// 再生中の曲が別のリストへ移ったとき、再生を止めずに、新しい所属（同じ動画と統合されたときは新しいID）へ合わせる。
+function FollowMovedCurrent(target) {
+  const entry = store.Entry(target.playlistId, target.entryId);
+  queue.Replace(current.entryId, { ...entry, playlistId: target.playlistId });
+  current.playlistId = target.playlistId; current.entryId = target.entryId; current.entry = structuredClone(entry);
+  if (thumbnail) thumbnail.entryId = target.entryId;
+  Emit('current-update', current);
+  if (playback) { playback.title = current.entry.title || playback.title; AcceptPlayback(playback); }
+}
 function SyncPlayingQueue(notify = true) {
   if (!current?.playlistId) return;
-  const list = store.data.playlists.find(p => p.id === current.playlistId);
-  if (!list?.entries.some(e => e.id === current.entryId)) StopPlayer();
+  const Owns = p => p?.entries.some(e => e.id === current.entryId);
+  let list = store.data.playlists.find(p => p.id === current.playlistId);
+  // 別の端末での移動を同期で受け取ったときなど、曲が別のリストへ移っていれば、再生を続ける
+  if (!Owns(list)) { list = store.data.playlists.find(Owns); if (list) FollowMovedCurrent({ playlistId: list.id, entryId: current.entryId }); }
+  if (!list) StopPlayer();
   else {
     const scope = queue.playlistId === '*' || AUTO_NAMES[queue.playlistId] || store.data.playlists.some(p => p.id === queue.playlistId) ? queue.playlistId : list.id;
-    const entries = ScopeEntries(scope);
-    if (!entries.some(e => e.id === current.entryId)) { if (scope === '*') { StopPlayer(); return; } queue.Start(list.id, store.Entries(list.id), current.entryId, store.data.settings.shuffle); }
+    const entries = ScopeEntries(scope), inScope = entries.some(e => e.id === current.entryId);
+    // 「次に再生」などでほかのリストから割り込んだ曲の再生中は、元のキューを保つ（共通JSの QueueSyncState と同じ）
+    const inserted = !inScope && scope === queue.playlistId && queue.extra.has(current.entryId);
+    if (inserted) queue.catalog.set(current.entryId, { ...list.entries.find(e => e.id === current.entryId), playlistId: list.id });
+    if (!inScope && !inserted) { if (scope === '*') { StopPlayer(); return; } queue.Start(list.id, store.Entries(list.id), current.entryId, store.data.settings.shuffle); }
     else queue.Sync(scope, entries, current.entryId, store.data.settings.shuffle);
     current.queuePlaylistId = queue.playlistId;
     if (notify) Emit('queue', QueueState());
@@ -821,6 +842,15 @@ async function Play(playlistId, entryId, resume = null) {
 async function ShufflePlay(playlistId) {
   const entries = ArrangedEntries(playlistId);
   return StartShuffled(playlistId, entries);
+}
+// 子のリスト（または選んだ曲）から始めて、親のリスト全体（同じ親の、ほかの子も含む）を続けて再生する。
+async function PlayInParent(playlistId, entryId = null) {
+  const parentId = Tree.Parent(store.data, playlistId);
+  if (!parentId) throw new Error('このリストは、ほかのリストに入っていません。');
+  const included = new Set(ArrangedEntries(parentId).map(e => e.id));
+  const start = entryId || ArrangedEntries(playlistId).find(e => included.has(e.id))?.id;
+  if (!start || !included.has(start)) throw new Error('上のリストの絞り込みで、この曲は再生の対象から外れています。');
+  return Play(parentId, start);
 }
 async function AllPlay(shuffle) {
   if (shuffle) return ShufflePlay('*');
@@ -910,20 +940,21 @@ function MakeContext() {
     get sync() { return sync; },
     get thumbnail() { return thumbnail; },
     get thumbnails() { return thumbnails; },
+    get thumbnailRefresh() { return thumbnailRefresh; },
     get trashStore() { return trashStore; },
     get videoFullscreen() { return videoFullscreen; },
     get visibleBounds() { return visibleBounds; }, set visibleBounds(value) { visibleBounds = value; },
     get win() { return win; },
     AcceptPlayback, Accounts, AllPlay, AutoEntries, AutoPlay, BuildAutoLists,
-    ChangeVolume, Command, Configure, CoverImage, DriveURL, Emit,
+    ChangeVolume, Command, Configure, DriveURL, Emit,
     ExitVideoFullscreen, ExpandShortBilibiliURLs, FavoriteIds, Foreground,
     Handle, LibraryAudit, LoadEntry, LoadThumbnail, LocalDuration,
     MEDIA_EXTENSIONS, MatchesCurrentURL, NormalizeMedia, Notify, OpenAccount,
-    OpenHelp, ParseBilibili, Play, PlayableEntry, PlayerDiagnostic, QueueState,
+    OpenHelp, ParseBilibili, Play, PlayInParent, PlayableEntry, PlayerDiagnostic, QueueState,
     ReadTags, RefreshLeveling, RefreshVideo, Resources, ResumeOffer, ScanFolder,
     ScheduleAutoDownload, ScopeEntries, SecureIPC, SendToPlayer, SetDownloadDirectory, ShareMode,
     Shortcut, ShufflePlay, SmallImage, Step, StopPlayer, SyncPlayerExtras,
-    SyncPlayingQueue, SyncShortcuts, ToggleVideoFullscreen, TrustedMediaEvent,
+    FollowMovedCurrent, SyncPlayingQueue, SyncShortcuts, ToggleVideoFullscreen, TrustedMediaEvent,
     ViewBounds, ViewContext, app, dialog, fs, ipcMain, nativeImage, path, shell
   };
 }
@@ -932,7 +963,7 @@ async function Start() {
   trashStore = new TrashStore(path.join(app.getPath('userData'), 'trash.json'));
   favorites = new FavoriteStore(path.join(app.getPath('userData'), 'favorites.json'));
   loudness = new LoudnessStore(path.join(app.getPath('userData'), 'loudness.json'), ffmpeg, { downloads: savedAudioPaths });
-  store = new Store(app.getPath('userData'), { trash: item => trashStore.Add(item), committed: () => { offline?.ScheduleCleanup(); sync?.Changed(); }, convertWma: (source, destination) => ConvertWma(ffmpeg, source, destination) });
+  store = new Store(app.getPath('userData'), { trash: items => trashStore.Add(items), committed: () => { offline?.ScheduleCleanup(); sync?.Changed(); }, convertWma: (source, destination) => ConvertWma(ffmpeg, source, destination) });
 
   // プレイリストの同期（既定はオフ。利用者が設定で有効にしたときだけ動く）。library.jsonが正本で、同期の状態はuserData/sync/にある。
   const syncDirectory = path.join(app.getPath('userData'), 'sync');
@@ -987,9 +1018,15 @@ async function Start() {
         Apply: async ({ words, at }) => {
           Emit('state', sync.SuppressChanged(() => store.Apply({ type: 'settings', settings: { titleCleanupWords: words, titleCleanupWordsUpdatedAt: at } })));
         }
+      },
+      // サムネイルに選んだ場面。画像の取り出しは同期の中では行わず、裏の選び直し（ThumbnailRefresh）に任せる
+      thumbnails: {
+        Read: async () => sharedCovers.SyncRead(playCounts.ledger.deviceId),
+        Apply: async value => { if (sharedCovers.SyncApply(value) && !isSmoke) thumbnailRefresh?.Start(); },
+        Rows: async () => sharedCovers.SyncRows()
       }
     }),
-    onResetExtras: () => { playCounts?.ResetSync(); favorites?.ResetSync(); historyStore?.ResetSync(); },
+    onResetExtras: () => { playCounts?.ResetSync(); favorites?.ResetSync(); historyStore?.ResetSync(); sharedCovers?.ResetSync(); },
     onStatus: status => Emit('sync', status), onApplied: () => {
       const { histChanged } = MigrateAliases();
       if (current?.playlistId) SyncPlayingQueue(false);
@@ -1001,7 +1038,7 @@ async function Start() {
     }
   });
 
-  const appAssetNames = new Set(['keybindings.js', 'library-tree.js', 'home-view.js', 'library-search.js', 'tree-view.js', 'parent-picker.js', 'index.html', 'entry-view.js', 'app/01-core.js', 'app/02-add.js', 'app/03-downloads.js', 'app/04-settings.js', 'app/05-transfer.js', 'app/05-bulk.js', 'app/05-insights.js', 'app/06-navigation-menus.js', 'app/07-list-view.js', 'app.js', 'style.css', 'local.html', 'local.js', 'preview.js', 'transport-model.js', 'playlist-reader.js', 'queue-follow.js', 'queue-drag.js', 'list-artwork.js', 'browse.html', 'browse.js', 'browse.css', 'mini.html', 'mini.js', 'mini.css', 'icons.svg', 'icon.png', 'music.png']);
+  const appAssetNames = new Set(['keybindings.js', 'library-tree.js', 'home-view.js', 'library-search.js', 'tree-view.js', 'parent-picker.js', 'index.html', 'entry-view.js', 'app/01-core.js', 'app/01-popup.js', 'app/02-add.js', 'app/03-downloads.js', 'app/04-settings.js', 'app/05-transfer.js', 'app/05-bulk.js', 'app/05-insights.js', 'app/06-navigation-menus.js', 'app/07-list-view.js', 'app.js', 'style.css', 'local.html', 'local.js', 'preview.js', 'transport-model.js', 'playlist-reader.js', 'queue-follow.js', 'queue-drag.js', 'list-artwork.js', 'browse.html', 'browse.js', 'browse.css', 'mini.html', 'mini.js', 'mini.css', 'icons.svg', 'icon.png', 'music.png']);
   protocol.handle('favecus', async request => {
     const url = new URL(request.url);
     // Web Audio で読み取れるよう再生画面と同一オリジンでも同じ検証を通す。
@@ -1029,10 +1066,17 @@ async function Start() {
     try { biliSession.preconnect({ url, numSockets: 1 }); } catch {}
   }
   biliAccount = new BilibiliAccount((...args) => biliSession.fetch(...args));
+  // 動画・音声の配信からの取得は、部分取得（1枚絵の判別・サムネイルの場面）も含めて、すべてこれを使う。
+  // net.fetch は、別のサイトのページを Referer に付けた要求を、送る前に断る（ERR_BLOCKED_BY_CLIENT）ため使えない。
+  const mediaFetch = DownloadFetch(biliSession);
+  const PartFailed = phase => error => DownloadDiagnosticLog({ at: new Date().toISOString(), ...DownloadDiagnostic(error, phase) });
   stillImageCache = new StillImageCache(path.join(app.getPath('userData'), 'still-image-cache.json'));
+  thumbnailPicker = new ThumbnailPicker({ ffmpeg });
+  sharedCovers = new SharedCoverStore(path.join(app.getPath('userData'), 'shared-covers.json'), { records: () => offline?.records.values() || [], songs: () => store.data.playlists.flatMap(list => list.entries), aliases: () => store.data.videoAliases });
+  coverBatch = new CoverBatch(() => sync?.ScheduleExtras());
   let lastDownloadStatus = null;
-  offline = new OfflineLibrary({ directory: path.join(process.env.FAVECUS_INSTALL_ROOT || (app.isPackaged ? path.dirname(app.getPath('exe')) : app.getAppPath()), 'downloads'), previousDirectories: process.env.FAVECUS_INSTALL_ROOT ? PreviousInstallRoots(process.env.FAVECUS_INSTALL_ROOT).map(p => path.join(p, 'downloads')) : [], settingsFile: path.join(app.getPath('userData'), 'download-settings.json'), fetch: DownloadFetch(biliSession), ffmpeg, libraryData: () => store.data, referenceData: () => WithTrashedEntries(store.SavedData()), identify: RememberVideo, diagnostic: DownloadDiagnosticLog, stillImageCache, detectStillImage: ({ plan, signal }) => DetectStillImageVideo({ fetch: (...args) => net.fetch(...args), ffmpeg, stream: plan.probeVideo, duration: plan.duration || 0, referer: plan.url, signal }), prepareAudio: file => { savedAudioPaths.add(path.resolve(file)); return loudness.GainFor(file); }, improveCover: ({ plan, record, file, coverData, signal }) => ImproveDownloadedThumbnail({ fetch: (...args) => net.fetch(...args), ffmpeg, analyze: data => AnalyzeImage(data, nativeImage), image: coverData, file, kind: plan.kind, height: plan.height || record.height || 0, duration: record.duration || plan.duration || 0, thumbnailVideo: plan.thumbnailVideo || null, referer: plan.url, signal }), changed: value => {
-    if (value.available && !offline.controller) void PrepareSavedAudio().catch(() => {});
+  offline = new OfflineLibrary({ directory: path.join(process.env.FAVECUS_INSTALL_ROOT || (app.isPackaged ? path.dirname(app.getPath('exe')) : app.getAppPath()), 'downloads'), previousDirectories: process.env.FAVECUS_INSTALL_ROOT ? PreviousInstallRoots(process.env.FAVECUS_INSTALL_ROOT).map(p => path.join(p, 'downloads')) : [], settingsFile: path.join(app.getPath('userData'), 'download-settings.json'), fetch: mediaFetch, ffmpeg, libraryData: () => store.data, referenceData: () => WithTrashedEntries(store.SavedData()), listedData: () => store.SavedData(), identify: RememberVideo, diagnostic: DownloadDiagnosticLog, stillImageCache, detectStillImage: ({ plan, signal }) => DetectStillImageVideo({ fetch: mediaFetch, report: PartFailed('probe'), ffmpeg, stream: plan.probeVideo, duration: plan.duration || 0, referer: plan.url, signal }), prepareAudio: file => { savedAudioPaths.add(path.resolve(file)); return loudness.GainFor(file); }, improveCover: ({ plan, record, file, coverData, signal }) => { coverBatch.Add(); return ImproveDownloadedThumbnail({ fetch: mediaFetch, shared: sharedCovers.For(record), report: PartFailed('scene'), ffmpeg, pick: request => thumbnailPicker.Pick(request), same: (...args) => thumbnailPicker.Same(...args), image: coverData, official: IsOfficialCover(record), file, kind: plan.kind, height: plan.height || record.height || 0, duration: record.duration || plan.duration || 0, thumbnailVideo: plan.thumbnailVideo || null, probeVideo: plan.probeVideo || null, refused: plan.scenesOff === true, referer: plan.url, signal }); }, changed: value => {
+    if (value.available && !offline.controller) { void PrepareSavedAudio().catch(() => {}); if (!isSmoke) thumbnailRefresh?.Start(5000); }
     Emit('downloads', value);
     const status = value?.job?.status || null;
     if (status !== lastDownloadStatus) {
@@ -1056,7 +1100,18 @@ async function Start() {
     const page = data?.pages?.find(p => p.page === entry.part) || data?.pages?.[entry.part - 1];
     return data?.pages?.length > 1 ? page?.part || data?.title : data?.title;
   } });
-  thumbnails = new Thumbnails(biliAccount, (...args) => net.fetch(...args), ffmpeg, store.media, { resize: data => SmallImage(data, nativeImage), flat: data => FlatImage(data, nativeImage), score: data => ScoreImage(data, nativeImage), analyze: data => AnalyzeImage(data, nativeImage) });
+  thumbnails = new Thumbnails(biliAccount, (...args) => net.fetch(...args), ffmpeg, store.media, { resize: data => SmallImage(data, nativeImage), picker: thumbnailPicker, picks: new ScenePicks(path.join(app.getPath('userData'), 'scene-picks.json')) });
+  const sceneSource = new BilibiliDownloadSource(mediaFetch);
+  thumbnailRefresh = new ThumbnailRefresh({
+    library: offline, pick: request => thumbnailPicker.Pick(request), extract: (file, seconds, crop) => SceneImage(ffmpeg, file, seconds, { crop }),
+    details: id => biliAccount.Details(id), loadImage: url => RemoteImage((...args) => net.fetch(...args), url),
+    sharp: async ({ record, details, seconds, crop, reference, signal }) => {
+      const stream = await sceneSource.SceneStream(record.url, signal, details);
+      if (!stream || stream.height <= (Number(record.height) || 0)) return null;
+      return SharpScene({ fetch: mediaFetch, ffmpeg, same: (...args) => thumbnailPicker.Same(...args), stream, seconds, crop, reference, referer: record.url, signal });
+    }, report: PartFailed('scene'), changed: ThumbnailReplaced,
+    shared: record => sharedCovers.For(record), decided: end => { if (end) coverBatch.Flush(); else coverBatch.Add(); }, ready: () => sync.Idle()
+  });
   session.defaultSession.setPermissionRequestHandler((_c, permission, callback) => callback(permission === 'fullscreen'));
   session.defaultSession.setPermissionCheckHandler((_c, permission, origin) => permission === 'fullscreen' || (permission === 'media' && origin === 'favecus://app')); // 出力デバイスの名前の確認だけ（自分のページのみ。マイク・カメラの要求は、許可しない）
   Menu.setApplicationMenu(null);
@@ -1154,7 +1209,7 @@ async function Start() {
   require('./main/ipc-system.cjs')(ctx);
   await win.loadURL('favecus://app/index.html'); await Configure();
   sync.Start();
-  if (!isSmoke) ScheduleAutoDownload('startup', 3000);
+  if (!isSmoke) { ScheduleAutoDownload('startup', 3000); thumbnailRefresh.Start(45000); }
   if (store.warning) Notify(store.warning);
   if (taskbarWarning) Notify(taskbarWarning);
   presenceTimer = setInterval(() => { if (store?.data.settings.discordEnabled && playback) UpdatePresence(); }, 5000); presenceTimer.unref();
@@ -1194,7 +1249,7 @@ app.on('before-quit', () => {
   if (presenceTimer) { if (typeof clearInterval === 'function') clearInterval(presenceTimer); presenceTimer = null; }
   if (autoDownloadTimer) { clearTimeout(autoDownloadTimer); autoDownloadTimer = null; }
   mediaKeys?.Dispose(); mediaKeys = null;
-  loudness?.Dispose();
+  loudness?.Dispose(); coverBatch?.Dispose(); thumbnailRefresh?.Close(); thumbnailPicker?.Close();
   resumeStore?.Flush(); playTimeStore?.Flush(); loadRequest++; sync?.Dispose(); offline?.CancelEstimate();
   if (volumeSaveTimer) { clearTimeout(volumeSaveTimer); volumeSaveTimer = null; try { store?.PersistVolume(); } catch {} }
   CloseView(); for (const view of retiredPlayers.keys()) DisposePlayer(view); offline?.cleanup.Dispose();

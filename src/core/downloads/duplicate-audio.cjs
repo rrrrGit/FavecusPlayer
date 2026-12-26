@@ -50,7 +50,7 @@ function FormatBytes(bytes) {
   return bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(2)} GB` : `${(bytes / 1048576).toFixed(1)} MB`;
 }
 
-async function OrganizeAudio(library, confirm, verify = VerifyVideoMedia) {
+async function Organize(library, confirm, verify) {
   const cleanup = library.cleanup, directory = library.directory;
   const busy = () => !cleanup.enabled || cleanup.disposed || library.controller || library.importing ||
     library.indexError || library.directory !== directory || library.migrationDone;
@@ -83,5 +83,11 @@ async function OrganizeAudio(library, confirm, verify = VerifyVideoMedia) {
   }
   if (removed) { library.ScheduleCleanup(); library.Notify(true); }
   return '整理対象に登録 ' + removed + '件（約' + FormatBytes(freedBytes) + '削減）、見送り ' + (candidates.length - removed) + '件';
+}
+// 整理の間は、サムネイルの選び直し（thumbnail-refresh.cjs）を待たせる。記録が途中で変わると、その曲の整理が見送りになるため。
+async function OrganizeAudio(library, confirm, verify = VerifyVideoMedia) {
+  if (library.organizing) throw new Error('重複音声を整理しています。');
+  library.organizing = true;
+  try { return await Organize(library, confirm, verify); } finally { library.organizing = false; }
 }
 module.exports = { OrganizeAudio, AudioHash, VerifyVideoMedia, DuplicateAudioCandidates, DuplicateAudioSummary };

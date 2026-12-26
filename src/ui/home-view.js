@@ -26,16 +26,6 @@
     });
     return { path: trail.map(p => ({ id: p.id, name: p.name })), page, pages, total: ids.length, cards };
   }
-  function Cleanup(box) {
-    if (!box) return;
-    const doc = box.ownerDocument || document;
-    if (box.__homeMenuClose) { doc.removeEventListener?.('pointerdown', box.__homeMenuClose, true); box.__homeMenuClose = null; }
-    if (box.__homeMenuKey) { doc.removeEventListener?.('keydown', box.__homeMenuKey, true); box.__homeMenuKey = null; }
-    box.__homeCloseNow = null;
-  }
-  function CloseMenu(box) {
-    if (box?.__homeCloseNow) box.__homeCloseNow(false);
-  }
   function Render(box, data, options) {
     const view = Page(data, options), path = view.path.map(p => p.id), doc = box.ownerDocument || document;
     const el = (tag, cls, text) => { const n = doc.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
@@ -57,35 +47,12 @@
     nav.classList.toggle('hidden', !view.path.length);
     const header = el('div', 'home-heading'), copy = el('div');
     const title = el('h1', '', view.path.at(-1)?.name || 'マイプレイリスト'); title.tabIndex = -1;
-    const registered = data.playlists.reduce((n, p) => n + p.entries.length, 0);
-    copy.append(title, el('p', '', `${data.playlists.length} リスト · ${registered} 曲の登録 · ${view.total} ${path.length ? '子リスト' : '最上位リスト'}`));
-    const tools = el('div', 'home-tools');
+    copy.append(title);
+    const tools = el('div', 'home-tools'), sort = button('並べ替え', 'button secondary', () => options.onSort(sort)), create = button('＋ プレイリストを作成', 'button primary', () => options.onCreate(path.at(-1) || null, create));
     if (path.length) tools.append(button('このリストを開く', 'button secondary', () => options.onOpen(path.at(-1))));
-    tools.append(button('並べ替え', 'button secondary', options.onSort), button('＋ プレイリストを作成', 'button primary', () => options.onCreate(path.at(-1) || null)));
+    tools.append(sort, create);
     header.append(copy, tools); box.append(nav, header);
     const grid = el('div', 'home-grid'); grid.setAttribute('aria-label', 'プレイリストのカード');
-    // 三点メニューは同時に1つだけ。外側のクリックとEscで閉じる（再描画のたびに登録し直す）。
-    Cleanup(box);
-    let openMenu = null;
-    const closeMenu = (restoreFocus = false) => {
-      if (!openMenu) return;
-      const { menu, trigger } = openMenu; openMenu = null; menu.hidden = true; trigger.setAttribute('aria-expanded', 'false'); trigger.closest('.home-card')?.classList.remove('menu-open');
-      if (restoreFocus) trigger.focus?.();
-    };
-    box.__homeCloseNow = closeMenu;
-    box.__homeMenuClose = event => { if (openMenu && !openMenu.menu.contains(event.target) && event.target !== openMenu.trigger) closeMenu(); };
-    box.__homeMenuKey = event => {
-      if (!openMenu || doc.getElementById?.('modal')?.open) return;
-      if (event.key === 'Escape') { event.preventDefault?.(); closeMenu(true); }
-      else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        const items = [...openMenu.menu.children].filter(n => !n.disabled);
-        if (!items.length) return;
-        event.preventDefault?.();
-        const at = items.indexOf(doc.activeElement);
-        items[(at + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus?.();
-      }
-    };
-    doc.addEventListener?.('pointerdown', box.__homeMenuClose, true); doc.addEventListener?.('keydown', box.__homeMenuKey, true);
     for (const card of view.cards) {
       const article = el('article', 'home-card'); article.dataset.playlistId = card.id;
       const media = el('div', 'home-card-media');
@@ -94,47 +61,29 @@
       const image = el('img', 'home-cover'); image.src = 'music.png'; image.alt = ''; image.draggable = false;
       if (card.cover && options.artwork) options.artwork.Add(image, card.cover.playlistId, card.cover.entryId);
       open.append(image);
-      // 左上：全体再生に含める（外している間は「全体オフ」表示で状態が一目で分かるようにする）
-      const property = el('label', 'home-card-check' + (card.includeInAll ? '' : ' is-excluded')), check = el('input'); check.type = 'checkbox'; check.checked = card.includeInAll;
-      check.setAttribute('aria-label', `${card.name}を全体再生に含める`); property.title = card.includeInAll ? '全体再生に含める（クリックで除外）' : '全体再生から除外中（クリックで含める）';
-      const mark = el('span', 'home-card-check-mark', card.includeInAll ? '✓' : '全体オフ');
-      check.onchange = () => {
-        property.classList.toggle('is-excluded', !check.checked);
-        mark.textContent = check.checked ? '✓' : '全体オフ';
-        property.title = check.checked ? '全体再生に含める（クリックで除外）' : '全体再生から除外中（クリックで含める）';
-        return options.onInclude(card.id, check.checked);
-      };
-      property.append(check, mark);
+      // 左上：全体再生から外しているときだけ、印を出す（切り替えは「⋮」の「編集」から）
+      const excluded = card.includeInAll ? null : el('span', 'home-card-excluded', '全体再生に含めない');
       // 右下：再生
       const play = button('▶', 'home-card-play', () => options.onPlay(card.id), `${card.name}を再生`); play.disabled = !card.count; play.hidden = !card.count;
-      // 右上：三点メニュー（再生・シャッフル再生・子リストを見る）
-      const trigger = button('⋮', 'home-card-more', () => {
-        if (openMenu?.trigger === trigger) { closeMenu(); return; }
-        closeMenu(); menu.hidden = false; trigger.setAttribute('aria-expanded', 'true'); article.classList.add('menu-open'); openMenu = { menu, trigger };
-        [...menu.children].find(n => !n.disabled)?.focus?.();
-      }, `${card.name}のその他の操作`);
-      trigger.setAttribute('aria-haspopup', 'menu'); trigger.setAttribute('aria-expanded', 'false');
-      const menu = el('div', 'home-card-menu'); menu.setAttribute('role', 'menu'); menu.hidden = true;
-      const item = (label, action, disabled) => { const n = button(label, 'popup-item', () => { closeMenu(); action(); }, `${card.name}：${label}`); n.setAttribute('role', 'menuitem'); n.disabled = !!disabled; return n; };
-      menu.append(item('再生', () => options.onPlay(card.id), !card.count), item('シャッフル再生', () => options.onShuffle?.(card.id), !card.count || !options.onShuffle),
-        item('子リストを見る', () => options.onNavigate([...path, card.id], 0), !card.childCount));
-      media.append(open, property, play, trigger, menu);
+      // 右上：「⋮」のメニュー
+      const children = () => options.onNavigate([...path, card.id], 0);
+      const more = button('⋮', 'home-card-more', () => options.onMenu(card, more, children), `${card.name}の操作`); more.setAttribute('aria-haspopup', 'menu'); more.setAttribute('aria-expanded', 'false');
+      media.append(open, ...(excluded ? [excluded] : []), play, more);
       const title = button(card.name, 'home-card-title', () => options.onOpen(card.id), `${card.name}を開く`);
-      const count = el('p', 'home-card-count', `${card.count} 曲${card.childCount ? '（子孫を含む）' : ''}`);
-      count.title = `このリスト自身は${card.ownCount}曲。共有する子リストは一度だけ数えます。`;
-      article.append(media, title, count);
-      if (card.childCount) article.append(button(`子リスト ${card.childCount} ›`, 'home-children', () => options.onNavigate([...path, card.id], 0), `${card.name}の子リストを表示`));
+      const line = el('div', 'home-card-line'); line.append(el('span', 'home-card-count', `${card.count}曲`));
+      if (card.childCount) line.append(button(`${card.childCount}リスト ›`, 'home-children', children, `${card.name}の中のリストを見る`));
+      article.append(media, title, line);
       grid.append(article);
     }
-    if (!view.total) grid.append(el('p', 'home-empty', path.length ? '子プレイリストはありません。上のボタンからこのリストを開けます。' : 'プレイリストを作成すると、ここに表示されます。'));
+    if (!view.total) grid.append(el('p', 'home-empty', path.length ? '中にリストはありません。' : 'プレイリストがありません。'));
     const pager = el('div', 'home-pager'); pager.setAttribute('aria-label', 'プレイリストのページ');
     const previous = button('← 前へ', 'button secondary', () => options.onNavigate(path, view.page - 1)); previous.disabled = view.page === 0;
     const next = button('次へ →', 'button secondary', () => options.onNavigate(path, view.page + 1)); next.disabled = view.page + 1 >= view.pages;
-    const status = el('span', 'home-page-status', `${view.total ? view.page * PAGE_SIZE + 1 : 0}–${Math.min(view.total, (view.page + 1) * PAGE_SIZE)} / ${view.total} リスト · ${view.page + 1} / ${view.pages} ページ`);
-    status.setAttribute('role', 'status'); pager.append(previous, status, next); box.append(grid, pager);
+    const status = el('span', 'home-page-status', `${view.page + 1} / ${view.pages}ページ`);
+    status.setAttribute('role', 'status'); pager.append(previous, status, next); box.append(grid); if (view.pages > 1) box.append(pager);
     return view;
   }
-  const api = { PAGE_SIZE, Page, Render, Cleanup, CloseMenu };
+  const api = { PAGE_SIZE, Page, Render };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.FavecusHome = api;
 })(globalThis);

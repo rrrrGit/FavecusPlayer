@@ -207,18 +207,16 @@ final class PlayHistoryStore: ObservableObject {
         }
     }
 
-    func clear() {
-        enqueue { [self] in await clearSerialized() }
-    }
-
-    func clearAndWait() async {
+    /// 戻り値：履歴を消して保存できたとき true。
+    @discardableResult
+    func clear() async -> Bool {
         await serialized { [self] in await clearSerialized() }
     }
 
-    private func clearSerialized() async {
+    private func clearSerialized() async -> Bool {
         guard let reply = try? await core.callAsync("HistoryClear", Self.json(["text": text, "now": Self.nowMs()])),
-              let object = try? Self.object(reply), let next = object["text"] as? String else { return }
-        guard persist(next) else { return }
+              let object = try? Self.object(reply), let next = object["text"] as? String else { return false }
+        guard persist(next) else { return false }
         text = next
         dirty.removeAll()
         touched.removeAll()
@@ -226,6 +224,7 @@ final class PlayHistoryStore: ObservableObject {
         if inFlightCleared { touchedCleared = true }
         revision += 1
         onChange?()
+        return true
     }
 
     // MARK: 同期（sync-counts.cjs の history アダプター）

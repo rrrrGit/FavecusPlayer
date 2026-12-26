@@ -20,12 +20,9 @@ struct MiniPlayerBar: View {
                 MiniPlayerProgressBar(progress: player.progress)
                 HStack(spacing: 12) {
                     ArtworkTile(image: image(for: current), side: 64)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(current.title).font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.text).lineLimit(1)
-                        if player.isPreparing { Text("取得中…").font(.system(size: 10)).foregroundStyle(Theme.muted) }
-                    }
+                    Text(current.title).font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.text).lineLimit(1)
                     Spacer(minLength: 0)
-                    if player.isPreparing { ProgressView().controlSize(.small) }
+                    if player.isPreparing { ProgressView().controlSize(.small).accessibilityLabel("読み込み中") }
                     Button { player.toggle() } label: {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 16)).foregroundStyle(Theme.accentText)
                             .frame(width: 38, height: 38).background(Circle().fill(Theme.mainControl))

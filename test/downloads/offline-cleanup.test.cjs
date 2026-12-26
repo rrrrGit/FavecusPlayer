@@ -149,6 +149,15 @@ test('quality replacement persists retired paths and keeps an old reader and the
   h.library.FlushCleanup(); assert.ok(fs.existsSync(h.library.ResolvePath(old.file))); release(); h.library.FlushCleanup();
   assert.equal(fs.existsSync(h.library.ResolvePath(old.file)), false); assert.equal(h.library.File(current.token).file, current.file); assert.ok(h.library.Cover(current.token));
 });
+test('画像を1枚差し替えたあとの整理は、ほかの曲のファイルを確かめ直さない', t => {
+  const h = Fixture(t), records = Array.from({ length: 12 }, (_, n) => { h.add(`av${500 + n}`); return h.seed(`av${500 + n}`); }), old = records[3];
+  const next = `${path.posix.dirname(old.file)}/cover-next.png`; fs.writeFileSync(h.library.ResolvePath(next), image);
+  h.library.CommitRecord({ ...old, thumbnail: { file: next, bytes: image.length } });
+  const checked = [], file = h.library.File.bind(h.library); h.library.File = token => { checked.push(token); return file(token); };
+  h.library.FlushCleanup();
+  assert.deepEqual([...new Set(checked)], [old.token]); assert.equal(h.library.cleanupRecords.length, 0);
+  assert.equal(fs.existsSync(h.library.ResolvePath(old.thumbnail.file)), false); assert.ok(h.library.Cover(old.token)); assert.equal(h.library.records.size, 12);
+});
 test('locked files leave a durable deletion record and are retried after restart', t => {
   const h = Fixture(t), record = h.seed(), unlink = fs.unlinkSync;
   const mock = t.mock.method(fs, 'unlinkSync', file => { if (file === h.library.ResolvePath(record.file)) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return unlink(file); });
@@ -234,4 +243,42 @@ for (const mode of ['reuse', 'fallback', 'failure']) test('動画保存の音声
   h.library.Start([entry], { kind: 'audio' }); await h.library.done;
   assert.equal(h.library.job.skipped, 1);
   assert.equal(h.library.records.size, 1);
+});
+test('どのリストにもない保存データを数え、確認したときだけ、使用中と管理外のファイルを残して整理する', async t => {
+  const h = Fixture(t), lib = h.library, entry = h.add();
+  const kept = h.seed(), playing = h.seed('av456'), unused = Array.from({ length: 130 }, (_, i) => h.seed(`av${1000 + i}`, i % 2 ? 'audio' : 'video'));
+  const foreign = path.join(lib.directory, 'media', 'my-own.mp4'); fs.writeFileSync(foreign, 'mine');
+  const release = lib.Pin(playing), each = 5 + image.length;
+  assert.deepEqual(lib.UnusedSummary(), { count: 131, bytes: 131 * each, held: 1 });
+  assert.equal(await lib.OrganizeUnused(async () => false), null);
+  assert.ok(lib.File(unused[0].token), '確認で取り消したら何も消さない');
+  const result = await lib.OrganizeUnused(async info => { assert.equal(info.count, 131); return true; });
+  assert.deepEqual(result, { count: 1, bytes: each, held: 1, removed: 130, freed: 130 * each });
+  for (const record of unused) { assert.equal(lib.File(record.token), null); assert.equal(fs.existsSync(lib.ResolvePath(record.file)), false); }
+  assert.ok(lib.File(kept.token)); assert.ok(lib.File(playing.token)); assert.equal(fs.readFileSync(foreign, 'utf8'), 'mine');
+  release(); assert.equal((await lib.OrganizeUnused(async () => true)).count, 0); assert.equal(fs.existsSync(lib.ResolvePath(playing.file)), false);
+  assert.equal((await lib.OrganizeUnused(() => assert.fail('対象がなければ確認を出さない'))).removed, 0);
+  assert.ok(entry);
+});
+test('自動の整理は「最近削除」の曲の保存データを残し、手動の整理では件数を確認して削除する', async t => {
+  let h, trashed = [];
+  const withTrash = () => { const data = h.store.SavedData(); return data && { ...data, playlists: data.playlists.map((p, i) => i ? p : { ...p, entries: [...p.entries, ...trashed] }) }; };
+  h = Fixture(t, { referenceData: () => withTrash(), listedData: () => h.store.SavedData() });
+  const removed = h.add(), kept = h.add('av456'), many = Array.from({ length: 120 }, (_, i) => h.seed(`av${2000 + i}`));
+  trashed = [removed, ...many.map(r => ({ type: 'bilibili', url: r.url }))];
+  const old = h.seed(), used = h.seed('av456');
+  h.remove(removed); h.library.FlushCleanup();
+  assert.ok(h.library.File(old.token), '自動の整理では残す');
+  assert.equal(h.library.UnusedSummary().count, 121);
+  assert.equal((await h.library.OrganizeUnused(async () => true)).removed, 121);
+  assert.equal(h.library.records.size, 1); assert.ok(h.library.File(used.token)); assert.ok(kept);
+  assert.equal(h.library.cleanup.listedOnly, false);
+});
+test('曲の一覧を確認できないとき・保存中は、参照のない保存データの整理を断る', async t => {
+  const h = Fixture(t, { referenceData: () => null }); h.seed();
+  assert.throws(() => h.library.UnusedSummary(), /曲の一覧を確認できない/);
+  await assert.rejects(h.library.OrganizeUnused(async () => true), /曲の一覧を確認できない/);
+  const busy = Fixture(t), record = busy.seed(); busy.library.controller = new AbortController();
+  await assert.rejects(busy.library.OrganizeUnused(async () => true), /終わってから/); busy.library.controller = null;
+  assert.ok(busy.library.File(record.token));
 });

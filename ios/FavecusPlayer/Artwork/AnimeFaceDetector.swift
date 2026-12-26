@@ -1,8 +1,7 @@
-import CoreGraphics
 import Foundation
 
 /// PC版（src/core/media/anime-face.cjs）と同一の lbpcascade_animeface.json（MIT）および同一アルゴリズムで
-/// アニメ顔検出・中央1:1ジャケット保護・顔スコア／焦点計算を行う純Swift実装。
+/// アニメ顔検出・顔の点数の計算を行う純Swift実装。
 enum AnimeFaceDetector {
     struct Face: Equatable, Sendable {
         var x: Double
@@ -57,8 +56,6 @@ enum AnimeFaceDetector {
 
     private static let cachedCascade: Cascade? = loadCascade()
 
-    static var isAvailable: Bool { cachedCascade != nil }
-
     private static func loadCascade() -> Cascade? {
         let bundles = [Bundle.main] + Bundle.allBundles
         let url = bundles.compactMap { $0.url(forResource: "lbpcascade_animeface", withExtension: "json") }.first
@@ -96,31 +93,6 @@ enum AnimeFaceDetector {
             return Stage(threshold: rs.threshold, count: count, fIdx: fIdx, l0: l0, l1: l1, subs: subs)
         }
         return Cascade(width: raw.w, height: raw.h, fx: fx, fy: fy, fw: fw, fh: fh, stages: stages)
-    }
-
-    /// CGImage を長辺 maxSide 以下に縮小し RGBA 配列を返す（R, G, B, A の順）。
-    static func renderRGBA(cgImage: CGImage, maxSide: Int = 320) -> (rgba: [UInt8], width: Int, height: Int)? {
-        let longest = max(cgImage.width, cgImage.height)
-        guard longest > 0 else { return nil }
-        let scale = min(Double(maxSide) / Double(longest), 1.0)
-        let width = max(4, Int((Double(cgImage.width) * scale).rounded()))
-        let height = max(4, Int((Double(cgImage.height) * scale).rounded()))
-        var rgba = [UInt8](repeating: 0, count: width * height * 4)
-        let ok = rgba.withUnsafeMutableBytes { buffer -> Bool in
-            guard let ctx = CGContext(
-                data: buffer.baseAddress,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: width * 4,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else { return false }
-            ctx.interpolationQuality = .medium
-            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        return ok ? (rgba, width, height) : nil
     }
 
     /// RGBA バッファからアニメ顔を検出し、鮮明度計測＋誤検出フィルタ後の顔配列を返す。
@@ -233,69 +205,6 @@ enum AnimeFaceDetector {
         )
     }
 
-    static func detectFaces(in cgImage: CGImage) -> [Face] {
-        guard let rendered = renderRGBA(cgImage: cgImage, maxSide: 320) else { return [] }
-        return detectFaces(rgba: rendered.rgba, width: rendered.width, height: rendered.height)
-    }
-
-    /// 16:9 横長画像の中央 1:1 ジャケット＋左右ぼかし／単色帯（ピラーボックス）構図を判定する。
-    static func detectCenterPillarbox(rgba: [UInt8], width: Int, height: Int) -> Bool {
-        guard Double(width) > Double(height) * 1.15, height >= 24, rgba.count >= width * height * 4 else { return false }
-        let count = width * height
-        var luma = [Double](repeating: 0, count: count)
-        for i in 0..<count {
-            let o = i * 4
-            luma[i] = 0.299 * Double(rgba[o]) + 0.587 * Double(rgba[o + 1]) + 0.114 * Double(rgba[o + 2])
-        }
-        let side = height
-        let xL = Int((Double(width - side) / 2.0).rounded())
-        let xR = xL + side
-        let y0 = Int(floor(Double(height) * 0.12))
-        let y1 = Int(floor(Double(height) * 0.88))
-        func colGrad(_ x: Int) -> Double {
-            var s = 0.0, c = 0
-            for y in y0..<y1 {
-                s += abs(luma[y * width + x] - luma[y * width + x - 1])
-                c += 1
-            }
-            return c > 0 ? s / Double(c) : 0
-        }
-        let tol = max(2, Int((Double(width) * 0.015).rounded()))
-        var bestL = 0.0, bestR = 0.0
-        for d in -tol...tol {
-            if xL + d >= 2 && xL + d < width - 2 { bestL = max(bestL, colGrad(xL + d)) }
-            if xR + d >= 2 && xR + d < width - 2 { bestR = max(bestR, colGrad(xR + d)) }
-        }
-        var bgGrad = 0.0, bgCnt = 0
-        if width > 4 {
-            for x in 2..<(width - 2) {
-                if abs(x - xL) <= tol + 1 || abs(x - xR) <= tol + 1 { continue }
-                bgGrad += colGrad(x)
-                bgCnt += 1
-            }
-        }
-        let avgColGrad = bgCnt > 0 ? bgGrad / Double(bgCnt) : 1.0
-        let seamRatioL = bestL / max(1.0, avgColGrad)
-        let seamRatioR = bestR / max(1.0, avgColGrad)
-
-        let sy0 = Int(floor(Double(height) * 0.10)), sy1 = Int(floor(Double(height) * 0.90))
-        var lSharp = 0.0, cSharp = 0.0, rSharp = 0.0
-        var lc = 0, cc = 0, rc = 0
-        for y in sy0..<sy1 {
-            for x in 2..<(width - 2) {
-                let g = abs(luma[y * width + x + 1] - luma[y * width + x]) + abs(luma[(y + 1) * width + x] - luma[y * width + x])
-                if x < xL - tol - 1 { lSharp += g; lc += 1 }
-                else if x >= xL + tol + 2 && x < xR - tol - 2 { cSharp += g; cc += 1 }
-                else if x >= xR + tol + 1 { rSharp += g; rc += 1 }
-            }
-        }
-        let sideRatioL = (lc > 0 && cc > 0) ? (lSharp / Double(lc)) / max(0.5, cSharp / Double(cc)) : 1.0
-        let sideRatioR = (rc > 0 && cc > 0) ? (rSharp / Double(rc)) / max(0.5, cSharp / Double(cc)) : 1.0
-        let hasSeams = seamRatioL >= 1.8 && seamRatioR >= 1.8
-        let blurredSides = sideRatioL < 0.62 && sideRatioR < 0.62
-        return (hasSeams && sideRatioL < 0.85 && sideRatioR < 0.85) || blurredSides
-    }
-
     static func faceBonus(for faces: [Face]) -> Double {
         guard !faces.isEmpty else { return 0 }
         var best = 0.0
@@ -304,7 +213,7 @@ enum AnimeFaceDetector {
                 ? min(16.0, max(0.0, (f.width - 0.04) * 54.0))
                 : max(9.0, 16.0 - (f.width - 0.34) * 80.0)
             let confBonus = min(15.0, log2(Double(max(1, f.neighbors))) * 2.5)
-            // 1:1切り抜きは中央固定のため、中央枠（x:0.22〜0.78）に収まる顔を優遇し端で見切れる顔を減点する。
+            // 中央寄り（x:0.22〜0.78）の顔を優遇し、端で見切れる顔を減点する。
             let dx = abs(f.cx - 0.5)
             let centerWeight: Double = dx <= 0.24 ? 1.10 : (dx <= 0.32 ? 1.0 : 0.70)
             var total = (35.0 + sizeBonus + confBonus) * f.clarity * centerWeight
@@ -312,43 +221,6 @@ enum AnimeFaceDetector {
             if total > best { best = total }
         }
         return best
-    }
-
-    static func faceFocus(for faces: [Face], imgWidth: Int, imgHeight: Int) -> ArtworkFocus? {
-        guard !faces.isEmpty, imgWidth > 0, imgHeight > 0 else { return nil }
-        let side = Double(min(imgWidth, imgHeight))
-        let cropRatioX = side / Double(imgWidth)
-        let cropRatioY = side / Double(imgHeight)
-
-        var minX = 1.0, maxX = 0.0, minY = 1.0, maxY = 0.0
-        var sumW = 0.0, sumCx = 0.0, sumCy = 0.0
-        var primary = faces[0], primaryScore = -1.0
-
-        for f in faces {
-            if f.x < minX { minX = f.x }
-            if f.x + f.width > maxX { maxX = f.x + f.width }
-            if f.y < minY { minY = f.y }
-            if f.y + f.height > maxY { maxY = f.y + f.height }
-            let weight = sqrt(max(0.001, f.areaRatio)) * (1.0 + min(4.0, log2(Double(f.neighbors + 1)))) * f.clarity
-            let score = weight * (1.0 - abs(f.cx - 0.5) * 0.4)
-            sumW += weight
-            sumCx += f.cx * weight
-            sumCy += min(0.85, f.cy + f.height * 0.15) * weight
-            if score > primaryScore { primaryScore = score; primary = f }
-        }
-
-        var fx: Double
-        var fy: Double
-        if maxX - minX <= cropRatioX * 0.94 && maxY - minY <= cropRatioY * 0.94 && sumW > 0 {
-            fx = sumCx / sumW
-            fy = sumCy / sumW
-        } else {
-            fx = primary.cx
-            fy = min(0.85, primary.cy + primary.height * 0.15)
-        }
-        if abs(fx - 0.5) < 0.05 { fx = 0.5 }
-        if abs(fy - 0.5) < 0.05 { fy = 0.5 }
-        return ArtworkFocus(x: min(0.95, max(0.05, fx)), y: min(0.95, max(0.05, fy)))
     }
 
     // MARK: 内部処理

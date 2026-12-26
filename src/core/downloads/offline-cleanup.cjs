@@ -49,7 +49,7 @@ function ValidateCleanup(library, input) {
   return input;
 }
 class OfflineCleanup {
-  constructor(library, referenceData) { this.library = library; this.referenceData = referenceData; this.enabled = typeof referenceData === 'function'; this.leases = new Map(); this.waiting = new Set(); }
+  constructor(library, referenceData, listedData = referenceData) { this.library = library; this.referenceData = referenceData; this.listedData = listedData; this.listedOnly = false; this.enabled = typeof referenceData === 'function'; this.leases = new Map(); this.waiting = new Set(); }
   RetireKey(record) { return `${record.token}\n${record.file}\n${record.thumbnail?.file || ''}`; }
   BuildRetireItem(record, reason = 'replaced') {
     const { path: _path, ...saved } = record, files = [];
@@ -71,10 +71,68 @@ class OfflineCleanup {
     let released = false;
     return () => { if (released) return; released = true; for (const file of paths) { const count = this.leases.get(file) - 1; if (count) this.leases.set(file, count); else this.leases.delete(file); } this.Request(); };
   }
-  References() {
+  // 自動の整理は「最近削除」の曲も参照中として残す（referenceData）。手動の整理は、いまリストにある曲だけを参照中とする（listedData）。
+  References(listed = this.listedOnly) {
+    if (listed) {
+      const data = this.listedData();
+      if (data !== this.listedSnapshot) { this.listedSnapshot = data; this.listed = ReferenceKeys(data); }
+      return this.listed || null;
+    }
     const data = this.referenceData();
     if (data !== this.referenceSnapshot) { this.referenceSnapshot = data; this.references = ReferenceKeys(data); }
     return this.references || null;
+  }
+  // どのリストの曲からも使われていない保存データ（まだ整理されていない削除待ちを含む）の件数と、実在するファイルの合計容量。
+  // 参照元や保存一覧を確認できないときは、理由を付けて投げる（0件と区別する）。
+  UnusedSummary() {
+    const library = this.library;
+    if (!this.enabled || this.disposed || library.indexError) throw new Error('保存データの一覧を確認できないため、整理できません。');
+    const references = this.References(true);
+    if (!references) throw new Error('曲の一覧を確認できないため、整理できません。');
+    const unused = [], used = new Set();
+    for (const record of library.records.values()) {
+      if (Referenced(record, references)) for (const name of [record.file, record.thumbnail?.file]) used.add(name);
+      else unused.push(record);
+    }
+    const files = new Set(); let count = 0, bytes = 0, held = 0;
+    const pending = library.cleanupRecords.filter(item => item.reason === 'replaced' || !Referenced(item.record, references)).map(item => item.record);
+    for (const record of [...unused, ...pending]) {
+      const names = [record.file, record.thumbnail?.file].filter(name => name && !used.has(name) && !files.has(name));
+      let found = false;
+      for (const name of names) {
+        files.add(name);
+        let stat; try { stat = Stamp(SafeFile(library, name)); } catch { continue; }
+        if (stat.missing || stat.blocked) continue;
+        found = true; bytes += stat.bytes;
+      }
+      if (found) { count++; if (this.Held(record)) held++; }
+    }
+    return { count, bytes, held };
+  }
+  // 自動の整理と同じ処理を、「最近削除」の曲の分も含めて、終わるまで続けて実行する。安全の確認も同じで、使用中・内容が変わったものは残る。
+  async OrganizeUnused(confirm) {
+    const library = this.library, directory = library.directory;
+    const check = () => {
+      if (library.controller || library.importing || library.migrationDone || this.running) throw new Error('保存・取り込みの処理が終わってから整理してください。');
+      if (library.directory !== directory) throw new Error('保存先が変わりました。もう一度お試しください。');
+    };
+    check();
+    const before = this.UnusedSummary();
+    if (!before.count) return { ...before, removed: 0, freed: 0 };
+    if (!await confirm(before)) return null;
+    check();
+    const mark = () => `${library.records.size}:${library.cleanupRecords.length}`;
+    this.listedOnly = true; // 続きの処理（Request）も含め、終わるまで同じ基準で判定する
+    try {
+      for (let continuing = false, previous = ''; ; continuing = true) {
+        previous = mark(); this.Flush(continuing);
+        await new Promise(resolve => setImmediate(resolve)); // 件数が多くても画面の応答を止めない
+        if (this.disposed || library.controller || library.importing || library.migrationDone || library.directory !== directory || mark() === previous) break;
+      }
+    } finally { this.listedOnly = false; }
+    if (this.disposed || library.directory !== directory) throw new Error('整理の途中で保存先が変わりました。もう一度お試しください。');
+    const after = this.UnusedSummary();
+    return { ...after, removed: Math.max(0, before.count - after.count), freed: Math.max(0, before.bytes - after.bytes) };
   }
   Held(record) { return [record.file, record.thumbnail?.file].filter(Boolean).some(name => this.leases.has(this.library.ResolvePath(name))); }
   Request(continuing = false) {
@@ -113,17 +171,21 @@ class OfflineCleanup {
       }
       if (planned) library.CommitRecords(records, { cleanup: pending });
       let pathsFor, used, replacementRecords, replacementReferences, replacements; const completed = new Set();
+      // 同じ曲・同じ形式の、使える保存データがほかにあるか。ファイルの確認は、該当する記録だけに行う（全記録を確かめると、曲数に応じて本体の処理が止まる）
+      const replaced = (record, kind, keyOf) => (replacements?.get(`${keyOf({ type: 'bilibili', url: record.url })}\n${kind}`) || []).some(token => library.File(token));
       for (const item of library.cleanupRecords.filter(item => !this.waiting.has(item)).slice(0, 100)) {
         const currentReferences = this.References(); if (!currentReferences) break;
         if (this.Held(item.record)) { this.waiting.add(item); continue; }
         const referenced = Referenced(item.record, currentReferences);
         if (referenced && (replacementRecords !== library.records || replacementReferences !== currentReferences)) {
-          replacementRecords = library.records; replacementReferences = currentReferences; replacements = new Set();
-          for (const record of library.records.values()) if (library.File(record.token)) for (const url of [record.url, ...(record.aliases || [])]) replacements.add(`${currentReferences.keyOf({ type: 'bilibili', url })}\n${record.kind}`);
+          replacementRecords = library.records; replacementReferences = currentReferences; replacements = new Map();
+          for (const record of library.records.values()) for (const url of [record.url, ...(record.aliases || [])]) {
+            const key = `${currentReferences.keyOf({ type: 'bilibili', url })}\n${record.kind}`;
+            if (replacements.has(key)) replacements.get(key).push(record.token); else replacements.set(key, [record.token]);
+          }
         }
-        const videoReplacesAudio = item.reason === 'replaced' && item.record.kind === 'audio' &&
-        replacements?.has(currentReferences.keyOf({ type: 'bilibili', url: item.record.url }) + '\nvideo');
-      if (referenced && !videoReplacesAudio && !replacements.has(`${currentReferences.keyOf({ type: 'bilibili', url: item.record.url })}\n${item.record.kind}`)) {
+        const videoReplacesAudio = item.reason === 'replaced' && item.record.kind === 'audio' && replaced(item.record, 'video', currentReferences.keyOf);
+        if (referenced && !videoReplacesAudio && !replaced(item.record, item.record.kind, currentReferences.keyOf)) {
           const file = SafeFile(library, item.record.file), stat = Stamp(file);
           const saved = item.files.find(value => value.file === item.record.file);
           if (!stat.missing && !stat.blocked && saved && !saved.missing && !saved.blocked && ['bytes', 'dev', 'ino', 'modified', 'changed'].every(key => stat[key] === saved[key])) {
