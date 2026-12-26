@@ -58,6 +58,7 @@ class Queue {
     const extras = [...this.extra].filter(x => this.catalog.has(x));
     for (const x of extras) valid.add(x);
     if (this.cleared && this.catalog.has(id)) valid.add(id);
+    if (entries.some(e => e.id === id)) valid.add(id); // 外した曲でも、戻って再生している間は残す
     if (!valid.has(id)) { this.Clear(); return null; }
     if (!!shuffle !== this.shuffle) {
       const seen = new Set([...cycle.seen].filter(x => valid.has(x))); seen.add(id);
@@ -73,10 +74,8 @@ class Queue {
       for (const [i, c] of this.cycles.entries()) {
         c.ids = c.ids.filter(x => valid.has(x));
         if (i < this.cycleIndex) continue;
-        const known = new Set(c.ids), added = this.Shuffled(available.filter(x => !known.has(x) && !c.seen.has(x)), available);
-        // 再生済みの区間を動かさず、新曲だけを未再生区間へ混ぜる。
-        const boundary = c.ids.reduce((last, x, at) => c.seen.has(x) ? at + 1 : last, 0);
-        for (const next of added) c.ids.splice(boundary + this.Index(c.ids.length - boundary + 1), 0, next);
+        const known = new Set(c.ids);
+        this.Mix(c, this.Shuffled(available.filter(x => !known.has(x) && !c.seen.has(x)), available));
       }
       this.cycles = this.cycles.filter(c => c === cycle || c.ids.length);
       this.cycleIndex = this.cycles.indexOf(cycle);
@@ -93,14 +92,26 @@ class Queue {
     this.DropStaleFuture();
     return id;
   }
+  // 再生済みの区間を動かさず、足す曲だけを未再生区間へ混ぜる。
+  Mix(cycle, added) {
+    const boundary = cycle.ids.reduce((last, x, at) => cycle.seen.has(x) ? at + 1 : last, 0);
+    for (const next of added) cycle.ids.splice(boundary + this.Index(cycle.ids.length - boundary + 1), 0, next);
+  }
+  // 先に決めた周のうち、前の周の最後の曲と合わなくなったところから後を捨てる（要るときに引き直す）。
+  // 一度進んでから戻った周は、たどった順を保ち、同じ曲が続くときだけ引き直す。
   DropStaleFuture() {
-    const future = this.cycles[this.cycleIndex + 1];
-    if (future && future.seen.size <= 1 && future.anchor !== this.ids.at(-1)) this.cycles.splice(this.cycleIndex + 1);
+    for (let at = this.cycleIndex; at + 1 < this.cycles.length; at++) {
+      const last = this.cycles[at].ids.at(-1), { ids, seen, anchor } = this.cycles[at + 1];
+      if (ids[0] !== last && ids.length && (seen.size > 1 || (anchor === last && !ids.includes(last)))) continue;
+      this.cycles.splice(at + 1); return;
+    }
   }
   PrepareNextCycle(at = this.cycleIndex) {
     if (at < this.cycles.length - 1) return;
     const last = this.cycles[at].ids.at(-1);
-    const pool = this.available.length ? this.available : [...this.extra].filter(x => this.catalog.has(x));
+    const kept = this.available.filter(x => !this.dismissed.has(x)); // 外した曲は、次の周でも流さない
+    const pool = kept.length ? kept : [...this.extra].filter(x => this.catalog.has(x));
+    if (!pool.length && this.available.length) pool.push(last);
     const ids = this.Shuffled(pool.length > 1 ? pool.filter(id => id !== last) : pool, pool);
     this.cycles.push({ ids, seen: new Set([last]), anchor: last });
   }
@@ -126,8 +137,10 @@ class Queue {
         if (!this.cycles[this.cycleIndex + 1]?.ids.length) return null;
         this.cycleIndex++; next = 0;
         if (this.cycleIndex > 2) { this.cycles.shift(); this.cycleIndex--; }
-      } else if (this.shuffle && next < 0 && this.cycleIndex > 0) {
-        this.cycleIndex--; next = this.ids.length - 1;
+      } else if (this.shuffle && next < 0 && this.cycles.slice(0, this.cycleIndex).some(c => c.ids.some(x => x !== previous))) {
+        // 間の曲が消えて同じ曲が並んだときは、その前の曲まで戻る
+        do { this.cycleIndex--; next = this.ids.length - 1; if (this.ids[next] === previous) next--; } while (next < 0);
+        this.DropStaleFuture(); // 先の周にいる間の編集で、つなぎ目が変わっていることがある
       } else next = (next + this.ids.length) % this.ids.length;
     }
     this.index = next; this.cycles[this.cycleIndex].seen.add(this.ids[next]);
@@ -174,6 +187,7 @@ class Queue {
         this.cycleIndex = c;
         this.index = at;
         this.cycles[c].seen.add(id);
+        this.DropStaleFuture();
         this.Remember(previous);
         return id;
       }
@@ -199,7 +213,8 @@ class Queue {
     const cycle = this.cycles[this.cycleIndex], at = cycle.ids.indexOf(id);
     if (at >= 0) { cycle.ids.splice(at, 1); if (at < this.index) this.index--; }
     else { this.catalog.set(id, { ...entry }); if (!this.available.includes(id)) this.extra.add(id); }
-    this.dismissed.delete(id);
+    // 外した曲を戻したときは、先に決めた周にも戻す
+    if (this.dismissed.delete(id) && this.shuffle && this.available.includes(id)) for (const later of this.cycles.slice(this.cycleIndex + 1)) if (!later.ids.includes(id) && !later.seen.has(id)) this.Mix(later, [id]);
     if (where === 'next') cycle.ids.splice(this.index + 1, 0, id); else cycle.ids.push(id);
     cycle.custom = true;
     this.DropStaleFuture();
@@ -214,6 +229,7 @@ class Queue {
     cycle.custom = true;
     this.dismissed.add(removed);
     if (!cycle.ids.includes(removed)) this.extra.delete(removed);
+    for (const later of this.cycles.slice(this.cycleIndex + 1)) later.ids = later.ids.filter(x => x !== removed);
     this.DropStaleFuture();
     return true;
   }
@@ -240,9 +256,7 @@ class Queue {
   Replace(id, entry) {
     const next = entry?.id;
     if (this.index < 0 || !next || id === next || !this.ids.includes(id)) return false;
-    const playing = this.ids[this.index], future = this.cycles[this.cycleIndex + 1];
-    // 次の周が、この曲の次として抽選済みなら引き直す（統合先の曲が先頭にあると、同じ曲が続けて流れるため）
-    if (future && future.seen.size <= 1 && future.anchor === id) this.cycles.splice(this.cycleIndex + 1);
+    const playing = this.ids[this.index];
     const Swap = list => (list.includes(id) ? list.filter(x => x !== next).map(x => (x === id ? next : x)) : list);
     for (const cycle of this.cycles) {
       cycle.ids = Swap(cycle.ids);
@@ -253,6 +267,7 @@ class Queue {
     if (this.extra.delete(id) && !this.available.includes(next)) this.extra.add(next);
     this.dismissed.delete(next); this.catalog.delete(id); this.catalog.set(next, { ...entry });
     this.index = this.ids.indexOf(playing === id ? next : playing);
+    this.DropStaleFuture(); // 統合先の曲が次の周の先頭にあると、同じ曲が続けて流れるため
     return true;
   }
   Remember(id) { this.history.push(id); if (this.history.length > 1000) this.history.shift(); }
@@ -267,7 +282,7 @@ class Queue {
           const nextIds = this.cycles[++cycle]?.ids || [];
           if (!nextIds.length) break;
           upcoming.push(...nextIds);
-        } else upcoming.push(...this.available);
+        } else upcoming.push(...this.ids);
       }
     }
     return { history: [...this.history], current, upcoming };
