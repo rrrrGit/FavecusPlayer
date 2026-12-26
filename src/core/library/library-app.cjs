@@ -122,6 +122,11 @@ function TransferImport(options) {
     return { text: options.fillOnly === true ? options.text : Pretty(result.library), imported: result.imported, skippedIdentical: result.skippedIdentical, missing: result.missing, omitted: result.omitted, files: result.files, fills: result.fills, skipped: result.skipped, activePlaylistId: result.library.activePlaylistId };
   } catch (error) { return { error: String(error && error.message || error) }; }
 }
+// 同じWi-Fiで受け取るとき、この端末の「ファイルのない曲」へ入れるもの。options：{ text（現在のライブラリ）, locals（PCにあるローカル曲の { id, fileName }）, existing（この端末にある実体のファイル名） }
+function TransferFills(options) {
+  try { return { fills: Transfer.PlanFill({ library: JSON.parse(options.text), incoming: options.locals, existing: options.existing }) }; }
+  catch (error) { return { error: String(error && error.message || error) }; }
+}
 // 出力の内容。options：{ text（現在のライブラリ）, mode, available }
 function TransferExport(options) {
   try { return Transfer.Export({ library: JSON.parse(options.text), mode: options.mode, available: options.available }); }
@@ -559,4 +564,4 @@ function MediaKeys(options) {
     return { keys: (options.entries || []).map(entry => { try { return keyOf({ type: 'bilibili', url: entry.url }); } catch { return null; } }) };
   } catch (error) { return { error: String(error && error.message || error) }; }
 }
-module.exports = { MediaKeys, Open, Apply, TransferPrepare, TransferImport, TransferExport, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, QueueRun, ArrangeEntries, Search, ListSearch, SongPlaces, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerTransferKey, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop };
+module.exports = { MediaKeys, Open, Apply, TransferPrepare, TransferImport, TransferFills, TransferExport, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, QueueRun, ArrangeEntries, Search, ListSearch, SongPlaces, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerTransferKey, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop };

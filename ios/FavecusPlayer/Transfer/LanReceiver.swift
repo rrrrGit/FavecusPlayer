@@ -1,0 +1,404 @@
+import Foundation
+import UIKit
+
+/// 同じWi-FiのPCから、このiPhoneに届いていない動画・音声を受け取る（つなぐ → 調べる → 選ぶ → 受け取る）。
+/// ライブラリ（曲・リスト）は変えない。1件ごとに確定するので、途中で止めても、次は残りから続けられる。
+@MainActor
+final class LanReceiver: ObservableObject {
+    enum Kind: CaseIterable, Hashable { case local, video, audio }
+
+    /// PCへ頼む1件。
+    struct Item {
+        let path: String
+        let kind: Kind
+        let bytes: Int64
+        /// ローカル曲：置き場での名前（同じファイルを使う曲が複数あれば、その数だけ）。
+        var targets: [String] = []
+        /// 保存済みの動画・音声：記録と、曲のキー。
+        var record: ImportDownload?
+        var key = ""
+    }
+
+    struct Plan {
+        let items: [Item]
+
+        /// 種類を選んだときに受け取るもの。動画も受け取る曲は、動画から音声を再生できるので、音声を重ねて受け取らない。
+        func chosen(_ kinds: Set<Kind>) -> [Item] {
+            let videos = kinds.contains(.video) ? Set(items.filter { $0.kind == .video }.map(\.key)) : []
+            return items.filter { kinds.contains($0.kind) && !($0.kind == .audio && videos.contains($0.key)) }
+        }
+    }
+
+    struct Progress: Equatable {
+        var done = 0
+        let total: Int
+        var bytes: Int64 = 0
+        let totalBytes: Int64
+    }
+
+    struct Outcome: Equatable {
+        var received = 0
+        var failed = 0
+        /// 受け取らないまま終わった数（中止・切断・空き容量不足）と、その理由。
+        var left = 0
+        var reason: String?
+
+        var text: String {
+            var parts: [String] = []
+            if received > 0 { parts.append("動画・音声\(received)件を受け取りました。") }
+            if failed > 0 { parts.append("\(failed)件は、このiPhoneで再生できない形式か、PCのファイルが変わったため、受け取れませんでした。") }
+            if let reason { parts.append(reason) }
+            if left > 0 { parts.append("残りの\(left)件は、もう一度受け取ると続きから届きます。") }
+            return parts.isEmpty ? "新しく受け取るものはありませんでした。" : parts.joined(separator: "\n")
+        }
+    }
+
+    enum Phase {
+        case idle
+        case confirming(LanLink)
+        case checking
+        case choosing(Plan)
+        case receiving(Progress)
+        case done(Outcome)
+        case failed(String)
+    }
+
+    @Published private(set) var phase: Phase = .idle
+    /// つないでいるPCの名前。
+    @Published private(set) var paired: String?
+    /// 受け取る範囲（リストのID。"*" は、すべて）。
+    @Published private(set) var scope = "*"
+    /// 受け取りの画面を開いているか。閉じている間に終わったときは、短く知らせる。
+    var isPresented = false
+
+    private let vault: SessionVault
+    private let store: LibraryStore
+    private let core: SharedCore
+    private let downloads: DownloadService?
+    private let patience: Double
+    private var link: LanLink?
+    private var list: LanList?
+    private var work: Task<Void, Never>?
+    private var reconnecting: Task<Bool, Never>?
+    private var refreshed = Date.distantPast
+
+    init(vault: SessionVault, store: LibraryStore, core: SharedCore, downloads: DownloadService?, patience: Double = 20) {
+        self.vault = vault
+        self.store = store
+        self.core = core
+        self.downloads = downloads
+        self.patience = patience
+        reload()
+    }
+
+    var isReceiving: Bool { if case .receiving = phase { return true } else { return false } }
+    private var isBusy: Bool { if case .checking = phase { return true } else { return isReceiving } }
+
+    // MARK: つなぐ
+
+    /// 起動してから初めてロックを解除するまでは読めないため、画面を開くたびに確かめる。
+    func reload() {
+        guard link == nil, let text = vault.get(), let saved = try? JSONDecoder().decode(LanLink.self, from: Data(text.utf8)) else { return }
+        link = saved
+        paired = saved.name
+    }
+
+    /// QRコードのURLを受け取る。外から開けるURLなので、確かめてからつなぐ。
+    func open(_ url: URL) {
+        guard !isBusy else { return }
+        reload()
+        if let next = LanLink.parse(url) {
+            // つないだことのあるPC（証明書も合言葉も同じ）なら、アドレスだけを新しくして、そのまま調べる
+            if let link, link.fingerprint == next.fingerprint, link.token == next.token {
+                do { try remember(next) } catch { phase = .failed(ErrorText.safe(error)); return }
+                check()
+            } else { phase = .confirming(next) }
+        } else { phase = .failed("このQRコードは使えません。PCとiPhoneのFavecusPlayerを、同じバージョンにしてください。") }
+    }
+
+    func confirm() {
+        guard case .confirming(let next) = phase else { return }
+        do { try remember(next) } catch { phase = .failed(ErrorText.safe(error)); return }
+        check()
+    }
+
+    func forget() {
+        guard !isBusy else { return }
+        vault.clear()
+        link = nil
+        list = nil
+        paired = nil
+        phase = .idle
+    }
+
+    private func remember(_ next: LanLink) throws {
+        try vault.set(String(decoding: try JSONEncoder().encode(next), as: UTF8.self))
+        link = next
+        paired = next.name
+    }
+
+    // MARK: 調べる
+
+    func check() {
+        guard !isBusy else { return }
+        reload()
+        guard let link else { phase = .idle; return }
+        phase = .checking
+        work = Task {
+            let client = LanClient(link: link)
+            defer { client.close() }
+            do {
+                // QRコードから起動した直後は、ライブラリと保存の記録を読み込み終えるまで待つ
+                for _ in 0..<150 where !ready { try await Task.sleep(nanoseconds: 200_000_000) }
+                guard ready else { throw LanError.message("ライブラリを読み込めていません。少し待ってから、もう一度お試しください。") }
+                let found = try await client.list(patience: patience)
+                if !found.hosts.isEmpty, found.hosts != link.hosts {
+                    var moved = link
+                    moved.hosts = Array(found.hosts.prefix(8))
+                    try? remember(moved) // 覚えられなくても、いまの受け取りには使える
+                }
+                list = found
+                if scope != "*", store.document?.playlists.contains(where: { $0.id == scope }) != true { scope = "*" } // 前に選んだリストが、もうない
+                let plan = try await makePlan()
+                try Task.checkCancellation()
+                phase = .choosing(plan)
+            } catch is CancellationError {
+                phase = .idle
+            } catch {
+                phase = .failed(ErrorText.safe(error))
+            }
+        }
+    }
+
+    private var ready: Bool { store.isReady && downloads?.isStarted ?? true }
+
+    /// 範囲を変えて、選び直す（PCへは聞き直さない）。
+    func choose(scope next: String) {
+        guard case .choosing = phase, next != scope else { return }
+        scope = next
+        Task {
+            let updated = try? await makePlan()
+            if case .choosing = phase, scope == next, let updated { phase = .choosing(updated) }
+        }
+    }
+
+    private struct Fills: Decodable {
+        struct Fill: Decodable { let from: String; let to: String }
+        let error: String?
+        let fills: [Fill]?
+    }
+
+    private func makePlan() async throws -> Plan {
+        guard let list, let document = store.document else { return Plan(items: []) }
+        let all = document.playlists.flatMap(\.entries), chosen = Self.entries(of: document, in: scope)
+        var items: [Item] = []
+        // ローカル曲：どの曲に入れるかは、ZIPの取り込みと同じ規則（共通JS）で決める
+        let request = try JSONSerialization.data(withJSONObject: ["text": store.currentText, "locals": list.locals.map { ["id": $0.id, "fileName": $0.fileName] }, "existing": Array(store.mediaFiles)] as [String: Any])
+        let response = try JSONDecoder().decode(Fills.self, from: Data(try await core.callAsync("TransferFills", String(decoding: request, as: UTF8.self)).utf8))
+        if let message = response.error { throw LanError.message(message) }
+        let names = Set(chosen.compactMap(\.fileName))
+        var targets: [String: [String]] = [:]
+        for fill in response.fills ?? [] where names.contains(fill.to) && fill.to == URL(fileURLWithPath: fill.to).lastPathComponent && !fill.to.hasPrefix(".") { targets[fill.from, default: []].append(fill.to) }
+        for local in list.locals {
+            if let names = targets.removeValue(forKey: local.fileName) { items.append(Item(path: "/v1/file/local/\(local.fileName)", kind: .local, bytes: local.bytes, targets: names)) }
+        }
+        // 保存済みの動画・音声：いまのライブラリの曲と照らし合わせる（キーは全体で求めてから、範囲で絞る）
+        if let downloads {
+            let computed = await downloads.refreshKeys(entries: all), keys = Set(chosen.compactMap { computed[$0.id] })
+            var seen = Set<String>()
+            for (record, key) in await downloads.missing(records: list.saved, keys: keys) where seen.insert("\(key)|\(record.kind)").inserted {
+                items.append(Item(path: "/v1/file/saved/\(record.media)", kind: record.kind == "video" ? .video : .audio, bytes: record.bytes, record: record, key: key))
+            }
+        }
+        return Plan(items: items)
+    }
+
+    /// リストと、その中のリストの曲。
+    static func entries(of document: LibraryDocument, in scope: String) -> [EntryItem] {
+        guard scope != "*" else { return document.playlists.flatMap(\.entries) }
+        let lists = Dictionary(document.playlists.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var seen = Set<String>(), next = [scope], found: [EntryItem] = []
+        while let id = next.popLast() {
+            guard let list = lists[id], seen.insert(id).inserted else { continue }
+            found += list.entries
+            next += list.childIds
+        }
+        return found
+    }
+
+    // MARK: 受け取る
+
+    func receive(_ kinds: Set<Kind>) {
+        guard case .choosing(let plan) = phase, let link else { return }
+        let items = plan.chosen(kinds)
+        guard !items.isEmpty else { return }
+        phase = .receiving(Progress(total: items.count, totalBytes: items.reduce(0) { $0 + $1.bytes }))
+        work = Task {
+            let outcome = await run(items, link)
+            phase = isPresented ? .done(outcome) : .idle
+            if !isPresented { Toast.show(outcome.text) }
+        }
+    }
+
+    /// 調べている・受け取っている途中でやめる。受け取り終えた分は残る。
+    func stop() {
+        work?.cancel()
+        reconnecting?.cancel()
+    }
+
+    /// 結果や選ぶ画面を閉じる（受け取っている間は、続ける）。
+    func dismissed() {
+        isPresented = false
+        switch phase {
+        case .receiving: return
+        case .checking: stop()
+        default: phase = .idle
+        }
+    }
+
+    /// postponed：この1件だけ何度も切れたので、あとに回す。stopped：続けられないので、全体を止める。
+    private enum Step { case received, skipped, failed, postponed, stopped(String?) }
+
+    private func run(_ items: [Item], _ link: LanLink) async -> Outcome {
+        let client = LanClient(link: link), meter = LanMeter()
+        // 受け取っている間は、画面を自動で消さない（消えると、しばらくして通信が止まるため）
+        UIApplication.shared.isIdleTimerDisabled = true
+        var background = UIBackgroundTaskIdentifier.invalid
+        background = UIApplication.shared.beginBackgroundTask(withName: "favecus-lan") { UIApplication.shared.endBackgroundTask(background); background = .invalid }
+        let ticker = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                if case .receiving(var progress) = phase {
+                    progress.bytes = min(max(meter.value, 0), progress.totalBytes)
+                    phase = .receiving(progress)
+                }
+            }
+        }
+        defer {
+            ticker.cancel()
+            client.close()
+            store.refreshMedia()
+            UIApplication.shared.isIdleTimerDisabled = false
+            if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
+        }
+        var outcome = Outcome()
+        do {
+            try store.prepareMediaDirectory()
+            _ = try await client.list(patience: patience) // いまつながるアドレスを決める
+        } catch {
+            return Outcome(left: items.count, reason: error is CancellationError ? nil : ErrorText.safe(error))
+        }
+        var finished = 0, ended = false
+        await withTaskGroup(of: Step.self) { group in
+            var waiting = items[...]
+            for _ in 0..<3 {
+                if let item = waiting.popFirst() { group.addTask { await self.take(item, client, meter) } }
+            }
+            while let step = await group.next() {
+                switch step {
+                case .received: outcome.received += 1
+                case .skipped: break
+                case .failed: outcome.failed += 1
+                case .postponed: outcome.left += 1
+                case .stopped(let reason):
+                    if !ended { outcome.reason = reason }
+                    ended = true
+                    group.cancelAll()
+                    continue
+                }
+                finished += 1
+                if case .receiving(var progress) = phase {
+                    progress.done = finished
+                    phase = .receiving(progress)
+                }
+                if !ended, let item = waiting.popFirst() { group.addTask { await self.take(item, client, meter) } }
+            }
+        }
+        outcome.left += items.count - finished
+        return outcome
+    }
+
+    private func take(_ item: Item, _ client: LanClient, _ meter: LanMeter) async -> Step {
+        var tries = 0
+        while true {
+            if Task.isCancelled { return .stopped(nil) }
+            do { try DownloadService.ensureSpace(for: item.bytes, at: store.mediaDirectory) } catch { return .stopped(ErrorText.safe(error)) }
+            let part = LanMeter()
+            do {
+                let placed = try await place(item, client) { meter.add($0); part.add($0) }
+                meter.add(item.bytes - part.value)
+                return placed ? .received : .skipped
+            } catch is CancellationError {
+                return .stopped(nil)
+            } catch LanError.refused {
+                return .stopped(LanError.refused.description)
+            } catch LanError.unreachable(let code) {
+                meter.add(-part.value)
+                tries += 1
+                guard await reconnect(client) else { return .stopped(Task.isCancelled ? nil : LanError.unreachable(code).description) }
+                if tries >= 3 { meter.add(item.bytes); return .postponed }
+            } catch {
+                meter.add(item.bytes - part.value)
+                return .failed
+            }
+        }
+    }
+
+    /// つながり直すのを待つ。同時に受け取っている分が、いっしょに待つ。
+    private func reconnect(_ client: LanClient) async -> Bool {
+        if let reconnecting { return await reconnecting.value }
+        let task = Task { (try? await client.list(patience: patience)) != nil }
+        reconnecting = task
+        let connected = await task.value
+        reconnecting = nil
+        return connected
+    }
+
+    /// 1件を受け取って、使える場所へ置く。受け取っている間に要らなくなったときは、false を返す。
+    private func place(_ item: Item, _ client: LanClient, progress: @escaping @Sendable (Int64) -> Void) async throws -> Bool {
+        if let record = item.record {
+            guard let downloads else { return false }
+            return try await downloads.adopt(record, key: item.key) { try await client.download(item.path, bytes: item.bytes, to: $0, progress: progress) }
+        }
+        let manager = FileManager.default, folder = store.mediaDirectory
+        let staging = folder.appendingPathComponent(".import-" + UUID().uuidString, isDirectory: true)
+        defer { try? manager.removeItem(at: staging) } // 自分で作った一時フォルダーだけを消す
+        try manager.createDirectory(at: staging, withIntermediateDirectories: false)
+        let file = staging.appendingPathComponent("file")
+        try await client.download(item.path, bytes: item.bytes, to: file, progress: progress)
+        // 受け取っている間に、曲が消えた・ファイルが置かれたときは、入れない（置き換えない）
+        let names = Set((store.document?.playlists ?? []).flatMap(\.entries).compactMap(\.fileName))
+        let targets = item.targets.filter { names.contains($0) && !manager.fileExists(atPath: folder.appendingPathComponent($0).path) }
+        for name in targets.dropLast() { try manager.copyItem(at: file, to: folder.appendingPathComponent(name)) }
+        guard let last = targets.last else { return false }
+        try manager.moveItem(at: file, to: folder.appendingPathComponent(last))
+        if Date().timeIntervalSince(refreshed) > 3 { refreshed = Date(); store.refreshMedia() } // 終わりを待たずに、再生できるようにする
+        return true
+    }
+
+    #if DEBUG
+    /// 画面確認用（シミュレーターのスクリーンショット）。
+    func showDemo(_ name: String) {
+        let link = LanLink(name: "DESKTOP-DEMO", port: 38917, hosts: ["192.168.1.10"], fingerprint: "", token: "")
+        paired = link.name
+        let items = (0..<48).map { Item(path: "\($0)", kind: $0 < 12 ? .local : ($0 < 40 ? .video : .audio), bytes: 12_600_000, key: "\($0)") }
+        switch name {
+        case "confirm": phase = .confirming(link)
+        case "checking": phase = .checking
+        case "receiving": phase = .receiving(Progress(done: 18, total: 48, bytes: 231_000_000, totalBytes: 604_800_000))
+        case "done": phase = .done(Outcome(received: 31, failed: 1, left: 16, reason: LanError.unreachable(-1004).description))
+        case "failed": phase = .failed(LanError.unreachable(-1004).description)
+        default: phase = .choosing(Plan(items: items))
+        }
+    }
+    #endif
+}
+
+/// 受け取った量。通信の側（別のスレッド）から足す。
+final class LanMeter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var total: Int64 = 0
+
+    var value: Int64 { lock.withLock { total } }
+    func add(_ bytes: Int64) { lock.withLock { total += bytes } }
+}

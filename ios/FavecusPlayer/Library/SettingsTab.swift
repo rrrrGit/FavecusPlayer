@@ -11,12 +11,14 @@ struct SettingsTab: View {
     let services: Services
     let importer: ImportCoordinator?
     let exporter: ExportCoordinator?
+    let receiver: LanReceiver?
     let sync: SyncCoordinator?
     let bilibili: BilibiliAccount?
     @Binding var path: [SettingsRoute]
     @Binding var showPlayer: Bool
     let openPicker: @MainActor () -> Void
     let openLogin: @MainActor () -> Void
+    let openReceiver: @MainActor () -> Void
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -72,7 +74,7 @@ struct SettingsTab: View {
         case .auto: if let settings = services.player?.autoSettings { AutoListPage(store: settings, player: services.player) }
         case .words: TitleWordsPage(store: store)
         case .audit: AuditPage(store: store, player: services.player)
-        case .transfer: TransferPage(exporter: exporter, openPicker: picker)
+        case .transfer: TransferPage(receiver: receiver, exporter: exporter, openReceiver: openReceiver, openPicker: picker)
         case .artwork: if let downloads = services.downloads { ArtworkPage(store: store, artwork: services.artwork, downloads: downloads) }
         case .trash: TrashPage(store: store, trash: store.trash)
         case .trouble: TroublePage(store: store, services: services, sync: sync, alarms: AppEnvironment.shared.alarms)

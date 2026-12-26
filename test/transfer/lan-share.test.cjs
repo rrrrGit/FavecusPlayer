@@ -126,3 +126,13 @@ test('QR codes grow with the text, keep the finder patterns, and refuse what doe
   for (const grid of [small, QrCode('日本語'.repeat(20)), large]) for (const [x, y] of [[0, 0], [grid.length - 7, 0], [0, grid.length - 7]])
     assert.equal(Array.from({ length: 7 }, (_, i) => Array.from({ length: 7 }, (_, j) => grid[y + i][x + j] ? 1 : 0).join('')).join(), '1111111,1000001,1011101,1011101,1011101,1000001,1111111');
 });
+
+test('a long library is listed in full, and a song used in several lists is offered once', async t => {
+  const h = await Setup(t); await h.share.SetEnabled(true);
+  const A = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz', first = h.store.data.playlists[0].entries.find(e => e.type === 'bilibili');
+  const songs = Array.from({ length: 230 }, (_, i) => ({ id: randomUUID(), mediaId: randomUUID(), title: `曲${i}`, addedAt: '', type: 'bilibili', ...ParseBilibili(`BV1bbbbbbb${A[Math.floor(i / 58)]}${A[i % 58]}`) }));
+  for (const song of songs) { const token = `${Key(song.url, 'audio')}.m4a`; fs.writeFileSync(path.join(h.offline.directory, token), 'audio'); h.offline.records.set(token, { token, url: song.url, aliases: [], kind: 'audio', file: token, bytes: 5, duration: 10, height: 0, requestedHeight: 0 }); }
+  h.store.data.playlists[0].entries.push(...songs, { ...first, id: randomUUID() }, { ...songs[0], id: randomUUID() });
+  const { downloads } = (await Get(h.share, '/v1/list')).json(), tokens = downloads.map(d => d.token);
+  assert.equal(tokens.length, 231); assert.equal(new Set(tokens).size, 231);
+});

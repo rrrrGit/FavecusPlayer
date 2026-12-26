@@ -112,9 +112,14 @@ class LanShare {
       if (!sizes.has(entry.fileName)) sizes.set(entry.fileName, await this.LocalSize(entry.fileName));
       const bytes = sizes.get(entry.fileName); if (bytes > 0) locals.push({ id: entry.id, fileName: entry.fileName, bytes });
     }
-    const { items } = await ExportDownloads(this.offline, playlists, { covers: false }), catalog = items.find(item => item.name === 'downloads/catalog.json');
-    const downloads = catalog ? JSON.parse(catalog.data).files : [];
-    return { version: 1, name: this.hostname, hosts: Hosts(this.interfaces()), locals, downloads };
+    // 1件ずつファイルを確かめるため、曲が多いと時間がかかる。100曲ごとに区切り、合間に再生の操作などを受け付ける。
+    const videos = playlists.flatMap(p => p.entries).filter(entry => entry.type === 'bilibili'), downloads = new Map();
+    for (let i = 0; i < videos.length; i += 100) {
+      const { items } = await ExportDownloads(this.offline, [{ entries: videos.slice(i, i + 100) }], { covers: false }), catalog = items.find(item => item.name === 'downloads/catalog.json');
+      for (const file of catalog ? JSON.parse(catalog.data).files : []) { const known = downloads.get(file.token); downloads.set(file.token, known ? { ...known, aliases: [...new Set([...known.aliases, ...file.aliases])].slice(0, 2) } : file); }
+      await new Promise(setImmediate);
+    }
+    return { version: 1, name: this.hostname, hosts: Hosts(this.interfaces()), locals, downloads: [...downloads.values()] };
   }
   async LocalSize(fileName) { const stat = await fs.promises.lstat(path.join(this.store.media, fileName)).catch(() => null); return stat?.isFile() ? stat.size : 0; }
   async Send(kind, name, response, reply) {

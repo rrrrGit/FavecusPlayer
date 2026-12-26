@@ -32,6 +32,10 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
         # アラーム（AlarmKit、iOS 26以降）の許可の確認に表示する説明
         NSAlarmKitUsageDescription: 設定した時刻に、選んだ曲の音でアラームを鳴らすために使います
+        # 同じWi-FiのPCから動画・音声を受け取る（Transfer/LanClient.swift）。ローカルネットワークの中だけ、独自の証明書を認める
+        NSLocalNetworkUsageDescription: 同じWi-Fiにあるパソコンから、動画と音声を受け取るために使います
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         # 画面を閉じた・ロックした状態でも音声の再生を続ける
         UIBackgroundModes:
           - audio

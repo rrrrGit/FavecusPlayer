@@ -91,7 +91,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 ### G. インポート・エクスポート・ZIP/FVPA（`src/core/transfer/`）
 - **共通 JS**: `library-transfer.cjs`（取り込み・書き出しの規則。届いたファイルを「ファイルのない曲」へ入れる `PlanFill`、同じリストの判定 `IdenticalIds`）, `library-share.cjs`, `library-json.cjs`, `import-identity.cjs`
 - **PC 専用**: `library-archive.cjs`, `offline-archive.cjs`, `zip.cjs`, `folder-scan.cjs`, `audio-import.cjs`（WMA 変換等）
-- **同じWi-Fiでの受け渡し（PC→iPhone）**: PC側 `lan-share.cjs`（HTTPSの待ち受け。状態は画面へ `lan` イベントで通知）, `lan-certificate.cjs`（自己署名の証明書）, `qr-code.cjs`（QRコード）
+- **同じWi-Fiでの受け渡し（PC→iPhone）**: PC側 `lan-share.cjs`（HTTPSの待ち受け。状態は画面へ `lan` イベントで通知）, `lan-certificate.cjs`（自己署名の証明書）, `qr-code.cjs`（QRコード）。iPhone側 `LanClient.swift`（QRコードの中身 `LanLink`・通信・証明書の照合）, `LanReceiver.swift`（調べる・選ぶ・受け取る）, `LanViews.swift`（画面）。どの曲へ入れるかは `library-app.cjs` の `TransferFills`。約束は `docs/DESIGN.md` の「同じWi-Fiでの受け渡し」
 
 ### H. 永続化・デスクトップ統合・Windows ネイティブ（`src/core/storage/`, `src/core/desktop/`, `native/`）
 - `src/core/storage/`: `json-file.cjs`（原子的保存・`.bak`）、`files.cjs`（`MediaResponse`）、`data-migration.cjs`（`PrepareDataDirectory`）
@@ -122,7 +122,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 - **Playback**: `PlaybackEngine.swift`（`+Queue.swift` / `+SessionExtras.swift` / `+Views.swift`）, `PlayerBackend.swift`, `SystemAudio.swift`, `FullPlayerView.swift`, `MiniPlayerView.swift`, `PlayerMenus.swift`, `VideoViews.swift`, `FavoritesStore.swift`, `FavoriteToggle.swift`, `PlayCountStore.swift`, `ResumeStore.swift`, `PlaybackSpeed.swift`, `SleepTimer.swift`, `VolumeLeveling.swift`, `LevelSample.swift`（補正前後の試聴）, `LevelTap.h`（1倍を超える増幅。`project.yml` のブリッジヘッダー）, `PlaybackShortcuts.swift`
 - **Downloads**: `DownloadService.swift`（保存した動画の形式の記録 `codec` / `codecNote`、`+MediaAndCache.swift`、`+Cleanup.swift`＝参照のない保存データ・サムネイルの確認・整理、最大 4 曲同時の有界待機キュー・停滞自動回復・サムネイル並列更新、`+Thumbnails.swift`＝保存済みのサムネイルを裏で 1 曲ずつ選び直す）, `MediaDownloader.swift`, `MediaProcessor.swift`（`verifyVideoAudioIntact`）, `BackgroundTransfers.swift`, `AutoDownloadStore.swift`, `DeviceMedia.swift`
 - **Bilibili / Artwork**: `BilibiliService.swift`, `BilibiliAccount.swift`, `BilibiliHost.swift` / `ThumbnailRule.swift`（サムネイルの選び方。`thumbnail-rule.cjs` と同じ規則で、`cases.json` の `Thumbnail*` で照合。片方を変えたら両方と版数を直す）, `SceneShots.swift` / `SceneNet.swift`（場面分けと判別器。`scene-shots.cjs` / `scene-net.cjs` と同じ計算で、`scenes.json` で照合）, `SceneScan.swift`（表紙・動画の読み取りと決定。専用の列で 1 件ずつ）, `SharedCover.swift`（ほかの端末が選んだ場面。`shared-cover.cjs` と同じ規則で、`cases.json` の `SharedCover*` で照合。受け取った決定の保存とまとめ送り）, `ArtworkStore.swift`（曲ごとの決定結果 `Pick`・差し替え、`+Analysis.swift`＝場面の画像の用意と高画質化、1 曲 1 枚 `covers/` 統一・中央 1:1 固定・同時 6 デコード）, `RowThumbnails.swift`（一覧の行・再生キューのサムネイル。行ごとに届ける・先読み）, `AnimeFaceDetector.swift`, `DashFrameFetcher.swift`, `StillImageDetector.swift`（1 枚絵 2 段階判定＋`StillImageCache`）
-- **Sync / Transfer / Alarm**: `SyncCoordinator.swift`, `SyncCore.swift`, `StoreSyncHost.swift`, `KeychainVault.swift`, `SyncViews.swift` / `TransferService.swift`, `ImportCoordinator.swift`, `ExportService.swift`, `TransferViews.swift`（書き出しと取り込みの画面）, `Fvpa.swift`, `ZipArchive.swift`, `ZipWriter.swift`, `MediaShareFile.swift` / `Alarm/*`（AlarmKit・通知。`AlarmViews.swift` の `AlarmTroublePage` で登録の状態を確かめて直す）
+- **Sync / Transfer / Alarm**: `SyncCoordinator.swift`, `SyncCore.swift`, `StoreSyncHost.swift`, `KeychainVault.swift`, `SyncViews.swift` / `TransferService.swift`, `ImportCoordinator.swift`, `ExportService.swift`, `TransferViews.swift`（書き出しと取り込みの画面）, `LanClient.swift` / `LanReceiver.swift` / `LanViews.swift`（同じWi-FiのPCから受け取る）, `Fvpa.swift`, `ZipArchive.swift`, `ZipWriter.swift`, `MediaShareFile.swift` / `Alarm/*`（AlarmKit・通知。`AlarmViews.swift` の `AlarmTroublePage` で登録の状態を確かめて直す）
 
 ---
 
@@ -163,6 +163,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
   - `node scripts/build-shared-bundle.cjs`: `shared/dist/favecus-core.js` 生成
   - `node scripts/update-shared-fixtures.cjs`: 共通テスト期待値再生成
   - `node scripts/preview.cjs`: PC UI プレビュー確認
+  - `node scripts/lan-test-server.cjs`: PC版の待ち受けを `127.0.0.1` で立て、iOS の `LanTests.swift` がつなぐ（`ios.yml`）
   - `python3 scripts/build-windows.py` / `verify-windows.py` / `package-release.py` / `audit-release.py`: Windows ビルド・検証・リリース梱包
   - `python3 scripts/test-taskbar-native.py` / `test-windows-startup.py`: ネイティブテスト
 

@@ -4,11 +4,14 @@ import UIKit
 // 設定の「書き出しと取り込み」と、取り込むリストを選ぶシート。
 
 struct TransferPage: View {
+    let receiver: LanReceiver?
     let exporter: ExportCoordinator?
+    let openReceiver: @MainActor () -> Void
     let openPicker: (@MainActor () -> Void)?
 
     var body: some View {
         SettingsPage("書き出しと取り込み") {
+            if let receiver { LanGroup(receiver: receiver, open: openReceiver) }
             if let exporter { ExportGroup(coordinator: exporter) }
             if let openPicker {
                 RowGroup("取り込む") {
