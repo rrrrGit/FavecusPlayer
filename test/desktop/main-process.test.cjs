@@ -402,6 +402,17 @@ test('「次に再生」でほかのリストから足した曲も、次に再�
   const next = (await h.invoke('app:state')).queue.next; assert.equal(next?.id, extra.id); assert.equal(next.playlistId, B);
   await h.invoke('player:command', 'next'); assert.equal((await h.invoke('app:state')).current.entryId, extra.id);
 });
+for (const shuffle of [false, true]) test(`「次に再生」で足した曲をライブラリから消すと、キューからも外れて先へ進める（シャッフル${shuffle ? 'オン' : 'オフ'}）`, async t => {
+  const h = await MainHarness(t), A = h.store.data.activePlaylistId, act = action => h.invoke('library:action', action), queue = async () => (await h.invoke('app:state')).queue;
+  await act({ type: 'add', playlistId: A, urls: 'av101\nav102' }); await act({ type: 'create', name: '別のリスト' }); const B = h.store.data.activePlaylistId;
+  await act({ type: 'add', playlistId: B, urls: 'av201\nav202' }); await act({ type: 'settings', settings: { shuffle } });
+  const own = h.store.Playlist(A).entries.map(e => e.id), [gone, moved] = h.store.Playlist(B).entries.map(e => e.id);
+  await h.invoke('player:play', A, own[0]); await h.invoke('queue:insert', B, moved, 'next'); await h.invoke('queue:insert', B, gone, 'next');
+  await act({ type: 'remove', playlistId: B, entryId: gone });
+  const after = await queue(); assert.equal(after.next?.id, moved); assert.ok(!after.timeline.upcoming.some(e => e.id === gone));
+  await h.invoke('player:command', 'next'); assert.equal((await h.invoke('app:state')).current.entryId, moved);
+  await h.invoke('player:command', 'next'); assert.equal((await h.invoke('app:state')).current.entryId, own[1]);
+});
 test('最近削除へ保管できなかったときは、元に戻せないことを知らせる', async t => {
   const h = await MainHarness(t), id = h.store.data.activePlaylistId, Notices = () => h.messages.filter(m => m.type === 'app:event' && m.value.type === 'notice' && /元に戻せません/.test(m.value.value)).length;
   await h.invoke('library:action', { type: 'add', playlistId: id, urls: 'av101\nav102' }); const [first, second] = h.store.Playlist(id).entries.map(e => e.id);

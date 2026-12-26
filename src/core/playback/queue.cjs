@@ -92,6 +92,8 @@ class Queue {
     this.DropStaleFuture();
     return id;
   }
+  // 「次に再生」などで足した、範囲の外の曲を、いまのライブラリに合わせる（Sync の前に呼ぶ）。find(id) は、所属リスト付きの曲か null。
+  RefreshExtras(find) { for (const id of this.extra) { const entry = find(id); if (entry) this.catalog.set(id, entry); else this.catalog.delete(id); } }
   // 再生済みの区間を動かさず、足す曲だけを未再生区間へ混ぜる。
   Mix(cycle, added) {
     const boundary = cycle.ids.reduce((last, x, at) => cycle.seen.has(x) ? at + 1 : last, 0);

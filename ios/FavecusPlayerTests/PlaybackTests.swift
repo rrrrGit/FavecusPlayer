@@ -506,6 +506,37 @@ final class PlaybackTests: XCTestCase {
         XCTAssertEqual(backend.position, 42)
     }
 
+    func testAFailedChoiceWhileTheRestoredSongIsFetchedKeepsItsPosition() async throws {
+        let provider = FakeProvider()
+        let (store, engine, backend) = try await prepareWithProvider(provider)
+        let saved = resumeStore()
+        let song = try entry(store, "曲1"), scope = try parentId(store)
+        saved.observe(ResumeRecord(entryId: song.id, playlistId: scope, scope: scope, position: 42, duration: 200), paused: true)
+        saved.flush()
+        engine.resumeStore = saved
+        engine.restoreLast()
+        provider.delayed = ["曲1"]
+        engine.resume()
+        try await waitFor { engine.isPreparing }
+        await engine.play(entryId: nil, scope: scope, entryIds: [], fromStart: true) // 条件に合う曲がない
+        try await waitFor { backend.isPlaying }
+        XCTAssertEqual(engine.current?.entryId, song.id)
+        XCTAssertFalse(engine.isPreparing)
+        XCTAssertEqual(backend.position, 42, "取得中だった曲は、続きの位置から始まる")
+    }
+
+    func testASongAddedFromOutsideThePlayingRangeIsPlayedNext() async throws {
+        let (store, engine, backend) = try await prepare()
+        let a = try entry(store, "ローカルA"), b = try entry(store, "ローカルB"), scope = try parentId(store)
+        await engine.play(entryId: a.id, scope: scope, entryIds: [a.id])
+        let added = await engine.enqueue(b, listId: scope, where: "next")
+        XCTAssertTrue(added)
+        await engine.goNext()
+        XCTAssertEqual(engine.current?.entryId, b.id)
+        XCTAssertTrue(backend.isPlaying)
+        XCTAssertFalse(engine.endedAtTail, "範囲の外の曲でも、最後まで再生した扱いにしない")
+    }
+
     func testNothingIsRestoredWhenTheSavedSongIsGone() async throws {
         let (store, engine, _) = try await prepare()
         let saved = resumeStore()

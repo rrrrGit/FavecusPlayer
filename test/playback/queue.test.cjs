@@ -566,6 +566,22 @@ test('P0-6/P1-13: QueueSyncは自動リストのownScope継続とextra曲を維�
   assert.notEqual(second, 'a');
 });
 
+test('「次に再生」で足した範囲の外の曲は、ライブラリから消えたらキューからも外れ、別のリストへ移ったら移り先で再生する', () => {
+  const ids = n => fiveEntries[n - 1].id, library = JSON.parse(fiveLibraryText), base = { scope: sixScope, entryId: ids(1), ownScope: sixScope, shuffle: false, playable: fivePlayable, entryIds: [ids(1), ids(2)] };
+  const Start = () => {
+    App.QueueStart({ text: fiveLibraryText, ...base });
+    for (const n of [4, 5]) assert.equal(App.QueueInsert({ entry: { ...fiveEntries[n - 1], playlistId: sixScope }, where: 'next' }).ok, true);
+    assert.deepEqual(App.QueueList().upcoming, [ids(5), ids(4), ids(2)]);
+  };
+  const Edited = change => { const copy = structuredClone(library), entry = copy.playlists.flatMap(p => p.entries).find(e => e.id === ids(5)); for (const p of copy.playlists) p.entries = p.entries.filter(e => e !== entry); change(copy, entry); return JSON.stringify(copy); };
+  Start(); const plain = App.QueueMove({ direction: 1, repeat: 'off', sync: { ...base, text: fiveLibraryText } });
+  assert.deepEqual([plain.id, plain.playlistId], [ids(5), sixScope], '範囲の外の曲でも、所属リストを返す（返さないと、iPhone版は最後まで再生した扱いで止まる）');
+  Start(); const removed = App.QueueMove({ direction: 1, repeat: 'off', sync: { ...base, text: Edited(() => {}) } });
+  assert.equal(removed.id, ids(4), '消した曲で止まらず、その次の曲へ進む');
+  Start(); const moved = App.QueueMove({ direction: 1, repeat: 'off', sync: { ...base, text: Edited((copy, entry) => copy.playlists.push({ id: 'other', name: '移り先', entries: [entry] })) } });
+  assert.deepEqual([moved.id, moved.playlistId], [ids(5), 'other']);
+});
+
 test('Replace はキューの位置・再生済み・履歴を保ってIDを置き換え、同じ曲を重複させない', () => {
   const E = (...ids) => ids.map(id => ({ id, playlistId: 'A' })), queue = new Queue();
   queue.Start('A', E('a', 'b', 'c', 'n'), 'a', false); queue.PlayNext({ id: 'x', playlistId: 'B' }); queue.Move(1, 'off');

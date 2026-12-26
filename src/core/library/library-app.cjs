@@ -256,6 +256,10 @@ function QueueApply(target, options) {
 function QueueSyncState(target, sync) {
   QueueWeights(target, sync);
   let entries = PlayableEntries(sync);
+  if (target.extra.size) {
+    const lists = JSON.parse(sync.text).playlists || [];
+    target.RefreshExtras(id => { for (const list of lists) { const hit = (list.entries || []).find(e => e.id === id); if (hit) return { ...hit, playlistId: list.id }; } return null; });
+  }
   if (entries.some(e => e.id === sync.entryId)) { target.Sync(sync.scope, entries, sync.entryId, sync.shuffle); return { entries, stopped: false }; }
   // 「次に再生」「キューの最後に追加」で別リストから割り込んだ再生中の曲は、元のキューを壊さず同期を続ける。
   if (sync.entryId && target.extra.has(sync.entryId)) {
@@ -305,7 +309,8 @@ function QueueStep(target, options) {
     }
     const id = target.Move(options.direction, options.repeat, options.automatic === true);
     if (id === null) return { id: null, playlistId: null };
-    return { id, playlistId: entries ? Found(entries, id).playlistId : (target.catalog.get(id) || {}).playlistId || null };
+    // 「次に再生」などで足した、範囲の外の曲は、カタログの所属リストを使う
+    return { id, playlistId: (entries && Found(entries, id).playlistId) || (target.catalog.get(id) || {}).playlistId || null };
   } catch (error) { return { error: String(error && error.message || error) }; }
 }
 // 再生キューの表示：再生済みの履歴・再生中の曲・これから再生する曲（いまの周の分）。

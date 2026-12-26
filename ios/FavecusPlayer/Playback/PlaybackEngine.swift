@@ -416,6 +416,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         }
         beginTransition()
         defer { endTransition() }
+        let interruptedSeek = resumeSeek
         if !keepResumeSeek { resumeSeek = nil }
         failureStreak = 0
         generation += 1
@@ -433,7 +434,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
                 return canPlay(item)
             }) else {
                 message = "この条件で再生できる曲がありません。"
-                await reloadInterruptedEntry()
+                await reloadInterruptedEntry(seek: interruptedSeek)
                 return
             }
             startId = first
@@ -445,7 +446,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
               let id = result.id, let playlistId = result.playlistId else {
             if mine == generation { // 失敗しても、再生中の曲・再生範囲は変えない
                 message = "この曲を再生キューに入れられません。"
-                await reloadInterruptedEntry()
+                await reloadInterruptedEntry(seek: interruptedSeek)
             }
             return
         }
@@ -598,9 +599,9 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     /// 曲の移動・選曲の受付（generation の更新）は、取得中の曲の読み込みを打ち切る。移る先がなかったときは、その曲の読み込みをやり直す
     /// （しないと「準備中」のまま、再生が始まらない）。同じ曲の取得は、DownloadService が1本にまとめる。
     @discardableResult
-    func reloadInterruptedEntry() async -> Bool {
+    func reloadInterruptedEntry(seek interrupted: (id: String, position: Double, token: UUID)? = nil) async -> Bool {
         guard isPreparing, let current else { return false }
-        if let seek = resumeSeek { resumeSeek = (id: seek.id, position: seek.position, token: UUID()) } // 打ち切られた側の後片付けで、続きの位置が消えないように
+        if let seek = interrupted ?? resumeSeek { resumeSeek = (id: seek.id, position: seek.position, token: UUID()) } // 打ち切られた側の後片付けで、続きの位置が消えないように
         await load(id: current.entryId, playlistId: current.playlistId)
         return true
     }

@@ -159,7 +159,7 @@ const ScopeEntries = scope => AUTO_NAMES[scope]
   ? AutoScopeEntries(scope)
   : KeepCurrent(scope, ArrangedEntries(scope));
 const CanPlay = entry => !!entry && (entry.type !== 'local' || fs.existsSync(path.join(store.media, entry.fileName)));
-// ファイルのない曲で止まらないよう、再生できる曲に当たるまで送る（飛ばした曲は、再生済みに入れない）。ひと回りしてもなければ、そのまま返す。
+// ファイルのない曲で止まらないよう、再生できる曲に当たるまで送る（飛ばした曲は、再生済みの履歴に入れず、この周ではもう流さない）。ひと回りしてもなければ、そのまま返す。
 function SkipMissing(target, id, direction, repeat) {
   let skipped = 0;
   for (let left = target.ids.length + target.available.length + target.extra.size; id && left > 0 && !CanPlay(target.catalog.get(id)); left--) {
@@ -816,7 +816,7 @@ function SyncPlayingQueue(notify = true) {
     const entries = ScopeEntries(scope), inScope = entries.some(e => e.id === current.entryId);
     // 「次に再生」などでほかのリストから割り込んだ曲の再生中は、元のキューを保つ（共通JSの QueueSyncState と同じ）
     const inserted = !inScope && scope === queue.playlistId && queue.extra.has(current.entryId);
-    if (inserted) queue.catalog.set(current.entryId, { ...list.entries.find(e => e.id === current.entryId), playlistId: list.id });
+    queue.RefreshExtras(id => { for (const p of store.data.playlists) { const hit = p.entries.find(e => e.id === id); if (hit) return { ...hit, playlistId: p.id }; } return null; });
     if (!inScope && !inserted) { if (scope === '*') { StopPlayer(); return; } queue.Start(list.id, store.Entries(list.id), current.entryId, store.data.settings.shuffle); }
     else queue.Sync(scope, entries, current.entryId, store.data.settings.shuffle);
     current.queuePlaylistId = queue.playlistId;
