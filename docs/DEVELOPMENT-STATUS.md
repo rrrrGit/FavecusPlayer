@@ -1,8 +1,16 @@
 # FavecusPlayer 開発状況
 
 更新日：2026-12-26（日本時間）
-対象：v0.8.4 / `release/v0.8.4`
-現在地：v0.8.4 の機能追加・不具合修正と版数更新が完了。以前の記録は [過去資料](archive/README.md) を参照。
+対象：v0.8.5 / `release/v0.8.5`
+現在地：v0.8.4 は公開し、main に統合済み。v0.8.5 の変更はまだない（版数と変更履歴は未更新）。以前の記録は [過去資料](archive/README.md) を参照。
+
+## v0.8.4 の公開と main への統合（2026-12-26）
+
+- 生成元コミットとタグ `v0.8.4`：`bdac38f62cb2207a0865c55e443d9d49e31cec53`。PC版は Windows build の Run `51937778658`（Nodeテスト985件すべて成功、スキップ0）、iPhone版は iOS build の Run `51937778091`（XCTest 316件すべて成功）で作成した。
+- iPhone版の Run は2回目で成功した。1回目はGitHubのMacが割り当てられず、ビルドが始まる前に打ち切られたためで、コミットは変えていない。画面の撮影は、版数の表記以外はiPhone版のコードが同じ `9076fd5` の Run `51934975796` で行った（公開用の Run では行っていない）。
+- Release の添付9点は、下書きの段階と公開後に取り直し、どちらも SHA256SUMS.txt と一致した。
+- `main`：`447082c6dcdf82f1d12b02345846a733bc889c35` → `9a445ff4133c3cecab4ce162215af0ad344ade5d`（`--no-ff`。内容はタグと同じ）。`main` から `release/v0.8.5` を作成した。`release/v0.8.3`（`ed71fa9`）と `release/v0.8.4`（`bdac38f`）は残している。
+- IPA は Googleドライブの `マイドライブ/FavecusPlayer/ios/0.8.4/FavecusPlayer-0.8.4-bdac38f-run51937778091.ipa` に保存した。Release の IPA と SHA-256 が一致し、同期アプリの記録でクラウド側のIDの割り当てとサイズ・MD5の一致を確認した。
 
 <!-- release:v0.8.4 -->
 ## v0.8.4 届いたファイルを同期済みの曲へ入れる取り込み（PC・iPhone・2026-12-26）
