@@ -1,12 +1,12 @@
 'use strict';
-// 自分で選んだ曲のサムネイル。対象は、PCに追加した wav・mp3 の曲だけ。
+// 自分で選んだ曲のサムネイル。対象は、PCに追加した音声ファイルの曲だけ（動画は、場面から自動で選ぶ）。wma は、追加するときに flac になる。
 // 曲のファイル名ごとに1枚を、この端末のデータの中（song-covers）に置く。曲のファイルは書き換えない。同期・書き出しには含めない。同じWi-FiのiPhoneへは、受け渡し（lan-share.cjs）で送れる。
 const fs = require('node:fs'), path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { ImageData } = require('./thumbnail.cjs');
 
 const PREFIX = 'data:image/jpeg;base64,';
-const SONG = /^[a-f0-9-]{36}\.(?:wav|mp3)$/, FILE = /^([a-f0-9-]{36}\.(?:wav|mp3))\.jpg$/;
+const SONG = /^[a-f0-9-]{36}\.(?:wav|mp3|flac|m4a|ogg)$/, FILE = /^([a-f0-9-]{36}\.(?:wav|mp3|flac|m4a|ogg))\.jpg$/;
 class SongCovers {
   constructor(directory) {
     this.directory = directory; this.stamps = new Map(); this.serial = 0; this.infos = new Map();
@@ -28,7 +28,7 @@ class SongCovers {
   }
   // data：JPEGのデータURL。null なら外す。戻り値：替える前の画像（なければ null）。
   Set(entry, data) {
-    if (!SongCovers.Allows(entry)) throw new Error('サムネイルを設定できるのは、PCに追加したwavとmp3の曲だけです。');
+    if (!SongCovers.Allows(entry)) throw new Error('サムネイルを設定できるのは、PCに追加した音声ファイルの曲だけです。');
     const before = this.Read(entry), target = this.Path(entry);
     if (data === null) {
       try { fs.rmSync(target, { force: true }); } catch { throw new Error('サムネイルを外せませんでした。もう一度お試しください。'); }

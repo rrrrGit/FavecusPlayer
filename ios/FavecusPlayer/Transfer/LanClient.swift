@@ -48,7 +48,7 @@ struct LanList {
         let bytes: Int64
     }
 
-    /// PCで設定したサムネイル（PCに追加した wav・mp3 の曲）。hash は、中身のSHA-256（LanClient.fingerprint と同じ形）。
+    /// PCで設定したサムネイル（PCに追加した音声ファイルの曲）。hash は、中身のSHA-256（LanClient.fingerprint と同じ形）。
     struct Cover: Decodable, Equatable {
         let fileName: String
         let bytes: Int64
@@ -89,7 +89,7 @@ struct LanList {
         hosts = wire.hosts.filter(LanLink.isPrivate)
         locals = wire.locals.filter { $0.bytes > 0 && LanLink.matches($0.fileName, "[a-f0-9-]{36}\\.[a-z0-9]{2,5}") }
         covers = (wire.covers ?? []).filter {
-            $0.bytes > 0 && $0.bytes <= Int64(ArtworkStore.limit) && LanLink.matches($0.fileName, "[a-f0-9-]{36}\\.(wav|mp3)") && LanLink.matches($0.hash, "[A-Za-z0-9_-]{43}")
+            $0.bytes > 0 && $0.bytes <= Int64(ArtworkStore.limit) && LanLink.matches($0.fileName, "[a-f0-9-]{36}\\.(wav|mp3|flac|m4a|ogg)") && LanLink.matches($0.hash, "[A-Za-z0-9_-]{43}")
         }
         saved = wire.downloads.filter { $0.bytes > 0 && LanLink.matches($0.token, $0.kind == "video" ? "[a-f0-9]{64}\\.mp4" : "[a-f0-9]{64}\\.m4a") && ["audio", "video"].contains($0.kind) }
             .map { ImportDownload(url: $0.url, aliases: ($0.aliases ?? []).filter { !$0.isEmpty }, kind: $0.kind, media: $0.token, bytes: $0.bytes, duration: $0.duration ?? 0, height: $0.height ?? 0) }

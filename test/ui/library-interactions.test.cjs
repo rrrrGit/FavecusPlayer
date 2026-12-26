@@ -200,13 +200,13 @@ test('左の一覧は、親を手で開いたあとの描き直しや、左の�
   const picking = row(lists[12]).querySelector('.tree-name').onclick(); h.emit('state', s.Snapshot()); assert.equal(box.scrollTop, 300); go(); await picking; assert.equal(s.data.activePlaylistId, lists[12]); assert.equal(box.scrollTop, 300);
   h.api.action = async () => { throw new Error('切り替えられない'); }; await row(lists[13]).querySelector('.tree-name').onclick(); h.api.action = action; box.scrollTop = 0; await h.run(`OpenPlaylist('${lists[13]}')`); assert.ok(box.scrollTop > 0, '選べなかったあとも、次に開いたリストは一番上に出す');
 });
-test('サムネイルの設定は、PCに追加したwavとmp3の曲だけに出て、設定・変更・取り外しと「元に戻す」ができる', async t => {
+test('サムネイルの設定は、PCに追加した音声ファイルの曲だけに出て、設定・変更・取り外しと「元に戻す」ができる', async t => {
   const calls = [], seen = []; let cover = null;
   const h = await Harness(t, { api: { songCover: async (playlistId, entryId, data) => { const before = cover; cover = data; calls.push([entryId, data]); return { covers: data ? [mp3.fileName] : [], before }; } } }), s = h.store;
-  for (const name of ['曲.mp3', '曲.wav', '曲.mp4']) { const file = path.join(s.directory, name); fs.writeFileSync(file, name); await s.AddFiles([h.id], [file]); } h.emit('state', s.Snapshot());
-  const entries = s.Playlist(h.id).entries, [mp3, wav, mp4] = entries.slice(-3), items = entry => { h.run(`EntryMenu(state.playlists.find(p => p.id === '${h.id}').entries.find(e => e.id === '${entry.id}'))`); const found = h.document.querySelectorAll('.popup .popup-item').map(n => n.textContent).filter(text => text.includes('サムネイル')); h.run('ClosePopup()'); return found; };
-  for (const entry of [mp3, wav]) assert.equal(items(entry).length, 1); assert.match(items(mp3)[0], /サムネイルを設定/);
-  for (const entry of [mp4, entries[0]]) assert.deepEqual(items(entry), []);
+  for (const name of ['曲.mp3', '曲.wav', '曲.flac', '曲.m4a', '曲.ogg', '曲.mp4', '曲.m4v', '曲.webm']) { const file = path.join(s.directory, name); fs.writeFileSync(file, name); await s.AddFiles([h.id], [file]); } h.emit('state', s.Snapshot());
+  const entries = s.Playlist(h.id).entries, [mp3, wav, flac, m4a, ogg, ...videos] = entries.slice(-8), items = entry => { h.run(`EntryMenu(state.playlists.find(p => p.id === '${h.id}').entries.find(e => e.id === '${entry.id}'))`); const found = h.document.querySelectorAll('.popup .popup-item').map(n => n.textContent).filter(text => text.includes('サムネイル')); h.run('ClosePopup()'); return found; };
+  for (const entry of [mp3, wav, flac, m4a, ogg]) assert.equal(items(entry).length, 1, entry.fileName); assert.match(items(mp3)[0], /サムネイルを設定/);
+  for (const entry of [...videos, entries[0]]) assert.deepEqual(items(entry), [], entry.fileName);
   h.run(`CoverFromFile = async file => 'data:' + file.name; var picked = state.playlists.find(p => p.id === '${h.id}').entries.find(e => e.id === '${mp3.id}'); ChooseSongCover('${h.id}', picked); coverInput.files = [{ name: '1枚目' }];`);
   await h.run('coverInput.onchange()'); assert.deepEqual(calls.at(-1), [mp3.id, 'data:1枚目']); assert.match(h.node('toast').textContent, /サムネイルを設定しました/);
   assert.deepEqual(items(mp3).map(text => /変える|外す/.exec(text)?.[0]), ['変える', '外す']); assert.match(items(wav)[0], /設定/);

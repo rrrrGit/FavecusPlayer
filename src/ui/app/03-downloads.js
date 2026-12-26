@@ -155,8 +155,8 @@ function EntryMenu(entry, anchor = null, at = null) {
     ]);
   }, { className: 'popup-entry', at });
 }
-// サムネイルを自分で選べるのは、PCに追加した wav・mp3 の曲だけ（main の song-covers.cjs と同じ条件）。
-const CanSetCover = entry => entry.type === 'local' && /\.(?:wav|mp3)$/.test(entry.fileName || '') && !!api?.songCover;
+// サムネイルを自分で選べるのは、PCに追加した音声ファイルの曲だけ（main の song-covers.cjs と同じ条件）。
+const CanSetCover = entry => entry.type === 'local' && /\.(?:wav|mp3|flac|m4a|ogg)$/.test(entry.fileName || '') && !!api?.songCover;
 const COVER_SIDE = 1920, COVER_LENGTH = 4000000; // 長辺（px）と、main へ渡すデータURLの長さの上限（画像で約3MB）
 let coverInput = null; // 選ぶ画面を閉じるまで、入力欄を残しておく
 function ChooseSongCover(playlistId, entry) {

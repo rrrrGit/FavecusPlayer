@@ -75,7 +75,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
   - `src/core/media/scene-shots.cjs` / `scene-net.cjs` / `scene-net.json`: 動画の場面分け・鮮明さ・字幕の量・題名の切り抜き、題名ロゴ・会社ロゴ・人物の判別器（自作）と学習済みの重み（PC/iOS 共通）
   - `src/core/media/scene-scan.cjs` / `scene-worker.cjs` / `thumbnail-picker.cjs` / `scene-picks.cjs`: 動画全体（0.5 秒ごと）の走査と決定（別スレッド）とその窓口、ローカル曲で選んだ時刻の記録
   - `src/core/media/anime-face.cjs` / `lbpcascade_animeface.json` / `windows-face.cjs` / `windows-face.ps1`: アニメ・イラストの顔検出（PC/iOS 共通カスケード）、実写の顔検出（Windows 標準機能を PowerShell の補助プロセスで使用。.ps1 は ASCII のみ）
-  - `src/core/media/song-covers.cjs`: PCに追加した wav・mp3 の曲の、自分で選んだサムネイル（選べるのはPC版だけ。IPC は `library:song-cover`、画面は `03-downloads.js` の `ChooseSongCover`。iPhoneへは `lan-share.cjs` の `covers` で渡し、iPhone版は `ArtworkStore.swift` の `setOwnCover` が `song-covers/` に置く）
+  - `src/core/media/song-covers.cjs`: PCに追加した音声ファイルの曲の、自分で選んだサムネイル（選べるのはPC版だけ。IPC は `library:song-cover`、画面は `03-downloads.js` の `ChooseSongCover`。iPhoneへは `lan-share.cjs` の `covers` で渡し、iPhone版は `ArtworkStore.swift` の `setOwnCover` が `song-covers/` に置く）
   - `src/core/media/thumbnail.cjs` / `dash-frame.cjs` / `still-image.cjs`: 1 曲 1 枚キャッシュ（一覧の 16:9 の枠への収め方は `src/ui/list-artwork.js` の `ShowsWhole` と iPhone版 `Components.swift` の `PlaylistCover`）・画質の点数、保存直後のサムネイルの決定（`ImproveDownloadedThumbnail`、高画質の 1 場面の部分取得）、1 枚絵動画の 2 段階 Range 判別
   - `src/core/media/shared-cover.cjs`（共通）/ `shared-cover-store.cjs`（PC 専用）: 端末間で共有するサムネイルの決定（何ミリ秒の場面か・切り抜く範囲・規則の版）の形と優先順位、受け取った決定の保存と送る行。優先順位を変えるときは `supabase/schema.sql` の `sync_thumbnails_before` と `SharedCover.swift` も直す
   - `src/core/media/media-channel.cjs` / `media-duration.cjs` / `media-tags.cjs`: ローカルメディア配信・長さ計測・タグ読み取り

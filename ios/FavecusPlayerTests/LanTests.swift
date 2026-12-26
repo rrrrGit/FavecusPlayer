@@ -302,8 +302,8 @@ final class LanTests: XCTestCase {
         let list = { (covers: String) in try LanList(data: Data("{\"version\":1,\"hosts\":[],\"locals\":[],\"downloads\":[]\(covers)}".utf8)) }
         XCTAssertEqual(try list("").covers, [])
         let row = { (file: String, bytes: Int, hash: String) in "{\"fileName\":\"\(file)\",\"bytes\":\(bytes),\"hash\":\"\(hash)\"}" }
-        let rows = [row(name + ".wav", 10, hash), row(name + ".mp4", 10, hash), row("../" + name + ".mp3", 10, hash), row(name + ".mp3", 0, hash), row(name + ".mp3", 5_000_000, hash), row(name + ".mp3", 10, "x")]
-        XCTAssertEqual(try list(",\"covers\":[\(rows.joined(separator: ","))]").covers, [LanList.Cover(fileName: name + ".wav", bytes: 10, hash: hash)])
+        let rows = [row(name + ".wav", 10, hash), row(name + ".flac", 10, hash), row(name + ".mp4", 10, hash), row("../" + name + ".mp3", 10, hash), row(name + ".mp3", 0, hash), row(name + ".mp3", 5_000_000, hash), row(name + ".mp3", 10, "x")]
+        XCTAssertEqual(try list(",\"covers\":[\(rows.joined(separator: ","))]").covers, [".wav", ".flac"].map { LanList.Cover(fileName: name + $0, bytes: 10, hash: hash) })
     }
 
     func testStoppingLeavesTheRestForNextTime() async throws {
