@@ -149,6 +149,15 @@ test('quality replacement persists retired paths and keeps an old reader and the
   h.library.FlushCleanup(); assert.ok(fs.existsSync(h.library.ResolvePath(old.file))); release(); h.library.FlushCleanup();
   assert.equal(fs.existsSync(h.library.ResolvePath(old.file)), false); assert.equal(h.library.File(current.token).file, current.file); assert.ok(h.library.Cover(current.token));
 });
+test('画像を1枚差し替えたあとの整理は、ほかの曲のファイルを確かめ直さない', t => {
+  const h = Fixture(t), records = Array.from({ length: 12 }, (_, n) => { h.add(`av${500 + n}`); return h.seed(`av${500 + n}`); }), old = records[3];
+  const next = `${path.posix.dirname(old.file)}/cover-next.png`; fs.writeFileSync(h.library.ResolvePath(next), image);
+  h.library.CommitRecord({ ...old, thumbnail: { file: next, bytes: image.length } });
+  const checked = [], file = h.library.File.bind(h.library); h.library.File = token => { checked.push(token); return file(token); };
+  h.library.FlushCleanup();
+  assert.deepEqual([...new Set(checked)], [old.token]); assert.equal(h.library.cleanupRecords.length, 0);
+  assert.equal(fs.existsSync(h.library.ResolvePath(old.thumbnail.file)), false); assert.ok(h.library.Cover(old.token)); assert.equal(h.library.records.size, 12);
+});
 test('locked files leave a durable deletion record and are retried after restart', t => {
   const h = Fixture(t), record = h.seed(), unlink = fs.unlinkSync;
   const mock = t.mock.method(fs, 'unlinkSync', file => { if (file === h.library.ResolvePath(record.file)) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return unlink(file); });

@@ -23,8 +23,7 @@ struct PlaybackPage: View {
                     ValueRow("再生回数") {
                         ConfirmButton(label: "リセット", title: "再生回数をリセット", message: "すべての曲を0回に戻します。同期しているほかの端末も0回になります。元に戻せません。", button: "リセット") {
                             Task {
-                                await counts.reset()
-                                Toast.show("再生回数をリセットしました。")
+                                Toast.show(await counts.reset() ? "再生回数をリセットしました。" : "再生回数をリセットできませんでした。")
                             }
                         }
                     }

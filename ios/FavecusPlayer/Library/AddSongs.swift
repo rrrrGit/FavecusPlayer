@@ -64,16 +64,19 @@ final class AddSongModel: ObservableObject {
 
     nonisolated private static func link(in line: String) -> String? {
         if let url = ClipboardLink.firstURL(in: line) { return url.absoluteString }
-        guard let id = videoId(of: line) else { return nil }
-        return "https://www.bilibili.com/video/\(id)/"
+        guard let (id, part) = videoReference(in: line) else { return nil }
+        return "https://www.bilibili.com/video/\(id)/" + (part.map { "?p=\($0)" } ?? "")
     }
 
-    nonisolated static func videoId(of text: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: #"(?:^|[^0-9A-Za-z])(BV[0-9A-Za-z]{10}|[Aa][Vv][1-9][0-9]{0,17})(?=$|[^0-9A-Za-z])"#),
+    nonisolated static func videoId(of text: String) -> String? { videoReference(in: text)?.id }
+
+    /// 文の中の動画の番号と、その直後に付いたパートの指定（?p=2 など）。
+    nonisolated private static func videoReference(in text: String) -> (id: String, part: String?)? {
+        guard let regex = try? NSRegularExpression(pattern: #"(?:^|[^0-9A-Za-z])(BV[0-9A-Za-z]{10}|[Aa][Vv][1-9][0-9]{0,17})(?=$|[^0-9A-Za-z])(?:/?\?(?:[^\s#]*&)?p=([0-9]+))?"#),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let range = Range(match.range(at: 1), in: text) else { return nil }
-        let raw = String(text[range])
-        return raw.lowercased().hasPrefix("av") ? "av" + raw.dropFirst(2) : raw
+        let raw = String(text[range]), part = Range(match.range(at: 2), in: text).map { String(text[$0]) }
+        return (raw.lowercased().hasPrefix("av") ? "av" + raw.dropFirst(2) : raw, part)
     }
 
     /// 入力が落ち着いたら、先頭の数件の曲名と、追加先にもうある曲を調べる。

@@ -910,6 +910,22 @@ final class DownloadTests: XCTestCase {
         XCTAssertEqual(service.queuedDownloadCount, 0)
     }
 
+    func testARefusalWhileFetchingAThumbnailStopsTheWaitingSongsAndSaysWhy() async throws {
+        let (service, _) = try environment(Fixture(audio: try makeAudio(seconds: 1)))
+        await service.start()
+        service.stopBatchAfterRefusal()
+        XCTAssertNil(service.message, "待っている曲がなければ、知らせない")
+        let entries = (1...6).map { EntryItem(id: "w\($0)", title: "曲\($0)", type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/\(String(format: "BV1q%08d", $0))/") }
+        service.saveAll(entries: entries, kind: "audio")
+        service.stopBatchAfterRefusal()
+        XCTAssertTrue(service.message?.contains("制限の応答") == true, service.message ?? "")
+        let deadline = Date().addingTimeInterval(10)
+        while service.batch != nil, Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertNil(service.batch)
+        XCTAssertEqual(service.queuedDownloadCount, 0)
+        XCTAssertTrue(service.records.isEmpty, "止めたあとに、新しい保存を始めない")
+    }
+
     func test480pQualityUsesQn32AndHevcMergeFailureFallsBackToH264() async throws {
         XCTAssertEqual(DownloadService.heightChoices, [360, 480, 720, 1080])
         let prevHevc = UserDefaults.standard.object(forKey: "downloadPreferHEVC")

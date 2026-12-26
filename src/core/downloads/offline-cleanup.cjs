@@ -171,17 +171,21 @@ class OfflineCleanup {
       }
       if (planned) library.CommitRecords(records, { cleanup: pending });
       let pathsFor, used, replacementRecords, replacementReferences, replacements; const completed = new Set();
+      // 同じ曲・同じ形式の、使える保存データがほかにあるか。ファイルの確認は、該当する記録だけに行う（全記録を確かめると、曲数に応じて本体の処理が止まる）
+      const replaced = (record, kind, keyOf) => (replacements?.get(`${keyOf({ type: 'bilibili', url: record.url })}\n${kind}`) || []).some(token => library.File(token));
       for (const item of library.cleanupRecords.filter(item => !this.waiting.has(item)).slice(0, 100)) {
         const currentReferences = this.References(); if (!currentReferences) break;
         if (this.Held(item.record)) { this.waiting.add(item); continue; }
         const referenced = Referenced(item.record, currentReferences);
         if (referenced && (replacementRecords !== library.records || replacementReferences !== currentReferences)) {
-          replacementRecords = library.records; replacementReferences = currentReferences; replacements = new Set();
-          for (const record of library.records.values()) if (library.File(record.token)) for (const url of [record.url, ...(record.aliases || [])]) replacements.add(`${currentReferences.keyOf({ type: 'bilibili', url })}\n${record.kind}`);
+          replacementRecords = library.records; replacementReferences = currentReferences; replacements = new Map();
+          for (const record of library.records.values()) for (const url of [record.url, ...(record.aliases || [])]) {
+            const key = `${currentReferences.keyOf({ type: 'bilibili', url })}\n${record.kind}`;
+            if (replacements.has(key)) replacements.get(key).push(record.token); else replacements.set(key, [record.token]);
+          }
         }
-        const videoReplacesAudio = item.reason === 'replaced' && item.record.kind === 'audio' &&
-        replacements?.has(currentReferences.keyOf({ type: 'bilibili', url: item.record.url }) + '\nvideo');
-      if (referenced && !videoReplacesAudio && !replacements.has(`${currentReferences.keyOf({ type: 'bilibili', url: item.record.url })}\n${item.record.kind}`)) {
+        const videoReplacesAudio = item.reason === 'replaced' && item.record.kind === 'audio' && replaced(item.record, 'video', currentReferences.keyOf);
+        if (referenced && !videoReplacesAudio && !replaced(item.record, item.record.kind, currentReferences.keyOf)) {
           const file = SafeFile(library, item.record.file), stat = Stamp(file);
           const saved = item.files.find(value => value.file === item.record.file);
           if (!stat.missing && !stat.blocked && saved && !saved.missing && !saved.blocked && ['bytes', 'dev', 'ino', 'modified', 'changed'].every(key => stat[key] === saved[key])) {

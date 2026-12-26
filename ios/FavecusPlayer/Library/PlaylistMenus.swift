@@ -172,6 +172,7 @@ struct ListMenu: View {
         let songs = store.document?.branch(listId).flatMap(\.entries) ?? []
         return PopupConfirm(title: "サムネイルを選び直す", message: "\(songs.count)曲の画像を、題名のロゴかキャラがはっきり分かるものへ選び直します。", button: "選び直す", cancel: { page = .menu }) {
             guard let document = store.document else { return }
+            if downloads?.artworkRefresh?.isRunning == true { Toast.show("ほかのサムネイルを更新中です。終わってから、もう一度お試しください。"); return }
             downloads?.rebuildAllArtwork(entries: document.playlists.flatMap(\.entries), mediaDirectory: store.mediaDirectory, reselect: true, scope: Set(songs.map(\.id)))
             Toast.show("サムネイルを選び直しています。")
         }
@@ -193,7 +194,7 @@ struct ListMenu: View {
                 guard let downloads, downloads.savedSummary(keys: target.keys).count > 0 else { return }
                 if let current = library.services.player?.current, list?.entries.contains(where: { $0.id == current.entryId }) == true { library.services.player?.stop() }
                 _ = await downloads.removeOffline(keys: target.keys)
-                Toast.show("保存したデータを消しました。")
+                Toast.show(downloads.savedSummary(keys: target.keys).count == 0 ? "保存したデータを消しました。" : "一部のデータを消せませんでした。もう一度お試しください。")
             }
         }
     }

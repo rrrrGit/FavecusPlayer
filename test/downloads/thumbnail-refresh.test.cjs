@@ -160,6 +160,15 @@ test('saving a song again does not take an enlarged frame for its cover, and kee
   down = true; await off.save('av281'); assert.deepEqual(off.given, [null], '引き伸ばした画像は表紙として渡さない'); assert.match(off.library.Cover(kept.token), /^data:image\/jpeg/, '取り直せなくても、今の画像は残る');
 });
 
+test('画像のファイルだけがなくなった曲は、表紙を取り直したあと、もう一度選び直す', async t => {
+  const h = Fixture(t, { pick: () => scene(42) }), video = h.seed('av331'); await h.open().Run();
+  assert.equal(h.get(video).thumbnailPick.scene, true); h.library.FlushCleanup();
+  fs.rmSync(h.library.ResolvePath(h.get(video).thumbnail.file)); h.library.thumbnail = async () => Jpeg(7);
+  const saved = await h.library.SaveCover(h.get(video), PUBLIC, new AbortController().signal); h.library.CommitRecord(saved);
+  assert.equal(cover(h, video), Jpeg(7)); assert.equal(h.get(video).thumbnailPick, undefined, '前の画像で決めた場面の記録を、新しい表紙に付けない');
+  await h.open().Run(); assert.equal(cover(h, video), Jpeg(1)); assert.deepEqual(h.get(video).thumbnailPick.view, At(42));
+});
+
 test('a refusal during any part of a save stops the background requests of the same start, even after the next save begins', async t => {
   const refusal = () => Object.assign(new Error('412'), { httpStatus: 412, stopBatch: true }); let calls = 0;
   const scenes = Saving(t, { improveCover: async () => { if (!calls++) throw refusal(); return { pick: { found: null, scanned: true } }; } }); await scenes.save('av290');

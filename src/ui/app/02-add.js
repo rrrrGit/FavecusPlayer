@@ -108,7 +108,7 @@ function AddURL(prefill = {}) {
   const chosen = () => { try { return destinations(); } catch { return []; } };
   $('url-input').value = prefill.url || ''; $('url-title').value = prefill.title || ''; $('modal-submit').disabled = true;
   const analyze = async () => {
-    const value = $('url-input').value.trim(), token = ++request; if (!value) return; $('modal-submit').disabled = true; say('確認しています…');
+    const value = $('url-input').value.trim(), token = ++request; if (!value) return; $('modal-submit').disabled = true; $('url-related').classList.add('hidden'); say('確認しています…');
     try {
       const result = await api.resolveURL(value);
       if (epoch !== modalEpoch || token !== request || value !== $('url-input').value.trim()) return;
@@ -119,7 +119,11 @@ function AddURL(prefill = {}) {
       say(''); $('url-single').classList.remove('hidden'); if (!$('url-title').value) $('url-title').value = result.video.title || '';
       $('url-related').replaceChildren(); $('url-related').classList.toggle('hidden', !result.sources.length);
       if (result.sources.length) $('url-related').append(Button('この動画の全パートと再生リストから選ぶ', 'button secondary', () => PlaylistURL({ url: value, sources: result.sources, destinationIds: chosen() })));
-    } catch (error) { if (epoch === modalEpoch && token === request) { resolved = null; say(error.message, true); } }
+    } catch (error) {
+      if (epoch !== modalEpoch || token !== request) return;
+      resolved = null; say(error.message, true);
+      $('url-related').replaceChildren(Button('もう一度確認', 'button secondary', analyze)); $('url-related').classList.remove('hidden');
+    }
   };
   // 入力が止まったら、自動で確認する（「読み込み」を押す手間をなくす）。
   $('url-input').oninput = () => {

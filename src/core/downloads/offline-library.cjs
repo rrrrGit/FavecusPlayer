@@ -175,7 +175,8 @@ class OfflineLibrary {
     if (!rawURL) return record;
     try {
       const url = ImageURL(rawURL), data = await this.thumbnail(this.fetch, url, signal); signal.throwIfAborted();
-      return await this.SaveCoverData(record, data, url);
+      const { thumbnailPick: _pick, thumbnailImproved: _improved, ...unmarked } = record; // 前の画像で決めた場面の記録は、新しい表紙には付けない（選び直しの対象にする）
+      return await this.SaveCoverData(unmarked, data, url);
     } catch (error) { if (error?.stopBatch) this.Limited(); if (!shared || signal.aborted) throw error; return shared; }
   }
   // 保存済みの曲の画像を差し替える（裏での選び直し用）。新しい画像を作る → 記録を確定する → 元の画像を片付ける、の順に行い、途中で失敗したら元の画像と記録が残る。

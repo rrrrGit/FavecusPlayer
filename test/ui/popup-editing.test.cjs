@@ -167,3 +167,28 @@ test('context-menu popup closes on entry-info pointerdown, AddURL resets note wh
   await h.node('toast').querySelector('.toast-undo').click(); await Wait();
   assert.equal(h.node('toast').textContent, '2曲を元に戻しました。');
 });
+
+test('URL追加は、確認に失敗しても同じURLのまま確認し直せる', async t => {
+  let calls = 0;
+  const h = await Harness(t, { api: { resolveURL: async () => { if (++calls === 1) throw new Error('通信できません'); return { kind: 'video', video: { title: '取得名' }, sources: [] }; } } });
+  h.run('AddURL({ url: "https://www.bilibili.com/video/BV1xx411c7mD" })'); await Wait();
+  const retry = h.node('url-related').querySelector('button');
+  assert.equal(retry.textContent, 'もう一度確認');
+  assert.equal(h.node('url-related').classList.contains('hidden'), false);
+  assert.equal(h.node('modal-submit').disabled, true);
+  retry.click(); await Wait();
+  assert.equal(calls, 2);
+  assert.equal(h.node('url-title').value, '取得名');
+  assert.equal(h.node('modal-submit').disabled, false);
+  assert.equal(h.node('url-related').classList.contains('hidden'), true, '確認できたら、やり直すボタンは残さない');
+});
+
+test('保存データの整理を確認の画面で取り消したら、知らせを出さない', async t => {
+  let answer = '';
+  const h = await Harness(t, { api: { organizeAudio: async () => answer, duplicateAudioSummary: async () => ({ count: 1, bytes: 1000 }), unusedDownloadsSummary: async () => ({ count: 0, bytes: 0 }), downloads: async () => ({}) } });
+  const clean = async () => { h.row('動画と重複する音声').querySelector('button').click(); await Wait(); h.document.querySelectorAll('.popup button').find(b => b.textContent === '音声を削除').click(); await Wait(); };
+  h.run('DownloadSettings()'); await Wait(); await clean();
+  assert.equal(h.node('modal-notice').classList.contains('hidden'), true);
+  answer = '1件を削除しました。'; await clean();
+  assert.equal(h.node('modal-notice').textContent, '1件を削除しました。');
+});

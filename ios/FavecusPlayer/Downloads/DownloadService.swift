@@ -631,6 +631,15 @@ final class DownloadService: ObservableObject, MediaProvider {
         queuePumpTask = nil
     }
 
+    /// サムネイルの取得で制限の応答を受けたとき：待っている曲の保存を始めない。待っている曲があったときは、理由を知らせる。
+    func stopBatchAfterRefusal() {
+        let waiting = !downloadQueue.isEmpty || batchEnqueueInFlight > 0
+        batchStopped = true
+        clearPendingQueueOnStop()
+        if waiting { message = "まとめての保存を止めました：bilibiliから制限の応答がありました。時間をおいて、もう一度保存してください。" }
+        finishBatchIfIdle()
+    }
+
     private func onDownloadSlotFreed() {
         if batchStopped {
             clearPendingQueueOnStop()
@@ -979,10 +988,7 @@ final class DownloadService: ObservableObject, MediaProvider {
             }
             try Task.checkCancellation()
             Task {
-                if await self.ensureFrame(key: key, url: url, coverURL: media.thumbnailURL) {
-                    self.batchStopped = true
-                    self.clearPendingQueueOnStop()
-                }
+                if await self.ensureFrame(key: key, url: url, coverURL: media.thumbnailURL) { self.stopBatchAfterRefusal() }
             }
             guard media.layout == "dash" || media.layout == "muxed" else { throw DownloadError.message("この形式（分割された配信）は、保存に対応していません。") }
 

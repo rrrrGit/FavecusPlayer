@@ -151,11 +151,16 @@ struct FullPlayerView: View {
             player.isPictureInPictureActive = false
             if maximized || transitionBackdrop { OrientationLock.set(.portrait) }
         }
-        .task(id: (player.current?.entryId ?? "") + "/" + (player.current?.playlistId ?? "")) {
-            location = nil
-            let resolved = await player.location()
-            if !Task.isCancelled { location = resolved }
-        }
+        .task(id: locationId) { await loadLocation() }
+    }
+
+    /// 再生中の曲と、そのリストの組。変わったら、曲の所在を調べ直す。
+    private var locationId: String { "\(player.current?.entryId ?? "")/\(player.current?.playlistId ?? "")" }
+
+    private func loadLocation() async {
+        location = []
+        let resolved = await player.location()
+        if !Task.isCancelled { location = resolved }
     }
 
     /// 通常表示枠と横全画面（画面100%）の間を1つの VideoSurface で滑らかに往復する。

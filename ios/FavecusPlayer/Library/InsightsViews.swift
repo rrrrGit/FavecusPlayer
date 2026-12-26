@@ -38,8 +38,8 @@ struct AutoListPage: View {
             RowGroup {
                 ValueRow("再生履歴") {
                     ConfirmButton(label: "履歴を消す", title: "履歴を消す", message: "「最近聴いた曲」が空になります。再生回数は変わりません。元に戻せません。", button: "履歴を消す") {
-                        player?.history?.clear()
-                        Toast.show("再生履歴を消しました。")
+                        guard let history = player?.history else { return }
+                        Task { Toast.show(await history.clear() ? "再生履歴を消しました。" : "再生履歴を消せませんでした。") }
                     }
                 }
                 ValueRow("最初の設定") {

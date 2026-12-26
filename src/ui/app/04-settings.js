@@ -337,7 +337,7 @@ function DownloadSettings() {
     if (epoch !== modalEpoch) return;
     dup.textContent = a ? size(a) : '確認できませんでした'; unused.textContent = b ? size(b) : '確認できませんでした'; dupButton.disabled = !a?.count; unusedButton.disabled = !b?.count;
   };
-  const clean = task => async () => { dupButton.disabled = unusedButton.disabled = true; try { const message = await task(); Toast(typeof message === 'string' ? message : '削除しました。'); UpdateDownloads(await api.downloads()); } finally { await refresh(); } };
+  const clean = task => async () => { dupButton.disabled = unusedButton.disabled = true; try { const message = await task(); if (message !== '') Toast(typeof message === 'string' ? message : '削除しました。'); /* 空の文字は、確認の画面で取り消したとき */ UpdateDownloads(await api.downloads()); } finally { await refresh(); } };
   const dupButton = RowButton('削除', () => Confirm(dupButton, '同じ曲の動画が正しく再生できることを確かめてから、音声だけのファイルを削除します。', '音声を削除', clean(() => api.organizeAudio())));
   const unusedButton = RowButton('削除', () => Confirm(unusedButton, '「最近削除」にある曲の分も削除します。その曲を戻したときは、保存し直しが必要です。', '保存データを削除', clean(() => api.organizeUnusedDownloads())));
   dupButton.disabled = unusedButton.disabled = true;

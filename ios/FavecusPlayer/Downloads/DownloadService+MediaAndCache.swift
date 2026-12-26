@@ -350,7 +350,7 @@ extension DownloadService {
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: staging) }
         let media = try await bilibili.resolve(url: url, kind: "audio")
-        Task { if await self.ensureFrame(key: key, url: url, coverURL: media.thumbnailURL) { self.batchStopped = true } }
+        Task { if await self.ensureFrame(key: key, url: url, coverURL: media.thumbnailURL) { self.stopBatchAfterRefusal() } }
         try Self.ensureSpace(for: Int64(media.streams.reduce(0) { $0 + $1.size }), at: cacheDirectory)
         let files = try await downloader.download(streams: media.streams, into: staging) { _ in }
         guard let first = files.first else { throw DownloadError.message("配信先から取得できません。") }

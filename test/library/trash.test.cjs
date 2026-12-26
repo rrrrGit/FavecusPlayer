@@ -390,6 +390,7 @@ test('まとめて外した曲は200曲を超えてもすべて保管され、�
   store.Apply({ type: 'add-videos', playlistId: id, videos: Array.from({ length: 302 }, (_, n) => ({ url: `https://www.bilibili.com/video/av${1000 + n}/`, title: `曲${n}` })) });
   const original = ids();
   store.Apply({ type: 'remove', playlistId: id, entryId: original[0] });
+  const removedAt = Date.now(); while (Date.now() <= removedAt); // 次の削除を別の時刻にする（同じ時刻の削除は、1回の操作として元の位置の順に並ぶ）
   let saves = 0; const save = trash.Save; trash.Save = function () { saves++; return save.call(this); };
   // 選んだ順がばらばらでも、一覧と復元は元の並びに従う
   store.Apply({ type: 'remove-many', playlistId: id, entryIds: original.slice(1, 301).reverse() });

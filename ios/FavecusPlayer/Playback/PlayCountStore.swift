@@ -229,7 +229,9 @@ final class PlayCountStore: ObservableObject {
     }
 
     /// リセット：世代を1つ上げる（古い世代の行は、履歴として残る）。他の端末へは、次の同期で届く。
-    func reset() async {
+    /// 戻り値：0回に戻して保存できたとき true。
+    @discardableResult
+    func reset() async -> Bool {
         var saved = false
         await serialized { [self] in
             guard !text.isEmpty, let result = try? await call("LedgerReset", ["text": text]), let next = result["text"] as? String else { return }
@@ -238,9 +240,10 @@ final class PlayCountStore: ObservableObject {
             revision += 1
             saved = true
         }
-        guard saved else { return }
+        guard saved else { return false }
         await stop()
         onChange?()
+        return true
     }
 
     /// リンク切れURL差し替え時：旧キーの現在世代合計再生回数を新キーへ引き継ぐ（G-Counter単調増加で同期整合を維持）。

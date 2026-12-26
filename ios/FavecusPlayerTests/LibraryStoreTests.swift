@@ -315,11 +315,13 @@ final class LibraryStoreTests: XCTestCase {
         メモ AV12345
         grav12 av0123 navigation
         https://www.bilibili.com/video/BV1yy411c7mE/?p=2
+        BV1zz411c7mF?spm_id_from=333&p=3
         """)
         XCTAssertEqual(parsed.map(\.url), [
             "https://www.bilibili.com/video/BV1xx411c7mD/",
             "https://www.bilibili.com/video/av12345/",
-            "https://www.bilibili.com/video/BV1yy411c7mE/?p=2"
+            "https://www.bilibili.com/video/BV1yy411c7mE/?p=2",
+            "https://www.bilibili.com/video/BV1zz411c7mF/?p=3"
         ])
         let store = try makeStore()
         await store.load()
@@ -328,7 +330,7 @@ final class LibraryStoreTests: XCTestCase {
             let ok = await store.performAsync(["type": "add-video", "playlistId": listId, "url": item.url, "title": ""])
             XCTAssertTrue(ok, store.notice ?? "")
         }
-        XCTAssertEqual(store.document?.playlist(listId)?.entries.count, 3)
+        XCTAssertEqual(store.document?.playlist(listId)?.entries.map(\.part), [1, 1, 2, 3])
 
         let subtreeAction: [String: Any] = [
             "type": "restore",

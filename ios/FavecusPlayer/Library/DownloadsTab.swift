@@ -243,7 +243,7 @@ private struct DownloadsList: View {
         if record.kind == "video", record.quality > 0 { parts.append("\(record.quality)p") }
         if let codec = record.codecLabel { parts.append(codec) }
         parts.append(byteText(record.bytes))
-        return parts.joined(separator: "・")
+        return parts.joined(separator: " ")
     }
 
     private func savedRow(_ item: DownloadItem) -> some View {
