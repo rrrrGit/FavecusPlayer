@@ -68,6 +68,28 @@ final class TrashTests: XCTestCase {
         LibraryStore(core: try SharedCore(bundle: Bundle(for: SharedCore.self)), directory: directory)
     }
 
+    func testADeletionThatCouldNotBeKeptSaysItCannotBeUndone() async throws {
+        let store = try makeStore()
+        await store.load()
+        for name in ["保管できる", "保管できない"] { store.perform(["type": "create", "name": name, "select": false]) }
+        await store.waitUntilIdle()
+        let ids = try ["保管できる", "保管できない"].map { name in try XCTUnwrap(store.document?.playlists.first { $0.name == name }).id }
+        store.perform(["type": "delete", "playlistId": ids[0]])
+        await store.waitUntilIdle()
+        XCTAssertNil(store.notice)
+        XCTAssertNotNil(store.undoBanner)
+        store.dismissUndoBanner()
+        // 保管ファイルの場所をフォルダにして、書き込めなくする
+        let file = directory.appendingPathComponent("trash.json")
+        try? FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file.appendingPathComponent("x"), withIntermediateDirectories: true)
+        store.perform(["type": "delete", "playlistId": ids[1]])
+        await store.waitUntilIdle()
+        XCTAssertNil(store.document?.playlists.first { $0.id == ids[1] }, "削除そのものは成功のまま")
+        XCTAssertNil(store.undoBanner)
+        XCTAssertTrue(try XCTUnwrap(store.notice).contains("元に戻せません"))
+    }
+
     func testDeletingAPlaylistKeepsItAndRestoringBringsItBackThroughTheSharedRule() async throws {
         let store = try makeStore()
         await store.load()

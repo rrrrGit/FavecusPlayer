@@ -110,7 +110,10 @@ extension PlaybackEngine {
         failureStreak = 0
         generation += 1
         let mine = generation
-        guard let result = await queue("QueueJump", ["id": id]), let target = result.id, let playlistId = result.playlistId else { return }
+        guard let result = await queue("QueueJump", ["id": id]), let target = result.id, let playlistId = result.playlistId else {
+            if mine == generation { await reloadInterruptedEntry() }
+            return
+        }
         guard mine == generation else { return }
         await load(id: target, playlistId: playlistId)
     }
@@ -124,7 +127,10 @@ extension PlaybackEngine {
         failureStreak = 0
         generation += 1
         let mine = generation
-        guard let result = await queue("QueueJumpHistory", ["id": id]), let target = result.id, let playlistId = result.playlistId else { return }
+        guard let result = await queue("QueueJumpHistory", ["id": id]), let target = result.id, let playlistId = result.playlistId else {
+            if mine == generation { await reloadInterruptedEntry() }
+            return
+        }
         guard mine == generation else { return }
         await load(id: target, playlistId: playlistId)
     }

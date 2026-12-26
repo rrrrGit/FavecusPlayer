@@ -566,6 +566,22 @@ test('P0-6/P1-13: QueueSyncは自動リストのownScope継続とextra曲を維�
   assert.notEqual(second, 'a');
 });
 
+test('「次に再生」で足した範囲の外の曲は、ライブラリから消えたらキューからも外れ、別のリストへ移ったら移り先で再生する', () => {
+  const ids = n => fiveEntries[n - 1].id, library = JSON.parse(fiveLibraryText), base = { scope: sixScope, entryId: ids(1), ownScope: sixScope, shuffle: false, playable: fivePlayable, entryIds: [ids(1), ids(2)] };
+  const Start = () => {
+    App.QueueStart({ text: fiveLibraryText, ...base });
+    for (const n of [4, 5]) assert.equal(App.QueueInsert({ entry: { ...fiveEntries[n - 1], playlistId: sixScope }, where: 'next' }).ok, true);
+    assert.deepEqual(App.QueueList().upcoming, [ids(5), ids(4), ids(2)]);
+  };
+  const Edited = change => { const copy = structuredClone(library), entry = copy.playlists.flatMap(p => p.entries).find(e => e.id === ids(5)); for (const p of copy.playlists) p.entries = p.entries.filter(e => e !== entry); change(copy, entry); return JSON.stringify(copy); };
+  Start(); const plain = App.QueueMove({ direction: 1, repeat: 'off', sync: { ...base, text: fiveLibraryText } });
+  assert.deepEqual([plain.id, plain.playlistId], [ids(5), sixScope], '範囲の外の曲でも、所属リストを返す（返さないと、iPhone版は最後まで再生した扱いで止まる）');
+  Start(); const removed = App.QueueMove({ direction: 1, repeat: 'off', sync: { ...base, text: Edited(() => {}) } });
+  assert.equal(removed.id, ids(4), '消した曲で止まらず、その次の曲へ進む');
+  Start(); const moved = App.QueueMove({ direction: 1, repeat: 'off', sync: { ...base, text: Edited((copy, entry) => copy.playlists.push({ id: 'other', name: '移り先', entries: [entry] })) } });
+  assert.deepEqual([moved.id, moved.playlistId], [ids(5), 'other']);
+});
+
 test('Replace はキューの位置・再生済み・履歴を保ってIDを置き換え、同じ曲を重複させない', () => {
   const E = (...ids) => ids.map(id => ({ id, playlistId: 'A' })), queue = new Queue();
   queue.Start('A', E('a', 'b', 'c', 'n'), 'a', false); queue.PlayNext({ id: 'x', playlistId: 'B' }); queue.Move(1, 'off');
@@ -585,5 +601,87 @@ test('周の最後の曲を統合しても、次の周で同じ曲が続けて�
     assert.ok(queue.Peek('all')); // 次の周を確定させる
     queue.Replace(last, next);
     assert.notEqual(queue.Peek('all'), next.id);
+  }
+});
+
+test('一度進んで戻った次の周も、つなぎ目で同じ曲が続くなら引き直す（シャッフル＋全曲リピート）', () => {
+  const song = id => ({ id, playlistId: 'A' }), entries = ['a', 'b', 'c', 'd'].map(song);
+  const Returned = () => { // 次の周の1曲目へ進み、前の周の最後の曲へ戻った状態
+    const queue = new Queue(RNG()); queue.Start('A', entries, 'a', true);
+    while (queue.index < queue.ids.length - 1) queue.Move(1, 'all');
+    const last = queue.ids.at(-1), first = queue.Move(1, 'all'); assert.equal(queue.Move(-1, 'all'), last);
+    return { queue, last, first };
+  };
+  const kept = Returned(); assert.equal(kept.queue.Move(1, 'all'), kept.first, '何も変えなければ、同じ順でたどれる');
+
+  const added = Returned(); assert.equal(added.queue.AddToEnd(song(added.first)), true);
+  assert.equal(added.queue.Move(1, 'all'), added.first); assert.notEqual(added.queue.Move(1, 'all'), added.first);
+
+  // 2つ先の周まで決めたあとに次の周の最後の曲が消えても、その先のつなぎ目で続かない
+  for (let n = 0; n < 50; n++) {
+    const queue = new Queue(RNG(n + 1)); queue.Start('A', entries, 'a', true); queue.PrepareNextCycle(0); queue.PrepareNextCycle(1);
+    const gone = queue.cycles[1].ids.at(-1); if (gone === 'a') continue;
+    queue.Sync('A', entries.filter(e => e.id !== gone), 'a', true);
+    for (let k = 0, before = 'a'; k < 8; k++) { const next = queue.Move(1, 'all'); assert.notEqual(next, before); before = next; }
+  }
+});
+
+test('キューから外した曲は次の周でも流さず、戻って再生している間にライブラリが変わってもキューを失わない', () => {
+  const song = id => ({ id, playlistId: 'A' }), entries = ['a', 'b', 'c', 'd'].map(song);
+  const queue = new Queue(RNG()); queue.Start('A', entries, 'a', true);
+  queue.PrepareNextCycle(); const removed = queue.Upcoming()[0]; assert.equal(queue.RemoveUpcoming(0), true);
+  const played = []; for (let k = 0; k < 9; k++) played.push(queue.Move(1, 'all'));
+  assert.ok(!played.includes(removed), '次の周にも出ない');
+  assert.equal(queue.AddToEnd(song(removed)), true); assert.ok(queue.Upcoming().includes(removed), '追加し直せば、また流れる');
+
+  // 次の周を決めたあとに外して戻しても、次の周から抜けない（先の周へ一度進んで戻ったあとも同じ）
+  for (let n = 0; n < 60; n++) for (const visited of [false, true]) for (const add of ['PlayNext', 'AddToEnd']) {
+    const again = new Queue(RNG(n + 1)); again.Start('A', entries, 'a', true); again.PrepareNextCycle();
+    if (visited) { while (again.cycleIndex === 0) again.Move(1, 'all'); again.JumpToHistory('a'); }
+    const id = again.Upcoming()[0], played = visited && again.cycles[1].seen.has(id); again.RemoveUpcoming(0); assert.equal(again[add](song(id)), true);
+    again.PrepareNextCycle(); const [now, later] = again.cycles;
+    if (!played) assert.ok(later.ids.includes(id) || now.ids.at(-1) === id, `${add} ${n} ${visited}`);
+  }
+
+  // 前の周で再生した曲を今の周から外し、前の周へ戻ってその曲を再生する
+  const back = new Queue(RNG()); back.Start('A', entries, 'a', true); while (back.cycleIndex === 0) back.Move(1, 'all');
+  const target = back.Upcoming()[0]; assert.equal(back.RemoveUpcoming(0), true); assert.equal(back.JumpToHistory(target), target);
+  assert.equal(back.Sync('A', [...entries, song('e')], target, true), target);
+  assert.equal(back.ids[back.index], target); assert.ok(back.Peek('all'), '続きの曲がある');
+  assert.equal(back.Sync('A', entries.filter(e => e.id !== target), target, true), null, 'リストから消えた曲は残さない');
+
+  // 並べ替えた順は、次の周の予定の表示と実際の再生で同じ
+  const order = new Queue(); order.Start('A', entries, 'a', false); order.Reorder(0, 2); order.RemoveUpcoming(0); while (order.Upcoming().length) order.Move(1, 'all');
+  const plan = order.Timeline('all').upcoming; assert.deepEqual(plan, plan.map(() => order.Move(1, 'all')));
+});
+
+test('乱数の操作を続けても、同じ曲が続かず、予定と実際の再生が一致し、再生中の曲を失わない', () => {
+  for (let seed = 1; seed <= 1500; seed++) {
+    const random = RNG(seed), Pick = n => Math.floor(random() * n);
+    let count = 0; const Song = () => ({ id: `s${++count}`, playlistId: 'A' });
+    let songs = Array.from({ length: 3 + Pick(4) }, Song); const queue = new Queue(random), log = [];
+    let current = queue.Start('A', songs, songs[Pick(songs.length)].id, true);
+    for (let step = 0; step < 40; step++) {
+      const action = Pick(12), any = songs[Pick(songs.length)], rest = queue.Upcoming().length; log.push(`${action}:${any.id}`);
+      if (action < 4) {
+        const plan = queue.Peek('all'), listed = queue.available.length > 0, shown = queue.Timeline('all').upcoming[0], next = queue.Move(1, 'all', true);
+        assert.equal(next, plan, `seed ${seed} ${log.join(' ')}`); if (listed) assert.equal(shown, plan, `seed ${seed} ${log.join(' ')}`); // リストの曲をすべて外したときの予定欄は空
+        if (queue.available.filter(x => !queue.dismissed.has(x)).length > 1) assert.notEqual(next, current, `seed ${seed} ${log.join(' ')}`);
+        current = next ?? current;
+      } else if (action < 7) {
+        const crossed = queue.index === 0 && queue.cycles.slice(0, queue.cycleIndex + 1).some(c => c.ids.some(x => x !== current)), back = queue.Move(-1, 'all');
+        if (crossed) assert.notEqual(back, current, `seed ${seed} ${log.join(' ')}`);
+        current = back ?? current;
+      }
+      else if (action === 7) queue.AddToEnd(any);
+      else if (action === 8) queue.PlayNext(any);
+      else if (action === 9) { if (rest) { if (Pick(2)) queue.Reorder(Pick(rest), Pick(rest)); else queue.RemoveUpcoming(Pick(rest)); } }
+      else if (action === 10) { songs = Pick(2) || songs.length < 4 ? [...songs, Song()] : songs.filter(s => s.id === current || Pick(4)); assert.equal(queue.Sync('A', songs, current, true), current, `seed ${seed} ${log.join(' ')}`); }
+      else {
+        const to = Pick(2) ? Song() : songs[Pick(songs.length)];
+        if (to.id !== any.id && queue.Replace(any.id, to)) { songs = songs.filter(s => s.id !== to.id).map(s => (s.id === any.id ? to : s)); if (current === any.id) current = to.id; }
+      }
+      assert.equal(queue.ids[queue.index], current, `seed ${seed} ${log.join(' ')}`);
+    }
   }
 });

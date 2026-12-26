@@ -235,7 +235,7 @@ test('PC Store keeps successful deletes, restores cleanly, and main/UI wire tras
 
   const read = file => fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
   const main = readMain();
-  assert.match(main, /trash: items => trashStore\.Add\(items\)/);
+  assert.match(main, /trash: items => \{ if \(!trashStore\.Add\(items\)\) Notify\(/);
   assert.match(main, /referenceData: \(\) => WithTrashedEntries\(store\.SavedData\(\)\)/);
   assert.match(read('src/preloads/ui.cjs'), /trashRestore: invoke\('trash:restore'\)/);
   assert.match(readApp(), /\['trash',\s*'最近削除',\s*TrashSettings/);

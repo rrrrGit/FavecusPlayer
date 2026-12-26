@@ -158,9 +158,20 @@ const AutoScopeEntries = scope => {
 const ScopeEntries = scope => AUTO_NAMES[scope]
   ? AutoScopeEntries(scope)
   : KeepCurrent(scope, ArrangedEntries(scope));
+const CanPlay = entry => !!entry && (entry.type !== 'local' || fs.existsSync(path.join(store.media, entry.fileName)));
+// ファイルのない曲で止まらないよう、再生できる曲に当たるまで送る（飛ばした曲は、再生済みの履歴に入れず、この周ではもう流さない）。ひと回りしてもなければ、そのまま返す。
+function SkipMissing(target, id, direction, repeat) {
+  let skipped = 0;
+  for (let left = target.ids.length + target.available.length + target.extra.size; id && left > 0 && !CanPlay(target.catalog.get(id)); left--) {
+    id = target.Move(direction, repeat); skipped++;
+    if (id) target.history.pop();
+  }
+  return { id, skipped };
+}
+const FirstPlayable = entries => entries.find(CanPlay) || entries[0];
 async function StartShuffled(scope, entries) {
   if (!entries.length) throw new Error('再生する曲がありません。');
-  const nextQueue = new Queue(null, null, randomInt, ShuffleStats), first = nextQueue.ShuffleStart(scope, entries), selected = entries.find(e => e.id === first);
+  const nextQueue = new Queue(null, null, randomInt, ShuffleStats), drawn = nextQueue.ShuffleStart(scope, entries), first = SkipMissing(nextQueue, drawn, 1, 'off').id || drawn, selected = entries.find(e => e.id === first);
   PlayableEntry(selected.playlistId, first);
   const previousQueue = queue.Clone(), previousSettings = { shuffle: store.data.settings.shuffle, repeat: store.data.settings.repeat };
   const settings = { shuffle: true };
@@ -186,7 +197,7 @@ async function AutoPlay(kind, entryId, shuffled) {
   const entries = AutoEntries(kind), scope = `auto:${kind}`;
   if (shuffled) return StartShuffled(scope, entries);
   if (!entries.length) throw new Error('再生する曲がありません。');
-  const selected = entries.find(e => e.id === entryId) || entries[0];
+  const selected = entries.find(e => e.id === entryId) || FirstPlayable(entries);
   PlayableEntry(selected.playlistId, selected.id);
   const previousQueue = queue.Clone();
   queue.Start(scope, entries, selected.id, store.data.settings.shuffle);
@@ -238,14 +249,14 @@ function RefreshLeveling() {
 function QueueState() {
   if (!current?.playlistId) return null;
   const scope = queue.playlistId, entries = ScopeEntries(scope), nextId = queue.Peek(store.data.settings.repeat);
-  const next = entries.find(entry => entry.id === nextId);
+  const next = entries.find(entry => entry.id === nextId) || queue.catalog.get(nextId); // 「次に再生」で足した、ほかのリストの曲も
   const timeline = queue.Timeline(store.data.settings.repeat);
   const byId = new Map(entries.map(e => [e.id, e]));
   const describe = id => { const e = byId.get(id) || queue.catalog.get(id); return e ? { id, playlistId: e.playlistId, title: e.title || e.videoId || 'ローカルファイル', duration: Number(e.duration) > 0 ? Number(e.duration) : 0 } : { id, title: '一覧から削除された曲', duration: 0 }; };
   return { playlistId: scope, name: scope === '*' ? '全プレイリスト' : AUTO_NAMES[scope] || store.data.playlists.find(p => p.id === scope)?.name || '', shuffle: queue.shuffle, repeat: store.data.settings.repeat,
     editableUpcoming: queue.Upcoming().length,
     timeline: { history: timeline.history.map(describe), current: timeline.current ? describe(timeline.current) : null, upcoming: timeline.upcoming.map(describe) },
-    next: next ? { id: next.id, playlistId: next.playlistId, title: next.title || next.videoId || 'ローカルファイル', index: entries.indexOf(next) + 1 } : null };
+    next: next ? { id: next.id, playlistId: next.playlistId, title: next.title || next.videoId || 'ローカルファイル', index: entries.indexOf(next) + 1 } : null }; // index：この範囲にない曲は0
 }
 function Foreground() { return !!win && !win.isDestroyed() && win.isFocused?.() !== false && win.isVisible?.() !== false && !win.isMinimized?.(); }
 function UpdateForeground(value = Foreground()) { backgroundMode?.SetForeground(value); Emit('foreground', value); SyncShortcuts(); }
@@ -769,13 +780,19 @@ async function LoadEntry(playlistId, entryId, pageMode = false, { allowRecovery 
 async function Step(direction, automatic = false) {
   lastPlayerCommand = automatic ? 'auto-next' : direction > 0 ? 'next' : 'previous';
   if (!current?.playlistId) return;
-  const nextQueue = queue.Clone(), id = nextQueue.Move(direction, store.data.settings.repeat, automatic);
-  if (!id) { if (automatic) { StopPlayer(); Notify('再生リストの最後まで再生しました。'); } return; }
+  const repeat = store.data.settings.repeat, nextQueue = queue.Clone(), moved = nextQueue.Move(direction, repeat, automatic);
+  const { id, skipped } = automatic && repeat === 'one' ? { id: moved, skipped: 0 } : SkipMissing(nextQueue, moved, direction, repeat);
+  if (!id) {
+    if (automatic) { StopPlayer(); Notify(skipped ? `再生リストの最後まで再生しました（ファイルが見つからない${skipped}曲を飛ばしました）。` : '再生リストの最後まで再生しました。'); }
+    else if (skipped) throw new Error('この先に再生できる曲がありません。動画ファイルが見つかりません。');
+    return;
+  }
   const next = ScopeEntries(nextQueue.playlistId).find(e => e.id === id) || nextQueue.catalog.get(id); // 「次に再生」で足した、ほかのリストの曲も
   if (!next) return;
   PlayableEntry(next.playlistId, id);
   const previousQueue = queue.Clone(); queue = nextQueue;
   const skippedKey = !automatic && playedBeforeMove && current.entryId !== id ? playCounts?.KeyOf(current.entry) : null;
+  if (skipped) Notify(`ファイルが見つからない${skipped}曲を飛ばしました。`);
   await RunWithQueueRollback(previousQueue, () => LoadEntry(next.playlistId, id, false, { skippedKey }));
 }
 // 再生中の曲が別のリストへ移ったとき、再生を止めずに、新しい所属（同じ動画と統合されたときは新しいID）へ合わせる。
@@ -799,7 +816,7 @@ function SyncPlayingQueue(notify = true) {
     const entries = ScopeEntries(scope), inScope = entries.some(e => e.id === current.entryId);
     // 「次に再生」などでほかのリストから割り込んだ曲の再生中は、元のキューを保つ（共通JSの QueueSyncState と同じ）
     const inserted = !inScope && scope === queue.playlistId && queue.extra.has(current.entryId);
-    if (inserted) queue.catalog.set(current.entryId, { ...list.entries.find(e => e.id === current.entryId), playlistId: list.id });
+    queue.RefreshExtras(id => { for (const p of store.data.playlists) { const hit = p.entries.find(e => e.id === id); if (hit) return { ...hit, playlistId: p.id }; } return null; });
     if (!inScope && !inserted) { if (scope === '*') { StopPlayer(); return; } queue.Start(list.id, store.Entries(list.id), current.entryId, store.data.settings.shuffle); }
     else queue.Sync(scope, entries, current.entryId, store.data.settings.shuffle);
     current.queuePlaylistId = queue.playlistId;
@@ -832,7 +849,7 @@ async function Configure() {
 }
 function Resources(folder) { return app.isPackaged ? path.join(process.resourcesPath, folder) : path.join(app.getAppPath(), folder); }
 async function Play(playlistId, entryId, resume = null) {
-  const entries = ArrangedEntries(playlistId), selected = entries.find(e => e.id === entryId) || (!entryId ? entries[0] : null);
+  const entries = ArrangedEntries(playlistId), selected = entries.find(e => e.id === entryId) || (!entryId ? FirstPlayable(entries) : null);
   if (!selected) throw new Error('再生する曲がありません。');
   PlayableEntry(selected.playlistId, selected.id);
   const previousQueue = queue.Clone();
@@ -848,7 +865,7 @@ async function PlayInParent(playlistId, entryId = null) {
   const parentId = Tree.Parent(store.data, playlistId);
   if (!parentId) throw new Error('このリストは、ほかのリストに入っていません。');
   const included = new Set(ArrangedEntries(parentId).map(e => e.id));
-  const start = entryId || ArrangedEntries(playlistId).find(e => included.has(e.id))?.id;
+  const start = entryId || FirstPlayable(ArrangedEntries(playlistId).filter(e => included.has(e.id)))?.id;
   if (!start || !included.has(start)) throw new Error('上のリストの絞り込みで、この曲は再生の対象から外れています。');
   return Play(parentId, start);
 }
@@ -963,7 +980,7 @@ async function Start() {
   trashStore = new TrashStore(path.join(app.getPath('userData'), 'trash.json'));
   favorites = new FavoriteStore(path.join(app.getPath('userData'), 'favorites.json'));
   loudness = new LoudnessStore(path.join(app.getPath('userData'), 'loudness.json'), ffmpeg, { downloads: savedAudioPaths });
-  store = new Store(app.getPath('userData'), { trash: items => trashStore.Add(items), committed: () => { offline?.ScheduleCleanup(); sync?.Changed(); }, convertWma: (source, destination) => ConvertWma(ffmpeg, source, destination) });
+  store = new Store(app.getPath('userData'), { trash: items => { if (!trashStore.Add(items)) Notify('最近削除に保管できなかったため、この削除は元に戻せません。空き容量を確認してください。'); }, committed: () => { offline?.ScheduleCleanup(); sync?.Changed(); }, convertWma: (source, destination) => ConvertWma(ffmpeg, source, destination) });
 
   // プレイリストの同期（既定はオフ。利用者が設定で有効にしたときだけ動く）。library.jsonが正本で、同期の状態はuserData/sync/にある。
   const syncDirectory = path.join(app.getPath('userData'), 'sync');
