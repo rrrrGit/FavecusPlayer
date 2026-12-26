@@ -65,11 +65,15 @@ final class AddSongModel: ObservableObject {
     nonisolated private static func link(in line: String) -> String? {
         if let url = ClipboardLink.firstURL(in: line) { return url.absoluteString }
         guard let id = videoId(of: line) else { return nil }
-        return line == id ? "https://www.bilibili.com/video/\(id)/" : line
+        return "https://www.bilibili.com/video/\(id)/"
     }
 
     nonisolated static func videoId(of text: String) -> String? {
-        text.range(of: #"(BV[0-9A-Za-z]{10}|av[0-9]{1,18})"#, options: .regularExpression).map { String(text[$0]) }
+        guard let regex = try? NSRegularExpression(pattern: #"(?:^|[^0-9A-Za-z])(BV[0-9A-Za-z]{10}|[Aa][Vv][1-9][0-9]{0,17})(?=$|[^0-9A-Za-z])"#),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range(at: 1), in: text) else { return nil }
+        let raw = String(text[range])
+        return raw.lowercased().hasPrefix("av") ? "av" + raw.dropFirst(2) : raw
     }
 
     /// 入力が落ち着いたら、先頭の数件の曲名と、追加先にもうある曲を調べる。
@@ -92,18 +96,18 @@ final class AddSongModel: ObservableObject {
     }
 
     /// 途中で取り消されたら false。
-    private func resolve(_ index: Int) async -> Bool {
+    private func resolve(_ index: Int, adding: Bool = false) async -> Bool {
         guard items.indices.contains(index), !items[index].resolved else { return !Task.isCancelled }
         let id = items[index].id
         let url = await ClipboardLink.normalized(items[index].url)
-        guard !Task.isCancelled, items.indices.contains(index), items[index].id == id else { return false }
+        guard !Task.isCancelled, adding || !isAdding, items.indices.contains(index), items[index].id == id else { return false }
         items[index].url = url
         items[index].resolved = true
         cache[id] = items[index]
         return true
     }
 
-    private func fetchInfo(_ index: Int) async -> Bool {
+    private func fetchInfo(_ index: Int, adding: Bool = false) async -> Bool {
         guard items.indices.contains(index), !items[index].known, let downloads else { return !Task.isCancelled }
         guard asksInfo else {
             problem = Self.unnamed
@@ -114,17 +118,17 @@ final class AddSongModel: ObservableObject {
         let turn = max(Date(), lastRequest.addingTimeInterval(Self.interval)), wait = turn.timeIntervalSinceNow
         lastRequest = turn
         if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
-        if Task.isCancelled { return false }
+        if Task.isCancelled || (!adding && isAdding) { return false }
         do {
             let info = try await downloads.videoInfo(url: items[index].url)
-            guard !Task.isCancelled, items.indices.contains(index), items[index].id == id else { return false }
+            guard !Task.isCancelled, adding || !isAdding, items.indices.contains(index), items[index].id == id else { return false }
             items[index].title = info.title
             items[index].duration = info.duration
             items[index].thumbnail = info.thumbnailURL
             items[index].known = true
             cache[id] = items[index]
         } catch {
-            if Task.isCancelled { return false }
+            if Task.isCancelled || (!adding && isAdding) { return false }
             let reply = error as? BilibiliError
             if reply?.stopBatch == true || (error as? DownloadError)?.isRefusal == true { refused = true }
             if refused || reply?.retryable == true || error is URLError { asksInfo = false }
@@ -162,7 +166,7 @@ final class AddSongModel: ObservableObject {
         var added = 0, unnamed = 0, failed = 0, reason: String?
         for (done, index) in targets.enumerated() {
             progress = (done, targets.count)
-            guard await resolve(index), await fetchInfo(index) else { break }
+            guard await resolve(index, adding: true), await fetchInfo(index, adding: true) else { break }
             let item = items[index]
             let saved = await store.performAsync(["type": "add-video", "playlistId": listId, "url": item.url, "title": item.title, "duration": item.duration])
             if saved {
@@ -259,6 +263,7 @@ struct AddSongForm: View {
     let library: LibraryActions
     let listId: String
     @StateObject private var model: AddSongModel
+    @State private var isPresented = true
 
     init(library: LibraryActions, listId: String) {
         self.library = library
@@ -269,13 +274,21 @@ struct AddSongForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             PopupTitle("「\(library.store.document?.playlist(listId)?.name ?? "")」に追加")
-            AddSongFields(model: model, listId: listId) { message in Popup.close { Toast.show(message) } }
-                .padding(.horizontal, 6)
+            AddSongFields(model: model, listId: listId) { message in
+                if isPresented { Popup.close { Toast.show(message) } } else { Toast.show(message) }
+            }
+            .padding(.horizontal, 6)
             PopupDivider()
             PopupItem("ほかのリストから選ぶ", icon: "music.note.list") { library.open(LibrarySheet(.pick(listId: listId))) }
                 .disabled(model.isAdding)
         }
+        .onAppear { isPresented = true }
         .onChange(of: model.isAdding) { Popup.hold($0) }
+        .onDisappear {
+            isPresented = false
+            model.cancel()
+            Popup.hold(false)
+        }
     }
 }
 

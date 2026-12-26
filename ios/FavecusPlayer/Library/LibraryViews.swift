@@ -101,7 +101,7 @@ struct LibraryRootView: View {
         .background(Theme.background.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .background {
-            NoticeAlert(store: store, player: player, enabled: !showPlayer)
+            NoticeAlert(store: store, player: player, enabled: !showPlayer && activeModal == nil && !showPicker)
         }
         .task {
             await store.load()

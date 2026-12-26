@@ -55,6 +55,7 @@ struct ListMenu: View {
     @State private var page = Page.menu
     @State private var deletesChildren = false
     @State private var rule: AutoDownloadRule?
+    @State private var pendingName: String?
 
     static func show(from anchor: PopupAnchor, listId: String, library: LibraryActions, select: (() -> Void)? = nil, reorder: (() -> Void)? = nil, moved: @escaping () -> Void = {}, deleted: @escaping () -> Void = {}) {
         Popup.show(from: anchor, width: 300, maxHeight: 620) {
@@ -99,13 +100,19 @@ struct ListMenu: View {
 
     @ViewBuilder
     private func menu(_ list: PlaylistItem) -> some View {
-        NameField(label: "プレイリスト名", value: list.name, limit: 60) { name in
+        NameField(label: "プレイリスト名", value: pendingName ?? list.name, limit: 60) { name in
+            guard store.document?.playlist(listId) != nil else { return }
+            pendingName = name
             store.perform(["type": "rename", "playlistId": listId, "name": name])
         }
         SwitchRow("全体再生に含める", help: "オフにすると、ホームからの再生で、このリストと中のリストの曲を流しません。", isOn: Binding(get: { list.includeInAll != false }, set: { on in
-            store.perform(["type": "playlist-properties", "playlistId": listId, "name": list.name, "includeInAll": on])
+            guard let current = store.document?.playlist(listId) else { return }
+            store.perform(["type": "playlist-properties", "playlistId": listId, "name": pendingName ?? current.name, "includeInAll": on])
         }))
         .padding(.horizontal, 10)
+        .onChange(of: list.name) { updated in
+            if pendingName == updated { pendingName = nil }
+        }
         if downloads?.autoDownloads != nil { autoSave(list).padding(.horizontal, 10) }
         PopupDivider()
         if let select { PopupItem("曲を選ぶ", icon: "checkmark.circle", action: select) }

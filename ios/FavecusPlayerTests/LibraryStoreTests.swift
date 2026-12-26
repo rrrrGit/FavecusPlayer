@@ -308,4 +308,40 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(updated.duration, 245.0)
         XCTAssertEqual(updated.part, 2)
     }
+
+    func testAddSongLinksNormalizeBareIdsInTextAndIdsNeededCountsRestoreItems() async throws {
+        let parsed = AddSongModel.links(in: """
+        【曲名】 BV1xx411c7mD
+        メモ AV12345
+        grav12 av0123 navigation
+        https://www.bilibili.com/video/BV1yy411c7mE/?p=2
+        """)
+        XCTAssertEqual(parsed.map(\.url), [
+            "https://www.bilibili.com/video/BV1xx411c7mD/",
+            "https://www.bilibili.com/video/av12345/",
+            "https://www.bilibili.com/video/BV1yy411c7mE/?p=2"
+        ])
+        let store = try makeStore()
+        await store.load()
+        let listId = try XCTUnwrap(store.document?.playlists.first?.id)
+        for item in parsed {
+            let ok = await store.performAsync(["type": "add-video", "playlistId": listId, "url": item.url, "title": ""])
+            XCTAssertTrue(ok, store.notice ?? "")
+        }
+        XCTAssertEqual(store.document?.playlist(listId)?.entries.count, 3)
+
+        let subtreeAction: [String: Any] = [
+            "type": "restore",
+            "item": ["subtree": [
+                ["entries": [1, 2, 3]],
+                ["entries": [4, 5]]
+            ]]
+        ]
+        XCTAssertEqual(LibraryStore.idsNeeded(for: subtreeAction), 2 + 5 + 16)
+        let batchAction: [String: Any] = [
+            "type": "restore",
+            "items": Array(repeating: ["kind": "entry"], count: 40)
+        ]
+        XCTAssertEqual(LibraryStore.idsNeeded(for: batchAction), 40 + 16)
+    }
 }

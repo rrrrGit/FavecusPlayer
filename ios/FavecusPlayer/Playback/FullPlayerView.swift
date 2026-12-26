@@ -131,7 +131,7 @@ struct FullPlayerView: View {
         }
         .notices(services.downloads)
         .overlay(alignment: .bottom) { if !maximized { UndoBannerView(store: store, hasMiniPlayer: false, avoidFloatingButton: false) } }
-        .background { NoticeAlert(store: store, player: player, enabled: isPresented) }
+        .background { NoticeAlert(store: store, player: player, enabled: isPresented && sheet == nil) }
         .sheet(item: $sheet) { LibrarySheetView(sheet: $0, store: store, services: services) }
         .statusBarHidden(maximized)
         .persistentSystemOverlays(maximized ? .hidden : .automatic)
@@ -151,7 +151,11 @@ struct FullPlayerView: View {
             player.isPictureInPictureActive = false
             if maximized || transitionBackdrop { OrientationLock.set(.portrait) }
         }
-        .task(id: (player.current?.entryId ?? "") + "/" + (player.current?.playlistId ?? "")) { location = await player.location() }
+        .task(id: (player.current?.entryId ?? "") + "/" + (player.current?.playlistId ?? "")) {
+            location = nil
+            let resolved = await player.location()
+            if !Task.isCancelled { location = resolved }
+        }
     }
 
     /// 通常表示枠と横全画面（画面100%）の間を1つの VideoSurface で滑らかに往復する。

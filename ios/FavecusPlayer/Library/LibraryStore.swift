@@ -527,12 +527,19 @@ final class LibraryStore: ObservableObject {
         if let entries = action["entries"] as? [Any] { needed = max(needed, entries.count + 4) }
         if let ids = action["entryIds"] as? [Any], let destinations = action["destinationIds"] as? [Any] { needed = max(needed, ids.count * destinations.count + 4) }
         if (action["type"] as? String) == "restore" {
-            var restoreCount = 16
-            if let item = action["item"] as? [String: Any], let lists = item["playlists"] as? [[String: Any]] {
-                let entryCount = lists.reduce(0) { $0 + (($1["entries"] as? [Any])?.count ?? 0) }
-                restoreCount = max(restoreCount, lists.count + entryCount + 16)
+            let rawItems: [[String: Any]]
+            if let many = action["items"] as? [[String: Any]] { rawItems = many }
+            else if let single = action["item"] as? [String: Any] { rawItems = [single] }
+            else { rawItems = [] }
+            var count = 0
+            for item in rawItems {
+                if let lists = (item["subtree"] as? [[String: Any]]) ?? (item["playlists"] as? [[String: Any]]) {
+                    count += lists.count + lists.reduce(0) { $0 + (($1["entries"] as? [Any])?.count ?? 0) }
+                } else {
+                    count += 1
+                }
             }
-            needed = max(needed, restoreCount)
+            needed = max(needed, count + 16)
         }
         return min(needed, 20500)
     }

@@ -238,9 +238,22 @@ private struct DownloadsList: View {
         }
     }
 
+    private func savedSummary(_ record: DeviceMediaRecord) -> String {
+        var parts = [record.kind == "video" ? "動画" : "音声"]
+        if record.kind == "video", record.quality > 0 { parts.append("\(record.quality)p") }
+        if let codec = record.codecLabel { parts.append(codec) }
+        parts.append(byteText(record.bytes))
+        return parts.joined(separator: "・")
+    }
+
     private func savedRow(_ item: DownloadItem) -> some View {
         SavedSongRow(item: item.entry, key: item.key, playlistId: item.playlistId, services: library.services) {
-            Text("\(item.record.kind == "video" ? "動画" : "音声") \(byteText(item.record.bytes))").foregroundStyle(Theme.muted)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(savedSummary(item.record)).foregroundStyle(Theme.muted)
+                if let note = item.record.codecNote, !note.isEmpty {
+                    Text(note).foregroundStyle(Theme.muted).lineLimit(2)
+                }
+            }
         } trailing: {
             PopupButton { SongMenu.show(from: $0, entry: item.entry, listId: item.playlistId, library: library) } label: {
                 Image(systemName: "ellipsis").foregroundStyle(Theme.muted).frame(width: 44, height: 44).contentShape(Rectangle())

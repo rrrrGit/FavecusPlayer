@@ -80,6 +80,7 @@ struct SongMenu: View {
     private var menu: some View {
         if list != nil {
             NameField(label: "曲名", value: entry.title, limit: 180) { title in
+                guard store.document?.playlist(listId)?.entries.contains(where: { $0.id == entry.id }) == true else { return }
                 store.perform(["type": "title", "playlistId": listId, "entryId": entry.id, "title": title])
             }
         } else {
@@ -150,6 +151,12 @@ struct SongMenu: View {
                 if shares.count == 1 { share(shares[0]) } else { page = .share }
             }
             .disabled(preparing)
+        }
+        if let note = record("video")?.codecNote, !note.isEmpty {
+            PopupItem("H.264で保存した理由をコピー", icon: "doc.on.doc") {
+                Clipboard.copy(note)
+                Toast.show("コピーしました。")
+            }
         }
         if !savedKinds.isEmpty { PopupItem("保存したデータを消す", icon: "trash", keepsOpen: true) { page = .removeSaved } }
     }

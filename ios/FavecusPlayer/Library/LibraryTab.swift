@@ -45,6 +45,23 @@ struct LibraryTab: View {
             VStack(spacing: 0) {
                 SearchField(prompt: "曲名・リスト名・URLで検索", text: $query)
                     .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 8)
+                    .onChange(of: trimmedQuery) { next in
+                        if next.isEmpty {
+                            loadMoreTask?.cancel()
+                            loadMoreTask = nil
+                            searchGeneration += 1
+                            hits = []
+                            hitTotal = 0
+                            hitPage = 0
+                            hitPages = 1
+                            searchedQuery = ""
+                        } else if next != searchedQuery {
+                            hits = []
+                            hitTotal = 0
+                            hitPage = 0
+                            hitPages = 1
+                        }
+                    }
                 if trimmedQuery.isEmpty { homeContent } else { searchResults }
             }
             .background(Theme.background)
@@ -72,12 +89,12 @@ struct LibraryTab: View {
         }
     }
 
-    /// リストの画面では、同じリストの曲を示すときに、画面を開き直さない。
+    /// リストの画面では、同じリストの曲を示すときに、画面を開き直さない（移動などでリストの経路が変わったときは更新する）。
     private func actions(for id: String) -> LibraryActions {
         var actions = library
         actions.reveal = { chain, entryId in
             guard let last = chain.last else { return }
-            if last != id { path = NavigationPath(chain) }
+            if last != id || entryId == nil { path = NavigationPath(chain) }
             reveal = RevealTarget(chain: chain, listId: last, entryId: entryId)
         }
         return actions
