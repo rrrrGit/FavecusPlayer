@@ -98,7 +98,7 @@ struct PlaylistDetail: View {
                     ForEach(foundItems) { item in
                         switch item {
                         case .list(let list, let chain, let depth, _):
-                            ListCard(list: list, document: store.document, services: services) { openBelow(Array(chain.dropFirst())) }
+                            ListCard(list: list, document: store.document, cover: firstCover(of: list, document: store.document, services: services)) { openBelow(Array(chain.dropFirst())) }
                                 .listRowInsets(EdgeInsets(top: 3.5, leading: 16 + Self.searchIndent(depth), bottom: 3.5, trailing: 16))
                         case .song(let entry, let owner, let number, let depth, _):
                             songRow(entry, owner: owner, number: number, above: above).padding(.leading, Self.searchIndent(depth))
@@ -331,7 +331,7 @@ struct PlaylistDetail: View {
     /// 中のプレイリスト。並べ替え中は「…」で編集でき、つまみで並べ替えられる。
     private func childRows(_ lists: [PlaylistItem]) -> some View {
         ForEach(lists) { list in
-            ListCard(list: list, document: store.document, services: services, menu: rowMenu(list.id)) { openBelow([list.id]) }
+            ListCard(list: list, document: store.document, cover: firstCover(of: list, document: store.document, services: services), menu: rowMenu(list.id)) { openBelow([list.id]) }
                 .listRowInsets(EdgeInsets(top: 3.5, leading: 16, bottom: 3.5, trailing: 16))
         }
         .onMove(perform: viewSetting == nil ? moveLists : nil)

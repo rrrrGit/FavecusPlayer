@@ -61,7 +61,7 @@ struct BarIcon: View {
 struct ListCard: View {
     let list: PlaylistItem
     let document: LibraryDocument?
-    let services: Services
+    let cover: UIImage?
     /// 渡すと、行の右端が「…」になり、押すとその操作を出す。
     var menu: (@MainActor (PopupAnchor) -> Void)?
     let open: () -> Void
@@ -70,7 +70,7 @@ struct ListCard: View {
     var body: some View {
         Button { if let menu { menu(anchor) } else { open() } } label: {
             HStack(spacing: 12) {
-                ListThumbnail(list: list, document: document, services: services, width: 78)
+                ListThumbnail(image: cover, width: 78)
                 Text(list.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
                 Spacer(minLength: 4)
                 PlaylistCount(list: list, document: document).foregroundStyle(Theme.muted)

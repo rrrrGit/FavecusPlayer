@@ -97,16 +97,15 @@ enum RecentLists {
     }
 }
 
-/// リストの画像（16:9）。
+/// リストの画像（16:9）。画像は、ServicesObserver を見ている画面で firstCover から取り出して渡す
+/// （リストだけを渡すと、あとから画像が届いても値が変わらず、SwiftUIが描き直さない）。
 struct ListThumbnail: View {
-    let list: PlaylistItem?
-    let document: LibraryDocument?
-    let services: Services
+    let image: UIImage?
     let width: CGFloat
     var corner: CGFloat = 7
 
     var body: some View {
-        PlaylistCover(image: list.flatMap { firstCover(of: $0, document: document, services: services) }, placeholderSize: width * 0.22)
+        PlaylistCover(image: image, placeholderSize: width * 0.22)
             .frame(width: width, height: width * 9 / 16)
             .clipShape(RoundedRectangle(cornerRadius: corner))
             .overlay(RoundedRectangle(cornerRadius: corner).stroke(Theme.coverLine, lineWidth: 1))
@@ -201,7 +200,7 @@ struct PlaylistTree: View {
 
     private func row(_ list: PlaylistItem, depth: Int, folds: Bool) -> some View {
         HStack(spacing: 0) {
-            line(id: list.id, name: list.name, depth: depth) { ListThumbnail(list: list, document: document, services: services, width: 46, corner: 5) }
+            line(id: list.id, name: list.name, depth: depth) { ListThumbnail(image: firstCover(of: list, document: document, services: services), width: 46, corner: 5) }
             if folds, !list.childIds.isEmpty {
                 let isOpen = open.contains(list.id)
                 Button { if isOpen { open.remove(list.id) } else { open.insert(list.id) } } label: {

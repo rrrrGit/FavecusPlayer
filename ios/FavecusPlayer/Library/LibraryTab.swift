@@ -211,7 +211,7 @@ struct LibraryTab: View {
             .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
             .listRowSeparator(.hidden).listRowBackground(Theme.background)
             ForEach(lists) { list in
-                ListCard(list: list, document: document, services: services) { if let chain = document?.path(to: list.id) { library.reveal(chain, nil) } }
+                ListCard(list: list, document: document, cover: firstCover(of: list, document: document, services: services)) { if let chain = document?.path(to: list.id) { library.reveal(chain, nil) } }
                     .listRowInsets(EdgeInsets(top: 3.5, leading: 16, bottom: 3.5, trailing: 16))
             }
             if !songs.isEmpty {
