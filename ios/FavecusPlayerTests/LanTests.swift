@@ -183,6 +183,22 @@ final class LanTests: XCTestCase {
         XCTAssertTrue(message.hasPrefix("このQRコードは使えません"), message)
     }
 
+    /// つながらない相手を探している間に、新しいQRコードを読み取ったら、そちらへ切り替える。閉じたら、探すのをやめる。
+    func testANewCodeReplacesASearchThatIsStillRunning() async throws {
+        let server = try await startServer(), phone = try await makePhone()
+        phone.receiver.open(try url(server) { $0.replacingOccurrences(of: "&p=[0-9]+", with: "&p=9", options: .regularExpression) })
+        phone.receiver.confirm()
+        try await Task.sleep(nanoseconds: 500_000_000)
+        guard case .checking = phone.receiver.phase else { return XCTFail("探し続けていません: \(phone.receiver.phase)") }
+        phone.receiver.open(try url(server)) // 同じPCなので、確かめずに進む
+        let plan = try await planned(phone.receiver)
+        XCTAssertEqual(plan.items.count, 5)
+        phone.receiver.check()
+        phone.receiver.dismissed()
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        guard case .idle = phone.receiver.phase else { return XCTFail("閉じたあとに変わりました: \(phone.receiver.phase)") }
+    }
+
     // MARK: 受け取る
 
     func testOnlyMissingFilesOfTheChosenListArePlanned() async throws {
@@ -196,6 +212,8 @@ final class LanTests: XCTestCase {
         XCTAssertEqual(plan.items.first { $0.kind == .local }?.targets, ["00000002-0000-4000-8000-000000000001.wav"], "この端末での名前で置く")
         // 中のリストの曲も含む。ほかのリストの曲は含まない
         phone.receiver.choose(scope: "00000001-0000-4000-8000-000000000001")
+        phone.receiver.receive(all)
+        XCTAssertFalse(phone.receiver.isReceiving, "選び直している間に、前の範囲で受け取り始めない")
         try await wait(phone.receiver) { if case .choosing(let next) = $0 { return next.items.count == 4 } else { return false } }
         phone.receiver.choose(scope: "00000001-0000-4000-8000-000000000003")
         try await wait(phone.receiver) { if case .choosing(let next) = $0 { return next.items.count == 1 } else { return false } }

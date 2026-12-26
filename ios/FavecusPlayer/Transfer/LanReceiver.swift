@@ -68,6 +68,8 @@ final class LanReceiver: ObservableObject {
     @Published private(set) var paired: String?
     /// 受け取る範囲（リストのID。"*" は、すべて）。
     @Published private(set) var scope = "*"
+    /// 範囲を変えて、選び直しているところ（終わるまで、受け取りを始めない）。
+    @Published private(set) var isPlanning = false
     /// 受け取りの画面を開いているか。閉じている間に終わったときは、短く知らせる。
     var isPresented = false
 
@@ -79,7 +81,9 @@ final class LanReceiver: ObservableObject {
     private var link: LanLink?
     private var list: LanList?
     private var work: Task<Void, Never>?
-    private var reconnecting: Task<Bool, Never>?
+    /// 調べる・選び直すたびに増やす。古い作業の結果で、新しい画面を上書きしない。
+    private var round = 0
+    private var reconnecting: Task<LanError?, Never>?
     private var refreshed = Date.distantPast
 
     init(vault: SessionVault, store: LibraryStore, core: SharedCore, downloads: DownloadService?, patience: Double = 20) {
@@ -92,7 +96,14 @@ final class LanReceiver: ObservableObject {
     }
 
     var isReceiving: Bool { if case .receiving = phase { return true } else { return false } }
-    private var isBusy: Bool { if case .checking = phase { return true } else { return isReceiving } }
+
+    /// 新しい作業を始める：調べている・選び直している途中のものは、やめる。受け取っている間は呼ばない。
+    private func begin() -> Int {
+        work?.cancel()
+        isPlanning = false
+        round += 1
+        return round
+    }
 
     // MARK: つなぐ
 
@@ -105,7 +116,11 @@ final class LanReceiver: ObservableObject {
 
     /// QRコードのURLを受け取る。外から開けるURLなので、確かめてからつなぐ。
     func open(_ url: URL) {
-        guard !isBusy else { return }
+        guard !isReceiving else {
+            Toast.show("受け取っている間は、QRコードを読み取れません。終わるか中止してから、もう一度読み取ってください。")
+            return
+        }
+        _ = begin()
         reload()
         if let next = LanLink.parse(url) {
             // つないだことのあるPC（証明書も合言葉も同じ）なら、アドレスだけを新しくして、そのまま調べる
@@ -123,7 +138,8 @@ final class LanReceiver: ObservableObject {
     }
 
     func forget() {
-        guard !isBusy else { return }
+        guard !isReceiving else { return }
+        _ = begin()
         vault.clear()
         link = nil
         list = nil
@@ -140,7 +156,8 @@ final class LanReceiver: ObservableObject {
     // MARK: 調べる
 
     func check() {
-        guard !isBusy else { return }
+        guard !isReceiving else { return }
+        let mine = begin()
         reload()
         guard let link else { phase = .idle; return }
         phase = .checking
@@ -151,7 +168,9 @@ final class LanReceiver: ObservableObject {
                 // QRコードから起動した直後は、ライブラリと保存の記録を読み込み終えるまで待つ
                 for _ in 0..<150 where !ready { try await Task.sleep(nanoseconds: 200_000_000) }
                 guard ready else { throw LanError.message("ライブラリを読み込めていません。少し待ってから、もう一度お試しください。") }
-                let found = try await client.list(patience: patience)
+                try await client.connect(patience: patience)
+                let found = try await client.list()
+                guard mine == round else { return }
                 if !found.hosts.isEmpty, found.hosts != link.hosts {
                     var moved = link
                     moved.hosts = Array(found.hosts.prefix(8))
@@ -160,12 +179,9 @@ final class LanReceiver: ObservableObject {
                 list = found
                 if scope != "*", store.document?.playlists.contains(where: { $0.id == scope }) != true { scope = "*" } // 前に選んだリストが、もうない
                 let plan = try await makePlan()
-                try Task.checkCancellation()
-                phase = .choosing(plan)
-            } catch is CancellationError {
-                phase = .idle
+                if mine == round { phase = .choosing(plan) }
             } catch {
-                phase = .failed(ErrorText.safe(error))
+                if mine == round { phase = error is CancellationError ? .idle : .failed(ErrorText.safe(error)) }
             }
         }
     }
@@ -175,10 +191,19 @@ final class LanReceiver: ObservableObject {
     /// 範囲を変えて、選び直す（PCへは聞き直さない）。
     func choose(scope next: String) {
         guard case .choosing = phase, next != scope else { return }
+        let mine = begin()
         scope = next
-        Task {
-            let updated = try? await makePlan()
-            if case .choosing = phase, scope == next, let updated { phase = .choosing(updated) }
+        isPlanning = true
+        work = Task {
+            do {
+                let plan = try await makePlan()
+                guard mine == round else { return }
+                phase = .choosing(plan)
+            } catch {
+                guard mine == round else { return }
+                phase = .failed(ErrorText.safe(error))
+            }
+            isPlanning = false
         }
     }
 
@@ -229,7 +254,7 @@ final class LanReceiver: ObservableObject {
     // MARK: 受け取る
 
     func receive(_ kinds: Set<Kind>) {
-        guard case .choosing(let plan) = phase, let link else { return }
+        guard case .choosing(let plan) = phase, !isPlanning, let link else { return }
         let items = plan.chosen(kinds)
         guard !items.isEmpty else { return }
         phase = .receiving(Progress(total: items.count, totalBytes: items.reduce(0) { $0 + $1.bytes }))
@@ -240,7 +265,7 @@ final class LanReceiver: ObservableObject {
         }
     }
 
-    /// 調べている・受け取っている途中でやめる。受け取り終えた分は残る。
+    /// 受け取りを中止する。受け取り終えた分は残る。
     func stop() {
         work?.cancel()
         reconnecting?.cancel()
@@ -249,11 +274,9 @@ final class LanReceiver: ObservableObject {
     /// 結果や選ぶ画面を閉じる（受け取っている間は、続ける）。
     func dismissed() {
         isPresented = false
-        switch phase {
-        case .receiving: return
-        case .checking: stop()
-        default: phase = .idle
-        }
+        guard !isReceiving else { return }
+        _ = begin()
+        phase = .idle
     }
 
     /// postponed：この1件だけ何度も切れたので、あとに回す。stopped：続けられないので、全体を止める。
@@ -284,7 +307,7 @@ final class LanReceiver: ObservableObject {
         var outcome = Outcome()
         do {
             try store.prepareMediaDirectory()
-            _ = try await client.list(patience: patience) // いまつながるアドレスを決める
+            try await client.connect(patience: patience)
         } catch {
             return Outcome(left: items.count, reason: error is CancellationError ? nil : ErrorText.safe(error))
         }
@@ -332,26 +355,34 @@ final class LanReceiver: ObservableObject {
                 return .stopped(nil)
             } catch LanError.refused {
                 return .stopped(LanError.refused.description)
-            } catch LanError.unreachable(let code) {
+            } catch LanError.unreachable(_) {
                 meter.add(-part.value)
                 tries += 1
-                guard await reconnect(client) else { return .stopped(Task.isCancelled ? nil : LanError.unreachable(code).description) }
+                if let problem = await reconnect(client) { return .stopped(Task.isCancelled ? nil : problem.description) }
                 if tries >= 3 { meter.add(item.bytes); return .postponed }
-            } catch {
+            } catch LanError.changed, is UnplayableMedia {
                 meter.add(item.bytes - part.value)
                 return .failed
+            } catch LanError.message(_) { // PCで、いまは読み取れない（ほかのアプリが使っているなど）
+                meter.add(item.bytes - part.value)
+                return .postponed
+            } catch { // 空き容量・記録の保存など、このiPhoneの側の失敗：続けても同じなので止める
+                return .stopped(Task.isCancelled ? nil : ErrorText.safe(error))
             }
         }
     }
 
-    /// つながり直すのを待つ。同時に受け取っている分が、いっしょに待つ。
-    private func reconnect(_ client: LanClient) async -> Bool {
+    /// つながり直すのを待つ。同時に受け取っている分が、いっしょに待つ。つながらなければ、その理由を返す。
+    private func reconnect(_ client: LanClient) async -> LanError? {
         if let reconnecting { return await reconnecting.value }
-        let task = Task { (try? await client.list(patience: patience)) != nil }
+        let task = Task { () -> LanError? in
+            do { try await client.connect(patience: patience); return nil }
+            catch { return error as? LanError ?? .unreachable(0) }
+        }
         reconnecting = task
-        let connected = await task.value
+        let problem = await task.value
         reconnecting = nil
-        return connected
+        return problem
     }
 
     /// 1件を受け取って、使える場所へ置く。受け取っている間に要らなくなったときは、false を返す。

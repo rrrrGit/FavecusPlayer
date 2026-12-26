@@ -286,7 +286,12 @@ extension DownloadService {
         let name = UUID().uuidString.lowercased() + (record.kind == "video" ? ".mp4" : ".m4a")
         let staged = staging.appendingPathComponent(name)
         try await take(staged)
-        let duration = try await MediaProcessor.validate(file: staged, needsVideo: record.kind == "video", expectedDuration: record.duration)
+        let duration: Double
+        do { duration = try await MediaProcessor.validate(file: staged, needsVideo: record.kind == "video", expectedDuration: record.duration) }
+        catch {
+            try Task.checkCancellation()
+            throw UnplayableMedia(description: ErrorText.safe(error))
+        }
         let meanDb = await VolumeLeveling.meanDb(of: staged)
         // 取り出している間に、同じ曲の保存が始まった・終わった場合は、重ねて記録しない
         if covered(key: key, kind: record.kind) { return false }
@@ -420,3 +425,6 @@ extension DownloadService {
         }
     }
 }
+
+/// 届いたファイルが、この端末で再生できない（容量不足など、端末の側の失敗とは分ける）。
+struct UnplayableMedia: Error, CustomStringConvertible { let description: String }

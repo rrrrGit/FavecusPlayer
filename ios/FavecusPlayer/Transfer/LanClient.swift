@@ -94,7 +94,7 @@ enum LanError: Error, Equatable, CustomStringConvertible {
 
     var description: String {
         switch self {
-        case .unreachable(let code): return "PCが見つかりません（\(code)）。PCのFavecusPlayerで「iPhoneから受け取れるようにする」がオンになっているか、PCとiPhoneが同じWi-Fiにつながっているかを確かめてください。"
+        case .unreachable(let code): return "PCが見つかりません（\(code)）。PCのFavecusPlayerで「iPhoneから受け取れるようにする」がオンになっているか、PCとiPhoneが同じWi-Fiにつながっているかを確かめてください。それでもつながらないときは、PCの画面のQRコードを、もう一度読み取ってください。"
         case .refused: return "PCにつなぐ許可がありません。PCの画面のQRコードを、もう一度読み取ってください。"
         case .changed: return "PCのファイルが変わりました。"
         case .message(let text): return text
@@ -153,15 +153,15 @@ final class LanClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
 
     // MARK: 一覧とファイル
 
-    /// 候補のアドレスを一度に試し、最初に答えたPCの一覧を受け取る。ローカルネットワークの許可を確かめている間などは、すぐに失敗するため、約 patience 秒の間、試し直す。
-    func list(patience: Double = 20) async throws -> LanList {
+    /// 候補のアドレスを一度に試し、最初に答えたPCを相手にする。ローカルネットワークの許可を確かめている間などは、すぐに失敗するため、約 patience 秒の間、試し直す。
+    func connect(patience: Double = 20) async throws {
         var spent = 0.0
         while true {
             let began = Date()
             do {
-                let (host, data) = try await firstAnswer()
+                let host = try await firstAnswer()
                 lock.withLock { found = host }
-                return try LanList(data: data)
+                return
             } catch let error as LanError {
                 // 背面で止まっていた時間は数えない（戻ってきたときに、もう一度試すため）
                 spent += min(max(Date().timeIntervalSince(began), 0), Self.answerTimeout) + 2
@@ -171,20 +171,22 @@ final class LanClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         }
     }
 
-    private func firstAnswer() async throws -> (String, Data) {
-        try await withThrowingTaskGroup(of: Result<(String, Data), LanError>.self) { group in
+    private func firstAnswer() async throws -> String {
+        try await withThrowingTaskGroup(of: Result<String, LanError>.self) { group in
             for host in link.candidates {
                 group.addTask {
-                    do { return .success((host, try await self.fetch("/v1/list", from: host, limit: Self.listLimit, timeout: Self.answerTimeout))) }
-                    catch let error as LanError { return .failure(error) }
+                    do {
+                        _ = try await self.fetch("/v1/ping", from: host, limit: 1024, timeout: Self.answerTimeout)
+                        return .success(host)
+                    } catch let error as LanError { return .failure(error) }
                 }
             }
             var failure = LanError.unreachable(0)
             while let result = try await group.next() {
                 switch result {
-                case .success(let answer):
+                case .success(let host):
                     group.cancelAll()
-                    return answer
+                    return host
                 case .failure(let error):
                     // 「許可がない」は、ほかのアドレスでつながらなかったことより、先に伝える
                     if case .unreachable = failure { failure = error }
@@ -192,6 +194,12 @@ final class LanClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             }
             throw failure
         }
+    }
+
+    /// PCから渡せるものの一覧（connect のあとで使う）。曲が多いと、PCで調べ終えるまでに時間がかかる。
+    func list() async throws -> LanList {
+        guard let host = lock.withLock({ found }) else { throw LanError.unreachable(0) }
+        return try LanList(data: try await fetch("/v1/list", from: host, limit: Self.listLimit, timeout: 90))
     }
 
     /// PCのファイルを、file（まだない場所）へ受け取る。大きさが一覧と違うときは、失敗にする。
@@ -207,7 +215,7 @@ final class LanClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         request.setValue("Bearer \(link.token)", forHTTPHeaderField: "Authorization")
         var handle: FileHandle?
         if let file {
-            guard FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]) else { throw LanError.message("保存先を作成できません。") }
+            guard FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]) else { throw DownloadError.message("保存先を作成できません。") }
             handle = try FileHandle(forWritingTo: file)
         }
         let transfer = Transfer(limit: limit, handle: handle, progress: progress)

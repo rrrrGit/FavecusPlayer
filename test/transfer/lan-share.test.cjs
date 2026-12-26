@@ -59,6 +59,22 @@ test('the list names only what can be sent, and each file arrives unchanged', as
   const status = h.share.Status(); assert.equal(status.sent, 2); assert.equal(status.sending, false); assert.deepEqual(h.events, [true]);
 });
 
+test('finding the PC is cheap, simultaneous lists are made once, and errors do not tell where files are', async t => {
+  const h = await Setup(t); await h.share.SetEnabled(true); const list = h.share.List.bind(h.share); let made = 0; h.share.List = () => { made++; return list(); };
+  assert.deepEqual((await Get(h.share, '/v1/ping')).json(), { version: 1 }); assert.equal(made, 0); assert.equal((await Get(h.share, '/v1/ping', { token: 'x' })).status, 401);
+  let go; const wait = new Promise(resolve => { go = resolve; }); h.share.List = async () => { made++; await wait; return list(); };
+  const both = [Get(h.share, '/v1/list'), Get(h.share, '/v1/list')]; while (h.share.sockets.size < 2) await new Promise(resolve => setTimeout(resolve, 5)); await new Promise(resolve => setTimeout(resolve, 100)); go();
+  for (const answer of await Promise.all(both)) assert.equal(answer.json().locals.length, 1); assert.equal(made, 1);
+  h.share.List = async () => { throw new Error(`EBUSY: open '${h.directory}'`); }; const failed = await Get(h.share, '/v1/list'); assert.equal(failed.status, 500); assert.ok(!failed.body.toString().includes('EBUSY'));
+  h.share.List = list; assert.equal((await Get(h.share, '/v1/list')).status, 200, '失敗を覚えたままにしない');
+});
+
+test('turning off finishes at once even if a connection never completed its handshake', async t => {
+  const h = await Setup(t); await h.share.SetEnabled(true); const socket = net.connect(h.share.port, '127.0.0.1'); socket.on('error', () => {}); t.after(() => socket.destroy());
+  while (!h.share.sockets.size) await new Promise(resolve => setTimeout(resolve, 5));
+  const start = Date.now(); assert.equal((await h.share.SetEnabled(false)).running, false); assert.ok(Date.now() - start < 5000); assert.equal((await h.share.SetEnabled(true)).running, true);
+});
+
 test('nothing is served without the token, and only library files can be named', async t => {
   const h = await Setup(t); await h.share.SetEnabled(true);
   for (const token of [null, '', 'x', `${h.share.saved.token}x`]) for (const url of ['/v1/list', `/v1/file/local/${h.file}`, '/']) assert.equal((await Get(h.share, url, { token })).status, 401);

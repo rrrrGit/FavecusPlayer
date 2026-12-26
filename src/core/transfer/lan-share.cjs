@@ -29,7 +29,7 @@ class LanShare {
   constructor({ directory, safe, store, offline, hostname = os.hostname(), interfaces = () => os.networkInterfaces(), ports = PORTS, address = '0.0.0.0', onChange = () => {}, onActive = () => {} }) {
     Object.assign(this, { store, offline, safe, hostname, interfaces, ports, address, onChange, onActive });
     this.file = path.join(directory, 'lan-share.bin'); this.saved = null; this.server = null; this.port = 0; this.error = ''; this.work = Promise.resolve();
-    this.active = 0; this.sent = 0; this.lastAt = 0; this.idle = null; this.qr = null;
+    this.active = 0; this.sent = 0; this.lastAt = 0; this.idle = null; this.qr = null; this.sockets = new Set(); this.listing = null;
   }
   // 鍵と合言葉は、OSの暗号化で保管する（使えないときは平文で保存せず、この機能を使えないものとして扱う）。
   Available() { try { return !!this.safe?.isEncryptionAvailable(); } catch { return false; } }
@@ -64,6 +64,7 @@ class LanShare {
     const { key, cert, port } = this.saved;
     for (const candidate of [...new Set([port, ...this.ports])].filter(Boolean)) {
       const server = https.createServer({ key, cert, minVersion: 'TLSv1.2' }, (request, response) => { void this.Handle(request, response); });
+      server.on('connection', socket => { this.sockets.add(socket); socket.on('close', () => this.sockets.delete(socket)); });
       server.maxConnections = 16; server.setTimeout(IDLE_MS); server.on('tlsClientError', () => {}); server.on('clientError', (_error, socket) => socket.destroy());
       try {
         await new Promise((resolve, reject) => { server.once('error', reject); server.listen(candidate, this.address, () => { server.off('error', reject); resolve(); }); });
@@ -75,12 +76,14 @@ class LanShare {
     }
     this.onChange();
   }
+  // server.closeAllConnections は、暗号化の準備が済んでいない接続を閉じない（残ると、server.close が約2分終わらない）。
+  Drop(server) { server.closeAllConnections(); for (const socket of this.sockets) socket.destroy(); }
   async Close() {
     const server = this.server; this.server = null; this.port = 0; this.error = '';
-    if (server) { const closed = new Promise(resolve => server.close(resolve)); server.closeAllConnections(); await closed; }
+    if (server) { const closed = new Promise(resolve => server.close(resolve)); this.Drop(server); await closed; }
     this.onChange();
   }
-  Dispose() { clearTimeout(this.idle); const server = this.server; this.server = null; if (server) { server.close(); server.closeAllConnections(); } }
+  Dispose() { clearTimeout(this.idle); const server = this.server; this.server = null; if (server) { server.close(); this.Drop(server); } }
   Status() {
     const saved = this.Read(), hosts = Hosts(this.interfaces()), running = !!this.server;
     const link = running && hosts.length ? `favecus://pair?v=1&n=${encodeURIComponent(this.hostname.slice(0, 40))}&p=${this.port}&a=${hosts.join(',')}&c=${saved.fingerprint}&t=${saved.token}` : '';
@@ -100,10 +103,11 @@ class LanShare {
       if (!timingSafeEqual(Digest(request.headers.authorization), Digest(`Bearer ${this.saved.token}`))) { reply(401, { error: 'QRコードをもう一度読み取ってください。' }); return; }
       if (request.method !== 'GET') { reply(405, { error: '対応していない操作です。' }); return; }
       const [, version, action, kind, name, extra] = request.url.split('/');
-      if (version === 'v1' && action === 'list' && kind === undefined) reply(200, await this.List());
+      if (version === 'v1' && action === 'ping' && kind === undefined) reply(200, { version: 1 });
+      else if (version === 'v1' && action === 'list' && kind === undefined) reply(200, await (this.listing ||= this.List().finally(() => { this.listing = null; }))); // 同時に頼まれたら、1回だけ調べる
       else if (version === 'v1' && action === 'file' && ['local', 'saved'].includes(kind) && name && extra === undefined) await this.Send(kind, name, response, reply);
       else reply(404, { error: '見つかりません。' });
-    } catch (error) { if (response.headersSent) response.destroy(); else reply(500, { error: String(error.message || error).slice(0, 200) }); }
+    } catch { if (response.headersSent) response.destroy(); else reply(500, { error: 'ファイルを読み取れませんでした。' }); } // 元のエラー文は、PCのファイルの場所を含むことがあるので渡さない
   }
   // 渡せるものの一覧。どれが足りないかはiPhone側で決める（保存済みの動画・音声の項目は、ZIPの downloads/catalog.json と同じ形）。
   async List() {

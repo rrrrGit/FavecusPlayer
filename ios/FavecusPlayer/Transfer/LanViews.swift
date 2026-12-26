@@ -94,7 +94,7 @@ struct LanSheet: View {
     private func chooser(_ plan: LanReceiver.Plan) -> some View {
         let kinds = Set(LanReceiver.Kind.allCases).subtracting(excluded), chosen = plan.chosen(kinds)
         PickRow(title: "リスト", options: scopes, value: receiver.scope) { receiver.choose(scope: $0) }.rowCard()
-        if plan.items.isEmpty {
+        if plan.items.isEmpty, !receiver.isPlanning {
             Note("PCから新しく受け取るものはありません。")
         } else {
             RowGroup("受け取るもの") {
@@ -112,7 +112,7 @@ struct LanSheet: View {
             }
             Button(chosen.isEmpty ? "受け取る" : "\(chosen.count)件を受け取る（\(byteText(chosen.reduce(0) { $0 + $1.bytes }))）") { receiver.receive(kinds) }
                 .buttonStyle(SmallButtonStyle(kind: .main, fills: true))
-                .disabled(chosen.isEmpty)
+                .disabled(chosen.isEmpty || receiver.isPlanning)
         }
     }
 
