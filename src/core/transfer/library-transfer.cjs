@@ -95,20 +95,21 @@ function IdenticalIds(library, plan) {
   return [...signatures(plan.input.playlists)].filter(([, value]) => value !== null && existing.has(value)).map(([id]) => id);
 }
 
+// 選んだリストと一緒に入る「中のリスト」のうち、もう同じものがあるため省くもの（判定できないときは、省かない）。
+function KnownIds(library, plan) { try { return IdenticalIds(library, plan); } catch { return []; } }
+
 // 選んだリストを、既存のライブラリへ合成する（ファイル操作はしない。コピーすべきファイルを files で返す）。
 //   options：{ library, plan, ids, parentId, available（ZIP内にあるメディアの元のfileName）, existing（この端末にある実体のfileName）, fillOnly, createId, cleanTitle }
 //   existing を渡すと、この端末の「ファイルのない曲」に入れるものを fills で返す。fillOnly は、リストを増やさず fills だけを求める。
 function Import(options) {
   const { library, plan, createId } = options; let { ids } = options;
-  const fills = options.existing ? PlanFill({ library, incoming: IncomingLocals(plan), existing: options.existing }) : [];
-  if (fills.some(f => !(options.available || []).includes(f.from))) throw new Error('同梱されたローカル曲を読み取れません。');
+  const bundled = new Set(options.available || []), fills = options.existing ? PlanFill({ library, incoming: IncomingLocals(plan), existing: options.existing }).filter(f => bundled.has(f.from)) : [];
   if (options.fillOnly) return { library, imported: 0, ancestors: 0, missing: 0, omitted: 0, files: [], fills, skipped: 0, skippedIdentical: 0 };
   const cleanTitle = options.cleanTitle || (value => CleanText(value));
   if (!Array.isArray(ids) || !ids.length || ids.length > MAX_PLAYLISTS || ids.some(id => !plan.input.playlists.some(p => p.id === id))) throw new Error('取り込むプレイリストを選んでください。');
   let skippedIdentical = 0;
   if (options.skipIdentical) {
-    let identical = new Set();
-    try { identical = new Set(IdenticalIds(library, plan)); } catch { /* 対応表が矛盾するときは重複を省略しない */ }
+    const identical = new Set(KnownIds(library, plan)); // 対応表が矛盾するときは重複を省略しない
     const kept = ids.filter(id => !identical.has(id));
     skippedIdentical = ids.length - kept.length;
     if (!kept.length) throw new Error('選んだプレイリストは、すでに同じ構成のものがあります。取り込みは不要です。');
@@ -117,7 +118,7 @@ function Import(options) {
   const parentId = options.parentId || null;
   if (parentId && !library.playlists.some(p => p.id === parentId)) throw new Error('再生リストが見つかりません。');
   const locals = new Map(plan.share.locals), available = new Set(options.available || []);
-  const selection = Tree.Selection(plan.input, ids), chosen = JSON.parse(JSON.stringify(selection.playlists)), roots = selection.rootPlaylistIds;
+  const selection = Tree.Selection(plan.input, ids, KnownIds(library, plan)), chosen = JSON.parse(JSON.stringify(selection.playlists)), roots = selection.rootPlaylistIds;
   let lists = ValidateLibrary({ ...plan.input, playlists: chosen, rootPlaylistIds: roots });
   const checkLimits = () => {
     ValidatePlaylistCount(library.playlists.length + lists.length);
@@ -178,4 +179,4 @@ function Export(options) {
     locals: [...locals].map(([fileName, included]) => ({ fileName, included })), missing, omitted
   };
 }
-module.exports = { MAX_FILES, SafeName, ID, BuildShareInput, CheckInnerNames, CheckOuterNames, Prepare, Import, Export, IdenticalIds, IncomingLocals, PlanFill };
+module.exports = { MAX_FILES, SafeName, ID, BuildShareInput, CheckInnerNames, CheckOuterNames, Prepare, Import, Export, IdenticalIds, KnownIds, IncomingLocals, PlanFill };

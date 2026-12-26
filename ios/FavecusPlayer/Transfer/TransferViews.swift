@@ -146,13 +146,19 @@ struct ImportSheet: View {
         return rows
     }
 
-    /// 選んだリストの中にあり、いっしょに取り込まれるリスト。
+    /// 選んだリストの中にあり、いっしょに取り込まれるリスト（もう同じものがあるリストは、それか上の「もうあります」のリストを直接選んだときだけ）。規則は共通JSの Tree.Selection と同じ。
     private func included(_ plan: ImportPlan) -> Set<String> {
         let byId = Dictionary(plan.lists.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var found = Set<String>(), next = picked.flatMap { byId[$0]?.childIds ?? [] }
-        while let id = next.popLast() {
-            if found.insert(id).inserted { next += byId[id]?.childIds ?? [] }
+        var found = Set<String>()
+        func collect(_ start: Set<String>, skipping known: Set<String>) {
+            var seen = Set<String>(), next = start.flatMap { byId[$0]?.childIds ?? [] }
+            while let id = next.popLast() {
+                if !known.contains(id), seen.insert(id).inserted { next += byId[id]?.childIds ?? [] }
+            }
+            found.formUnion(seen)
         }
+        collect(picked.subtracting(plan.identicalIds), skipping: plan.identicalIds)
+        collect(picked.intersection(plan.identicalIds), skipping: [])
         return found
     }
 

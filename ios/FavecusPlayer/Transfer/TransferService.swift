@@ -177,14 +177,20 @@ final class TransferService: @unchecked Sendable {
             try manager.createDirectory(at: staging, withIntermediateDirectories: false)
             defer { try? manager.removeItem(at: staging) } // 自分で作ったステージングだけを消す
             var published: [URL] = []
-            var filled = 0
+            var filled = 0, unreadable = 0
             do {
                 // 同じファイルを複数の曲へ入れるときは、取り出すのは1回にする
                 var extracted: [String: URL] = [:]
-                for file in files + fills {
+                func take(_ file: ImportFile) throws {
                     let staged = staging.appendingPathComponent(file.to)
                     if let source = extracted[file.from] { try manager.copyItem(at: source, to: staged) }
                     else { try zip.extract("media/\(file.from)", to: staged); extracted[file.from] = staged }
+                }
+                for file in files { try take(file) }
+                // 選んだリストとは別の曲なので、壊れていて読めないものは飛ばして数える（空き容量不足などは、全体を止める）
+                var readable: [ImportFile] = []
+                for file in fills {
+                    do { try take(file); readable.append(file) } catch ZipError.checksum { unreadable += 1 }
                 }
                 for file in files {
                     let destination = mediaDirectory.appendingPathComponent(file.to)
@@ -192,7 +198,7 @@ final class TransferService: @unchecked Sendable {
                     try manager.moveItem(at: staging.appendingPathComponent(file.to), to: destination)
                     published.append(destination)
                 }
-                for file in fills {
+                for file in readable {
                     let destination = mediaDirectory.appendingPathComponent(file.to)
                     if manager.fileExists(atPath: destination.path) { continue } // 取り出している間に置かれたファイルは、そのまま使う
                     try manager.moveItem(at: staging.appendingPathComponent(file.to), to: destination)
@@ -203,7 +209,7 @@ final class TransferService: @unchecked Sendable {
                 for url in published { try? manager.removeItem(at: url) } // 公開済みの自分のファイルだけ戻す
                 throw error
             }
-            return ImportBuilt(newText: text, outcome: ImportOutcome(imported: decoded.imported ?? 0, skippedIdentical: decoded.skippedIdentical ?? 0, filled: filled, missing: decoded.missing ?? 0, omitted: decoded.omitted ?? 0, copied: files.count), published: published)
+            return ImportBuilt(newText: text, outcome: ImportOutcome(imported: decoded.imported ?? 0, skippedIdentical: decoded.skippedIdentical ?? 0, downloadsFailed: unreadable, filled: filled, missing: decoded.missing ?? 0, omitted: decoded.omitted ?? 0, copied: files.count), published: published)
         }.value
     }
 

@@ -67,12 +67,21 @@ test('PlanFill serves every song that shares one file, and never replaces files 
   assert.equal(T.PlanFill({ library: twice, incoming: [a, b], existing: [] }).length, 1, '同じファイルを使う曲には、1回だけ入れる');
 });
 
-test('information archives never fill, and a declared file that is not in the archive is an error', () => {
+test('information archives never fill, and a declared file that is not in the archive is left out', () => {
   const song = Local('曲'), library = Library([List('一覧', [song])]), missing = Copy(library); missing.playlists[0].entries[0].fileName = `${song.id}.mp3`;
   const options = { library: missing, ids: [], existing: [], fillOnly: true, createId: randomUUID };
   assert.deepEqual(T.Import({ ...options, plan: PlanOf(library, [], 'information'), available: [] }).fills, []);
   assert.deepEqual(T.Import({ ...options, plan: PlanOf(library, []), available: [] }).fills, [], '相手にもファイルがない');
-  assert.throws(() => T.Import({ ...options, plan: PlanOf(library, [song.fileName]), available: [] }), /同梱されたローカル曲/);
+  assert.deepEqual(T.Import({ ...options, plan: PlanOf(library, [song.fileName]), available: [] }).fills, []);
+});
+
+test('a changed child brings neither its unchanged siblings nor their copies, unless they are chosen directly', () => {
+  const a1 = List('A1', [Video('e', 'e')]), a = List('A', [Video('a', 'a')], [a1.id]), b = List('B', [Video('b', 'b')]), p = List('P', [], [a.id, b.id]), library = Library([p, a, a1, b], [p.id]);
+  const edited = Copy(library); edited.playlists[3].entries.push(Video('c', 'c'));
+  const plan = PlanOf(edited, []), names = ids => T.Import({ library, plan, ids, available: [], createId: randomUUID }).library.playlists.slice(4).map(q => q.name).sort();
+  assert.deepEqual(new Set(T.IdenticalIds(library, plan)), new Set([a.id, a1.id]));
+  assert.deepEqual(names([p.id, b.id]), ['B（取り込み1）', 'P（取り込み1）']); assert.deepEqual(names([p.id]), ['B（取り込み1）', 'P（取り込み1）']);
+  assert.deepEqual(names([p.id, a.id]), ['A1（取り込み1）', 'A（取り込み1）', 'B（取り込み1）', 'P（取り込み1）'], '直接選んだリストは、中のリストも一緒に増やす');
 });
 
 test('a copy of a synced list never takes over songs that have not been synced yet', async () => {
@@ -126,6 +135,19 @@ test('Windows: a chosen list is still copied, and the existing songs are filled 
   assert.equal(result.imported, 1); assert.equal(result.filled, 1); assert.equal(result.downloaded, 1);
   assert.equal(result.state.playlists.length, 2); assert.ok(result.state.playlists.flatMap(p => p.entries).filter(e => e.type === 'local').every(e => !e.missing));
   assert.equal(fs.readdirSync(h.target.store.media).length, 2);
+});
+
+test('Windows: a damaged or absent file of another song does not stop the chosen list', async t => {
+  const h = await Pair(t), other = List('別のリスト', [Video('別の曲', 'z')]); h.source.store.data.playlists.push(other); h.source.store.data.rootPlaylistIds.push(other.id); h.source.store.Save();
+  await h.source.archive.Export(h.file, undefined, { mode: 'media' });
+  const bytes = fs.readFileSync(h.file), at = bytes.indexOf('local audio'); assert.ok(at > 0); bytes[at] ^= 0xff; fs.writeFileSync(h.file, bytes);
+  const plan = await h.target.archive.Prepare(h.file), result = await h.target.archive.Commit(plan.id, [other.id]);
+  assert.equal(result.imported, 1); assert.equal(result.unreadable, 1); assert.equal(result.filled, 0); assert.equal(result.downloaded, 1); assert.deepEqual(fs.readdirSync(h.target.store.media), []);
+  // 宣言だけがあり、実体のフォルダーが添えられていないJSON
+  const folder = (await h.source.store.Export(h.source.directory)).folder, json = path.join(folder, 'favecus-player-library.json'), moved = path.join(h.target.directory, 'only.json'); fs.copyFileSync(json, moved);
+  const bare = await h.target.archive.Prepare(moved); assert.equal(bare.fillable, 0); await h.target.archive.Cancel(bare.id);
+  const beside = await h.target.archive.Prepare(json); assert.equal(beside.fillable, 1);
+  const filled = await h.target.archive.Commit(beside.id, [], { fillOnly: true }); assert.equal(filled.filled, 1); assert.equal(fs.readFileSync(h.place, 'utf8'), 'local audio');
 });
 
 test('Windows: a failure removes only the files this import placed, and an existing file is never replaced', async t => {

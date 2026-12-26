@@ -10,7 +10,7 @@ const { VideoAliases } = require('../library/library-identity.cjs');
 const { ShareMode, ShareData, ReadShare } = require('./library-share.cjs');
 const { ExportDownloads, ReadDownloads, StageDownloads, DownloadMatches, MAX_MEDIA_BYTES } = require('./offline-archive.cjs');
 const Tree = require('../../ui/library-tree.js');
-const { CheckInnerNames, CheckOuterNames, IdenticalIds, IncomingLocals, PlanFill } = require('./library-transfer.cjs');
+const { CheckInnerNames, CheckOuterNames, KnownIds, IncomingLocals, PlanFill } = require('./library-transfer.cjs');
 const MAGIC = Buffer.from('FVPA0001'), AUTO_MAGIC = Buffer.from('FVPA0002'), LIMIT = 32 * 1024 * 1024;
 const Key = (password, salt) => promisify(scrypt)(password, salt, 32, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
 function Password(value) { if (typeof value !== 'string' || value.length < 8 || value.length > 1024) throw new Error('パスワードは8〜1024文字で入力してください。'); }
@@ -101,8 +101,7 @@ class LibraryArchive {
       const plan = { id, input: { version: 3, ...identity, playlists, rootPlaylistIds: roots }, skipped, file, zip, downloads, share, folder, at: Date.now(), busy: false };
       const fillable = await this.Fillable(plan); this.plans.set(id, plan);
       const existingNames = new Set(this.store.data.playlists.map(q => q.name));
-      // 同じ内容のリストがもうあるか（判定できないときは、省かない）
-      let identical = new Set(); try { identical = new Set(IdenticalIds(this.store.data, plan)); } catch {}
+      const identical = new Set(KnownIds(this.store.data, plan));
       return { id, mode: share.mode, fillable, playlists: playlists.map(p => {
         let downloaded = 0;
         if (downloads.length) {
@@ -117,7 +116,10 @@ class LibraryArchive {
   // このPCの「ファイルのない曲」へ入れる計画（規則は library-transfer.cjs。iPhone版と共通）。
   async Fills(plan) {
     const incoming = IncomingLocals({ input: plan.input, share: { locals: [...plan.share.locals] } });
-    return incoming.length ? PlanFill({ library: this.store.data, incoming, existing: await fs.promises.readdir(this.store.media) }) : [];
+    const fills = incoming.length ? PlanFill({ library: this.store.data, incoming, existing: await fs.promises.readdir(this.store.media) }) : [], found = [];
+    // 宣言だけがあって実体が添えられていないもの（JSON形式で media フォルダーがないなど）は、入れられない
+    for (const fill of fills) if (plan.zip ? plan.zip.entries.has(`media/${fill.from}`) : await fs.promises.lstat(path.join(path.dirname(plan.file), 'media', fill.from)).then(stat => stat.isFile(), () => false)) found.push(fill);
+    return found;
   }
   // このPCにある曲のうち、動画・音声がなく、ZIPから入れられるものの数。
   async Fillable(plan) {
@@ -143,14 +145,14 @@ class LibraryArchive {
       if (!fillOnly && (!Array.isArray(ids) || !ids.length || ids.length > MAX_PLAYLISTS || ids.some(id => !validIds.has(id)))) throw new Error('取り込むプレイリストを選んでください。');
       if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('取り込み先の指定が正しくありません。');
       const parentId = !fillOnly && options.parentId || null; if (parentId) this.store.Playlist(parentId);
-      const selection = fillOnly ? { playlists: [], rootPlaylistIds: [], ancestorIds: [] } : Tree.Selection(plan.input, ids), chosen = structuredClone(selection.playlists), roots = selection.rootPlaylistIds;
+      const selection = fillOnly ? { playlists: [], rootPlaylistIds: [], ancestorIds: [] } : Tree.Selection(plan.input, ids, KnownIds(this.store.data, plan)), chosen = structuredClone(selection.playlists), roots = selection.rootPlaylistIds;
       let lists = fillOnly ? [] : ValidateLibrary({ ...plan.input, playlists: chosen, rootPlaylistIds: roots });
       const checkLimits = () => { ValidatePlaylistCount(this.store.data.playlists.length + lists.length); if ([...this.store.data.playlists, ...lists].reduce((n, p) => n + p.entries.length, 0) > 10000) throw new Error('登録数の上限を超えています。'); };
       checkLimits();
       if (this.store.sharingBusy || this.offline?.controller || this.offline?.importing) throw new Error('保存・出力・取り込みの完了後に取り込んでください。');
       if (this.offline) { this.offline.CancelEstimate(); this.offline.importing = true; }
       this.store.sharingBusy = true; plan.busy = true;
-      const copied = [], files = new Map(), stagedFiles = new Map(); let before, downloadStage, localStage, missing = 0, omitted = 0, filled = 0;
+      const copied = [], files = new Map(), stagedFiles = new Map(); let before, downloadStage, localStage, missing = 0, omitted = 0, filled = 0, unreadable = 0;
       // 同梱のローカル曲を、一時フォルダーへ1回だけ取り出す（実体がなければnull）。
       const stage = async original => {
         if (stagedFiles.has(original)) return stagedFiles.get(original);
@@ -199,7 +201,9 @@ class LibraryArchive {
           entry.fileName = files.get(original);
         }
         for (const fill of await this.Fills(plan)) {
-          const staged = await stage(fill.from); if (!staged) continue;
+          let staged; // 選んだリストとは別の曲なので、壊れていて読めないものは飛ばして数える（空き容量不足などのOSのエラーは、全体を止める）
+          try { staged = await stage(fill.from); } catch (error) { if (error.code && !/^Z_/.test(error.code)) throw error; }
+          if (!staged) { unreadable++; continue; }
           try { await publish(staged, fill.to); filled++; } catch (error) { if (error.code !== 'EEXIST') throw error; } // 取り出している間に置かれたファイルは、そのまま使う
         }
         checkLimits();
@@ -229,7 +233,7 @@ class LibraryArchive {
           this.store.data.activePlaylistId = identity.idMap.get(ids[0]);
           Tree.ValidateGraph(this.store.data.playlists, this.store.data.rootPlaylistIds); this.store.Save();
         }
-        return { state: this.store.Snapshot(), imported: lists.length, filled, ancestors: selection.ancestorIds.length, missing, omitted, skipped: plan.skipped, downloaded: downloadStage?.imported || 0 };
+        return { state: this.store.Snapshot(), imported: lists.length, filled, unreadable, ancestors: selection.ancestorIds.length, missing, omitted, skipped: plan.skipped, downloaded: downloadStage?.imported || 0 };
       } catch (error) {
         if (before) this.store.data = before;
         let rollbackError = null;

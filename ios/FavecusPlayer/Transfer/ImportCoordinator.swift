@@ -91,7 +91,7 @@ final class ImportCoordinator: ObservableObject {
             if ids.isEmpty { store.refreshMedia() }
             else {
                 do { try await store.replaceLibrary(expecting: base, with: built.newText) }
-                catch { service.rollback(built.published); throw error }
+                catch { service.rollback(built.published); store.refreshMedia(); throw error } // 消したファイルを「ある」と表示し続けない
             }
             var outcome = built.outcome
             // 保存済みの動画・音声：ライブラリへ入れたあとに、取り込んだ曲（と、すでにあって保存のない曲）の分だけを取り込む
@@ -99,7 +99,7 @@ final class ImportCoordinator: ObservableObject {
                 let entries = store.document?.playlists.flatMap(\.entries) ?? []
                 let result = await importer(plan.url, plan.downloads, entries)
                 outcome.downloaded = result.imported
-                outcome.downloadsFailed = result.failed
+                outcome.downloadsFailed += result.failed
             }
             phase = .done(outcome)
         } catch {

@@ -106,7 +106,7 @@ function ImportSelection(plan) {
       if (sameModal && result.imported) { allListsView = false; tree.ExpandTo(state, state.activePlaylistId, expandedLists); }
       Render();
       const media = (result.downloaded || 0) + (result.filled || 0);
-      Toast(`${result.imported ? `リストを${result.imported}個取り込みました。` : ''}${media ? `動画・音声${media}件${result.imported ? 'も' : 'を'}取り込みました。` : result.imported ? '' : '新しく取り込むものはありませんでした。'}${result.missing ? `見つからないファイルが${result.missing}件ありました。` : ''}${result.omitted ? `PCのファイル${result.omitted}件は、曲の情報だけ取り込みました。` : ''}`);
+      Toast(`${result.imported ? `リストを${result.imported}個取り込みました。` : ''}${media ? `動画・音声${media}件${result.imported ? 'も' : 'を'}取り込みました。` : result.imported ? '' : '新しく取り込むものはありませんでした。'}${result.missing ? `見つからないファイルが${result.missing}件ありました。` : ''}${result.unreadable ? `ファイル${result.unreadable}件は、壊れていて読み取れませんでした。` : ''}${result.omitted ? `PCのファイル${result.omitted}件は、曲の情報だけ取り込みました。` : ''}`);
       if (!sameModal) return false;
     } catch (error) {
       if (epoch === modalEpoch && $('modal').open) cancelModal = prevCancel;
@@ -124,7 +124,7 @@ function ImportSelection(plan) {
   cancelModal = () => api.cancelImport(plan.id);
   destination = window.FavecusParentPicker($('archive-parent'), state, { selected: null, label: 'リスト名で検索', ...PickerThumbOptions($('archive-parent')) });
   const summary = () => {
-    const value = tree.Selection(incoming, [...selected]);
+    const value = tree.Selection(incoming, [...selected], plan.playlists.filter(p => p.identical).map(p => p.id));
     $('archive-selection-summary').textContent = `${value.playlists.length - value.ancestorIds.length}個を選択中${value.ancestorIds.length ? `（ほかに${value.ancestorIds.length}個は、名前だけ取り込みます）` : ''}`;
   };
   const render = () => {
