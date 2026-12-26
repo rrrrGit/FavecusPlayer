@@ -162,6 +162,7 @@ Windows の起動処理は `src/main.cjs`、IPC 登録は `src/main/`、画面�
 ### iPhone版のローカル再生（Step9：音声のみ）
 
 - **再生順は共通JS**：Windows版と同じ `Queue`（`src/core/playback/queue.cjs`）を `library-app.cjs` の `QueueStart/QueueMove/QueuePeek` から使う（1つの `JSContext` が状態を持つ）。端末で再生できる曲（この端末にメディアの実体があるローカル曲）だけを `playable` として渡すため、再生できない曲は順番に入らず、自動送りで空回りしない。シャッフルの順位と補正は両版で共通。共通テストデータに順番のケース（リピート・シャッフル・再生できない曲・子リスト・全体・ライブラリの変更の反映）を追加。
+- **範囲の外の曲と、ファイルのない曲**：「次に再生」などで足した範囲の外の曲は、同期のたびにライブラリと合わせ、消えた曲はキューからも外し、移した曲は移り先で再生する（`Queue.RefreshExtras`）。Windows版は、ファイルのないローカル曲も順番に含め、曲送り・先頭からの再生・シャッフルの開始のときに飛ばして知らせる（`SkipMissing`）。1曲リピートの自動送りと、利用者が選んだ曲そのものは飛ばさない。
 - **Swift側**：`PlaybackEngine`（再生できる曲の集約・JS呼び出し・状態）、`PlayerBackend`（AVPlayerの抽象。テストでは偽物）、`SystemAudio`（オーディオセッション `.playback`、割り込み、イヤホンを抜いたら一時停止、ロック画面・コントロールセンターの操作と曲情報）。`UIBackgroundModes=audio` は `project.yml` の `info:` で宣言し、ビルドされたInfo.plistにあることをCIで確認する。
 - **範囲**：音声のみ（動画の表示は含まない）。Bilibiliのオンライン再生はStep12、ダウンロード済みはStep13。メディアのファイル保護は `completeUntilFirstUserAuthentication`（ロック中の再生のため）で、Step13以降も同じ。
 - **挙動**：曲を選ぶと、その曲のあるリスト（子を含む）が再生範囲。再生位置が3秒を超えているときの「前へ」は曲の頭へ戻る。読み込み・再生に失敗した曲は飛ばし、続けて失敗しても無限に回らず止める。
