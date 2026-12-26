@@ -1,4 +1,4 @@
-# Favecus Player v0.8.3 の使い方
+# Favecus Player v0.8.4 の使い方
 
 Windows x64向けの、bilibiliと手元の動画・音楽をまとめて再生するプレイヤーです。
 
