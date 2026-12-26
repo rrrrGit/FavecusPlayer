@@ -256,7 +256,8 @@ function ListMenu(id = List().id, anchor = $('list-menu')) {
       if (rule?.kind === 'video') field.append(Switch('静止画だけの動画は音声で保存する', still, value => { const { audioForStillVideo, ...rest } = rule; return saveRule(value ? { ...rest, audioForStillVideo: true } : rest); }));
     }
     const locked = !!list.locked || tree.InheritedLocks(state).has(id);
-    PopupItems(box, [null, ['別の場所へ移動', () => MovePlaylist(id), { icon: 'move' }], ['動画・音声を保存', () => DownloadsDialog(null, id), { icon: 'download' }], ['削除ロック', () => PlaylistLockDialog(p(), anchor), { icon: 'lock' }], null,
+    PopupItems(box, [null, ['別の場所へ移動', () => MovePlaylist(id), { icon: 'move' }], ['動画・音声を保存', () => DownloadsDialog(null, id), { icon: 'download' }],
+      ...(api.removeSaved && list.entries.some(entry => savedKinds.has(entry.url)) ? [['保存したデータを消す', () => RemoveSavedPopup({ playlistId: id }, anchor), { icon: 'trash' }]] : []), ['削除ロック', () => PlaylistLockDialog(p(), anchor), { icon: 'lock' }], null,
       [locked ? '削除（ロック中）' : 'プレイリストを削除', () => DeletePlaylist(id, anchor), { icon: 'trash', danger: true, disabled: locked || state.playlists.length < 2 }]]);
   }, { className: 'popup-edit' });
   if (menuBox && api.autoDownloadsGet) Run(async () => { rule = (await api.autoDownloadsGet())?.[id] || null; loaded = true; if (popup?.box === menuBox) popup.repaint(); });

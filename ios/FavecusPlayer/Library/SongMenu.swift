@@ -97,6 +97,12 @@ struct SongMenu: View {
         placeItem
         PopupDivider()
         savedItems
+        if let key, library.services.artwork.hasOwnCover(key) {
+            PopupItem("サムネイルを外す", icon: "xmark") {
+                library.services.artwork.removeOwnCover(key)
+                Toast.show("サムネイルを外しました。PCから、もう一度受け取れます。")
+            }
+        }
         if isBilibili, list != nil { PopupItem("動画のURLを変える", icon: "link", keepsOpen: true) { page = .url } }
         if let problem { PopupText(problem, warning: true) }
         if let list {

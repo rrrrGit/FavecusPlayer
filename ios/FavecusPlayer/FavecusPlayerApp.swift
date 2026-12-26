@@ -210,6 +210,7 @@ final class AppEnvironment: ObservableObject {
             let engine = PlaybackEngine(core: core, store: store, backend: AVPlayerBackend(), provider: downloadService, favorites: favoritesStore, defaults: .standard, makeSystem: { SystemAudio(controls: $0) })
             let artworkLookup = downloadService
             engine.artworkProvider = { entry in artworkStore.image(for: artworkLookup?.entryKeys[entry.id]) }
+            artworkStore.onOwnCoversChanged = { [weak engine] in engine?.artworkChanged($0) }
             downloadService?.inUseFileNames = { [weak engine] in engine?.activeDownloadFileNames ?? [] }
             engine.onMediaReleased = { [weak downloadService] in downloadService?.retireDeferredAudio() }
             // 再生回数の台帳（同期が無効でも数える）。数え方・重みの規則は共通JS

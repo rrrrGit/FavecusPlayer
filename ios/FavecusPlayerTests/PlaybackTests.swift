@@ -707,6 +707,38 @@ final class PlaybackTests: XCTestCase {
         XCTAssertFalse(engine.isFavorite(key: "local:" + (a.fileName ?? "")))
     }
 
+    /// 再生中の曲のサムネイルをPCから受け取る・外すと、曲が変わるのを待たずに、ロック画面の画像も替わる。
+    func testLockScreenFollowsAThumbnailThatChangesWhilePlaying() async throws {
+        @MainActor
+        final class FakeSystemAudio: SystemAudioHooks {
+            var artwork: UIImage?
+            func activate() {}
+            func update(title: String?, subtitle: String?, position: Double, duration: Double, playing: Bool, artwork: UIImage?, rate: Double, favorite: Bool?) { self.artwork = artwork }
+            func clear() { artwork = nil }
+        }
+        let core = try SharedCore(bundle: Bundle(for: SharedCore.self))
+        let (storeReady, _, _) = try await prepare()
+        let system = FakeSystemAudio()
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2))
+        let first = renderer.image { _ in }, second = renderer.image { _ in }
+        let favorites = FavoritesStore(directory: directory.appendingPathComponent("fav-artwork-test", isDirectory: true), core: core)
+        let engine = PlaybackEngine(core: core, store: storeReady, backend: FakeBackend(), favorites: favorites, makeSystem: { _ in system })
+        var image: UIImage? = first
+        engine.artworkProvider = { _ in image }
+        let a = try entry(storeReady, "ローカルA"), key = "local:" + (a.fileName ?? "")
+        await engine.play(entryId: a.id, scope: try parentId(storeReady))
+        try await waitFor { system.artwork === first }
+        image = second
+        engine.artworkChanged(["local:another.mp3"])
+        engine.refresh()
+        XCTAssertTrue(system.artwork === first, "ほかの曲の画像が変わっても、探し直さない")
+        engine.artworkChanged(["local:another.mp3", key])
+        XCTAssertTrue(system.artwork === second)
+        image = nil
+        engine.artworkChanged([key])
+        XCTAssertNil(system.artwork, "外して画像がなくなったら、消す")
+    }
+
     func testRemoveQueuedAndClearQueueUpdateUpcomingWithoutStoppingPlayback() async throws {
         let (store, engine, backend) = try await prepare()
         let scope = try parentId(store)

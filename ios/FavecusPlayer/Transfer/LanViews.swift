@@ -6,7 +6,7 @@ import SwiftUI
 struct LanGroup: View {
     @ObservedObject var receiver: LanReceiver
     let open: @MainActor () -> Void
-    static let checkLabel = "このiPhoneにない動画と音声を調べる"
+    static let checkLabel = "このiPhoneにないものを調べる"
 
     var body: some View {
         RowGroup("PCから受け取る（同じWi-Fi）") {
@@ -121,6 +121,7 @@ struct LanSheet: View {
         case .local: return "PCに追加したファイル"
         case .video: return "保存済みの動画"
         case .audio: return "保存済みの音声"
+        case .cover: return "PCで設定したサムネイル"
         }
     }
 

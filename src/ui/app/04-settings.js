@@ -332,19 +332,20 @@ function DownloadSettings() {
   const s = state.settings, dup = Element('span', 'set-value', '確認中…'), unused = Element('span', 'set-value', '確認中…');
   const size = info => info.count ? `${info.count}件（${DownloadBytes(info.bytes)}）` : 'なし';
   const refresh = async () => {
-    const epoch = modalEpoch; let a = null, b = null;
-    try { a = await api.duplicateAudioSummary(); } catch { a = null; } try { b = await api.unusedDownloadsSummary(); } catch { b = null; }
+    const epoch = modalEpoch; let a = null, b = null, c = null;
+    try { a = await api.duplicateAudioSummary(); } catch { a = null; } try { b = await api.unusedDownloadsSummary(); } catch { b = null; } try { c = await api.savedSummary({ all: true }); } catch { c = null; }
     if (epoch !== modalEpoch) return;
-    dup.textContent = a ? size(a) : '確認できませんでした'; unused.textContent = b ? size(b) : '確認できませんでした'; dupButton.disabled = !a?.count; unusedButton.disabled = !b?.count;
+    dup.textContent = a ? size(a) : '確認できませんでした'; unused.textContent = b ? size(b) : '確認できませんでした'; all.textContent = c ? size(c) : '確認できませんでした'; allButton.disabled = !c?.count; dupButton.disabled = !a?.count; unusedButton.disabled = !b?.count;
   };
   const clean = task => async () => { dupButton.disabled = unusedButton.disabled = true; try { const message = await task(); if (message !== '') Toast(typeof message === 'string' ? message : '削除しました。'); /* 空の文字は、確認の画面で取り消したとき */ UpdateDownloads(await api.downloads()); } finally { await refresh(); } };
+  const all = Element('span', 'set-value', '確認中…'), allButton = RowButton('すべて消す', () => RemoveSavedPopup({ all: true }, allButton, { after: refresh }));
   const dupButton = RowButton('削除', () => Confirm(dupButton, '同じ曲の動画が正しく再生できることを確かめてから、音声だけのファイルを削除します。', '音声を削除', clean(() => api.organizeAudio())));
   const unusedButton = RowButton('削除', () => Confirm(unusedButton, '「最近削除」にある曲の分も削除します。その曲を戻したときは、保存し直しが必要です。', '保存データを削除', clean(() => api.organizeUnusedDownloads())));
-  dupButton.disabled = unusedButton.disabled = true;
+  dupButton.disabled = unusedButton.disabled = allButton.disabled = true;
   SettingsPage('保存', SettingsGroup('保存するとき',
     Switch('音声と動画を1つのファイルにまとめる', s.mergeAudioVideo !== false, value => SaveSettings({ mergeAudioVideo: value }), '保存済みの音声があれば使い回し、動画の保存が終わると、音声だけのファイルを消します。'),
     Switch('静止画だけの動画は音声で保存する', s.audioForStillVideo !== false, value => SaveSettings({ audioForStillVideo: value }), 'リストの保存と自動保存のときに使います。1曲だけ保存するときは、選んだ形式で保存します。')),
-  SettingsGroup('容量を減らす', SettingsRow('動画と重複する音声', '', dup, dupButton), SettingsRow('どのリストにもない保存データ', '', unused, unusedButton)));
+  SettingsGroup('容量を減らす', SettingsRow('動画と重複する音声', '', dup, dupButton), SettingsRow('どのリストにもない保存データ', '', unused, unusedButton), SettingsRow('保存した動画・音声', '', all, allButton)));
   void refresh();
 }
 function Favorites() {

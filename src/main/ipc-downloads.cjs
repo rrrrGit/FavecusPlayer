@@ -41,6 +41,29 @@ module.exports = function RegisterDownloads(ctx) {
       return `${result.removed}件（約${SizeText(result.freed)}）を整理しました。${result.count ? `使用中・確認できない${result.count}件は残しました。` : ''}`;
     } finally { organizing = false; }
   });
+  // 曲をリストに残したまま、保存した動画・音声を消す。対象：すべて（all）・リスト（playlistId）・1曲（playlistId と entryId）。
+  const savedTarget = options => {
+    const kinds = options?.kinds ?? ['video', 'audio'], { playlists } = S.store.data;
+    if (!Array.isArray(kinds) || !kinds.length || kinds.some(kind => !['video', 'audio'].includes(kind))) throw new Error('消す形式を選んでください。');
+    if (options?.all === true) return { kinds, lists: playlists.map(list => list.id) };
+    const list = S.store.Playlist(String(options?.playlistId || ''));
+    if (!Object.hasOwn(options, 'entryId')) return { ...S.offline.ListTarget(playlists, list.id), kinds, lists: [list.id] };
+    const entry = S.store.Entry(list.id, String(options.entryId));
+    if (entry.type !== 'bilibili' || entry.url !== options.entryURL) throw new Error('対象の曲が変わりました。もう一度お試しください。');
+    const keys = S.offline.SongMarks(entry), same = other => other.type === 'bilibili' && [...S.offline.SongMarks(other)].some(mark => keys.has(mark));
+    return { keys, kinds, lists: playlists.filter(p => p.entries.some(same)).map(p => p.id) };
+  };
+  // auto：自動で保存する設定のリスト（親からの設定を含む）の曲が入っているか。消しても、後でまた保存される。
+  const autoSaved = lists => {
+    const rules = S.autoDownloads?.All() || {}, targets = new Set(lists);
+    return Object.entries(rules).some(([id, rule]) => S.store.data.playlists.some(p => p.id === id) && (targets.has(id) || rule.includeChildren && S.store.Entries(id).some(entry => targets.has(entry.playlistId))));
+  };
+  Handle('downloads:saved-summary', options => { const { lists, ...target } = savedTarget(options); return { ...S.offline.SavedSummary(target), auto: autoSaved(lists) }; });
+  Handle('downloads:remove-saved', async options => {
+    if (organizing) throw new Error('保存データを整理中です。');
+    organizing = true;
+    try { const { lists: _lists, ...target } = savedTarget(options); return await S.offline.RemoveSaved(target); } finally { organizing = false; }
+  });
   Handle('downloads:state', () => S.offline.Snapshot());
   Handle('downloads:auto-get', () => S.autoDownloads ? S.autoDownloads.All() : {});
   Handle('downloads:auto-set', (playlistId, rule) => {

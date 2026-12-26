@@ -24,7 +24,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 - `src/main/ipc-library.cjs`: ライブラリ操作・追加・取り込み・書き出し・サムネイル・iPhoneへ送る（`lan:run`）
 - `src/main/ipc-player.cjs`: プレイヤー制御（子から親リスト全体を続けて再生する `player:play-in-parent` を含む）・出力デバイス・再生速度・おやすみタイマー・再生ビュー境界・メディア状態受信
 - `src/main/ipc-queue.cjs`: 再生キューの並べ替え・追加・ジャンプ
-- `src/main/ipc-downloads.cjs`: オフライン保存（DL 開始・停止・削除・自動保存・重複音声の件数/容量確認 `downloads:duplicate-summary`・整理 `downloads:organize-audio`・どのリストにもない保存データの確認 `downloads:unused-summary`・整理 `downloads:organize-unused`）
+- `src/main/ipc-downloads.cjs`: オフライン保存（DL 開始・停止・削除・自動保存・重複音声の件数/容量確認 `downloads:duplicate-summary`・整理 `downloads:organize-audio`・どのリストにもない保存データの確認 `downloads:unused-summary`・整理 `downloads:organize-unused`・曲を残して保存データを消す `downloads:saved-summary` / `downloads:remove-saved`）
 - `src/main/ipc-lists.cjs`: 自動リスト・お気に入り・最近削除（ゴミ箱。`trash:restore` はIDまたはIDの配列を受け取る）
 - `src/main/ipc-account.cjs`: アカウント・Bilibili ブラウザ・ヘルプ
 - `src/main/ipc-system.cjs`: 同期（`sync:run`）・初期状態・再生統計・自動リスト設定・リスト表示設定・ライブラリ点検・ミニプレイヤー
@@ -58,6 +58,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 - `src/core/downloads/offline-library.cjs`: オフライン保存カタログ（layout 4）・同時 5 曲保存・DASH 映像/音声並列転送・音声動画統合・1 枚絵音声フォールバック・1 曲 1 枚サムネイル統一・`DeviceMedia` 投影
 - `src/core/downloads/offline-layout.cjs`: 保存フォルダ配置（`media/<videoId>-p<part>`）・`SafeName`
 - `src/core/downloads/offline-migration.cjs` / `offline-cleanup.cjs`: 旧レイアウト移行・不要ファイル整理（自動整理と、手動の `UnusedSummary` / `OrganizeUnused`）
+- `src/core/downloads/saved-removal.cjs`: 曲をリストに残したまま、保存した動画・音声を消す（1曲・リスト・すべて。画面は `03-downloads.js` の `RemoveSavedPopup`）
 - `src/core/downloads/duplicate-audio.cjs`: 動画内の音声健全性検証（FFmpeg 全パケット検査）・重複単独音声の件数/容量集計と安全整理
 - `src/core/downloads/download-fetch.cjs` / `download-transfer.cjs` / `download-estimate.cjs`: 取得・ストリーム転送（45 秒無進捗タイムアウト）・容量見積り（スロースタート 3 並列）
 - `src/core/downloads/download-errors.cjs`: `FP-DOWNLOAD-*` エラーコード分類・診断（Cookie/署名付き URL 除外）
@@ -75,7 +76,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
   - `src/core/media/scene-shots.cjs` / `scene-net.cjs` / `scene-net.json`: 動画の場面分け・鮮明さ・字幕の量・題名の切り抜き、題名ロゴ・会社ロゴ・人物の判別器（自作）と学習済みの重み（PC/iOS 共通）
   - `src/core/media/scene-scan.cjs` / `scene-worker.cjs` / `thumbnail-picker.cjs` / `scene-picks.cjs`: 動画全体（0.5 秒ごと）の走査と決定（別スレッド）とその窓口、ローカル曲で選んだ時刻の記録
   - `src/core/media/anime-face.cjs` / `lbpcascade_animeface.json` / `windows-face.cjs` / `windows-face.ps1`: アニメ・イラストの顔検出（PC/iOS 共通カスケード）、実写の顔検出（Windows 標準機能を PowerShell の補助プロセスで使用。.ps1 は ASCII のみ）
-  - `src/core/media/song-covers.cjs`: PCに追加した wav・mp3 の曲の、自分で選んだサムネイル（PC版だけ。IPC は `library:song-cover`、画面は `03-downloads.js` の `ChooseSongCover`）
+  - `src/core/media/song-covers.cjs`: PCに追加した音声ファイルの曲の、自分で選んだサムネイル（選べるのはPC版だけ。IPC は `library:song-cover`、画面は `03-downloads.js` の `ChooseSongCover`。iPhoneへは `lan-share.cjs` の `covers` で渡し、iPhone版は `ArtworkStore.swift` の `setOwnCover` が `song-covers/` に置く）
   - `src/core/media/thumbnail.cjs` / `dash-frame.cjs` / `still-image.cjs`: 1 曲 1 枚キャッシュ（一覧の 16:9 の枠への収め方は `src/ui/list-artwork.js` の `ShowsWhole` と iPhone版 `Components.swift` の `PlaylistCover`）・画質の点数、保存直後のサムネイルの決定（`ImproveDownloadedThumbnail`、高画質の 1 場面の部分取得）、1 枚絵動画の 2 段階 Range 判別
   - `src/core/media/shared-cover.cjs`（共通）/ `shared-cover-store.cjs`（PC 専用）: 端末間で共有するサムネイルの決定（何ミリ秒の場面か・切り抜く範囲・規則の版）の形と優先順位、受け取った決定の保存と送る行。優先順位を変えるときは `supabase/schema.sql` の `sync_thumbnails_before` と `SharedCover.swift` も直す
   - `src/core/media/media-channel.cjs` / `media-duration.cjs` / `media-tags.cjs`: ローカルメディア配信・長さ計測・タグ読み取り

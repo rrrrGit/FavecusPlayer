@@ -18,6 +18,7 @@ const { DownloadDiagnostic, IsStopBatchError } = require('./download-errors.cjs'
 const { MigrateShared } = require('./offline-migration.cjs');
 const { OrganizeAudio, DuplicateAudioSummary } = require('./duplicate-audio.cjs');
 const { OfflineCleanup, ValidateCleanup } = require('./offline-cleanup.cjs');
+const { Marks, ListTarget, SavedSummary, RemoveSaved } = require('./saved-removal.cjs');
 const Token = /^[a-f0-9]{64}\.(mp4|m4a)$/;
 const DEFAULT_MAX_RETRIES = 4;
 const DEFAULT_RETRY_DELAY_MS = 5000;
@@ -259,6 +260,10 @@ class OfflineLibrary {
   DuplicateAudioSummary() { return DuplicateAudioSummary(this); }
   UnusedSummary() { return this.cleanup.UnusedSummary(); }
   OrganizeUnused(confirm) { return this.cleanup.OrganizeUnused(confirm); }
+  SongMarks(entry) { return Marks(this.KeyOf(), [entry]); }
+  ListTarget(playlists, playlistId) { return ListTarget(this, playlists, playlistId); }
+  SavedSummary(options) { return SavedSummary(this, options); }
+  RemoveSaved(options) { return RemoveSaved(this, options); }
   OrganizeAudio(confirm) { return OrganizeAudio(this, confirm); }
   ScheduleCleanup() { this.cleanup.Request(); }
   FlushCleanup() { this.cleanup.Flush(); }
@@ -373,6 +378,7 @@ class OfflineLibrary {
   }
   Start(entries, { kind, height = 720, playlistId, playlistName, estimateId, entryId, entryURL, audioForStillVideo = false }) {
     if (this.controller || this.importing) throw new Error('別の保存・取り込み処理が進行中です。');
+    if (this.removing) throw new Error('保存したデータを消しています。終わってから、もう一度お試しください。');
     const selected = DownloadSelection(entries, { kind, height });
     const estimate = this.estimate?.key === EstimateKey(selected, { kind, height }, this.directory) ? this.estimate : null;
     if (estimateId && (!estimate || estimate.id !== estimateId || Date.now() - estimate.createdAt > 600000)) throw new Error('保存対象が変わったか、見積もりが古くなりました。再計算してください。');

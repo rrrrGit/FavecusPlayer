@@ -6,6 +6,7 @@ import UIKit
 /// 曲のサムネイル（1曲1枚）。どの画像を使うかは ThumbnailRule（PC版と同じ規則）：公開されているサムネイルと、保存した動画の中の場面のうち、作品の題名ロゴか人物がはっきり分かるもの。
 /// ・採用したサムネイルは1曲につき covers/ の1枚（最大1920px JPEG）のみ保存し、枠への収め方は表示する側で決める。
 /// ・新しい画像を用意できてから差し替える。取得や選び直しに失敗した曲は、今の画像を残す。
+/// ・PCで設定したサムネイル（同じWi-Fiで受け取る。PCに追加した音声ファイルの曲だけ）は、song-covers/ に別に置き、いつも優先して使う。自動の選び直しでは変えない。
 /// ・旧版で残った video-frames/・frames/・focus/ は安全に整理・統合し、曲本体やメディアファイルには触れない。
 @MainActor
 final class ArtworkStore: ObservableObject {
@@ -15,10 +16,13 @@ final class ArtworkStore: ObservableObject {
     private let videoFrames: URL // 旧版の動画フレーム保存先（移行・フォールバック読取と .none マーカー用）
     private let frames: URL      // 旧版（videoshot 等）の保存先（フォールバック読取・整理用）
     private let focuses: URL     // 旧版のスマートクロップ焦点保存先（整理・削除用）
+    private let ownCovers: URL   // PCで設定したサムネイル（受け取ったままの内容）
     private let stateFile: URL   // 決めた結果（picks）を集約する単一メタデータ（曲別ファイルを作らない）
     private var picks: [String: Pick] = [:]
     private static let stateQueue = DispatchQueue(label: "dev.favecus.player.artwork-state", qos: .utility) // 書き込みの順番を守る
     private var legacyConsolidated = false
+    /// PCで設定したサムネイルが届いた・外れた（曲のキー）。ロック画面の画像を替えるために使う。
+    var onOwnCoversChanged: (([String]) -> Void)?
     let configuration: URLSessionConfiguration
     private var inFlight: [String: Task<Bool, Never>] = [:]
     private let cache = NSCache<NSString, UIImage>()
@@ -37,7 +41,7 @@ final class ArtworkStore: ObservableObject {
     /// 一覧の行・再生キュー用の、小さいサムネイルの読み込み。
     private(set) lazy var rows: RowThumbnailLoader = RowThumbnailLoader { [weak self] key in
         guard let self else { return [] }
-        return [self.videoFrameFile(key), self.coverFile(key), self.frameFile(key)]
+        return self.imageFiles(key)
     }
     nonisolated static let maxSavedSide: CGFloat = 1920
     nonisolated static let listThumbnailMaxPixel: CGFloat = 320
@@ -50,6 +54,7 @@ final class ArtworkStore: ObservableObject {
         videoFrames = base.appendingPathComponent("video-frames", isDirectory: true)
         frames = base.appendingPathComponent("frames", isDirectory: true)
         focuses = base.appendingPathComponent("focus", isDirectory: true)
+        ownCovers = base.appendingPathComponent("song-covers", isDirectory: true)
         stateFile = base.appendingPathComponent("artwork-state.json")
         let copy = configuration.copy() as? URLSessionConfiguration ?? .ephemeral
         copy.httpCookieStorage = nil
@@ -168,6 +173,63 @@ final class ArtworkStore: ObservableObject {
     private func frameFile(_ key: String) -> URL { frames.appendingPathComponent(Self.name(key) + ".jpg") }
     private func focusFile(_ key: String) -> URL { focuses.appendingPathComponent(Self.name(key) + ".json") }
     private func noFrameMarker(_ key: String) -> URL { videoFrames.appendingPathComponent(Self.name(key) + ".none") }
+    func ownCoverFile(_ key: String) -> URL { ownCovers.appendingPathComponent(Self.name(key) + ".jpg") }
+    /// 表示に使う画像の候補（先にあるものを使う）。
+    private func imageFiles(_ key: String) -> [URL] {
+        (key.hasPrefix("local:") ? [ownCoverFile(key)] : []) + [videoFrameFile(key), coverFile(key), frameFile(key)]
+    }
+    private func loadImage(_ key: String) -> UIImage? {
+        for file in imageFiles(key) { if let image = UIImage(contentsOfFile: file.path) { return image } }
+        return nil
+    }
+
+    // MARK: PCで設定したサムネイル
+
+    func hasOwnCover(_ key: String) -> Bool { key.hasPrefix("local:") && FileManager.default.fileExists(atPath: ownCoverFile(key).path) }
+
+    /// PCにある画像（大きさと、中身のSHA-256）を、もう受け取っているか。
+    func hasOwnCover(_ key: String, bytes: Int64, hash: String) async -> Bool {
+        guard hasOwnCover(key) else { return false }
+        let file = ownCoverFile(key)
+        return await Task.detached(priority: .userInitiated) { () -> Bool in
+            guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, Int64(size) == bytes, let data = try? Data(contentsOf: file) else { return false }
+            return LanClient.fingerprint(of: data) == hash
+        }.value
+    }
+
+    private func ownCoversChanged(_ keys: [String]) {
+        for key in keys { invalidateMemoryCache(for: key) }
+        revision += 1
+        onOwnCoversChanged?(keys)
+    }
+
+    /// 受け取った画像を、keys の曲のサムネイルにする。中身が hash と違う・画像として読めないときは、何も変えずに false を返す。
+    /// 途中で書けなくなったとき（空き容量の不足など）も、書けた曲の表示は新しい画像にしてから、エラーを返す。
+    func setOwnCover(from file: URL, hash: String, for keys: [String]) async throws -> Bool {
+        let targets = keys.map { ownCoverFile($0) }, folder = ownCovers
+        let work = Task.detached(priority: .userInitiated) { () throws -> Bool in
+            let data = try Data(contentsOf: file)
+            guard LanClient.fingerprint(of: data) == hash, Self.decodeDownsampled(urls: [file], maxPixel: 64) != nil else { return false }
+            try Self.ensureDirectory(folder)
+            for target in targets { try data.write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
+            return true
+        }
+        do {
+            guard try await work.value else { return false }
+        } catch {
+            ownCoversChanged(keys)
+            throw error
+        }
+        ownCoversChanged(keys)
+        return true
+    }
+
+    /// 受け取ったサムネイルを外し、元の表示へ戻す。
+    func removeOwnCover(_ key: String) {
+        guard hasOwnCover(key) else { return }
+        try? FileManager.default.removeItem(at: ownCoverFile(key))
+        ownCoversChanged([key])
+    }
 
     func hasCover(for key: String?) -> Bool {
         guard let key else { return false }
@@ -243,13 +305,13 @@ final class ArtworkStore: ObservableObject {
 
     func hasImage(for key: String?) -> Bool {
         guard let key else { return false }
-        return hasVideoFrame(for: key) || hasCover(for: key) || FileManager.default.fileExists(atPath: frameFile(key).path)
+        return hasOwnCover(key) || hasVideoFrame(for: key) || hasCover(for: key) || FileManager.default.fileExists(atPath: frameFile(key).path)
     }
 
     /// アプリ管理下のサムネイル画像の件数と合計容量（重複なしの採用画像）。メインスレッドを塞がず、バックグラウンドで集計する（P1-27）。
     func cacheSummaryAsync() async -> (files: Int, bytes: Int64) {
         await consolidateLegacyCaches()
-        let dirs = [covers, videoFrames, frames]
+        let dirs = [ownCovers, covers, videoFrames, frames]
         return await Task.detached(priority: .utility) {
             Self.computeCacheSummary(directories: dirs)
         }.value
@@ -294,7 +356,7 @@ final class ArtworkStore: ObservableObject {
     /// 保存済みの画像のファイル名（拡張子なし）と容量。整理の候補を調べるために使う。
     func storedImages() async -> [String: Int64] {
         await consolidateLegacyCaches()
-        let folders = [covers, videoFrames, frames]
+        let folders = [ownCovers, covers, videoFrames, frames]
         return await Task.detached(priority: .utility) { () -> [String: Int64] in
             var result: [String: Int64] = [:]
             for folder in folders {
@@ -317,7 +379,7 @@ final class ArtworkStore: ObservableObject {
         var removed: Set<String> = []
         var bytes: Int64 = 0
         for name in removable {
-            for (folder, ext) in [(covers, "jpg"), (videoFrames, "jpg"), (videoFrames, "none"), (frames, "jpg"), (frames, "none"), (focuses, "json")] {
+            for (folder, ext) in [(ownCovers, "jpg"), (covers, "jpg"), (videoFrames, "jpg"), (videoFrames, "none"), (frames, "jpg"), (frames, "none"), (focuses, "json")] {
                 let file = folder.appendingPathComponent(name + "." + ext)
                 guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
                       values.isRegularFile == true, values.isSymbolicLink != true,
@@ -342,9 +404,7 @@ final class ArtworkStore: ObservableObject {
         guard let key else { return nil }
         if let cached = cache.object(forKey: key as NSString) { return cached }
         if missingImageKeys.contains(key) { return nil }
-        guard let image = UIImage(contentsOfFile: videoFrameFile(key).path)
-            ?? UIImage(contentsOfFile: coverFile(key).path)
-            ?? UIImage(contentsOfFile: frameFile(key).path) else {
+        guard let image = loadImage(key) else {
             missingImageKeys.insert(key)
             existingImageKeys.remove(key)
             return nil
@@ -404,7 +464,7 @@ final class ArtworkStore: ObservableObject {
             if thumbnailCache.object(forKey: key as NSString) != nil || missingImageKeys.contains(key) || thumbnailInFlight.contains(key) {
                 continue
             }
-            let candidates = [videoFrameFile(key), coverFile(key), frameFile(key)]
+            let candidates = imageFiles(key)
             let globalEpoch = cacheEpoch
             let itemEpoch = keyEpochs[key, default: 0]
             thumbnailInFlight.insert(key)

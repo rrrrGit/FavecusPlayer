@@ -1,4 +1,5 @@
 import CoreImage
+import UIKit
 import XCTest
 @testable import FavecusPlayer
 
@@ -34,6 +35,11 @@ final class LanTests: XCTestCase {
             let audio = folder.appendingPathComponent("audio.m4a"), picture = directory.appendingPathComponent("picture.mp4")
             try TestMedia.audio(seconds: 2, in: directory).write(to: audio)
             try await TestMedia.video(seconds: 2, in: directory).write(to: picture)
+            let picked = UIGraphicsImageRenderer(size: CGSize(width: 320, height: 180), format: { let format = UIGraphicsImageRendererFormat(); format.scale = 1; return format }()).image { context in
+                UIColor.systemTeal.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 320, height: 180))
+            }
+            try XCTUnwrap(picked.jpegData(compressionQuality: 0.9)).write(to: folder.appendingPathComponent("cover.jpg"))
             _ = try await MediaProcessor.mergeVideo(video: picture, audio: audio, output: folder.appendingPathComponent("video.mp4"), expectedDuration: 2)
             try Data().write(to: ready)
         }
@@ -255,6 +261,49 @@ final class LanTests: XCTestCase {
         again.check()
         let rest = try await planned(again)
         XCTAssertTrue(rest.items.isEmpty)
+    }
+
+    /// PCで設定したサムネイル：曲のファイルをもう受け取った曲にも、画像だけが届く。
+    func testAThumbnailSetOnThePCArrivesEvenForASongThatIsAlreadyHere() async throws {
+        let server = try await startServer(), phone = try await makePhone(), name = "00000002-0000-4000-8000-000000000001.wav", key = "local:" + name
+        let artwork = ArtworkStore(directory: directory.appendingPathComponent("art/thumbnails", isDirectory: true))
+        phone.downloads.artwork = artwork
+        try phone.store.prepareMediaDirectory()
+        for file in [name, "00000002-0000-4000-8000-000000000005.wav"] { try Data("mine".utf8).write(to: phone.store.mediaDirectory.appendingPathComponent(file)) }
+        phone.store.refreshMedia()
+        phone.receiver.open(try url(server))
+        phone.receiver.confirm()
+        var plan = try await planned(phone.receiver)
+        XCTAssertEqual(counts(plan.items), [.cover: 1, .video: 1, .audio: 2])
+        XCTAssertEqual(plan.items.first { $0.kind == .cover }?.targets, [name], "この端末での名前で置く")
+        phone.receiver.receive([.cover])
+        let result = try await finished(phone.receiver)
+        XCTAssertEqual(result, LanReceiver.Outcome(covers: 1), result.text)
+        XCTAssertEqual(result.text, "サムネイル1件を受け取りました。")
+        XCTAssertEqual(artwork.image(for: key)?.size, CGSize(width: 320, height: 180))
+        XCTAssertEqual(try Data(contentsOf: artwork.ownCoverFile(key)), try Data(contentsOf: try shared().appendingPathComponent("cover.jpg")))
+        XCTAssertEqual(try String(contentsOf: phone.store.mediaDirectory.appendingPathComponent(name), encoding: .utf8), "mine", "曲のファイルは変えない")
+        // 同じ画像は、もう一度受け取らない
+        phone.receiver.check()
+        plan = try await planned(phone.receiver)
+        XCTAssertNil(counts(plan.items)[.cover])
+        // その曲がないリストを選んだときは、含めない。PCの画像と違うもの・外したものは、また届く
+        artwork.removeOwnCover(key)
+        XCTAssertNil(artwork.image(for: key))
+        phone.receiver.choose(scope: "00000001-0000-4000-8000-000000000003")
+        try await wait(phone.receiver) { if case .choosing(let next) = $0 { return next.items.isEmpty && !phone.receiver.isPlanning } else { return false } }
+        phone.receiver.choose(scope: "00000001-0000-4000-8000-000000000001")
+        try await wait(phone.receiver) { if case .choosing(let next) = $0 { return self.counts(next.items)[.cover] == 1 } else { return false } }
+    }
+
+    /// v0.8.4 までのPCの一覧（サムネイルの項目がない）も読める。形の違う名前・値・大きすぎる画像は使わない。
+    func testTheListAcceptsAnOlderPCAndDropsStrangeThumbnails() throws {
+        let name = "00000002-0000-4000-8000-000000000001", hash = String(repeating: "a", count: 43)
+        let list = { (covers: String) in try LanList(data: Data("{\"version\":1,\"hosts\":[],\"locals\":[],\"downloads\":[]\(covers)}".utf8)) }
+        XCTAssertEqual(try list("").covers, [])
+        let row = { (file: String, bytes: Int, hash: String) in "{\"fileName\":\"\(file)\",\"bytes\":\(bytes),\"hash\":\"\(hash)\"}" }
+        let rows = [row(name + ".wav", 10, hash), row(name + ".flac", 10, hash), row(name + ".mp4", 10, hash), row("../" + name + ".mp3", 10, hash), row(name + ".mp3", 0, hash), row(name + ".mp3", 5_000_000, hash), row(name + ".mp3", 10, "x")]
+        XCTAssertEqual(try list(",\"covers\":[\(rows.joined(separator: ","))]").covers, [".wav", ".flac"].map { LanList.Cover(fileName: name + $0, bytes: 10, hash: hash) })
     }
 
     func testStoppingLeavesTheRestForNextTime() async throws {

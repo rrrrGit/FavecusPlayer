@@ -185,9 +185,10 @@ class OfflineCleanup {
           }
         }
         const videoReplacesAudio = item.reason === 'replaced' && item.record.kind === 'audio' && replaced(item.record, 'video', currentReferences.keyOf);
-        if (referenced && !videoReplacesAudio && !replaced(item.record, item.record.kind, currentReferences.keyOf)) {
+        // 削除待ちに入れた時点で動画・音声がもうなかった記録（消したあとに、表紙だけが残ったもの）は、戻すものがないので片付ける。
+        const saved = item.files.find(value => value.file === item.record.file);
+        if (referenced && !saved?.missing && !videoReplacesAudio && !replaced(item.record, item.record.kind, currentReferences.keyOf)) {
           const file = SafeFile(library, item.record.file), stat = Stamp(file);
-          const saved = item.files.find(value => value.file === item.record.file);
           if (!stat.missing && !stat.blocked && saved && !saved.missing && !saved.blocked && ['bytes', 'dev', 'ino', 'modified', 'changed'].every(key => stat[key] === saved[key])) {
             const restored = new Map(library.records); restored.set(item.record.token, item.record);
             library.CommitRecords(restored, { cleanup: library.cleanupRecords.filter(p => p !== item && !completed.has(p)) }); completed.clear(); continue;
@@ -219,4 +220,4 @@ class OfflineCleanup {
   }
   Dispose() { this.disposed = true; clearImmediate(this.scheduled); clearTimeout(this.retry); }
 }
-module.exports = { OfflineCleanup, ValidateCleanup, ReferenceKeys, Referenced };
+module.exports = { SafeFile, Stamp, OfflineCleanup, ValidateCleanup, ReferenceKeys, Referenced };

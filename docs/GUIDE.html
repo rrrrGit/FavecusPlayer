@@ -1,4 +1,4 @@
-<!doctype html><html lang="ja"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self'"><title>Favecus Player · GUIDE</title><style>body{font-family:"Yu Gothic UI",system-ui,sans-serif;line-height:1.9;margin:45px auto;max-width:960px;padding:0 30px;color:#202332;background:#f8f9fc}h1,h2,h3{line-height:1.5;color:#363157}h2{margin-top:2em}table{border-collapse:collapse;width:100%;font-size:.95em}th,td{border:1px solid #c9cada;text-align:left;padding:9px 12px}th{background:#efedf9}pre{background:#eaeaf2;padding:15px;white-space:pre-wrap;overflow-wrap:anywhere}code{font-family:Consolas,monospace;font-size:.92em}a{color:#5946a9}li{margin:6px 0}blockquote{margin:20px 0;padding:5px 20px;border-left:3px solid #7969bf;background:#efedf9}img{width:160px;max-width:100%;border-radius:24px}</style></head><body><h1>Favecus Player v0.8.4 の使い方</h1>
+<!doctype html><html lang="ja"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self'"><title>Favecus Player · GUIDE</title><style>body{font-family:"Yu Gothic UI",system-ui,sans-serif;line-height:1.9;margin:45px auto;max-width:960px;padding:0 30px;color:#202332;background:#f8f9fc}h1,h2,h3{line-height:1.5;color:#363157}h2{margin-top:2em}table{border-collapse:collapse;width:100%;font-size:.95em}th,td{border:1px solid #c9cada;text-align:left;padding:9px 12px}th{background:#efedf9}pre{background:#eaeaf2;padding:15px;white-space:pre-wrap;overflow-wrap:anywhere}code{font-family:Consolas,monospace;font-size:.92em}a{color:#5946a9}li{margin:6px 0}blockquote{margin:20px 0;padding:5px 20px;border-left:3px solid #7969bf;background:#efedf9}img{width:160px;max-width:100%;border-radius:24px}</style></head><body><h1>Favecus Player v0.8.5 の使い方</h1>
 <p>Windows x64向けの、bilibiliと手元の動画・音楽をまとめて再生するプレイヤーです。</p>
 <h2>インストールと更新</h2>
 <h3>はじめて使うとき</h3>
@@ -113,7 +113,7 @@
 <p>曲送りでは曲一覧を作り直さず、再生中の行の表示とスクロールだけを更新します。中のリストを開いていれば曲の行、閉じていれば中のリストの行を示します。サムネイル取得はスクロールを待たせません。手動スクロール中・ドラッグ中・ダイアログ表示中は自動追従を抑えます。</p>
 <p>bilibiliの通常の曲送りでは、同じ再生画面を使い回して切り替え時の負担を減らします。連続でスキップした場合は、前の読み込みを中断して最後に選んだ曲へ進みます。bilibiliのロゴが出る読み込み時間は、通信やサービス側の状況によって残る場合があります。</p>
 <p>サムネイルは表示中の行とその周辺から取得します。取得失敗時は共通アイコンです。一覧の画像の枠は横長（ほぼ16:9。iPhone版のホームのカードは16:10）です。正方形や4:3など、枠いっぱいに広げると大きく切れる画像は、切らずに全体を表示します（iPhone版のホームのカードを除く）。オンラインの曲は、公開されている動画のサムネイルを表示します。保存した曲は、どの作品のどの動画かが分かるように、動画を最初から最後まで調べ、題名のロゴがはっきり読める場面か、キャラ（人物）がはっきり分かる場面を自動で選びます。両方が写っている場面を最も優先し、字幕で隠れている・ぼけている・小さすぎるものは避けます。公開されているサムネイルも同じ基準で比べ、十分に分かりやすければそのまま使います。落ち着いた背景に題名だけがある場面は、題名へ寄せて切り抜きます。題名も人物も見つからなければ、公開されているサムネイルのままです。複数パートの動画は、曲を見分けられるようパートごとの画像を使います。選んだ場面は、できるだけ1080pで部分的に取得して、高画質なサムネイルにします。以前に保存した曲も、起動後に裏で1曲ずつ選び直し、用意できなかった曲は今の画像を残します。iPhone版は、アプリを開いている間だけ進み、公開されているサムネイルの取り直しはWi-Fiのときだけ行います。iPhone版では <strong>設定 → サムネイル</strong> の「選び直す」で、まとめて行うこともできます。曲の追加・移動・再生順は変えません。</p>
-<p>PCに追加したwav・mp3の曲は、サムネイルを自分で選べます（PC版）。曲の「…」の <strong>サムネイルを設定</strong> で画像（PNG・JPEG・WebPなど）を選ぶと、一覧と再生画面に出ます。同じ項目から、別の画像に変えることも、外して元の表示へ戻すこともできます。同じファイルの曲は、どのリストでも同じ画像になります。選んだ画像はこのPCの中だけに置き、曲のファイルは書き換えません。ほかの端末との同期、書き出し、iPhoneへの受け渡しには入りません。</p>
+<p>PCに追加した音声ファイル（wav・mp3・flac・m4a・ogg・wma）の曲は、サムネイルを自分で選べます（PC版）。曲の「…」の <strong>サムネイルを設定</strong> で画像（PNG・JPEG・WebPなど）を選ぶと、一覧と再生画面に出ます。同じ項目から、別の画像に変えることも、外して元の表示へ戻すこともできます。同じファイルの曲は、どのリストでも同じ画像になります。選んだ画像はこのPCの中に置き、曲のファイルは書き換えません。iPhoneへは、同じWi-Fiでの受け取りで送れます。同期と、ZIPの書き出しには入りません。</p>
 <p>再生バーの曲名の下には「ホーム ＞ 上のリスト ＞ 曲のあるリスト」を表示します。省略されているときは、カーソルを合わせると全体を確認できます。曲の「…」の左には、保存の状態を示す印が出ます。緑のフィルムは動画を保存した曲（音声も保存した曲を含む）、紫の音符は音声だけを保存した曲、青い書類はPCから追加したファイルです。保存していない曲には「未保存」、ファイルが見つからない曲には「ファイルなし」と出ます。再生バーにも同じ印を出します。iPhone版の一覧と「保存」の画面の印も同じです。</p>
 <p>保存済みの動画やローカルのファイルを動画モードで再生するときは、ブラウザー標準ではなくアプリ独自の操作が動画の下に出ます（カーソルを動かすと表示し、しばらく動かさないと隠れます）。再生・一時停止、再生位置、右端の拡大ボタンがあり、動画をクリックすると再生・一時停止、ダブルクリックで拡大します。保存済みの動画では、右下に保存済みの画質（例：720p）が表示され、押すと <strong>別の画質で保存し直す…</strong> から既存の保存画面を開けます。切り替えは再保存で行い、新しい画質は保存が終わった次の再生から使います（再生中のファイルは保持され、後で整理されます）。音量は下の再生バーで調整します。標準の動画操作にあった「ダウンロード」「ピクチャーインピクチャー」のメニューはありません（再生速度は下の再生バーの「⋯」から変更します）。</p>
 <p>bilibiliのオンライン再生は、bilibili自身のプレイヤーの操作を使います（画質もbilibili側の設定です）。bilibiliの全画面ボタンを押すと、動画がウィンドウ全体に広がります。<strong>Esc</strong> で元の大きさに戻ります。画面を開いたとき・曲モードへの切り替え・停止・ウィンドウを隠したときも、拡大は解除されます。</p>
@@ -159,8 +159,11 @@
 <ul>
 <li><strong>動画と重複する音声</strong>：同じ曲の動画が正しく再生できることを確かめてから、音声だけのファイルを消します。</li>
 <li><strong>どのリストにもない保存データ</strong>：リストから外した曲や、削除したリストの曲のデータです。「最近削除」にある曲の分も消すため、その曲を戻したときは保存し直しが必要です。</li>
+<li><strong>保存した動画・音声</strong>（Windows）：保存したデータをすべて消します。「最近削除」にある曲の分も消します。iPhoneでは、「保存」のタブの右上の「…」から消せます。</li>
 </ul>
 <p>再生中・保存中のデータは残します。</p>
+<p>1曲やリストの分だけを消すときは、曲やリストの「…」の <strong>保存したデータを消す</strong> を使います（Windows・iPhone）。動画と音声の両方を保存した曲では、片方だけも選べます。リストでは、そのリストに直接入っている曲の分だけを消し、ほかのリストにもある曲の分は残します。</p>
+<p>どの方法でも、曲はリストに残り、PCから追加したファイルは消えません。消したデータは元に戻せないため、オフラインで聴くには保存し直してください。自動で保存するリストの曲は、後でまた保存されます。</p>
 <h3>アプリの中で行う保存処理</h3>
 <ul>
 <li><strong>ステップ1：対象を整理する。</strong> 選択したリストから動画URLとパート番号を集め、重複をまとめて保存済みか確認します。</li>
@@ -262,7 +265,7 @@
 <li>古いJSON形式も取り込めます。mediaフォルダーがあるときは、JSONと同じ場所に置いてください。パスワード付きの古いファイルは取り込めません。</li>
 </ul>
 <h3>同じWi-FiでPCからiPhoneへ送る</h3>
-<p>ZIPを作らずに、iPhoneにない動画と音声だけを、PCから直接受け取れます。先に同期かZIPで、同じプレイリストをiPhoneに入れておいてください。曲やリストは増えません。</p>
+<p>ZIPを作らずに、iPhoneにない動画と音声、PCで設定したサムネイルだけを、PCから直接受け取れます。先に同期かZIPで、同じプレイリストをiPhoneに入れておいてください。曲やリストは増えません。</p>
 <ol>
 <li>PCの <strong>設定 → 書き出しと取り込み</strong> で「iPhoneから受け取れるようにする」をオンにします。Windowsの確認が出たら、「プライベート ネットワーク」を許可します。</li>
 <li>PCに出たQRコードを、iPhoneの「カメラ」で読み取り、FavecusPlayerで開いて「つなぐ」を押します。iPhoneの確認が出たら、ローカルネットワークの利用を許可します。</li>
@@ -270,6 +273,7 @@
 </ol>
 <ul>
 <li>2回目からは、iPhoneの <strong>設定 → 書き出しと取り込み</strong> から始められます。QRコードは要りません。</li>
+<li>PCで設定したサムネイルは、曲のファイルをもう受け取った曲にも、画像だけが届きます。PCで画像を変えたときは、もう一度受け取ると新しい画像になります。PCで外した画像は、iPhoneでは曲の「…」の <strong>サムネイルを外す</strong> で外します。</li>
 <li>受け取っている間は、PCとiPhoneの両方で、FavecusPlayerを開いたままにしてください。</li>
 <li>途中で止まっても、届いた分は残ります。もう一度受け取ると、残りから続きます。</li>
 <li>QRコードには接続用の合言葉が入っています。ほかの人に見せないでください。見せてしまったときは、PCで「QRコードを作り直す」を押すと、前のQRコードは使えなくなります。</li>

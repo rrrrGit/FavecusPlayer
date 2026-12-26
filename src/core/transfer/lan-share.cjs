@@ -1,11 +1,11 @@
 'use strict';
-// 同じWi-Fiの中で、このPCの動画・音声をiPhoneへ渡す（送るだけ。受け取り・変更の口は持たない）。利用者が設定でオンにしている間、アプリの起動中だけ待ち受ける。
+// 同じWi-Fiの中で、このPCの動画・音声と、自分で設定したサムネイルをiPhoneへ渡す（送るだけ。受け取り・変更の口は持たない）。利用者が設定でオンにしている間、アプリの起動中だけ待ち受ける。
 // ・通信はHTTPS。証明書はこのPCで作り、iPhoneはQRコードの指紋と一致するものだけを信用する。要求にはQRコードの合言葉が必要。
 // ・ファイルの場所は受け取らない。いまのライブラリと保存一覧にある名前だけを受け付ける。
 // ・応じるのは、同じネットワークの中（プライベートアドレス）からの要求だけ。
 const fs = require('node:fs'), https = require('node:https'), os = require('node:os'), path = require('node:path');
 const { createHash, randomBytes, timingSafeEqual } = require('node:crypto');
-const { pipeline } = require('node:stream/promises');
+const { Readable } = require('node:stream'), { pipeline } = require('node:stream/promises');
 const { AtomicWrite } = require('../sync/sync-storage.cjs');
 const { MEDIA_NAME } = require('../library/library-data.cjs');
 const { ExportDownloads } = require('./offline-archive.cjs');
@@ -26,8 +26,8 @@ function Hosts(interfaces) {
 const Digest = value => createHash('sha256').update(String(value)).digest();
 
 class LanShare {
-  constructor({ directory, safe, store, offline, hostname = os.hostname(), interfaces = () => os.networkInterfaces(), ports = PORTS, address = '0.0.0.0', onChange = () => {}, onActive = () => {} }) {
-    Object.assign(this, { store, offline, safe, hostname, interfaces, ports, address, onChange, onActive });
+  constructor({ directory, safe, store, offline, songCovers = null, hostname = os.hostname(), interfaces = () => os.networkInterfaces(), ports = PORTS, address = '0.0.0.0', onChange = () => {}, onActive = () => {} }) {
+    Object.assign(this, { store, offline, songCovers, safe, hostname, interfaces, ports, address, onChange, onActive });
     this.file = path.join(directory, 'lan-share.bin'); this.saved = null; this.server = null; this.port = 0; this.error = ''; this.work = Promise.resolve();
     this.active = 0; this.sent = 0; this.lastAt = 0; this.idle = null; this.qr = null; this.sockets = new Set(); this.listing = null;
   }
@@ -105,15 +105,18 @@ class LanShare {
       const [, version, action, kind, name, extra] = request.url.split('/');
       if (version === 'v1' && action === 'ping' && kind === undefined) reply(200, { version: 1 });
       else if (version === 'v1' && action === 'list' && kind === undefined) reply(200, await (this.listing ||= this.List().finally(() => { this.listing = null; }))); // 同時に頼まれたら、1回だけ調べる
-      else if (version === 'v1' && action === 'file' && ['local', 'saved'].includes(kind) && name && extra === undefined) await this.Send(kind, name, response, reply);
+      else if (version === 'v1' && action === 'file' && ['local', 'saved', 'cover'].includes(kind) && name && extra === undefined) await this.Send(kind, name, response, reply);
       else reply(404, { error: '見つかりません。' });
     } catch { if (response.headersSent) response.destroy(); else reply(500, { error: 'ファイルを読み取れませんでした。' }); } // 元のエラー文は、PCのファイルの場所を含むことがあるので渡さない
   }
   // 渡せるものの一覧。どれが足りないかはiPhone側で決める（保存済みの動画・音声の項目は、ZIPの downloads/catalog.json と同じ形）。
   async List() {
-    const playlists = this.store.data.playlists, sizes = new Map(), locals = [];
+    const playlists = this.store.data.playlists, sizes = new Map(), locals = [], covers = [];
     for (const entry of playlists.flatMap(p => p.entries)) if (entry.type === 'local') {
-      if (!sizes.has(entry.fileName)) sizes.set(entry.fileName, await this.LocalSize(entry.fileName));
+      if (!sizes.has(entry.fileName)) {
+        const size = await this.LocalSize(entry.fileName), cover = size > 0 && this.songCovers?.Info(entry); sizes.set(entry.fileName, size);
+        if (cover) covers.push({ fileName: entry.fileName, ...cover });
+      }
       const bytes = sizes.get(entry.fileName); if (bytes > 0) locals.push({ id: entry.id, fileName: entry.fileName, bytes });
     }
     // 1件ずつファイルを確かめるため、曲が多いと時間がかかる。100曲ごとに区切り、合間に再生の操作などを受け付ける。
@@ -123,13 +126,23 @@ class LanShare {
       for (const file of catalog ? JSON.parse(catalog.data).files : []) { const known = downloads.get(file.token); downloads.set(file.token, known ? { ...known, aliases: [...new Set([...known.aliases, ...file.aliases])].slice(0, 2) } : file); }
       await new Promise(setImmediate);
     }
-    return { version: 1, name: this.hostname, hosts: Hosts(this.interfaces()), locals, downloads: [...downloads.values()] };
+    return { version: 1, name: this.hostname, hosts: Hosts(this.interfaces()), locals, covers, downloads: [...downloads.values()] };
   }
   async LocalSize(fileName) { const stat = await fs.promises.lstat(path.join(this.store.media, fileName)).catch(() => null); return stat?.isFile() ? stat.size : 0; }
+  LocalEntry(name) { return this.store.data.playlists.flatMap(p => p.entries).find(e => e.type === 'local' && e.fileName === name); }
+  // 画像は小さいので、読み終えてから送る（送っている間に、PCで画像を替えられるように）。
+  async SendCover(name, response, reply) {
+    const entry = this.LocalEntry(name), bytes = entry ? this.songCovers?.Bytes(entry) : null;
+    if (!bytes) { reply(404, { error: 'ファイルが見つかりません。' }); return; }
+    this.Mark(1);
+    try { response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length, 'Cache-Control': 'no-store' }); await pipeline(Readable.from([bytes]), response); this.sent++; }
+    finally { this.Mark(-1); }
+  }
   async Send(kind, name, response, reply) {
+    if (kind === 'cover') { await this.SendCover(name, response, reply); return; }
     let file = null, release = () => {};
     if (kind === 'saved') { const record = this.offline?.File(name); if (record) { file = record.path; release = this.offline.Pin(record) || release; } }
-    else if (MEDIA_NAME.test(name) && this.store.data.playlists.some(p => p.entries.some(e => e.type === 'local' && e.fileName === name)) && await this.LocalSize(name)) file = path.join(this.store.media, name);
+    else if (MEDIA_NAME.test(name) && this.LocalEntry(name) && await this.LocalSize(name)) file = path.join(this.store.media, name);
     if (!file) { reply(404, { error: 'ファイルが見つかりません。' }); return; }
     this.Mark(1); let handle;
     try {

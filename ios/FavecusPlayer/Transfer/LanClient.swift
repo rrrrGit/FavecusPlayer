@@ -48,10 +48,18 @@ struct LanList {
         let bytes: Int64
     }
 
+    /// PCで設定したサムネイル（PCに追加した音声ファイルの曲）。hash は、中身のSHA-256（LanClient.fingerprint と同じ形）。
+    struct Cover: Decodable, Equatable {
+        let fileName: String
+        let bytes: Int64
+        let hash: String
+    }
+
     /// PCのいまのアドレス。
     let hosts: [String]
     /// PCに実体があるローカル曲。
     let locals: [Local]
+    let covers: [Cover]
     /// PCに保存済みの動画・音声。media は、PCへ頼むときの名前。
     let saved: [ImportDownload]
 
@@ -69,6 +77,8 @@ struct LanList {
         let version: Int
         let hosts: [String]
         let locals: [Local]
+        /// v0.8.4 までのPCは、送ってこない。
+        let covers: [Cover]?
         let downloads: [Saved]
     }
 
@@ -78,6 +88,9 @@ struct LanList {
         }
         hosts = wire.hosts.filter(LanLink.isPrivate)
         locals = wire.locals.filter { $0.bytes > 0 && LanLink.matches($0.fileName, "[a-f0-9-]{36}\\.[a-z0-9]{2,5}") }
+        covers = (wire.covers ?? []).filter {
+            $0.bytes > 0 && $0.bytes <= Int64(ArtworkStore.limit) && LanLink.matches($0.fileName, "[a-f0-9-]{36}\\.(wav|mp3|flac|m4a|ogg)") && LanLink.matches($0.hash, "[A-Za-z0-9_-]{43}")
+        }
         saved = wire.downloads.filter { $0.bytes > 0 && LanLink.matches($0.token, $0.kind == "video" ? "[a-f0-9]{64}\\.mp4" : "[a-f0-9]{64}\\.m4a") && ["audio", "video"].contains($0.kind) }
             .map { ImportDownload(url: $0.url, aliases: ($0.aliases ?? []).filter { !$0.isEmpty }, kind: $0.kind, media: $0.token, bytes: $0.bytes, duration: $0.duration ?? 0, height: $0.height ?? 0) }
     }
@@ -259,9 +272,9 @@ final class LanClient: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         completionHandler(.useCredential, URLCredential(trust: trust))
     }
 
-    /// 証明書のSHA-256（PC版のQRコードと同じ、URLに使える形のBase64）。
-    static func fingerprint(of certificate: Data) -> String {
-        Data(SHA256.hash(data: certificate)).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    /// 証明書・画像のSHA-256（PC版のQRコード・一覧と同じ、URLに使える形のBase64）。
+    static func fingerprint(of data: Data) -> String {
+        Data(SHA256.hash(data: data)).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
