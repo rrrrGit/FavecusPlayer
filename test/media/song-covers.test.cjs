@@ -33,6 +33,12 @@ test('選んだ画像を最優先で使い、替えた直後から新しい画�
   covers.Set(mp3, jpeg('2枚目')); assert.equal(await thumbnails.GetPreview(mp3), `小:${jpeg('2枚目')}`); assert.equal(await thumbnails.GetPreview(other), '小:元の画像', 'ほかの曲は変わらない');
   covers.Set(mp3, null); assert.equal(await thumbnails.GetPreview(mp3), '小:元の画像');
 });
+test('iPhoneへ渡すために読んでいる間でも、別の画像へ替えられる', async t => {
+  const covers = new SongCovers(Folder(t)), mp3 = song('mp3'), Hash = async () => (await covers.Info(mp3)).hash; assert.equal(await covers.Info(mp3), null); covers.Set(mp3, jpeg('1枚目')); const first = await Hash();
+  const reading = covers.Bytes(mp3), listing = covers.Info(mp3); covers.Set(mp3, jpeg('2枚目'));
+  assert.equal(`data:image/jpeg;base64,${(await reading).toString('base64')}`, jpeg('1枚目'), '読み始めた画像を、最後まで渡す'); assert.equal((await listing).hash, first);
+  assert.notEqual(await Hash(), first, '次に調べたときは、新しい画像'); assert.equal(covers.Read(mp3), jpeg('2枚目'));
+});
 test('設定すると、同じファイルの曲がある全リストへ知らせ、再生中なら再生画面の画像も読み直す', async t => {
   const handlers = new Map(), sent = []; let loads = 0; const covers = new SongCovers(Folder(t)), wav = song('wav'), playlists = [{ id: 'p1', entries: [wav, song('mp3', 2)] }, { id: 'p2', entries: [{ ...wav, id: 'copy' }, { id: 'online', type: 'bilibili' }] }];
   const ctx = { Handle: (name, run) => handlers.set(name, run), Emit: (type, value) => sent.push([type, value]), LoadThumbnail: async () => { loads++; }, songCovers: covers, current: null, store: { data: { playlists }, Entry: (p, e) => playlists.find(x => x.id === p).entries.find(x => x.id === e) } };

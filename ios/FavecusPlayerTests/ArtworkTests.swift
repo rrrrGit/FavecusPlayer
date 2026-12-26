@@ -1155,8 +1155,11 @@ final class ArtworkTests: XCTestCase {
         XCTAssertEqual(artwork.revision, revision)
         XCTAssertFalse(artwork.hasOwnCover(key))
         try picked.write(to: file)
+        var changed: [[String]] = []
+        artwork.onOwnCoversChanged = { changed.append($0) }
         stored = try await artwork.setOwnCover(from: file, hash: hash, for: [key, other])
         XCTAssertTrue(stored)
+        XCTAssertEqual(changed, [[key, other]])
         XCTAssertGreaterThan(artwork.revision, revision)
         for key in [key, other] {
             XCTAssertTrue(artwork.hasKnownImage(for: key))
@@ -1166,6 +1169,14 @@ final class ArtworkTests: XCTestCase {
         XCTAssertTrue(here)
         here = await artwork.hasOwnCover(key, bytes: Int64(picked.count), hash: LanClient.fingerprint(of: Data([1])))
         XCTAssertFalse(here)
+        // 2曲目で書けなくなっても、書けた曲は新しい画像で表示する
+        let next = try jpeg(200), long = "local:" + String(repeating: "a", count: 300) + ".mp3"
+        try next.write(to: file)
+        do {
+            _ = try await artwork.setOwnCover(from: file, hash: LanClient.fingerprint(of: next), for: [key, long])
+            XCTFail("長すぎる名前には書けない")
+        } catch {}
+        XCTAssertEqual(Int(artwork.image(for: key)?.size.width ?? 0), 200)
         // 使っていない画像の整理では、ほかの画像と同じく数え、選んだものだけを消す
         let images = await artwork.storedImages()
         XCTAssertEqual(Set(images.keys), [ArtworkStore.name(key), ArtworkStore.name(other)])
@@ -1173,6 +1184,7 @@ final class ArtworkTests: XCTestCase {
         XCTAssertFalse(artwork.hasKnownImage(for: other))
         artwork.removeOwnCover(key)
         XCTAssertEqual(Int(artwork.image(for: key)?.size.width ?? 0), 160, "元の画像に戻る")
+        XCTAssertEqual(changed.last, [key])
     }
 
     func testRowThumbnailsReachOnlyTheirRowsWithoutRedrawingEverything() async throws {

@@ -114,7 +114,7 @@ class LanShare {
     const playlists = this.store.data.playlists, sizes = new Map(), locals = [], covers = [];
     for (const entry of playlists.flatMap(p => p.entries)) if (entry.type === 'local') {
       if (!sizes.has(entry.fileName)) {
-        const size = await this.LocalSize(entry.fileName), cover = size > 0 && await this.songCovers?.Info(entry); sizes.set(entry.fileName, size);
+        const size = await this.LocalSize(entry.fileName), cover = size > 0 && this.songCovers?.Info(entry); sizes.set(entry.fileName, size);
         if (cover) covers.push({ fileName: entry.fileName, ...cover });
       }
       const bytes = sizes.get(entry.fileName); if (bytes > 0) locals.push({ id: entry.id, fileName: entry.fileName, bytes });
@@ -132,7 +132,7 @@ class LanShare {
   LocalEntry(name) { return this.store.data.playlists.flatMap(p => p.entries).find(e => e.type === 'local' && e.fileName === name); }
   // 画像は小さいので、読み終えてから送る（送っている間に、PCで画像を替えられるように）。
   async SendCover(name, response, reply) {
-    const entry = this.LocalEntry(name), bytes = entry ? await this.songCovers?.Bytes(entry) : null;
+    const entry = this.LocalEntry(name), bytes = entry ? this.songCovers?.Bytes(entry) : null;
     if (!bytes) { reply(404, { error: 'ファイルが見つかりません。' }); return; }
     this.Mark(1);
     try { response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length, 'Cache-Control': 'no-store' }); await pipeline(Readable.from([bytes]), response); this.sent++; }

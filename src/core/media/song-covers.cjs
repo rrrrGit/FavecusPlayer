@@ -18,12 +18,12 @@ class SongCovers {
   // 画像を替えるたびに変わる番号（縮小した画像の使い回しの区別に使う）。画像がなければ undefined。
   Stamp(entry) { return SongCovers.Allows(entry) ? this.stamps.get(entry.fileName) : undefined; }
   Read(entry) { if (this.Stamp(entry) === undefined) return null; try { return ImageData(fs.readFileSync(this.Path(entry))); } catch { return null; } }
-  // iPhoneへ渡す画像。設定していない・読めないときは null。
-  async Bytes(entry) { if (this.Stamp(entry) === undefined) return null; try { const bytes = await fs.promises.readFile(this.Path(entry)); ImageData(bytes); return bytes; } catch { return null; } }
+  // iPhoneへ渡す画像。設定していない・読めないときは null。Windowsでは、開いているファイルを替えられないため、途中で止まらずに一度に読む（3MBまで）。
+  Bytes(entry) { if (this.Stamp(entry) === undefined) return null; try { const bytes = fs.readFileSync(this.Path(entry)); ImageData(bytes); return bytes; } catch { return null; } }
   // 渡す画像の大きさと、中身のSHA-256（同じ画像をもう持っているかを、iPhoneが確かめるため）。画像を替えるまで、計算し直さない。
-  async Info(entry) {
+  Info(entry) {
     const stamp = this.Stamp(entry), known = this.infos.get(entry.fileName); if (stamp !== undefined && known?.stamp === stamp) return known.info;
-    const bytes = await this.Bytes(entry); if (!bytes) return null;
+    const bytes = this.Bytes(entry); if (!bytes) return null;
     const info = { bytes: bytes.length, hash: createHash('sha256').update(bytes).digest('base64url') }; this.infos.set(entry.fileName, { stamp, info }); return info;
   }
   // data：JPEGのデータURL。null なら外す。戻り値：替える前の画像（なければ null）。

@@ -230,6 +230,14 @@ extension PlaybackEngine {
         return image
     }
 
+    /// ローカル曲の画像が変わった（キーは local:<ファイル名>）。再生中の曲なら、覚えている画像を捨てて、ロック画面の画像も替える。
+    func artworkChanged(_ keys: [String]) {
+        guard let current, let name = entry(current.entryId)?.fileName, keys.contains("local:" + name) else { return }
+        artworkCache = nil
+        lastArtworkEntry = nil
+        refresh()
+    }
+
     private func currentPlaylistName() -> String? {
         guard let current, let name = store.document?.playlist(current.playlistId)?.name.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
         return name

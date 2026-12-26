@@ -21,6 +21,8 @@ final class ArtworkStore: ObservableObject {
     private var picks: [String: Pick] = [:]
     private static let stateQueue = DispatchQueue(label: "dev.favecus.player.artwork-state", qos: .utility) // 書き込みの順番を守る
     private var legacyConsolidated = false
+    /// PCで設定したサムネイルが届いた・外れた（曲のキー）。ロック画面の画像を替えるために使う。
+    var onOwnCoversChanged: (([String]) -> Void)?
     let configuration: URLSessionConfiguration
     private var inFlight: [String: Task<Bool, Never>] = [:]
     private let cache = NSCache<NSString, UIImage>()
@@ -195,19 +197,30 @@ final class ArtworkStore: ObservableObject {
         }.value
     }
 
+    private func ownCoversChanged(_ keys: [String]) {
+        for key in keys { invalidateMemoryCache(for: key) }
+        revision += 1
+        onOwnCoversChanged?(keys)
+    }
+
     /// 受け取った画像を、keys の曲のサムネイルにする。中身が hash と違う・画像として読めないときは、何も変えずに false を返す。
+    /// 途中で書けなくなったとき（空き容量の不足など）も、書けた曲の表示は新しい画像にしてから、エラーを返す。
     func setOwnCover(from file: URL, hash: String, for keys: [String]) async throws -> Bool {
         let targets = keys.map { ownCoverFile($0) }, folder = ownCovers
-        let stored = try await Task.detached(priority: .userInitiated) { () throws -> Bool in
+        let work = Task.detached(priority: .userInitiated) { () throws -> Bool in
             let data = try Data(contentsOf: file)
             guard LanClient.fingerprint(of: data) == hash, Self.decodeDownsampled(urls: [file], maxPixel: 64) != nil else { return false }
             try Self.ensureDirectory(folder)
             for target in targets { try data.write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
             return true
-        }.value
-        guard stored else { return false }
-        for key in keys { invalidateMemoryCache(for: key) }
-        revision += 1
+        }
+        do {
+            guard try await work.value else { return false }
+        } catch {
+            ownCoversChanged(keys)
+            throw error
+        }
+        ownCoversChanged(keys)
         return true
     }
 
@@ -215,8 +228,7 @@ final class ArtworkStore: ObservableObject {
     func removeOwnCover(_ key: String) {
         guard hasOwnCover(key) else { return }
         try? FileManager.default.removeItem(at: ownCoverFile(key))
-        invalidateMemoryCache(for: key)
-        revision += 1
+        ownCoversChanged([key])
     }
 
     func hasCover(for key: String?) -> Bool {
