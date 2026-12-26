@@ -28,9 +28,12 @@ if (!window.favecusApp && location.hostname === '127.0.0.1' && location.search =
     else if (command.action === 'now') demoSync.lastSyncAt = Date.now();
     return { ...demoSync };
   };
+  let previewSaved = [];
   const previewAutoRules = {}, previewCovers = new Map();
   // 保存の印の見本：1曲目は動画、2曲目は音声を保存済みにする（実際のファイルはない）。
-  setTimeout(async () => { const [video, audio] = (await send('state')).state.playlists[0].entries.filter(e => e.url); listeners.forEach(cb => cb({ type: 'downloads', value: { available: [video && { url: video.url, kind: 'video' }, audio && { url: audio.url, kind: 'audio' }].filter(Boolean) } })); }, 300);
+  setTimeout(async () => { const [video, audio] = (await send('state')).state.playlists[0].entries.filter(e => e.url); previewSaved = [video && { url: video.url, kind: 'video' }, video && { url: video.url, kind: 'audio' }, audio && { url: audio.url, kind: 'audio' }].filter(Boolean); ShowSaved(); }, 300);
+  const ShowSaved = () => listeners.forEach(cb => cb({ type: 'downloads', value: { available: previewSaved } }));
+  const SavedIn = async target => { const list = target.all ? null : (await send('state')).state.playlists.find(p => p.id === target.playlistId); return previewSaved.filter(s => (target.all || (target.entryURL ? s.url === target.entryURL : list.entries.some(e => e.url === s.url))) && (!target.kinds || target.kinds.includes(s.kind))); };
   let previewOutput = '';
   let previewAutoListSettings = { limits: { frequent: 50, recent: 50, unplayed: 50, favorites: 50, history: 50 }, frequentMin: 1, recentDays: 0 };
   window.favecusApp = {
@@ -63,6 +66,8 @@ if (!window.favecusApp && location.hostname === '127.0.0.1' && location.search =
     organizeAudio: async () => '重複音声の候補はありません。',
     unusedDownloadsSummary: async () => ({ count: 3, bytes: 52428800, held: 0 }),
     organizeUnusedDownloads: async () => '3件（約50.0 MB）を整理しました。',
+    savedSummary: async target => { const found = await SavedIn(target), kinds = { video: 0, audio: 0 }; for (const s of found) kinds[s.kind] += s.kind === 'video' ? 41943040 : 6291456; return { count: found.length, bytes: kinds.video + kinds.audio, kinds, shared: 0, auto: false }; },
+    removeSaved: async target => { const found = await SavedIn(target); previewSaved = previewSaved.filter(s => !found.includes(s)); ShowSaved(); return { removed: found.length, freed: 0, kept: 0 }; },
     saveSelected: async () => ({}),
     moveTracks: async () => ({ state: (await send('state')).state, mappings: [] }),
     speed: async value => { listeners.forEach(cb => cb({ type: 'speed', value })); return value; },

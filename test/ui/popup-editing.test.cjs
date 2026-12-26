@@ -192,3 +192,16 @@ test('保存データの整理を確認の画面で取り消したら、知ら�
   answer = '1件を削除しました。'; await clean();
   assert.equal(h.node('modal-notice').textContent, '1件を削除しました。');
 });
+
+test('保存したデータを消す画面は、形式を選べ、残した件数を知らせ、取り消すと何も消さない', async t => {
+  const calls = []; let kept = 0, kinds = { video: 2097152, audio: 1048576 };
+  const h = await Harness(t, { api: { savedSummary: async () => ({ count: 2, bytes: 3145728, kinds, shared: 0, auto: true }), removeSaved: async target => { calls.push(target); return { removed: 1, freed: 1, kept }; } } });
+  const press = async text => { h.document.querySelectorAll('.popup button').find(b => b.textContent === text).click(); await Wait(); };
+  const open = async () => { h.run('RemoveSavedPopup({ playlistId: "p", entryId: "e", entryURL: "u" }, document.getElementById("transport-more"))'); await Wait(); };
+  await open(); assert.match(h.document.querySelector('.popup-text').textContent, /動画と音声（3\.0 MB）.*\n自動で保存/);
+  await press('キャンセル'); assert.equal(calls.length, 0);
+  await open(); await press('音声だけ'); assert.match(h.document.querySelector('.popup-text').textContent, /音声（1\.0 MB）/); await press('消す');
+  assert.deepEqual([...calls[0].kinds], ['audio']); assert.equal(h.node('toast').textContent, '保存したデータを消しました。');
+  kept = 1; await open(); await press('消す'); assert.match(h.node('toast').textContent, /1件を消しました。再生中か使用中の1件は残しました。/);
+  kinds = { video: 2097152, audio: 0 }; await open(); assert.match(h.document.querySelector('.popup-text').textContent, /保存した動画（2\.0 MB）/); await press('消す'); assert.deepEqual([...calls.at(-1).kinds], ['video'], '画面に出した形式だけを消す');
+});

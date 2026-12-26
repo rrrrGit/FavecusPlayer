@@ -24,7 +24,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 - `src/main/ipc-library.cjs`: ライブラリ操作・追加・取り込み・書き出し・サムネイル・iPhoneへ送る（`lan:run`）
 - `src/main/ipc-player.cjs`: プレイヤー制御（子から親リスト全体を続けて再生する `player:play-in-parent` を含む）・出力デバイス・再生速度・おやすみタイマー・再生ビュー境界・メディア状態受信
 - `src/main/ipc-queue.cjs`: 再生キューの並べ替え・追加・ジャンプ
-- `src/main/ipc-downloads.cjs`: オフライン保存（DL 開始・停止・削除・自動保存・重複音声の件数/容量確認 `downloads:duplicate-summary`・整理 `downloads:organize-audio`・どのリストにもない保存データの確認 `downloads:unused-summary`・整理 `downloads:organize-unused`）
+- `src/main/ipc-downloads.cjs`: オフライン保存（DL 開始・停止・削除・自動保存・重複音声の件数/容量確認 `downloads:duplicate-summary`・整理 `downloads:organize-audio`・どのリストにもない保存データの確認 `downloads:unused-summary`・整理 `downloads:organize-unused`・曲を残して保存データを消す `downloads:saved-summary` / `downloads:remove-saved`）
 - `src/main/ipc-lists.cjs`: 自動リスト・お気に入り・最近削除（ゴミ箱。`trash:restore` はIDまたはIDの配列を受け取る）
 - `src/main/ipc-account.cjs`: アカウント・Bilibili ブラウザ・ヘルプ
 - `src/main/ipc-system.cjs`: 同期（`sync:run`）・初期状態・再生統計・自動リスト設定・リスト表示設定・ライブラリ点検・ミニプレイヤー
@@ -58,6 +58,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 - `src/core/downloads/offline-library.cjs`: オフライン保存カタログ（layout 4）・同時 5 曲保存・DASH 映像/音声並列転送・音声動画統合・1 枚絵音声フォールバック・1 曲 1 枚サムネイル統一・`DeviceMedia` 投影
 - `src/core/downloads/offline-layout.cjs`: 保存フォルダ配置（`media/<videoId>-p<part>`）・`SafeName`
 - `src/core/downloads/offline-migration.cjs` / `offline-cleanup.cjs`: 旧レイアウト移行・不要ファイル整理（自動整理と、手動の `UnusedSummary` / `OrganizeUnused`）
+- `src/core/downloads/saved-removal.cjs`: 曲をリストに残したまま、保存した動画・音声を消す（1曲・リスト・すべて。画面は `03-downloads.js` の `RemoveSavedPopup`）
 - `src/core/downloads/duplicate-audio.cjs`: 動画内の音声健全性検証（FFmpeg 全パケット検査）・重複単独音声の件数/容量集計と安全整理
 - `src/core/downloads/download-fetch.cjs` / `download-transfer.cjs` / `download-estimate.cjs`: 取得・ストリーム転送（45 秒無進捗タイムアウト）・容量見積り（スロースタート 3 並列）
 - `src/core/downloads/download-errors.cjs`: `FP-DOWNLOAD-*` エラーコード分類・診断（Cookie/署名付き URL 除外）

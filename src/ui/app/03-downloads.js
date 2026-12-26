@@ -125,6 +125,27 @@ function DownloadsDialog(target = null, listId = List()?.id) {
   UpdateDownloads(); void recalculate(); void Run(async () => { const value = await api.downloads(); if (valid() && !downloadStarting) UpdateDownloads(value); });
 }
 
+// 曲をリストに残したまま、保存した動画・音声を消す。target：{ all } か { playlistId } か { playlistId, entryId, entryURL }。
+async function RemoveSavedPopup(target, anchor, { at = null, after = null } = {}) {
+  const info = await api.savedSummary(target);
+  if (!info.count) { Toast(info.shared ? `ほかのリストにもある${info.shared}曲の分だけのため、消すものはありません。` : '消せる保存データはありません。'); return; }
+  const song = !!target.entryId, choose = song && info.kinds.video > 0 && info.kinds.audio > 0; let kinds = ['video', 'audio'].filter(kind => info.kinds[kind] > 0); // 画面に出した形式だけを消す
+  OpenPopup(anchor, '保存したデータを消す', box => {
+    const size = kinds.reduce((sum, kind) => sum + info.kinds[kind], 0), what = kinds.length > 1 ? '動画と音声' : kinds[0] === 'video' ? '動画' : '音声';
+    box.append(Element('p', 'popup-title', target.all ? '保存したデータをすべて消す' : '保存したデータを消す'));
+    if (choose) PopupField(box, '消すもの', Chips('消すもの', [['both', '動画と音声'], ['video', '動画だけ'], ['audio', '音声だけ']], kinds.length > 1 ? 'both' : kinds[0], value => { kinds = value === 'both' ? ['video', 'audio'] : [value]; popup?.repaint(); }));
+    box.append(Element('p', 'popup-text', [`このPCに保存した${what}（${DownloadBytes(size)}）を消します。曲はリストに残ります。元に戻せません。`,
+      target.all ? '「最近削除」にある曲の分も消します。PCから追加したファイルは消しません。' : '',
+      info.shared ? `ほかのリストにもある${info.shared}曲の分は残します。` : '',
+      info.auto ? '自動で保存するリストの曲は、後でまた保存されます。' : ''].filter(Boolean).join('\n')));
+    const actions = Element('div', 'popup-actions');
+    actions.append(Button('キャンセル', 'button secondary', () => ClosePopup(true)), Button(target.all ? 'すべて消す' : '消す', 'button secondary danger', async () => {
+      ClosePopup(true); let done; try { done = await api.removeSaved({ ...target, kinds }); } finally { await after?.(); }
+      Toast(!done.kept ? '保存したデータを消しました。' : `${done.removed ? `${done.removed}件を消しました。` : ''}再生中か使用中の${done.kept}件は残しました。`);
+    }));
+    box.append(actions);
+  }, { className: 'popup-confirm', at });
+}
 // 曲のメニュー：「•••」と右クリックで、同じ内容を開く。いちばん上で名前を変えられる。
 function EntryMenu(entry, anchor = null, at = null) {
   const ownerId = entry.playlistId || List()?.id; if (!ownerId) return;
@@ -147,6 +168,7 @@ function EntryMenu(entry, anchor = null, at = null) {
       null,
       ...(entry.type === 'bilibili' ? [[saved === 'none' ? '保存' : '別の形式で保存', () => SaveEntryPopup(target, node, at), { icon: 'download' }]] : []),
       ...(file || saved === 'local' ? [['保存した場所を開く', () => Run(() => api.revealSavedFile(ownerId, entry.id, file)), { icon: 'file' }]] : []),
+      ...(file && api.removeSaved ? [['保存したデータを消す', () => RemoveSavedPopup(target, node, { at }), { icon: 'trash' }]] : []),
       ...(CanSetCover(entry) ? [[songCovers.has(entry.fileName) ? 'サムネイルを変える' : 'サムネイルを設定', () => ChooseSongCover(ownerId, entry), { icon: 'image' }]] : []),
       ...(CanSetCover(entry) && songCovers.has(entry.fileName) ? [['サムネイルを外す', () => SetSongCover(ownerId, entry, null), { icon: 'close' }]] : []),
       ...(entry.type === 'bilibili' && api?.replaceEntryURL ? [['動画のURLを変える', () => ReplaceEntryURLDialog(ownerId, entry), { icon: 'link' }]] : []),

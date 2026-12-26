@@ -40,6 +40,7 @@ on:
       - "src/core/downloads/offline-layout.cjs"
       - "src/core/downloads/offline-library.cjs"
       - "src/core/downloads/offline-migration.cjs"
+      - "src/core/downloads/saved-removal.cjs"
       - "src/core/media/anime-face.cjs"
       - "src/core/media/dash-frame.cjs"
       - "src/core/media/scene-net.cjs"
