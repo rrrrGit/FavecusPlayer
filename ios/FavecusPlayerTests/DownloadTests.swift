@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import XCTest
 @testable import FavecusPlayer
 
@@ -254,6 +255,28 @@ final class DownloadTests: XCTestCase {
         let playCalls = StubProtocol.requests.filter { $0.url?.path == "/x/player/playurl" }.count
         XCTAssertEqual(playCalls, 5, "初回＋再試行4回でresolveからやり直す")
         XCTAssertEqual(mediaAttempts, 5)
+    }
+
+    /// 失敗から再試行待ちへ移る途中（記録を書いている間）に取り消しても、待機後に保存を再開しない。
+    func testCancellingWhileARetryIsBeingScheduledDoesNotResumeTheDownload() async throws {
+        let audio = try makeAudio(seconds: 2)
+        let (service, _) = try environment(Fixture(audio: audio), mediaStatus: 503, maxRetries: 4, retryDelayNanoseconds: 10_000_000)
+        await service.start()
+        let key = try await requireKey(service)
+        var cancelled = false
+        let watch = service.$records.sink { records in
+            guard !cancelled, records["\(key)|audio"]?.message?.hasPrefix("再試行待機中") == true else { return }
+            cancelled = true
+            service.cancel(key: key)
+        }
+        defer { watch.cancel() }
+        service.save(entry: entry)
+        _ = try await wait(service, key: key, [.cancelled, .completed, .failed])
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertTrue(cancelled, "再試行待ちの記録が出たときに取り消している")
+        XCTAssertEqual(service.record(key: key)?.state, .cancelled)
+        XCTAssertEqual(StubProtocol.requests.filter { $0.url?.path.hasPrefix("/a/") == true }.count, 1, "取り消したあとに、もう一度取得しない")
+        XCTAssertTrue(leftovers(service).isEmpty)
     }
 
     func testHttp403ExceedingMaxRetriesFailsOnlyThatSongAndContinuesBatch() async throws {
@@ -1363,7 +1386,7 @@ final class DownloadTests: XCTestCase {
     func testStillImageFallbackToAudioSurvivesReconcileAndCancelsViaBatchCancelAll() async throws {
         let audio = try makeAudio(seconds: 4)
         let video = try await makeVideo(seconds: 4)
-        let (service, _) = try environment(Fixture(audio: audio, video: video, duration: 4))
+        let (service, _) = try environment(Fixture(audio: audio, video: video, duration: 4), retryDelayNanoseconds: 5_000_000_000) // 再試行を待つ間に取り消せるよう、アプリと同じ長さで待つ
         let view: [String: Any] = ["code": 0, "data": ["bvid": "BV1aaaaaaaaa", "aid": 1, "duration": 4, "pic": "https://i0.hdslb.com/pic.jpg", "pages": [["page": 1, "cid": 7, "duration": 4]]]]
         let play: [String: Any] = [
             "code": 0,

@@ -1117,26 +1117,18 @@ final class DownloadService: ObservableObject, MediaProvider {
     private func scheduleRetry(_ job: DownloadJob, sourceURL: String, nextAttempt: Int) async {
         guard !finishing.contains(job.id) else { return }
         finishing.insert(job.id)
+        let recordId = job.recordId
         await transfers.cancel(job.id)
+        progress[recordId] = nil
+        if !cancelRequested.contains(recordId) {
+            var waiting = DeviceMediaRecord(key: job.key, kind: job.kind, state: .preparing)
+            waiting.quality = job.quality
+            waiting.message = "再試行待機中（\(nextAttempt)/\(maxRetries)回目）"
+            await update(waiting)
+        }
+        // ジョブは、記録を書き終えてから消す（先に消すと、書いている間の取り消しを cancelRequested で受け取れず、待機後に保存が再開する）
         transfers.remove(job.id)
         jobRecords.removeValue(forKey: job.id)
-        progress[job.recordId] = nil
-        if cancelRequested.remove(job.recordId) != nil {
-            var cancelled = DeviceMediaRecord(key: job.key, kind: job.kind, state: .cancelled)
-            cancelled.quality = job.quality
-            cancelled.message = "取り消しました。"
-            await update(cancelled)
-            finishing.remove(job.id)
-            markBatchItemCompleted(key: job.key, kind: job.kind)
-            onDownloadSlotFreed()
-            return
-        }
-        var waiting = DeviceMediaRecord(key: job.key, kind: job.kind, state: .preparing)
-        waiting.quality = job.quality
-        waiting.message = "再試行待機中（\(nextAttempt)/\(maxRetries)回目）"
-        await update(waiting)
-
-        let recordId = job.recordId
         if cancelRequested.remove(recordId) != nil {
             var cancelled = DeviceMediaRecord(key: job.key, kind: job.kind, state: .cancelled)
             cancelled.quality = job.quality
