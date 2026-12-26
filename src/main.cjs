@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, session, protocol, net, Menu, Notification, nativeImage, crashReporter, safeStorage, globalShortcut } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, session, protocol, net, Menu, Notification, nativeImage, crashReporter, powerSaveBlocker, safeStorage, globalShortcut } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const fs = require('node:fs');
@@ -7,6 +7,7 @@ const { randomUUID, randomInt } = require('node:crypto');
 const { Store, MEDIA_NAME, ValidateLibrary } = require('./core/library/store.cjs');
 const { LibraryMediaKey } = require('./core/library/library-identity.cjs');
 const { SyncService, StoreAdapter } = require('./core/sync/sync-service.cjs');
+const { LanShare } = require('./core/transfer/lan-share.cjs');
 const { SessionVault } = require('./core/sync/sync-storage.cjs');
 const { LocalDuration } = require('./core/media/media-duration.cjs');
 const { LibraryArchive } = require('./core/transfer/library-archive.cjs');
@@ -69,7 +70,7 @@ const { APP_ID, ConfigureTaskbar, PreviousInstallRoots } = require('./core/deskt
 protocol.registerSchemesAsPrivileged([{ scheme: 'favecus', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 app.setName('Favecus Player');
 const isSmoke = process.argv.includes('--smoke-test');
-let win, store, presence, remoteView, mini, volumeSaveTimer, backgroundMode, sync, thumbar, trackNotice, autoDownloads, stillImageCache, autoDownloadTimer = null, autoDownloadPaused = false;
+let win, store, presence, remoteView, mini, volumeSaveTimer, backgroundMode, sync, lan, thumbar, trackNotice, autoDownloads, stillImageCache, autoDownloadTimer = null, autoDownloadPaused = false;
 const autoDownloadAttempted = new Set();
 let viewVisible = false;
 let current = null, playback = null;
@@ -939,6 +940,7 @@ function MakeContext() {
     get favorites() { return favorites; },
     get generation() { return generation; },
     get historyStore() { return historyStore; },
+    get lan() { return lan; },
     get listViews() { return listViews; },
     get loadRequest() { return loadRequest; },
     get mini() { return mini; },
@@ -1215,6 +1217,13 @@ async function Start() {
   // キーボードのメディアキー（再生/一時停止・次・前・停止）。アプリが前面でなくても効く（Chromium 側の標準の処理は、二重に反応するため切ってある）。
   SyncMediaKeys();
 
+  // 同じWi-FiのiPhoneへ、動画・音声を渡す（既定はオフ。利用者がオンにしている間だけ待ち受ける）。送っている間は、PCを自動でスリープさせない。
+  let awake = null;
+  lan = new LanShare({
+    directory: app.getPath('userData'), safe: safeStorage, store, offline, onChange: () => Emit('lan', lan.Status()),
+    onActive: active => { if (active) awake ??= powerSaveBlocker.start('prevent-app-suspension'); else if (awake !== null) { powerSaveBlocker.stop(awake); awake = null; } }
+  });
+
   const ctx = MakeContext();
   ctx.ffmpeg = ffmpeg; // Start() の中の局所変数（ローカル曲の長さの取得に使う）
   require('./main/ipc-downloads.cjs')(ctx);
@@ -1226,7 +1235,7 @@ async function Start() {
   require('./main/ipc-system.cjs')(ctx);
   await win.loadURL('favecus://app/index.html'); await Configure();
   sync.Start();
-  if (!isSmoke) { ScheduleAutoDownload('startup', 3000); thumbnailRefresh.Start(45000); }
+  if (!isSmoke) { void lan.Start().catch(error => PlayerDiagnostic('lan-start', { message: String(error.message).slice(0, 240) })); ScheduleAutoDownload('startup', 3000); thumbnailRefresh.Start(45000); }
   if (store.warning) Notify(store.warning);
   if (taskbarWarning) Notify(taskbarWarning);
   presenceTimer = setInterval(() => { if (store?.data.settings.discordEnabled && playback) UpdatePresence(); }, 5000); presenceTimer.unref();
@@ -1267,7 +1276,7 @@ app.on('before-quit', () => {
   if (autoDownloadTimer) { clearTimeout(autoDownloadTimer); autoDownloadTimer = null; }
   mediaKeys?.Dispose(); mediaKeys = null;
   loudness?.Dispose(); coverBatch?.Dispose(); thumbnailRefresh?.Close(); thumbnailPicker?.Close();
-  resumeStore?.Flush(); playTimeStore?.Flush(); loadRequest++; sync?.Dispose(); offline?.CancelEstimate();
+  resumeStore?.Flush(); playTimeStore?.Flush(); loadRequest++; sync?.Dispose(); lan?.Dispose(); offline?.CancelEstimate();
   if (volumeSaveTimer) { clearTimeout(volumeSaveTimer); volumeSaveTimer = null; try { store?.PersistVolume(); } catch {} }
   CloseView(); for (const view of retiredPlayers.keys()) DisposePlayer(view); offline?.cleanup.Dispose();
 });

@@ -8,7 +8,7 @@ const { LibraryMediaKey } = require('../library/library-identity.cjs');
 const { isDeepStrictEqual } = require('node:util');
 const { SharedFolder, TrackFile } = require('../downloads/offline-layout.cjs');
 const MAX_MEDIA_BYTES = 16 * 1024 ** 3; // 個別メディアの展開上限（ZIP64の4GiB超も許容）
-async function ExportDownloads(library, playlists) {
+async function ExportDownloads(library, playlists, { covers = true } = {}) {
   if (!library) return { items: [], count: 0 };
   if (library.indexError) throw new Error(library.indexError);
   const records = new Map(), items = [];
@@ -24,7 +24,7 @@ async function ExportDownloads(library, playlists) {
     items.push({ name: media, file: local });
     const saved = { token: record.token, url, aliases, media, kind: record.kind, bytes: record.bytes, duration: Number.isFinite(record.duration) && record.duration > 0 ? Math.min(record.duration, 604800) : 0,
       height: [360, 480, 720, 1080].includes(record.height) ? record.height : null, requestedHeight: [360, 480, 720, 1080].includes(record.requestedHeight) ? record.requestedHeight : 720 };
-    if (thumbnail && library.Cover(record.token)) {
+    if (covers && thumbnail && library.Cover(record.token)) {
       const cover = `downloads/covers/${record.token}${path.extname(thumbnail.file)}`;
       items.push({ name: cover, file: library.ResolvePath(thumbnail.file) }); saved.cover = { file: cover, bytes: thumbnail.bytes };
     }

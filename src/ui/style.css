@@ -3625,6 +3625,7 @@ label.set-row { cursor: pointer; }
 .set-details[open]>summary .icon { transform: rotate(180deg); }
 .set-details>*:not(summary) { margin-top: 6px; }
 .set-details .set-note { margin: 4px 14px; }
+.set-details>.lan-code { display: block; width: 260px; height: 260px; margin: 12px auto; border-radius: 10px; }
 .destination-check { margin-top: 10px; }
 .destination-check summary { padding: 6px 2px; color: var(--muted); font-size: 12px; }
 .destination-check summary:before { content: "›"; display: inline-block; width: 14px; }

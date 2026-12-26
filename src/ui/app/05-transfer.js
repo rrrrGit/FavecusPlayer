@@ -76,7 +76,7 @@ function Transfer() {
     if (!result) { status.textContent = ''; return; }
     status.textContent = mode === 'information' ? `書き出しました。${result.omitted ? `PCのファイル${result.omitted}件は、曲の情報だけが入っています。` : ''}` : `動画・音声${result.downloaded || 0}件と一緒に書き出しました。${result.missing ? `見つからないファイルが${result.missing}件ありました。` : ''}`;
   };
-  SettingsPage('書き出しと取り込み',
+  SettingsPage('書き出しと取り込み', LanGroup(),
     SettingsGroup('書き出す（すべてのプレイリスト）', SettingsRow('プレイリストだけ', 'リスト名、階層、並び順、曲名、動画のURLを書き出します。ほかのPCやスマートフォンへ移すときに使います。', button('書き出す', 'secondary', output('information'))),
       SettingsRow('動画と音声も一緒に', '保存済みの動画・音声・サムネイルと、PCから追加したファイルもZIPに入れます。', button('書き出す', 'secondary', output('media')))),
     SettingsGroup('取り込む', SettingsRow('書き出したファイル（JSON・ZIP）', '', button('ファイルを選ぶ', 'secondary', async () => {
@@ -87,6 +87,31 @@ function Transfer() {
     if (busy) return; busy = true; for (const node of buttons) node.disabled = true;
     try { await task(); } catch (error) { if (valid()) status.textContent = `完了できませんでした。${error.message}`; throw error; } finally { busy = false; for (const node of buttons) node.disabled = false; }
   });
+}
+// ---- iPhoneへ送る（同じWi-Fi）。状態はmainからの 'lan' イベントで更新する。
+const LanLabel = status => status.error || (status.sending ? `送っています（${status.sent + 1}件目）` : status.running ? (status.sent ? `${status.sent}件送りました` : '接続を待っています') : 'オフ');
+// QRコードは、画面の配色に関係なく白地に黒で、まわりに4マスの余白を付けて描く（読み取りに必要）。
+function LanImage(code) {
+  const size = code.length + 8, path = code.flatMap((row, y) => row.map((dark, x) => dark ? `M${x + 4} ${y + 4}h1v1h-1z` : '')).join('');
+  return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><path fill="#fff" d="M0 0h${size}v${size}H0z"/><path d="${path}"/></svg>`)}`;
+}
+function PaintLan(status) {
+  if (!$('lan-state') || !$('modal').open) return;
+  $('lan-on').checked = status.enabled; $('lan-on').disabled = !status.available;
+  $('lan-state').textContent = status.available ? LanLabel(status) : 'この環境では接続の情報を安全に保存できないため、使えません。'; $('lan-state').classList.toggle('warn', !status.available || !!status.error);
+  $('lan-pair').classList.toggle('hidden', !status.code); if (status.code) $('lan-code').src = LanImage(status.code);
+}
+function LanGroup() {
+  const value = Element('span', 'set-value'); value.id = 'lan-state'; value.setAttribute('role', 'status');
+  const toggle = Switch('iPhoneから受け取れるようにする', false, async on => { const status = await api.lan(on ? 'enable' : 'disable'); if (on && $('lan-pair')) $('lan-pair').open = true; PaintLan(status); },
+    '同じWi-FiのiPhoneへ、iPhoneにない動画と音声だけを送ります。曲やリストは変わりません。オンの間は、このアプリを開いているときだけ接続を待ちます。初めてオンにするとWindowsが通信の許可を求めることがあるので、「許可」を選んでください。');
+  toggle.querySelector('input').id = 'lan-on';
+  const pair = Element('details', 'set-details hidden'), summary = Element('summary', 'set-row'), code = Element('img', 'lan-code'); pair.id = 'lan-pair'; code.id = 'lan-code'; code.alt = 'iPhoneをつなぐQRコード';
+  const renew = RowButton('QRコードを作り直す', () => Confirm(renew, 'つないだことのあるiPhoneは、新しいQRコードを読み取るまで受け取れなくなります。', '作り直す', () => Run(async () => { PaintLan(await api.lan('renew')); Toast('QRコードを作り直しました。'); })), 'danger'), line = Element('div', 'set-row end');
+  summary.append(Element('span', 'set-label', 'iPhoneをつなぐ'), Icon('down')); line.append(renew);
+  pair.append(summary, code, Element('p', 'set-note', 'iPhoneのカメラで読み取り、FavecusPlayerを開きます。読み取るのは最初の1回だけです。\nこのQRコードがあれば曲のファイルを受け取れるため、ほかの人に見せないでください。'), line);
+  Run(async () => { const status = await api.lan('status'); if ($('lan-state') === value) PaintLan(status); });
+  return SettingsGroup('iPhoneへ送る（同じWi-Fi）', toggle, SettingsRow('状態', '', value), pair);
 }
 function ImportSelection(plan) {
   const incoming = { ...plan, playlists: plan.playlists.map(p => ({ ...p, entries: [] })) }, selected = new Set(), expanded = new Set();

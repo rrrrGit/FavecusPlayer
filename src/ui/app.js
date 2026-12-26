@@ -269,6 +269,7 @@ if (api) {
     else if (event.type === 'loaded') { loaded = true; RenderPlayer(); }
     else if (event.type === 'notice') Toast(event.value);
     else if (event.type === 'sync') PaintSync(event.value);
+    else if (event.type === 'lan') PaintLan(event.value);
     else if (event.type === 'accounts') { accounts = event.value; UpdateAccounts(); }
     else if (event.type === 'queue') { queueInfo = event.value; RenderNext(); if (state) UpdateTransport(); }
     else if (event.type === 'foreground') { const changed = foreground !== (event.value === true); foreground = event.value === true; listArtwork?.SetEnabled(foreground); BackgroundInteractive(foreground); if (!foreground) { queueDrag?.Cancel(); queueFollower?.Release(); } if (foreground) { if (changed) queueFollower?.Request(); PumpDurations(); } }

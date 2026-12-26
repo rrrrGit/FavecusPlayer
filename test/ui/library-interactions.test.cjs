@@ -385,10 +385,25 @@ test('067 transfer retains the disabled source and lets its children expand and 
   assert.equal(row.querySelector('.tree-expand').disabled, false); row.querySelector('.tree-expand').onclick();
   const inputs = choices.querySelectorAll('input'); assert.deepEqual(inputs.map(n => n.value), [h.id, child]); assert.equal(inputs[1].disabled, false);
   inputs[1].checked = true; inputs[1].onchange(); assert.equal(choices.children[1].querySelector('input').checked, true);
-  h.run('Transfer()'); assert.equal(h.node('modal-body').querySelector('input'), null, 'パスワードなどの入力は求めない');
+  h.run('Transfer()'); assert.deepEqual(h.node('modal-body').querySelectorAll('input').map(input => input.type), ['checkbox'], 'パスワードなどの入力は求めない');
   let exportArgs, importArgs; h.api.exportLibrary = async (...args) => { exportArgs = args; return {}; }; h.api.importLibrary = async (...args) => { importArgs = args; return null; };
   const press = label => h.row(label).querySelector('.button').click(), plain = value => JSON.parse(JSON.stringify(value));
   await press('プレイリストだけ'); assert.deepEqual(plain(exportArgs), [{ mode: 'information' }]); await press('動画と音声も一緒に'); assert.deepEqual(plain(exportArgs), [{ mode: 'media' }]); await press('書き出したファイル（JSON・ZIP）'); assert.deepEqual(importArgs, []);
+});
+
+test('sending to an iPhone is off at first, shows the QR code once it is on, and asks before renewing it', async t => {
+  const h = await Harness(t), off = { available: true, enabled: false, running: false, error: '', code: null, sending: false, sent: 0, lastAt: 0 }, code = [[true, false], [false, true]], calls = [];
+  let status = off; h.api.lan = async command => { calls.push(command); if (command !== 'status') status = command === 'disable' ? off : { ...off, enabled: true, running: true, code }; return status; };
+  const settle = () => new Promise(setImmediate), hidden = () => h.node('lan-pair').classList.contains('hidden'), state = () => h.node('lan-state').textContent;
+  h.run('Transfer()'); await settle(); assert.equal(h.node('lan-on').checked, false); assert.equal(state(), 'オフ'); assert.equal(hidden(), true);
+  const input = h.node('lan-on'); input.checked = true; input.onchange(); await settle(); assert.deepEqual(calls, ['status', 'enable']); assert.equal(hidden(), false); assert.equal(h.node('lan-pair').open, true); assert.equal(state(), '接続を待っています');
+  const svg = decodeURIComponent(h.node('lan-code').src.split(',').slice(1).join(',')); assert.match(svg, /viewBox="0 0 10 10"/, 'まわりに4マスの余白'); assert.match(svg, /d="M4 4h1v1h-1zM5 5h1v1h-1z"/);
+  h.emit('lan', { ...status, sending: true, sent: 2 }); assert.equal(state(), '送っています（3件目）'); h.emit('lan', { ...status, sent: 5 }); assert.equal(state(), '5件送りました');
+  const renew = h.node('lan-pair').querySelectorAll('.button').at(-1); renew.click(); assert.equal(calls.includes('renew'), false, '確かめてから作り直す');
+  h.popup().querySelectorAll('.button').at(-1).click(); await settle(); assert.equal(calls.at(-1), 'renew');
+  h.emit('lan', { ...status, code: null, running: false, error: 'ほかのアプリが使っているため、接続を待ち受けられません。' }); assert.match(state(), /ほかのアプリ/); assert.equal(hidden(), true);
+  input.checked = false; input.onchange(); await settle(); assert.equal(calls.at(-1), 'disable'); assert.equal(state(), 'オフ');
+  h.run('CloseModal()'); h.emit('lan', status); assert.equal(h.errors.length, 0, '閉じたあとの通知は無視する');
 });
 
 test('067 export buttons share a busy guard and report information, media, cancellation and retry results', async t => {

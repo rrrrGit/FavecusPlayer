@@ -21,7 +21,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 
 ### A. PC メインプロセス・IPC・Preload（`src/main.cjs`, `src/main/`, `src/preloads/`）
 - `src/main.cjs`: 起動、データディレクトリ準備、`favecus://` プロトコル、各種 Store / Service 初期化、`Emit()`、自動リストスナップショット、再生ビュー制御
-- `src/main/ipc-library.cjs`: ライブラリ操作・追加・取り込み・書き出し・サムネイル
+- `src/main/ipc-library.cjs`: ライブラリ操作・追加・取り込み・書き出し・サムネイル・iPhoneへ送る（`lan:run`）
 - `src/main/ipc-player.cjs`: プレイヤー制御（子から親リスト全体を続けて再生する `player:play-in-parent` を含む）・出力デバイス・再生速度・おやすみタイマー・再生ビュー境界・メディア状態受信
 - `src/main/ipc-queue.cjs`: 再生キューの並べ替え・追加・ジャンプ
 - `src/main/ipc-downloads.cjs`: オフライン保存（DL 開始・停止・削除・自動保存・重複音声の件数/容量確認 `downloads:duplicate-summary`・整理 `downloads:organize-audio`・どのリストにもない保存データの確認 `downloads:unused-summary`・整理 `downloads:organize-unused`）
@@ -91,6 +91,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 ### G. インポート・エクスポート・ZIP/FVPA（`src/core/transfer/`）
 - **共通 JS**: `library-transfer.cjs`（取り込み・書き出しの規則。届いたファイルを「ファイルのない曲」へ入れる `PlanFill`、同じリストの判定 `IdenticalIds`）, `library-share.cjs`, `library-json.cjs`, `import-identity.cjs`
 - **PC 専用**: `library-archive.cjs`, `offline-archive.cjs`, `zip.cjs`, `folder-scan.cjs`, `audio-import.cjs`（WMA 変換等）
+- **同じWi-Fiでの受け渡し（PC→iPhone）**: PC側 `lan-share.cjs`（HTTPSの待ち受け。状態は画面へ `lan` イベントで通知）, `lan-certificate.cjs`（自己署名の証明書）, `qr-code.cjs`（QRコード）
 
 ### H. 永続化・デスクトップ統合・Windows ネイティブ（`src/core/storage/`, `src/core/desktop/`, `native/`）
 - `src/core/storage/`: `json-file.cjs`（原子的保存・`.bak`）、`files.cjs`（`MediaResponse`）、`data-migration.cjs`（`PrepareDataDirectory`）
@@ -108,7 +109,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
    - `04-settings.js`: アカウント・設定・同期・各種設定画面
    - `05-bulk.js`: 複数選択・一括操作
    - `05-insights.js`: 自動リスト設定・再生の記録・重複とリンク切れ
-   - `05-transfer.js`: プレイリスト URL・取り込み・書き出し
+   - `05-transfer.js`: プレイリスト URL・取り込み・書き出し・iPhoneへ送る
    - `06-navigation-menus.js`: 曲の所在・再生中ジャンプ・代表単一サムネイル・パンくず遷移
    - `07-list-view.js`: 再生キュー・曲一覧・ホーム・全体描画
 3. **終端**: `src/ui/app.js`（プレイヤー表示、`SendBounds()` による `WebContentsView` 退避制御、転送バー、イベント接続）
@@ -139,7 +140,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 | **PC 既定設定** | `DEFAULT_SETTINGS` | `weightedShuffle: true`, `volumeLeveling: true`, `mergeAudioVideo: true`, `audioForStillVideo: true`, `taskbarWidth: 500`, `sidebarWidth: 218`, `volume: 1` 等 | `src/core/library/store.cjs` |
 | **オフライン** | 保存配置・並列・エラー | `media/<videoId>-p<part>`、PC 同時 5 曲 / iOS 有界キュー同時 4 曲、`FP-DOWNLOAD-*`（14 種） | `offline-layout.cjs`, `offline-library.cjs`, `DownloadService.swift`, `download-errors.cjs` |
 | **ZIP / FVPA** | 共有アーカイブ | 外側無圧縮（method 0, 4GB+ ZIP64）、内側 `playlists.fvpa` は `FVPA0002`（AES-256-GCM、上限 32MB）。`FVPA0001` は iOS 未対応 | `library-archive.cjs`, `library-transfer.cjs`, `Fvpa.swift` |
-| **永続ファイル** | PC (`userData`) | `library.json`（正本）, `shared-covers.json`（受け取ったサムネイルの決定。消えても受け取り直す）, `sync/state.json`, `sync/config.json`, `sync/session.bin`（`safeStorage`） | `store.cjs`, `sync-storage.cjs` |
+| **永続ファイル** | PC (`userData`) | `library.json`（正本）, `shared-covers.json`（受け取ったサムネイルの決定。消えても受け取り直す）, `sync/state.json`, `sync/config.json`, `sync/session.bin`（`safeStorage`）, `lan-share.bin`（iPhoneへ送るときの鍵と合言葉。`safeStorage`。消えたらQRコードを読み直す） | `store.cjs`, `sync-storage.cjs`, `lan-share.cjs` |
 | **永続ファイル** | iOS | `Application Support/FavecusPlayer/library.json`（+ `.bak`）, `shared-covers.json`, 認証は `KeychainVault` | `LibraryStore.swift`, `KeychainVault.swift` |
 | **UI テスト制約** | 回帰対象 | `.queue-timeline` 高さ指定、`#now-title` の `title` は曲名のみ、`SendBounds()` 5 経路退避 | `.agents/rules/pc-ui-and-renderer.md` |
 

@@ -10,7 +10,7 @@ contextBridge.exposeInMainWorld('favecusApp', {
   openRelease: invoke('app:release-open'), downloads: invoke('downloads:state'), estimateDownload: invoke('downloads:estimate'), cancelDownloadEstimate: invoke('downloads:estimate-cancel'), downloadPlaylist: invoke('downloads:start'), cancelDownload: invoke('downloads:cancel'), downloadDirectory: invoke('downloads:directory'), duplicateAudioSummary: invoke('downloads:duplicate-summary'), organizeAudio: invoke('downloads:organize-audio'), unusedDownloadsSummary: invoke('downloads:unused-summary'), organizeUnusedDownloads: invoke('downloads:organize-unused'), openDownloads: invoke('downloads:open'), revealSavedFile: invoke('downloads:reveal'), autoDownloadsGet: invoke('downloads:auto-get'), autoDownloadsSet: invoke('downloads:auto-set'), preferSaved: invoke('downloads:prefer'),
   importLibrary: invoke('library:import'), exportLibrary: invoke('library:export'),
   resolveURL: invoke('bilibili:resolve'), entryDuration: invoke('library:duration'), playEverything: invoke('player:all'),
-  moveTracks: invoke('library:move-tracks'), commitImport: invoke('library:import-commit'), cancelImport: invoke('library:import-cancel'),
+  moveTracks: invoke('library:move-tracks'), commitImport: invoke('library:import-commit'), cancelImport: invoke('library:import-cancel'), lan: invoke('lan:run'),
   transferEntry: invoke('library:transfer'),
   replaceEntryURL: invoke('library:replace-url'),
   prepareAdd: invoke('library:prepare-add'), prepareFiles: invoke('library:prepare-files'), prepareFolder: invoke('library:prepare-folder'),

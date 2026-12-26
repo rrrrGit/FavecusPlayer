@@ -4,6 +4,12 @@
 module.exports = function RegisterLibrary(ctx) {
   const S = ctx;
   const { fs, ScanFolder, ReadTags, AcceptPlayback, Configure, Emit, ExpandShortBilibiliURLs, FavoriteIds, FollowMovedCurrent, Handle, LoadEntry, LoadThumbnail, LocalDuration, MEDIA_EXTENSIONS, RefreshLeveling, RefreshVideo, ScheduleAutoDownload, ShareMode, SmallImage, SyncPlayingQueue, SyncShortcuts, ViewBounds, dialog, nativeImage, path } = ctx;
+  // iPhoneへ送る（同じWi-Fi）
+  Handle('lan:run', async command => {
+    const run = { status: () => S.lan.Status(), enable: () => S.lan.SetEnabled(true), disable: () => S.lan.SetEnabled(false), renew: () => S.lan.Renew() };
+    if (typeof command !== 'string' || !Object.hasOwn(run, command)) throw new Error('対応していない操作です。');
+    return run[command]();
+  });
   Handle('library:thumbnail', async (playlistId, entryId, scope = S.store.data.activePlaylistId) => {
     const entry = structuredClone(S.store.Entry(playlistId, entryId));
     const saved = S.offline.Find(entry);
