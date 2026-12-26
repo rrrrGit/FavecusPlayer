@@ -389,6 +389,28 @@ final class PlaybackTests: XCTestCase {
         XCTAssertTrue(backend.isPlaying)
     }
 
+    func testAMoveWithNowhereToGoKeepsLoadingTheSongBeingFetched() async throws {
+        let provider = FakeProvider()
+        let (store, engine, backend) = try await prepareWithProvider(provider)
+        let song = try entry(store, "曲1"), scope = try parentId(store)
+        provider.delayed = ["曲1"]
+        for direction in ["次へ", "前へ", "キューにない曲"] {
+            let slow = Task { await engine.play(entryId: song.id, scope: scope, entryIds: [song.id]) }
+            try await waitFor { engine.isPreparing }
+            switch direction {
+            case "次へ": await engine.goNext()
+            case "前へ": await engine.goPrevious()
+            default: await engine.playQueued(try entry(store, "ローカルB").id)
+            }
+            await slow.value
+            XCTAssertFalse(engine.isPreparing, direction)
+            XCTAssertFalse(engine.endedAtTail, direction)
+            XCTAssertEqual(engine.current?.entryId, song.id, direction)
+            XCTAssertTrue(backend.isPlaying, "\(direction)：移る先がなくても、取得中だった曲の再生は始まる")
+            engine.stop()
+        }
+    }
+
     /// 本物のAVPlayerで、実際のファイルを読み込めること（CIのシミュレーターには音声の出力装置がないため、時間の進み方は確認しない）。
     func testTheRealPlayerLoadsALocalAudioFile() async throws {
         let (store, _, _) = try await prepare()
@@ -462,6 +484,26 @@ final class PlaybackTests: XCTestCase {
         XCTAssertNotEqual(engine.current?.entryId, a.id)
         XCTAssertFalse(engine.restoredPending)
         XCTAssertTrue(backend.isPlaying)
+    }
+
+    func testNextAfterARestoreWithNothingAheadKeepsTheSongReadyToPlay() async throws {
+        let (store, engine, backend) = try await prepare()
+        let saved = resumeStore()
+        let a = try entry(store, "ローカルA"), scope = try parentId(store)
+        saved.observe(ResumeRecord(entryId: a.id, playlistId: scope, scope: scope, position: 42, duration: 200), paused: true)
+        saved.flush()
+        engine.resumeStore = saved
+        engine.restoreLast()
+        await engine.prepareRestoredQueue()
+        await engine.clearQueue()
+        await engine.goNext()
+        XCTAssertEqual(engine.current?.entryId, a.id)
+        XCTAssertTrue(engine.restoredPending, "次の曲がなければ、表示だけの状態のまま")
+        XCTAssertEqual(engine.position, 42)
+        engine.resume()
+        try await waitFor { backend.isPlaying }
+        XCTAssertEqual(backend.loaded.last?.lastPathComponent, a.fileName)
+        XCTAssertEqual(backend.position, 42)
     }
 
     func testNothingIsRestoredWhenTheSavedSongIsGone() async throws {

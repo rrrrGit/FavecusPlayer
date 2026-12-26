@@ -469,6 +469,9 @@ final class LibraryStore: ObservableObject {
             let beforeTrashIds = Set(trash.items.map(\.id))
             if let items = result.trashItems { trash.batch { for kept in items { trash.add(json: kept) } } } else if let kept = result.trash { trash.add(json: kept) }
             let addedTrashIds = trash.items.map(\.id).filter { !beforeTrashIds.contains($0) }
+            if addedTrashIds.isEmpty, result.trash != nil || result.trashItems?.isEmpty == false {
+                notice = "最近削除に保管できなかったため、この削除は元に戻せません。空き容量を確認してください。"
+            }
             if !bySync && recordUndo, let (message, undo) = buildUndo(for: action, before: beforeDocument, after: decoded, trashIds: addedTrashIds) {
                 presentUndoBanner(message: message, undo: undo)
             }

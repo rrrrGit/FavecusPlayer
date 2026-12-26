@@ -220,6 +220,33 @@ test('invalid or far-future pulled data fails without changing the device or its
   assert.equal(JSON.stringify([a.outbox, a.state, a.cursor, a.conflicts]), before);
 });
 
+test('restoring a deleted list does not bring back children that were moved elsewhere in the meantime', async () => {
+  const { repo, devices: [a, b] } = Setup(['devA', 'devB'], Base()); await SyncAll(repo, [a, b], T0);
+  const removed = Playlist(a.view, 1);
+  E.Edit(a, Edited(a, n => { n.playlists = n.playlists.filter(p => p.id !== pid(1)); n.rootPlaylistIds = [pid(2), pid(3)]; }), T0 + 1000);
+  E.Edit(a, Edited(a, n => { n.rootPlaylistIds = [pid(2)]; Playlist(n, 2).childIds = [pid(3)]; }), T0 + 2000); // 残った子を、別のリストへ移す
+  E.Edit(a, Edited(a, n => { n.playlists.push({ ...removed, childIds: [pid(2)] }); n.rootPlaylistIds = [pid(1)]; }), T0 + 3000);
+  await SyncAll(repo, [a, b], T0 + 4000); assert.equal(View(a), View(b));
+  assert.deepEqual(Playlist(a.view, 1).childIds, [pid(2)], '戻したリストの中身は、戻したときの内容だけ'); assert.deepEqual(Playlist(a.view, 2).childIds, [pid(3)]);
+});
+test('a derived recovery list can be moved or attached into another list, and an orphan keeps its top-level place when attached', async () => {
+  const base = library([list(1, 'A'), list(2, 'B'), list(3, '親', [], [pid(4)]), list(4, '子')], [pid(1), pid(2), pid(3)]);
+  for (const move of [true, false]) {
+    const { repo, devices: [a, b] } = Setup(['devA', 'devB'], base); await SyncAll(repo, [a, b], T0);
+    E.Edit(a, Edited(a, n => { n.playlists = n.playlists.filter(p => p.id !== pid(2)); n.rootPlaylistIds = [pid(1), pid(3)]; }), T0 + 1000);
+    E.Edit(b, Edited(b, n => { Playlist(n, 2).entries.push(track(40, '救われる曲')); }), T0 + 2000); await SyncAll(repo, [a, b], T0 + 3000);
+    const recoveryId = L.DerivedId(`recovery:${pid(2)}`); assert.ok(a.view.rootPlaylistIds.includes(recoveryId));
+    E.Edit(a, Edited(a, n => { Playlist(n, 1).childIds.push(recoveryId); if (move) n.rootPlaylistIds = n.rootPlaylistIds.filter(x => x !== recoveryId); }), T0 + 4000);
+    await SyncAll(repo, [a, b], T0 + 5000); assert.equal(View(a), View(b));
+    assert.deepEqual(Playlist(b.view, 1).childIds, [recoveryId]); assert.equal(b.view.rootPlaylistIds.includes(recoveryId), !move);
+    assert.equal(b.view.playlists.find(p => p.id === recoveryId).entries.length, 1, '曲は失われない');
+  }
+  const { repo, devices: [a, b] } = Setup(['devA', 'devB'], base); await SyncAll(repo, [a, b], T0);
+  E.Edit(a, Edited(a, n => { n.playlists = n.playlists.filter(p => p.id !== pid(3)); n.rootPlaylistIds = [pid(1), pid(2)]; }), T0 + 1000); await SyncAll(repo, [a, b], T0 + 2000);
+  assert.ok(b.lastView.derived.edges.includes(S.EdgeId(S.ROOT, pid(4))));
+  E.Edit(b, Edited(b, n => { Playlist(n, 1).childIds.push(pid(4)); }), T0 + 3000); await SyncAll(repo, [a, b], T0 + 4000); assert.equal(View(a), View(b));
+  assert.deepEqual(Playlist(a.view, 1).childIds, [pid(4)]); assert.ok(a.view.rootPlaylistIds.includes(pid(4)), '元の場所を残して入れたときは、最上位にも残る');
+});
 test('derived lists are not persisted by unrelated edits', () => {
   const d = E.NewDevice('devA'); E.Initialize(d, library([], []), T0);
   assert.ok(d.view.playlists.length === 1, '既定リストが導かれる');

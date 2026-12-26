@@ -99,10 +99,12 @@ function Diff(previous, next, state, tick, derivedEdges = new Set()) {
   const change = (id, fields) => { const stamp = tick(); out.push(Make(id, fields, stamp)); return stamp; };
   const born = () => tick();
   const prevLists = new Map(previous.playlists.map(p => [p.id, p])), nextLists = new Map(next.playlists.map(p => [p.id, p]));
+  // 表示のために導いたリスト（復旧用など）は、入れる場所を変えたときも実体のレコードにする（辺だけでは、次の表示で元の場所へ戻る）。
+  const ParentsOf = (lib, id) => [...((lib.rootPlaylistIds || []).includes(id) ? [S.ROOT] : []), ...lib.playlists.filter(p => (p.childIds || []).includes(id)).map(p => p.id).sort()].join();
   for (const p of next.playlists) {
     const old = prevLists.get(p.id), id = S.PlaylistId(p.id);
     const same = (a, b) => a.length === b.length && a.every((value, n) => value === b[n]);
-    const touched = old && !records[id] && (old.name !== p.name || Tree.LockValue(old) !== Tree.LockValue(p) || (old.includeInAll !== false) !== (p.includeInAll !== false) || !same(old.childIds, p.childIds) || !same(old.entries.map(e => e.id), p.entries.map(e => e.id)));
+    const touched = old && !records[id] && (old.name !== p.name || Tree.LockValue(old) !== Tree.LockValue(p) || (old.includeInAll !== false) !== (p.includeInAll !== false) || !same(old.childIds, p.childIds) || !same(old.entries.map(e => e.id), p.entries.map(e => e.id)) || ParentsOf(previous, p.id) !== ParentsOf(next, p.id));
     if (!old || touched) { const stamp = born(); out.push(Make(id, { name: p.name, includeInAll: p.includeInAll !== false, ...(p.locked ? { locked: Tree.LockValue(p) } : {}), createdAt: p.createdAt || '', born: stamp, deleted: false }, stamp)); continue; }
     const fields = {};
     if (old.name !== p.name) fields.name = p.name;
@@ -113,9 +115,11 @@ function Diff(previous, next, state, tick, derivedEdges = new Set()) {
   for (const p of previous.playlists) if (!nextLists.has(p.id)) change(S.PlaylistId(p.id), { deleted: true });
   // 辺（親→子と順序）。表示のために導いた辺（孤児のROOT付けなど）は、レコードにしない。
   const effectiveKey = (id, field) => { const record = records[id]; return S.IsLive(record) ? S.Value(record, field) : undefined; };
+  const nested = new Set(next.playlists.flatMap(p => p.childIds || []));
   const edgeDiff = (parent, before, after) => {
     const real = child => !derivedEdges.has(S.EdgeId(parent, child));
-    const wanted = after.filter(real), had = new Set(before.filter(real)), afterSet = new Set(after);
+    // 親のない子を、最上位に残したまま別のリストにも入れたときは、最上位の辺も実体にする（親ができると、導いた辺は消えるため）。
+    const wanted = after.filter(child => real(child) || (parent === S.ROOT && nested.has(child))), had = new Set(before.filter(real)), afterSet = new Set(after);
     for (const child of had) if (!afterSet.has(child)) { const id = S.EdgeId(parent, child); if (records[id] && S.IsLive(records[id])) change(id, { deleted: true }); }
     const assigned = AssignKeys(wanted, child => effectiveKey(S.EdgeId(parent, child), 'order'));
     wanted.forEach((child, i) => {
@@ -129,6 +133,13 @@ function Diff(previous, next, state, tick, derivedEdges = new Set()) {
   };
   edgeDiff(S.ROOT, previous.rootPlaylistIds || [], next.rootPlaylistIds || []);
   for (const p of next.playlists) edgeDiff(p.id, (prevLists.get(p.id)?.childIds) || [], p.childIds || []);
+  // 削除したリストの辺は残っているため、元に戻したときは、いまの中身にない辺を消す（別の場所へ移した子が、両方に出ないように）。
+  const revived = new Map(next.playlists.filter(p => !prevLists.has(p.id) && records[S.PlaylistId(p.id)]).map(p => [p.id, new Set(p.childIds || [])]));
+  if (revived.size) for (const id of Object.keys(records)) {
+    if (!id.startsWith('e:') || !S.IsLive(records[id])) continue;
+    const { parent, child } = S.ParseId(id);
+    if (revived.has(parent) && !revived.get(parent).has(child)) change(id, { deleted: true });
+  }
   // 登録曲
   const prevEntries = new Map(), nextEntries = new Map();
   for (const p of previous.playlists) for (const e of p.entries) prevEntries.set(e.id, { entry: e, playlist: p.id });

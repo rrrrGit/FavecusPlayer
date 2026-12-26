@@ -364,6 +364,53 @@ test('shuffle button restarts immediately, updates its mode, and a failed start 
   await h.invoke('player:command', 'next'); assert.equal((await h.invoke('app:state')).current.playlistId, id);
 });
 
+// ローカル曲4つ（missing の番号の曲は、ファイルだけがない）と、Bilibili曲を持つリスト。
+async function ListWithMissingFiles(h, missing, urls = '') {
+  const id = h.store.data.activePlaylistId, files = [0, 1, 2, 3].map(n => { const file = path.join(h.root, `song${n}.mp3`); fs.writeFileSync(file, `audio${n}`); return file; });
+  h.chooseFiles(files); const plan = await h.invoke('library:prepare-files', [id]); await h.invoke('library:commit-add', plan.id, []);
+  if (urls) await h.invoke('library:action', { type: 'add', playlistId: id, urls });
+  const entries = h.store.Playlist(id).entries.map(e => ({ ...e }));
+  for (const n of missing) fs.rmSync(path.join(h.root, 'data', 'media', entries[n].fileName));
+  return { id, entries };
+}
+test('ファイルのない曲があっても、曲送り・自動送り・先頭からの再生・シャッフルは、再生できる曲へ進む', async t => {
+  const h = await MainHarness(t), { id, entries } = await ListWithMissingFiles(h, [0, 2]), Now = async () => h.invoke('app:state');
+  await h.invoke('player:play', id); assert.equal((await Now()).current.entryId, entries[1].id, '先頭のファイルがなければ、次の曲から始める');
+  await h.invoke('player:command', 'next'); let after = await Now();
+  assert.equal(after.current.entryId, entries[3].id); assert.deepEqual(after.queue.timeline.history.map(e => e.id), [entries[1].id], '飛ばした曲は、再生済みに入れない');
+  assert.ok(h.messages.some(m => m.type === 'app:event' && m.value.type === 'notice' && /1曲を飛ばしました/.test(m.value.value)));
+  await h.invoke('player:command', 'previous'); assert.equal((await Now()).current.entryId, entries[1].id);
+  await h.invoke('library:action', { type: 'settings', settings: { repeat: 'all' } });
+  for (const want of [3, 1, 3]) { await h.invoke('player:command', 'next'); assert.equal((await Now()).current.entryId, entries[want].id); }
+  for (let i = 0; i < 20; i++) { await h.invoke('player:shuffle', id); after = await Now(); assert.ok([entries[1].id, entries[3].id].includes(after.current.entryId)); assert.deepEqual(after.queue.timeline.history, []); }
+  // 選んだ曲そのもののファイルがないときは、ほかの曲へ替えず、理由を出す
+  await assert.rejects(h.invoke('player:play', id, entries[0].id), /ファイルが見つかりません/);
+});
+test('この先の曲のファイルがすべてないときは、いまの再生を保って理由を出す', async t => {
+  const h = await MainHarness(t), { id, entries } = await ListWithMissingFiles(h, [1, 2, 3]);
+  await h.invoke('player:play', id, entries[0].id); const loads = h.views[0].webContents.loads;
+  await assert.rejects(h.invoke('player:command', 'next'), /再生できる曲がありません/);
+  const after = await h.invoke('app:state'); assert.equal(after.current.entryId, entries[0].id); assert.equal(h.views[0].webContents.loads, loads);
+  assert.deepEqual(after.queue.timeline.upcoming.map(e => e.id), entries.slice(1).map(e => e.id));
+});
+test('「次に再生」でほかのリストから足した曲も、次に再生する曲として表示する', async t => {
+  const h = await MainHarness(t), A = h.store.data.activePlaylistId, act = action => h.invoke('library:action', action);
+  await act({ type: 'add', playlistId: A, urls: 'av101' }); await act({ type: 'create', name: '別のリスト' }); const B = h.store.data.activePlaylistId;
+  await act({ type: 'add', playlistId: B, urls: 'av201' }); const extra = h.store.Playlist(B).entries[0];
+  await h.invoke('player:play', A); assert.equal((await h.invoke('app:state')).queue.next, null);
+  await h.invoke('queue:insert', B, extra.id, 'next');
+  const next = (await h.invoke('app:state')).queue.next; assert.equal(next?.id, extra.id); assert.equal(next.playlistId, B);
+  await h.invoke('player:command', 'next'); assert.equal((await h.invoke('app:state')).current.entryId, extra.id);
+});
+test('最近削除へ保管できなかったときは、元に戻せないことを知らせる', async t => {
+  const h = await MainHarness(t), id = h.store.data.activePlaylistId, Notices = () => h.messages.filter(m => m.type === 'app:event' && m.value.type === 'notice' && /元に戻せません/.test(m.value.value)).length;
+  await h.invoke('library:action', { type: 'add', playlistId: id, urls: 'av101\nav102' }); const [first, second] = h.store.Playlist(id).entries.map(e => e.id);
+  await h.invoke('library:action', { type: 'remove', playlistId: id, entryId: first }); assert.equal(Notices(), 0);
+  const file = path.join(h.root, 'data', 'trash.json'); fs.rmSync(file, { force: true }); fs.mkdirSync(path.join(file, 'x'), { recursive: true });
+  await h.invoke('library:action', { type: 'remove', playlistId: id, entryId: second });
+  assert.equal(h.store.Playlist(id).entries.length, 0, '削除そのものは成功のまま'); assert.equal(Notices(), 1);
+});
+
 test('the browser is login-gated and its toolbar passes the selected part into an add draft without registering it', async t => {
   const h = await MainHarness(t); await assert.rejects(h.invoke('bilibili:browse'), /ログイン/); assert.equal(h.windows.length, 1);
   h.setLogin(true); await h.invoke('bilibili:browse'); assert.equal(h.windows.length, 2);

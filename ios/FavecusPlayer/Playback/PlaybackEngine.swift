@@ -433,6 +433,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
                 return canPlay(item)
             }) else {
                 message = "この条件で再生できる曲がありません。"
+                await reloadInterruptedEntry()
                 return
             }
             startId = first
@@ -442,7 +443,10 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         }
         guard let result = await startQueue(entryId: startId, scope: scope, entryIds: entryIds, setShuffle: setShuffle),
               let id = result.id, let playlistId = result.playlistId else {
-            if mine == generation { message = "この曲を再生キューに入れられません。" } // 失敗しても、再生中の曲・再生範囲は変えない
+            if mine == generation { // 失敗しても、再生中の曲・再生範囲は変えない
+                message = "この曲を再生キューに入れられません。"
+                await reloadInterruptedEntry()
+            }
             return
         }
         guard mine == generation else { return } // 待っている間に、別の曲を選ばれた・止められた
@@ -576,11 +580,29 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
     func previous() { Task { await goPrevious() } }
 
     func goNext() async {
-        if restoredPending {
-            await prepareRestoredQueue()
-            restoredPending = false
-        } // 起動直後の表示だけの状態：先に、前回の曲を基準に再生キューを作る
+        guard restoredPending else { await advance(direction: 1, automatic: false, manual: true); return }
+        // 起動直後の表示だけの状態：先に、前回の曲を基準に再生キューを作る
+        await prepareRestoredQueue()
+        let shown = current, savedPosition = position, savedDuration = duration
+        restoredPending = false
         await advance(direction: 1, automatic: false, manual: true)
+        // 次の曲がなかったときは、まだ何も読み込んでいないので、表示だけの状態へ戻す（再生を押すと、保存した位置から始まる）
+        guard let shown, current == shown, loadedSession == 0, !isPreparing else { return }
+        restoredPending = true
+        endedAtTail = false
+        position = savedPosition
+        duration = savedDuration
+        pushSystem(position: savedPosition, playing: false)
+    }
+
+    /// 曲の移動・選曲の受付（generation の更新）は、取得中の曲の読み込みを打ち切る。移る先がなかったときは、その曲の読み込みをやり直す
+    /// （しないと「準備中」のまま、再生が始まらない）。同じ曲の取得は、DownloadService が1本にまとめる。
+    @discardableResult
+    func reloadInterruptedEntry() async -> Bool {
+        guard isPreparing, let current else { return false }
+        if let seek = resumeSeek { resumeSeek = (id: seek.id, position: seek.position, token: UUID()) } // 打ち切られた側の後片付けで、続きの位置が消えないように
+        await load(id: current.entryId, playlistId: current.playlistId)
+        return true
     }
 
     func goPrevious() async {
@@ -754,6 +776,7 @@ final class PlaybackEngine: ObservableObject, PlaybackControls {
         guard mine == generation else { return } // 待っている間に、別の曲を選ばれた・止められた・次の曲へ進んだ
         if result?.stopped == true { stop(); return } // 現在の曲がライブラリからなくなった（Windows版と同じく止める）
         guard let result, let id = result.id, let playlistId = result.playlistId else {
+            if await reloadInterruptedEntry() { return }
             // 最後まで再生した（リピートなし）／前がない：止める。曲の表示は残す。
             endedAtTail = direction > 0
             cancelPiPContinuation()
