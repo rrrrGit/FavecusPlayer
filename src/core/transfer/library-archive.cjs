@@ -10,7 +10,7 @@ const { VideoAliases } = require('../library/library-identity.cjs');
 const { ShareMode, ShareData, ReadShare } = require('./library-share.cjs');
 const { ExportDownloads, ReadDownloads, StageDownloads, DownloadMatches, MAX_MEDIA_BYTES } = require('./offline-archive.cjs');
 const Tree = require('../../ui/library-tree.js');
-const { CheckInnerNames, CheckOuterNames } = require('./library-transfer.cjs');
+const { CheckInnerNames, CheckOuterNames, KnownIds, IncomingLocals, PlanFill } = require('./library-transfer.cjs');
 const MAGIC = Buffer.from('FVPA0001'), AUTO_MAGIC = Buffer.from('FVPA0002'), LIMIT = 32 * 1024 * 1024;
 const Key = (password, salt) => promisify(scrypt)(password, salt, 32, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
 function Password(value) { if (typeof value !== 'string' || value.length < 8 || value.length > 1024) throw new Error('パスワードは8〜1024文字で入力してください。'); }
@@ -98,37 +98,89 @@ class LibraryArchive {
       const id = randomUUID(); this.Prune();
       const identity = Object.hasOwn(input, 'identityVersion') ? { identityVersion: input.identityVersion, ...(input.identityVersion === 2 ? { videoAliases: VideoAliases(input.videoAliases) } : {}) } : {};
       const skipped = input.playlists.reduce((n, p) => n + p.entries.filter(e => e?.type === 'youtube').length, 0);
-      this.plans.set(id, { id, input: { version: 3, ...identity, playlists, rootPlaylistIds: roots }, skipped, file, zip, downloads, share, folder, at: Date.now(), busy: false });
+      const plan = { id, input: { version: 3, ...identity, playlists, rootPlaylistIds: roots }, skipped, file, zip, downloads, share, folder, at: Date.now(), busy: false };
+      const fillable = await this.Fillable(plan); this.plans.set(id, plan);
       const existingNames = new Set(this.store.data.playlists.map(q => q.name));
-      return { id, mode: share.mode, playlists: playlists.map(p => {
+      const identical = new Set(KnownIds(this.store.data, plan));
+      return { id, mode: share.mode, fillable, playlists: playlists.map(p => {
         let downloaded = 0;
         if (downloads.length) {
           const entryUrls = new Set();
           for (const e of p.entries) if (e.type === 'bilibili') entryUrls.add(e.url);
           if (entryUrls.size) downloaded = downloads.filter(r => entryUrls.has(r.url) || (r.aliases || []).some(a => entryUrls.has(a))).length;
         }
-        return { id: p.id, name: p.name, count: p.entries.length, downloaded, childIds: p.childIds, sameName: existingNames.has(p.name) };
+        return { id: p.id, name: p.name, count: p.entries.length, downloaded, childIds: p.childIds, sameName: existingNames.has(p.name), identical: identical.has(p.id) };
       }), rootPlaylistIds: roots };
     } catch (error) { await zip?.Close(); await fs.promises.rm(folder, { recursive: true, force: true }); throw error; }
   }
+  // このPCの「ファイルのない曲」へ入れる計画（規則は library-transfer.cjs。iPhone版と共通）。
+  async Fills(plan) {
+    const incoming = IncomingLocals({ input: plan.input, share: { locals: [...plan.share.locals] } });
+    const fills = incoming.length ? PlanFill({ library: this.store.data, incoming, existing: await fs.promises.readdir(this.store.media) }) : [], found = [];
+    // 宣言だけがあって実体が添えられていないもの（JSON形式で media フォルダーがないなど）は、入れられない
+    for (const fill of fills) if (plan.zip ? plan.zip.entries.has(`media/${fill.from}`) : await fs.promises.lstat(path.join(path.dirname(plan.file), 'media', fill.from)).then(stat => stat.isFile(), () => false)) found.push(fill);
+    return found;
+  }
+  // このPCにある曲のうち、動画・音声がなく、ZIPから入れられるものの数。
+  async Fillable(plan) {
+    let downloads = 0;
+    if (this.offline && !this.offline.indexError && plan.downloads.length) {
+      const keyOf = this.store.IdentityKey(), byURL = new Map(), byKey = new Map();
+      for (const e of this.store.data.playlists.flatMap(p => p.entries)) if (e.type === 'bilibili') { byURL.set(e.url, e); byKey.set(keyOf(e), e); }
+      for (const r of plan.downloads) {
+        const entry = [r.url, ...(r.aliases || [])].map(url => byURL.get(url)).find(Boolean) || byKey.get(keyOf({ type: 'bilibili', url: r.url }));
+        if (entry && !this.offline.Find(entry, r.kind, true)) downloads++;
+      }
+    }
+    return (await this.Fills(plan)).length + downloads;
+  }
   Prune() { for (const [id, p] of this.plans) if (!p.busy && (Date.now() - p.at > 30 * 60000 || this.plans.size >= 3)) void this.Cancel(id).catch(() => {}); }
   async Cancel(id) { const plan = this.plans.get(id); if (!plan || plan.busy) return; this.plans.delete(id); await plan.zip?.Close(); await fs.promises.rm(plan.folder, { recursive: true, force: true }); }
+  // 選んだリストを取り込む。このPCにもうある曲で動画・音声がないものには、あわせて入れる（options.fillOnly：リストは増やさず、それだけを行う）。
   async Commit(id, ids, options = {}) {
     return this.store.RunExclusive(async () => {
       const plan = this.plans.get(id);
       if (!plan || plan.busy || Date.now() - plan.at > 30 * 60000) throw new Error('取り込み一覧を読み込み直してください。');
-      const validIds = new Set(plan.input.playlists.map(p => p.id));
-      if (!Array.isArray(ids) || !ids.length || ids.length > MAX_PLAYLISTS || ids.some(id => !validIds.has(id))) throw new Error('取り込むプレイリストを選んでください。');
+      const validIds = new Set(plan.input.playlists.map(p => p.id)), fillOnly = options?.fillOnly === true;
+      if (!fillOnly && (!Array.isArray(ids) || !ids.length || ids.length > MAX_PLAYLISTS || ids.some(id => !validIds.has(id)))) throw new Error('取り込むプレイリストを選んでください。');
       if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('取り込み先の指定が正しくありません。');
-      const parentId = options.parentId || null; if (parentId) this.store.Playlist(parentId);
-      const selection = Tree.Selection(plan.input, ids), chosen = structuredClone(selection.playlists), roots = selection.rootPlaylistIds;
-      let lists = ValidateLibrary({ ...plan.input, playlists: chosen, rootPlaylistIds: roots });
+      const parentId = !fillOnly && options.parentId || null; if (parentId) this.store.Playlist(parentId);
+      const selection = fillOnly ? { playlists: [], rootPlaylistIds: [], ancestorIds: [] } : Tree.Selection(plan.input, ids, KnownIds(this.store.data, plan)), chosen = structuredClone(selection.playlists), roots = selection.rootPlaylistIds;
+      let lists = fillOnly ? [] : ValidateLibrary({ ...plan.input, playlists: chosen, rootPlaylistIds: roots });
       const checkLimits = () => { ValidatePlaylistCount(this.store.data.playlists.length + lists.length); if ([...this.store.data.playlists, ...lists].reduce((n, p) => n + p.entries.length, 0) > 10000) throw new Error('登録数の上限を超えています。'); };
       checkLimits();
       if (this.store.sharingBusy || this.offline?.controller || this.offline?.importing) throw new Error('保存・出力・取り込みの完了後に取り込んでください。');
       if (this.offline) { this.offline.CancelEstimate(); this.offline.importing = true; }
       this.store.sharingBusy = true; plan.busy = true;
-      const copied = [], files = new Map(); let before, downloadStage, localStage, missing = 0, omitted = 0;
+      const copied = [], files = new Map(), stagedFiles = new Map(); let before, downloadStage, localStage, missing = 0, omitted = 0, filled = 0, unreadable = 0;
+      // 同梱のローカル曲を、一時フォルダーへ1回だけ取り出す（実体がなければnull）。
+      const stage = async original => {
+        if (stagedFiles.has(original)) return stagedFiles.get(original);
+        localStage ||= await fs.promises.mkdtemp(path.join(this.store.media, '.import-'));
+        const staged = path.join(localStage, `${randomUUID()}${path.extname(original)}`); let available = false;
+        if (plan.zip?.entries.has(`media/${original}`)) { await plan.zip.Content(`media/${original}`, staged, MAX_MEDIA_BYTES); available = true; }
+        else if (!plan.zip) {
+          const source = path.join(path.dirname(plan.file), 'media', original), stat = await fs.promises.lstat(source).catch(() => null), dir = await fs.promises.lstat(path.dirname(source)).catch(() => null);
+          if (stat?.isFile() && !stat.isSymbolicLink() && dir?.isDirectory() && !dir.isSymbolicLink()) {
+            if (stat.size > MAX_MEDIA_BYTES) throw new Error('メディアが展開上限を超えています。');
+            await fs.promises.copyFile(source, staged, fs.constants.COPYFILE_EXCL); available = true;
+          }
+        }
+        if (!available && plan.share.locals.get(original) === true) throw new Error('同梱されたローカル曲を読み取れません。');
+        if (available && (await fs.promises.stat(staged)).size > MAX_MEDIA_BYTES) throw new Error('メディアが展開上限を超えています。');
+        stagedFiles.set(original, available ? staged : null);
+        return stagedFiles.get(original);
+      };
+      // 取り出したファイルを、曲の名前で置く（同じ名前のファイルは置き換えない）。
+      const publish = async (staged, name) => {
+        const destination = path.join(this.store.media, name);
+        try { await fs.promises.link(staged, destination); }
+        catch (error) {
+          if (!['EXDEV', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EACCES', 'EMLINK', 'ENOSYS'].includes(error.code)) throw error;
+          await fs.promises.copyFile(staged, destination, fs.constants.COPYFILE_EXCL);
+        }
+        copied.push(destination);
+      };
       const reserved = new Set(this.store.data.playlists.flatMap(p => p.entries).filter(e => e.type === 'local').map(e => e.fileName));
       try {
         for (const p of lists) for (const entry of p.entries) if (entry.type === 'local') {
@@ -141,30 +193,18 @@ class LibraryArchive {
               if (!exists && !reserved.has(candidate)) { name = candidate; reserved.add(name); break; }
             }
             if (!name) throw new Error('衝突しないローカル曲の保存先を作成できません。');
-            const destination = path.join(this.store.media, name); files.set(original, name);
+            files.set(original, name);
             if (plan.share.locals.get(original) === false) { if (plan.share.mode === 'information') omitted++; else missing++; entry.fileName = name; continue; }
-            localStage ||= await fs.promises.mkdtemp(path.join(this.store.media, '.import-'));
-            const staged = path.join(localStage, name); let available = false;
-            if (plan.zip?.entries.has(`media/${original}`)) { await plan.zip.Content(`media/${original}`, staged, MAX_MEDIA_BYTES); available = true; }
-            else if (!plan.zip) {
-              const source = path.join(path.dirname(plan.file), 'media', original), stat = await fs.promises.lstat(source).catch(() => null), dir = await fs.promises.lstat(path.dirname(source)).catch(() => null);
-              if (stat?.isFile() && !stat.isSymbolicLink() && dir?.isDirectory() && !dir.isSymbolicLink()) {
-                if (stat.size > MAX_MEDIA_BYTES) throw new Error('メディアが展開上限を超えています。');
-                await fs.promises.copyFile(source, staged, fs.constants.COPYFILE_EXCL); available = true;
-              } else missing++;
-            } else missing++;
-            if (!available && plan.share.locals.get(original) === true) throw new Error('同梱されたローカル曲を読み取れません。');
-            if (available) {
-              if ((await fs.promises.stat(staged)).size > MAX_MEDIA_BYTES) throw new Error('メディアが展開上限を超えています。');
-              try { await fs.promises.link(staged, destination); }
-              catch (error) {
-                if (!['EXDEV', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EACCES', 'EMLINK', 'ENOSYS'].includes(error.code)) throw error;
-                await fs.promises.copyFile(staged, destination, fs.constants.COPYFILE_EXCL);
-              }
-              copied.push(destination);
-            }
+            const staged = await stage(original);
+            if (staged) await publish(staged, name); else missing++;
           }
           entry.fileName = files.get(original);
+        }
+        for (const fill of await this.Fills(plan)) {
+          let staged; // 選んだリストとは別の曲なので、壊れていて読めないものは飛ばして数える（空き容量不足などのOSのエラーは、全体を止める）
+          try { staged = await stage(fill.from); } catch (error) { if (error.code && !/^Z_/.test(error.code)) throw error; }
+          if (!staged) { unreadable++; continue; }
+          try { await publish(staged, fill.to); filled++; } catch (error) { if (error.code !== 'EEXIST') throw error; } // 取り出している間に置かれたファイルは、そのまま使う
         }
         checkLimits();
         if (parentId) this.store.Playlist(parentId);
@@ -182,16 +222,18 @@ class LibraryArchive {
           if (!layoutParent) throw new Error('再生リストが見つかりません。');
           layoutParent.childIds.push(...rootIds);
         } else layout.rootPlaylistIds.push(...rootIds);
-        downloadStage = await StageDownloads(this.offline, plan.zip, plan.downloads, lists, layout);
+        downloadStage = await StageDownloads(this.offline, plan.zip, plan.downloads, layout.playlists, layout);
         if (JSON.stringify(this.store.data) !== stamp) throw new Error('取り込み中に保存データが変更されました。取り込みをやり直してください。');
         checkLimits(); before = structuredClone(this.store.data);
         const parent = parentId ? this.store.Playlist(parentId) : null;
         downloadStage?.commit();
-        this.store.data.playlists.push(...lists); (parent ? parent.childIds : this.store.data.rootPlaylistIds).push(...rootIds);
-        if (parent) parent.lastAddedAt = new Date().toISOString();
-        this.store.data.activePlaylistId = identity.idMap.get(ids[0]);
-        Tree.ValidateGraph(this.store.data.playlists, this.store.data.rootPlaylistIds); this.store.Save();
-        return { state: this.store.Snapshot(), imported: lists.length, ancestors: selection.ancestorIds.length, missing, omitted, skipped: plan.skipped, downloaded: downloadStage?.imported || 0 };
+        if (lists.length) {
+          this.store.data.playlists.push(...lists); (parent ? parent.childIds : this.store.data.rootPlaylistIds).push(...rootIds);
+          if (parent) parent.lastAddedAt = new Date().toISOString();
+          this.store.data.activePlaylistId = identity.idMap.get(ids[0]);
+          Tree.ValidateGraph(this.store.data.playlists, this.store.data.rootPlaylistIds); this.store.Save();
+        }
+        return { state: this.store.Snapshot(), imported: lists.length, filled, unreadable, ancestors: selection.ancestorIds.length, missing, omitted, skipped: plan.skipped, downloaded: downloadStage?.imported || 0 };
       } catch (error) {
         if (before) this.store.data = before;
         let rollbackError = null;

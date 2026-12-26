@@ -57,8 +57,27 @@ function Prepare(input) {
   };
 }
 
+// 相手から届く、実体のあるローカル曲（登録IDと、相手側のファイル名）。実体があると宣言されたものだけを使う。
+function IncomingLocals(plan) {
+  const locals = new Map(plan.share.locals);
+  return plan.input.playlists.flatMap(p => p.entries).filter(e => e.type === 'local' && locals.get(e.fileName) === true).map(e => ({ id: e.id, fileName: e.fileName }));
+}
+// 届いたファイルを、この端末の「ファイルのない曲」へ入れる計画（ZIP・端末どうしの受け渡しで共通）。ライブラリは変えず、いまの曲のファイル名のまま置く。
+//   同じ曲かどうかは登録IDで決める（同期・取り込みで引き継がれる）。すでにあるファイルは置き換えない。拡張子が違うものは入れない。
+//   incoming：[{ id, fileName }]、existing：この端末にある実体のファイル名。戻り値：[{ from, to }]（1つの from を複数の to へ入れることがある）。
+function PlanFill({ library, incoming, existing }) {
+  const source = new Map(incoming.map(e => [e.id, e.fileName])), present = new Set(existing), fills = [];
+  for (const p of library.playlists) for (const e of p.entries) {
+    if (e.type !== 'local' || present.has(e.fileName)) continue;
+    const from = source.get(e.id);
+    if (!from || extension(from) !== extension(e.fileName)) continue;
+    present.add(e.fileName); fills.push({ from, to: e.fileName });
+  }
+  return fills;
+}
+
 // 取り込み候補のうち、すでに同じ構成（名前・曲の並び・子のリスト）のものがライブラリにあるリストのID。
-// 同期済みのリストのように、同じ構造のものを二重に取り込まないための判定（曲の同一性は、メディアキーで見る）。
+// 同期済みのリストのように、同じ構造のものを二重に取り込まないための判定（曲の同一性は、メディアキーで見る。ローカル曲のファイル名は端末ごとに違うため、登録IDで見る）。
 function IdenticalIds(library, plan) {
   const aliases = VideoAliases([...(library.videoAliases || []), ...(plan.input.videoAliases || [])]), keyOf = LibraryMediaKey(aliases);
   const signatures = lists => {
@@ -67,7 +86,7 @@ function IdenticalIds(library, plan) {
       if (cache.has(id)) return cache.get(id);
       const p = byId.get(id); if (!p || trail.has(id) || trail.size > 40) return null;
       const next = new Set(trail).add(id), kids = p.childIds.map(child => sign(child, next));
-      const value = kids.includes(null) ? null : JSON.stringify([p.name, p.entries.map(entry => { try { return keyOf(entry); } catch { return `?${entry.id}`; } }), kids]);
+      const value = kids.includes(null) ? null : JSON.stringify([p.name, p.entries.map(entry => { if (entry.type === 'local') return `local#${entry.id}`; try { return keyOf(entry); } catch { return `?${entry.id}`; } }), kids]);
       cache.set(id, value); return value;
     };
     return new Map(lists.map(p => [p.id, sign(p.id, new Set())]));
@@ -76,15 +95,21 @@ function IdenticalIds(library, plan) {
   return [...signatures(plan.input.playlists)].filter(([, value]) => value !== null && existing.has(value)).map(([id]) => id);
 }
 
+// 選んだリストと一緒に入る「中のリスト」のうち、もう同じものがあるため省くもの（判定できないときは、省かない）。
+function KnownIds(library, plan) { try { return IdenticalIds(library, plan); } catch { return []; } }
+
 // 選んだリストを、既存のライブラリへ合成する（ファイル操作はしない。コピーすべきファイルを files で返す）。
-//   options：{ library, plan, ids, parentId, available（ZIP内にあるメディアの元のfileName）, createId, cleanTitle }
+//   options：{ library, plan, ids, parentId, available（ZIP内にあるメディアの元のfileName）, existing（この端末にある実体のfileName）, fillOnly, createId, cleanTitle }
+//   existing を渡すと、この端末の「ファイルのない曲」に入れるものを fills で返す。fillOnly は、リストを増やさず fills だけを求める。
 function Import(options) {
-  const { library, plan, createId } = options; let { ids } = options; const cleanTitle = options.cleanTitle || (value => CleanText(value));
+  const { library, plan, createId } = options; let { ids } = options;
+  const bundled = new Set(options.available || []), fills = options.existing ? PlanFill({ library, incoming: IncomingLocals(plan), existing: options.existing }).filter(f => bundled.has(f.from)) : [];
+  if (options.fillOnly) return { library, imported: 0, ancestors: 0, missing: 0, omitted: 0, files: [], fills, skipped: 0, skippedIdentical: 0 };
+  const cleanTitle = options.cleanTitle || (value => CleanText(value));
   if (!Array.isArray(ids) || !ids.length || ids.length > MAX_PLAYLISTS || ids.some(id => !plan.input.playlists.some(p => p.id === id))) throw new Error('取り込むプレイリストを選んでください。');
   let skippedIdentical = 0;
   if (options.skipIdentical) {
-    let identical = new Set();
-    try { identical = new Set(IdenticalIds(library, plan)); } catch { /* 対応表が矛盾するときは重複を省略しない */ }
+    const identical = new Set(KnownIds(library, plan)); // 対応表が矛盾するときは重複を省略しない
     const kept = ids.filter(id => !identical.has(id));
     skippedIdentical = ids.length - kept.length;
     if (!kept.length) throw new Error('選んだプレイリストは、すでに同じ構成のものがあります。取り込みは不要です。');
@@ -93,7 +118,7 @@ function Import(options) {
   const parentId = options.parentId || null;
   if (parentId && !library.playlists.some(p => p.id === parentId)) throw new Error('再生リストが見つかりません。');
   const locals = new Map(plan.share.locals), available = new Set(options.available || []);
-  const selection = Tree.Selection(plan.input, ids), chosen = JSON.parse(JSON.stringify(selection.playlists)), roots = selection.rootPlaylistIds;
+  const selection = Tree.Selection(plan.input, ids, KnownIds(library, plan)), chosen = JSON.parse(JSON.stringify(selection.playlists)), roots = selection.rootPlaylistIds;
   let lists = ValidateLibrary({ ...plan.input, playlists: chosen, rootPlaylistIds: roots });
   const checkLimits = () => {
     ValidatePlaylistCount(library.playlists.length + lists.length);
@@ -132,7 +157,7 @@ function Import(options) {
   if (parent) parent.lastAddedAt = options.now || parent.lastAddedAt;
   next.activePlaylistId = identity.idMap.get(ids[0]);
   Tree.ValidateGraph(next.playlists, next.rootPlaylistIds);
-  return { library: next, imported: lists.length, ancestors: selection.ancestorIds.length, missing, omitted, files, skipped: plan.skipped || 0, skippedIdentical };
+  return { library: next, imported: lists.length, ancestors: selection.ancestorIds.length, missing, omitted, files, fills, skipped: plan.skipped || 0, skippedIdentical };
 }
 
 // 出力の内容を作る（ファイル操作はしない）。available：端末にある実体のfileName。
@@ -154,4 +179,4 @@ function Export(options) {
     locals: [...locals].map(([fileName, included]) => ({ fileName, included })), missing, omitted
   };
 }
-module.exports = { MAX_FILES, SafeName, ID, BuildShareInput, CheckInnerNames, CheckOuterNames, Prepare, Import, Export, IdenticalIds };
+module.exports = { MAX_FILES, SafeName, ID, BuildShareInput, CheckInnerNames, CheckOuterNames, Prepare, Import, Export, IdenticalIds, KnownIds, IncomingLocals, PlanFill };

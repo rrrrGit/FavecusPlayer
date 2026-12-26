@@ -26,6 +26,9 @@
   <symbol id="queue-end" viewBox="0 0 24 24"><path d="M4 6h16M4 11h16M4 16h8M17 14v6m-3-3h6" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/></symbol>
   <symbol id="list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.500 6h.01M4.500 12h.01M4.500 18h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
   <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/></symbol>
+  <symbol id="film" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM8 5v14M16 5v14M4 9.700h4M4 14.300h4M16 9.700h4M16 14.300h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+  <symbol id="note" viewBox="0 0 24 24"><path d="M9.500 17V6l9-2v11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="7" cy="17" r="2.600" fill="currentColor"/><circle cx="16" cy="15" r="2.600" fill="currentColor"/></symbol>
+  <symbol id="image" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 16l5-5l4 4l2-2l5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="15.500" cy="9" r="1.500" fill="currentColor"/></symbol>
   <symbol id="file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/></symbol>
   <symbol id="remove" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500" fill="none" stroke="currentColor" stroke-width="1.800"/><path d="M8 12h8" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/></symbol>
   <symbol id="trash" viewBox="0 0 24 24"><path d="M4.500 7h15M9.500 7V4.500h5V7m3 0-.8 12.500H7.300L6.500 7" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round"/></symbol>

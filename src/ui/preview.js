@@ -28,12 +28,19 @@ if (!window.favecusApp && location.hostname === '127.0.0.1' && location.search =
     else if (command.action === 'now') demoSync.lastSyncAt = Date.now();
     return { ...demoSync };
   };
-  const previewAutoRules = {};
+  const previewAutoRules = {}, previewCovers = new Map();
+  // 保存の印の見本：1曲目は動画、2曲目は音声を保存済みにする（実際のファイルはない）。
+  setTimeout(async () => { const [video, audio] = (await send('state')).state.playlists[0].entries.filter(e => e.url); listeners.forEach(cb => cb({ type: 'downloads', value: { available: [video && { url: video.url, kind: 'video' }, audio && { url: audio.url, kind: 'audio' }].filter(Boolean) } })); }, 300);
   let previewOutput = '';
   let previewAutoListSettings = { limits: { frequent: 50, recent: 50, unplayed: 50, favorites: 50, history: 50 }, frequentMin: 1, recentDays: 0 };
   window.favecusApp = {
     sync: syncApi, state: () => send('state'), action: action => send('action', action),
-    entryThumbnail: async (_playlistId, entryId) => Thumbnail(entryId),
+    entryThumbnail: async (_playlistId, entryId) => previewCovers.get(entryId) || Thumbnail(entryId),
+    songCover: async (playlistId, entryId, data) => {
+      const before = previewCovers.get(entryId) || null; if (data) previewCovers.set(entryId, data); else previewCovers.delete(entryId);
+      listeners.forEach(cb => cb({ type: 'thumbnails', value: [entryId] }));
+      const entries = (await send('state')).state.playlists.flatMap(p => p.entries); return { covers: entries.filter(e => previewCovers.has(e.id)).map(e => e.fileName), before };
+    },
     accounts: async () => ({}),
     listViewSet: async (id, view) => { const EV = window.FavecusEntryView, v = EV.Normalize(view); if (!EV.IsActive(v)) delete previewViews[id]; else previewViews[id] = v; return previewViews[id] || null; },
     listStats: async id => { const result = {}; const data = (await send('state')).state; const list = data.playlists.find(p => p.id === id); (list ? list.entries : []).forEach((entry, i) => { result[entry.id] = { count: (i * 7) % 5, favorite: i % 4 === 0, saved: i % 3 === 0 }; }); return result; },

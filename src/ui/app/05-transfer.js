@@ -76,7 +76,7 @@ function Transfer() {
     if (!result) { status.textContent = ''; return; }
     status.textContent = mode === 'information' ? `書き出しました。${result.omitted ? `PCのファイル${result.omitted}件は、曲の情報だけが入っています。` : ''}` : `動画・音声${result.downloaded || 0}件と一緒に書き出しました。${result.missing ? `見つからないファイルが${result.missing}件ありました。` : ''}`;
   };
-  SettingsPage('書き出しと取り込み',
+  SettingsPage('書き出しと取り込み', LanGroup(),
     SettingsGroup('書き出す（すべてのプレイリスト）', SettingsRow('プレイリストだけ', 'リスト名、階層、並び順、曲名、動画のURLを書き出します。ほかのPCやスマートフォンへ移すときに使います。', button('書き出す', 'secondary', output('information'))),
       SettingsRow('動画と音声も一緒に', '保存済みの動画・音声・サムネイルと、PCから追加したファイルもZIPに入れます。', button('書き出す', 'secondary', output('media')))),
     SettingsGroup('取り込む', SettingsRow('書き出したファイル（JSON・ZIP）', '', button('ファイルを選ぶ', 'secondary', async () => {
@@ -88,45 +88,81 @@ function Transfer() {
     try { await task(); } catch (error) { if (valid()) status.textContent = `完了できませんでした。${error.message}`; throw error; } finally { busy = false; for (const node of buttons) node.disabled = false; }
   });
 }
+// ---- iPhoneへ送る（同じWi-Fi）。状態はmainからの 'lan' イベントで更新する。
+const LanLabel = status => status.error || (status.sending ? `送っています（${status.sent + 1}件目）` : status.running ? (status.sent ? `${status.sent}件送りました` : '接続を待っています') : 'オフ');
+// QRコードは、画面の配色に関係なく白地に黒で、まわりに4マスの余白を付けて描く（読み取りに必要）。
+function LanImage(code) {
+  const size = code.length + 8, path = code.flatMap((row, y) => row.map((dark, x) => dark ? `M${x + 4} ${y + 4}h1v1h-1z` : '')).join('');
+  return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><path fill="#fff" d="M0 0h${size}v${size}H0z"/><path d="${path}"/></svg>`)}`;
+}
+function PaintLan(status) {
+  if (!$('lan-state') || !$('modal').open) return;
+  $('lan-on').checked = status.enabled; $('lan-on').disabled = !status.available;
+  $('lan-state').textContent = status.available ? LanLabel(status) : 'この環境では接続の情報を安全に保存できないため、使えません。'; $('lan-state').classList.toggle('warn', !status.available || !!status.error);
+  $('lan-pair').classList.toggle('hidden', !status.code); if (status.code) $('lan-code').src = LanImage(status.code);
+}
+function LanGroup() {
+  const value = Element('span', 'set-value'); value.id = 'lan-state'; value.setAttribute('role', 'status');
+  const toggle = Switch('iPhoneから受け取れるようにする', false, async on => { const status = await api.lan(on ? 'enable' : 'disable'); if (on && $('lan-pair')) $('lan-pair').open = true; PaintLan(status); },
+    '同じWi-FiのiPhoneへ、iPhoneにない動画と音声だけを送ります。曲やリストは変わりません。オンの間は、このアプリを開いているときだけ接続を待ちます。初めてオンにするとWindowsが通信の許可を求めることがあるので、「許可」を選んでください。');
+  toggle.querySelector('input').id = 'lan-on';
+  const pair = Element('details', 'set-details hidden'), summary = Element('summary', 'set-row'), code = Element('img', 'lan-code'); pair.id = 'lan-pair'; code.id = 'lan-code'; code.alt = 'iPhoneをつなぐQRコード';
+  const renew = RowButton('QRコードを作り直す', () => Confirm(renew, 'つないだことのあるiPhoneは、新しいQRコードを読み取るまで受け取れなくなります。', '作り直す', () => Run(async () => { PaintLan(await api.lan('renew')); Toast('QRコードを作り直しました。'); })), 'danger'), line = Element('div', 'set-row end');
+  summary.append(Element('span', 'set-label', 'iPhoneをつなぐ'), Icon('down')); line.append(renew);
+  pair.append(summary, code, Element('p', 'set-note', 'iPhoneのカメラで読み取り、FavecusPlayerを開きます。読み取るのは最初の1回だけです。\nこのQRコードがあれば曲のファイルを受け取れるため、ほかの人に見せないでください。'), line);
+  Run(async () => { const status = await api.lan('status'); if ($('lan-state') === value) PaintLan(status); });
+  return SettingsGroup('iPhoneへ送る（同じWi-Fi）', toggle, SettingsRow('状態', '', value), pair);
+}
 function ImportSelection(plan) {
   const incoming = { ...plan, playlists: plan.playlists.map(p => ({ ...p, entries: [] })) }, selected = new Set(), expanded = new Set();
+  // 同じ内容のリストがもうあるものは、「すべて」には含めない（1つずつ選べば、別のリストとして増やせる）
+  const fresh = plan.playlists.filter(p => !p.identical).map(p => p.id);
   let picker, destination, importing = false;
-  const commit = async ids => {
+  const commit = async (ids, fillOnly = false) => {
     if (importing) return false;
-    if (!ids.length) throw new Error('取り込むリストにチェックしてください。');
+    if (!ids.length && !fillOnly) throw new Error('取り込むリストにチェックしてください。');
     const epoch = modalEpoch, prevCancel = cancelModal;
     cancelModal = null;
     importing = true; $('archive-import-all').disabled = true;
     try {
-      const result = await api.commitImport(plan.id, ids, { parentId: destination.get() });
+      const result = await api.commitImport(plan.id, ids, fillOnly ? { fillOnly: true } : { parentId: destination.get() });
       const sameModal = epoch === modalEpoch && $('modal').open;
       state = result.state;
-      if (sameModal) { allListsView = false; tree.ExpandTo(state, state.activePlaylistId, expandedLists); }
+      if (sameModal && result.imported) { allListsView = false; ExpandToOpened(state.activePlaylistId); }
       Render();
-      Toast(`リストを${result.imported}個取り込みました。${result.downloaded ? `動画・音声${result.downloaded}件も取り込みました。` : ''}${result.missing ? `見つからないファイルが${result.missing}件ありました。` : ''}${result.omitted ? `PCのファイル${result.omitted}件は、曲の情報だけ取り込みました。` : ''}`);
+      const media = (result.downloaded || 0) + (result.filled || 0);
+      Toast(`${result.imported ? `リストを${result.imported}個取り込みました。` : ''}${media ? `動画・音声${media}件${result.imported ? 'も' : 'を'}取り込みました。` : result.imported ? '' : '新しく取り込むものはありませんでした。'}${result.missing ? `見つからないファイルが${result.missing}件ありました。` : ''}${result.unreadable ? `ファイル${result.unreadable}件は、壊れていて読み取れませんでした。` : ''}${result.omitted ? `PCのファイル${result.omitted}件は、曲の情報だけ取り込みました。` : ''}`);
       if (!sameModal) return false;
     } catch (error) {
       if (epoch === modalEpoch && $('modal').open) cancelModal = prevCancel;
       throw error;
     } finally { importing = false; if ($('archive-import-all')) $('archive-import-all').disabled = false; }
   };
-  OpenModal('プレイリストを取り込む', '<p id="archive-content-summary" class="form-note"></p><div><p class="settings-group-title">取り込み先</p><div id="archive-parent"></div></div><div><p id="archive-lists-label" class="settings-group-title">取り込むリスト</p><input id="archive-search" class="set-input full" type="search" placeholder="リスト名で検索" aria-label="取り込むリストを検索"></div><div class="settings-actions"><button id="archive-select-all" type="button" class="button secondary">すべて選択</button><button id="archive-select-none" type="button" class="button secondary">選択を解除</button><button id="archive-import-all" type="button" class="button secondary">すべて取り込む</button></div><p id="archive-selection-summary" class="form-note" role="status"></p><div id="archive-lists" class="archive-lists"></div>', () => commit(picker.get()), '選択したリストを取り込む');
+  OpenModal('プレイリストを取り込む', '<p id="archive-content-summary" class="form-note"></p><div><p class="settings-group-title">取り込み先</p><div id="archive-parent"></div></div><div><p id="archive-lists-label" class="settings-group-title">取り込むリスト</p><input id="archive-search" class="set-input full" type="search" placeholder="リスト名で検索" aria-label="取り込むリストを検索"></div><div class="settings-actions"><button id="archive-select-all" type="button" class="button secondary">すべて選択</button><button id="archive-select-none" type="button" class="button secondary">選択を解除</button><button id="archive-import-all" type="button" class="button secondary">すべて取り込む</button></div><div id="archive-fill" hidden><p class="form-note"></p><button type="button" class="button secondary">動画・音声だけを取り込む</button></div><p id="archive-selection-summary" class="form-note" role="status"></p><div id="archive-lists" class="archive-lists"></div>', () => commit(picker.get()), '選択したリストを取り込む');
   $('archive-content-summary').textContent = plan.mode === 'information' ? '曲の情報だけのファイルです。動画・音声は入っていません。' : plan.mode === 'media' ? '動画・音声も一緒に取り込みます。' : '';
-  $('archive-lists-label').append(TipButton('リストを選ぶと、中のリストも一緒に選ばれます。中のリストだけを選ぶと、上のリストは名前だけ取り込みます。同じ名前のリストがあるときは、別の名前で追加します。'));
+  $('archive-lists-label').append(TipButton('リストを選ぶと、中のリストも一緒に選ばれます。中のリストだけを選ぶと、上のリストは名前だけ取り込みます。同じ名前のリストがあるときは、別の名前で追加します。「もうあります」は、同じ内容のリストがあるものです。選ぶと、別のリストとして増えます。'));
+  if (plan.fillable) {
+    const fill = $('archive-fill'); fill.hidden = false;
+    fill.querySelector('p').textContent = `このPCにある曲で、まだない動画・音声${plan.fillable}件も一緒に取り込みます。`;
+    fill.querySelector('button').onclick = () => PerformModal(() => commit([], true), true);
+  }
   cancelModal = () => api.cancelImport(plan.id);
   destination = window.FavecusParentPicker($('archive-parent'), state, { selected: null, label: 'リスト名で検索', ...PickerThumbOptions($('archive-parent')) });
   const summary = () => {
-    const value = tree.Selection(incoming, [...selected]);
+    const value = tree.Selection(incoming, [...selected], plan.playlists.filter(p => p.identical).map(p => p.id));
     $('archive-selection-summary').textContent = `${value.playlists.length - value.ancestorIds.length}個を選択中${value.ancestorIds.length ? `（ほかに${value.ancestorIds.length}個は、名前だけ取り込みます）` : ''}`;
   };
   const render = () => {
     $('archive-lists').replaceChildren();
     picker = window.FavecusTreeView($('archive-lists'), incoming, { selected, expanded, checkboxes: true, selectChildren: true, query: $('archive-search').value,
-      count: p => `${p.count}曲${p.downloaded ? `（保存済み${p.downloaded}件）` : ''}${p.sameName ? '　同じ名前あり' : ''}`, onChange: summary }); summary();
+      count: p => `${p.count}曲${p.downloaded ? `（保存済み${p.downloaded}件）` : ''}${p.identical ? '　もうあります' : p.sameName ? '　同じ名前あり' : ''}`, onChange: summary }); summary();
   };
   $('archive-search').oninput = render;
-  $('archive-select-all').onclick = () => { for (const p of plan.playlists) selected.add(p.id); render(); };
+  $('archive-select-all').onclick = () => { for (const id of fresh) selected.add(id); render(); };
   $('archive-select-none').onclick = () => { selected.clear(); render(); };
-  $('archive-import-all').onclick = () => PerformModal(() => commit(plan.playlists.map(p => p.id)), true);
+  $('archive-import-all').onclick = () => PerformModal(() => {
+    if (!fresh.length && !plan.fillable) throw new Error('同じ内容のリストがもうあります。新しく取り込むものはありません。');
+    return commit(fresh, !fresh.length);
+  }, true);
   render();
 }

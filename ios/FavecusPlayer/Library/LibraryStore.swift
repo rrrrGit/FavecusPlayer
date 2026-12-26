@@ -517,6 +517,15 @@ final class LibraryStore: ObservableObject {
         onChange?(bySync)
     }
 
+    /// ローカル曲のファイルだけが増えたとき（ライブラリは変わらない）、一覧と再生の対象へ反映する。
+    func refreshMedia() {
+        let next = Self.listMedia(mediaDirectory)
+        guard mediaFiles != next else { return }
+        mediaFiles = next
+        let unchanged = document
+        document = unchanged // 再生中のキューにも、再生できるようになった曲を入れる（監視している側へ知らせる）
+    }
+
     nonisolated static func listMedia(_ directory: URL) -> Set<String> {
         Set(((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).filter { !$0.hasPrefix(".") })
     }

@@ -7,6 +7,7 @@ struct LibraryRootView: View {
     @ObservedObject var store: LibraryStore
     let importer: ImportCoordinator?
     let exporter: ExportCoordinator?
+    let receiver: LanReceiver?
     let player: PlaybackEngine?
     let sync: SyncCoordinator?
     let bilibili: BilibiliAccount?
@@ -20,6 +21,7 @@ struct LibraryRootView: View {
         case alarmDemo(AlarmDemoMode)
         case bilibiliLogin
         case importZip
+        case receiveFromPC
         case sharedAdd(SharedAddRequest)
         case library(LibrarySheet)
 
@@ -28,6 +30,7 @@ struct LibraryRootView: View {
             case .alarmDemo(let mode): return "alarmDemo-\(mode.rawValue)"
             case .bilibiliLogin: return "bilibiliLogin"
             case .importZip: return "importZip"
+            case .receiveFromPC: return "receiveFromPC"
             case .sharedAdd(let req): return "sharedAdd-\(req.id.uuidString)"
             case .library(let sheet): return "library-\(sheet.id.uuidString)"
             }
@@ -44,6 +47,7 @@ struct LibraryRootView: View {
     @State private var showPicker = false
     @State private var activeModal: ActiveModal?
     @State private var pendingImport = false
+    @State private var pendingReceive = false
     @State private var pendingSharedAdd: SharedAddRequest?
     @State private var waitingForModalDismissal = false
     @State private var initialLoadDone = false
@@ -83,12 +87,14 @@ struct LibraryRootView: View {
                         services: services,
                         importer: importer,
                         exporter: exporter,
+                        receiver: receiver,
                         sync: sync,
                         bilibili: bilibili,
                         path: $settingsPath,
                         showPlayer: $showPlayer,
                         openPicker: { showPicker = true },
-                        openLogin: { activeModal = .bilibiliLogin }
+                        openLogin: { activeModal = .bilibiliLogin },
+                        openReceiver: { activeModal = .receiveFromPC }
                     )
                     .tabItem { Label("設定", systemImage: "gearshape.fill") }
                     .tag(3)
@@ -113,6 +119,9 @@ struct LibraryRootView: View {
             await downloads?.refreshKeys(entries: initialEntries)
             downloads?.refreshThumbnails(entries: initialEntries, mediaDirectory: store.mediaDirectory)
             await onLibraryLoaded()
+            #if DEBUG
+            if let raw = UserDefaults.standard.string(forKey: "FavecusDemoLan"), let receiver { receiver.showDemo(raw); activeModal = .receiveFromPC }
+            #endif
             await sync?.start() // 同期が有効なら、状態を読み込んで同期を始める
             // 画面確認用（シミュレーターのスクリーンショット）：起動引数で、タブ・階層・再生画面を指定する。通常の起動では何もしない。
             #if DEBUG
@@ -165,6 +174,13 @@ struct LibraryRootView: View {
                 requestSharedAddPresentation(rawText: rawText)
                 return
             }
+            // PC版の画面のQRコード（標準のカメラで読み取る）
+            if LanLink.isPair(url) {
+                guard let receiver else { return }
+                receiver.open(url)
+                requestReceivePresentation()
+                return
+            }
             // 「このアプリで開く」で渡されたZIP（ファイルアプリ・共有シート）。
             guard let importer, url.isFileURL, url.pathExtension.lowercased() == "zip" else { return }
             importer.begin(url: url)
@@ -200,6 +216,8 @@ struct LibraryRootView: View {
             if let bilibili { BilibiliLoginSheet(account: bilibili) }
         case .importZip:
             if let importer { ImportSheet(coordinator: importer) }
+        case .receiveFromPC:
+            if let receiver { LanSheet(receiver: receiver, store: store) }
         case .sharedAdd(let request):
             SharedAddSheet(store: store, services: services, text: request.rawText)
         case .library(let sheet):
@@ -224,25 +242,30 @@ extension LibraryRootView {
     private func requestImportPresentation() {
         if case .importZip = activeModal { return }
         pendingImport = true
+        pendingReceive = false
         pendingSharedAdd = nil
-        Popup.close { dismissOtherModals(keepImport: true, keepSharedAdd: false) }
+        Popup.close { dismissOtherModals(keeping: .importZip) }
+    }
+
+    private func requestReceivePresentation() {
+        if case .receiveFromPC = activeModal { return } // 開いているシートの中身が切り替わる
+        pendingReceive = true
+        pendingImport = false
+        pendingSharedAdd = nil
+        Popup.close { dismissOtherModals(keeping: .receiveFromPC) }
     }
 
     private func requestSharedAddPresentation(rawText: String) {
         pendingSharedAdd = SharedAddRequest(rawText: rawText)
         pendingImport = false
-        Popup.close { dismissOtherModals(keepImport: false, keepSharedAdd: false) }
+        pendingReceive = false
+        Popup.close { dismissOtherModals() }
     }
 
-    private func dismissOtherModals(keepImport: Bool, keepSharedAdd: Bool) {
+    /// いま開いているシートを、keeping を除いて閉じる。
+    private func dismissOtherModals(keeping kept: ActiveModal? = nil) {
         // シートのアニメーションが終わるまで、次の表示はonDismissに任せる。
-        let shouldDismissActive: Bool
-        switch activeModal {
-        case .none: shouldDismissActive = false
-        case .importZip: shouldDismissActive = !keepImport
-        case .sharedAdd: shouldDismissActive = !keepSharedAdd
-        default: shouldDismissActive = true
-        }
+        let shouldDismissActive = activeModal != nil && activeModal != kept
         let dismissingSheet = shouldDismissActive || showPlayer
         waitingForModalDismissal = waitingForModalDismissal || dismissingSheet
         if shouldDismissActive { activeModal = nil }
@@ -261,6 +284,11 @@ extension LibraryRootView {
         if pendingImport {
             pendingImport = false
             activeModal = .importZip
+            return
+        }
+        if pendingReceive, store.state == .ready {
+            pendingReceive = false
+            activeModal = .receiveFromPC
             return
         }
         if let request = pendingSharedAdd, store.state == .ready {

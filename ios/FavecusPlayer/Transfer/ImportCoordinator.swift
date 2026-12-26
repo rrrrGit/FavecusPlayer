@@ -56,7 +56,7 @@ final class ImportCoordinator: ObservableObject {
                 let local = try await Self.makeLocalCopy(of: url)
                 guard mine == generation else { try? FileManager.default.removeItem(at: local.deletingLastPathComponent()); return }
                 localCopy = local
-                let plan = try await service.prepare(url: local, libraryText: store.currentText)
+                let plan = try await service.prepare(url: local, libraryText: store.currentText, existing: store.mediaFiles)
                 guard mine == generation else { return } // 閉じられた・取って代わられた
                 phase = .choosing(plan)
             } catch {
@@ -67,16 +67,10 @@ final class ImportCoordinator: ObservableObject {
         }
     }
 
-    /// リストは取り込まず、同梱の保存済みの動画・音声だけを、この端末のライブラリの曲の分、取り込む（同じ構成のリストがすでにあるときなど）。
-    func importMediaOnly() async {
-        guard case .choosing(let plan) = phase, let importer = downloadImporter, !plan.downloads.isEmpty else { return }
-        phase = .importing
-        let entries = store.document?.playlists.flatMap(\.entries) ?? []
-        let result = await importer(plan.url, plan.downloads, entries)
-        phase = .done(ImportOutcome(imported: 0, downloaded: result.imported, downloadsFailed: result.failed, missing: 0, omitted: 0, copied: 0))
-        endAccess()
-    }
+    /// リストは取り込まず、同梱の動画・音声だけを、この端末のライブラリの曲の分、取り込む（同じ構成のリストがすでにあるときなど）。
+    func importMediaOnly() async { await commit(ids: []) }
 
+    /// 選んだリストを取り込む。すでにある曲で動画・音声がないものには、あわせて入れる。ids が空のときは、リストを増やさない。
     func commit(ids: [String]) async {
         guard case .choosing(let plan) = phase else { return }
         phase = .importing
@@ -94,15 +88,18 @@ final class ImportCoordinator: ObservableObject {
             try store.prepareMediaDirectory()
             let base = store.currentText
             let built = try await service.build(plan: plan, ids: ids, parentId: nil, libraryText: base, mediaDirectory: store.mediaDirectory)
-            do { try await store.replaceLibrary(expecting: base, with: built.newText) }
-            catch { service.rollback(built.published); throw error }
+            if ids.isEmpty { store.refreshMedia() }
+            else {
+                do { try await store.replaceLibrary(expecting: base, with: built.newText) }
+                catch { service.rollback(built.published); store.refreshMedia(); throw error } // 消したファイルを「ある」と表示し続けない
+            }
             var outcome = built.outcome
             // 保存済みの動画・音声：ライブラリへ入れたあとに、取り込んだ曲（と、すでにあって保存のない曲）の分だけを取り込む
             if !plan.downloads.isEmpty, let importer = downloadImporter {
                 let entries = store.document?.playlists.flatMap(\.entries) ?? []
                 let result = await importer(plan.url, plan.downloads, entries)
                 outcome.downloaded = result.imported
-                outcome.downloadsFailed = result.failed
+                outcome.downloadsFailed += result.failed
             }
             phase = .done(outcome)
         } catch {

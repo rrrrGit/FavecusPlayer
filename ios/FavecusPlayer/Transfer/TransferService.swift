@@ -50,6 +50,8 @@ struct ImportPlan {
     let identicalIds: Set<String>
     /// 同梱された保存済みメディア（動画・音声）。
     let downloads: [ImportDownload]
+    /// この端末の「ファイルのない曲」のうち、同梱のファイルを入れられるものの数。
+    var fillable = 0
 }
 
 struct ImportOutcome: Equatable {
@@ -58,12 +60,15 @@ struct ImportOutcome: Equatable {
     /// 取り込んだ保存済みメディア（動画・音声）の数と、取り込めなかった数。
     var downloaded = 0
     var downloadsFailed = 0
+    /// 「ファイルのない曲」に、同梱のファイルを入れた数。
+    var filled = 0
     var missing: Int
     var omitted: Int
     var copied: Int
 }
 
 struct ImportBuilt {
+    /// 書き換えたあとのライブラリ（リストを増やさないときは、元のまま）。
     let newText: String
     let outcome: ImportOutcome
     let published: [URL]
@@ -82,6 +87,7 @@ final class TransferService: @unchecked Sendable {
         var lists: [ImportList]?
         var rootPlaylistIds: [String]?
         var identicalIds: [String]?
+        var fillable: Int?
     }
 
     private struct ImportFile: Decodable {
@@ -97,6 +103,8 @@ final class TransferService: @unchecked Sendable {
         var missing: Int?
         var omitted: Int?
         var files: [ImportFile]?
+        /// 「ファイルのない曲」に入れるもの（ライブラリは変わらない）。
+        var fills: [ImportFile]?
     }
 
     /// 不正なUTF-8は置き換えずに拒否する（Windows版のReadJSONと同じ）。
@@ -113,8 +121,8 @@ final class TransferService: @unchecked Sendable {
 
     // MARK: 取り込み候補の読み取り
 
-    /// libraryText：いまの端末のライブラリ（すでに同じ構成のリストを見つけるために、共通JSへ渡す）。
-    func prepare(url: URL, libraryText: String? = nil) async throws -> ImportPlan {
+    /// libraryText：いまの端末のライブラリ（すでに同じ構成のリストを見つけるために、共通JSへ渡す）。existing：端末にあるローカル曲のファイル名。
+    func prepare(url: URL, libraryText: String? = nil, existing: Set<String> = []) async throws -> ImportPlan {
         let core = self.core
         return try await Task.detached {
             let zip = try ZipArchive(source: try FileSource(url: url))
@@ -128,7 +136,7 @@ final class TransferService: @unchecked Sendable {
             var records: [String] = []
             for name in inner.names where name != "identity.json" { records.append(try TransferService.text(try inner.data(name, limit: TransferService.innerLimit))) }
             var request: [String: Any] = ["identity": identity, "records": records, "innerNames": inner.names, "outerNames": zip.names]
-            if let libraryText { request["text"] = libraryText }
+            if let libraryText { request["text"] = libraryText; request["existing"] = Array(existing) }
             let response = try core.call("TransferPrepare", try TransferService.json(request))
             let decoded = try JSONDecoder().decode(PrepareResponse.self, from: Data(response.utf8))
             if let message = decoded.error { throw TransferError.message(message) }
@@ -138,12 +146,13 @@ final class TransferService: @unchecked Sendable {
             }
             let downloads = try TransferService.readDownloads(zip)
             let ignored = zip.names.filter { $0 != "playlists.fvpa" && !$0.hasPrefix("media/") && !($0.hasPrefix("downloads/media/") || $0 == "downloads/catalog.json") }.count
-            return ImportPlan(url: url, mode: mode, lists: lists, rootPlaylistIds: roots, plan: plan, ignoredEntries: ignored, identicalIds: Set(decoded.identicalIds ?? []), downloads: downloads)
+            return ImportPlan(url: url, mode: mode, lists: lists, rootPlaylistIds: roots, plan: plan, ignoredEntries: ignored, identicalIds: Set(decoded.identicalIds ?? []), downloads: downloads, fillable: decoded.fillable ?? 0)
         }.value
     }
 
     // MARK: 取り込みの組み立て（展開 → 公開）。ライブラリの書き換えは呼び出し側（LibraryStore）が最後に行う。
 
+    /// ids が空のときは、リストを増やさず、この端末の「ファイルのない曲」にファイルを入れるだけにする。
     func build(plan: ImportPlan, ids: [String], parentId: String?, libraryText: String, mediaDirectory: URL) async throws -> ImportBuilt {
         let core = self.core
         return try await Task.detached {
@@ -151,13 +160,15 @@ final class TransferService: @unchecked Sendable {
             let available = zip.names.filter { $0.hasPrefix("media/") }.map { String($0.dropFirst(6)) }
             let idCount = plan.lists.reduce(0) { $0 + $1.count } * 3 + plan.lists.count * 3 + 64
             var request: [String: Any] = ["text": libraryText, "plan": plan.plan, "ids": ids, "available": available,
+                                          "existing": Array(LibraryStore.listMedia(mediaDirectory)), "fillOnly": ids.isEmpty,
                                           "newIds": (0..<idCount).map { _ in UUID().uuidString.lowercased() }, "now": LibraryStore.now()]
             if let parentId { request["parentId"] = parentId }
             let response = try core.call("TransferImport", try TransferService.json(request))
             let decoded = try JSONDecoder().decode(ImportResponse.self, from: Data(response.utf8))
             if let message = decoded.error { throw TransferError.message(message) }
             guard let text = decoded.text, let files = decoded.files else { throw TransferError.message("取り込み結果を読み取れません。") }
-            for file in files where file.to != URL(fileURLWithPath: file.to).lastPathComponent || file.to.hasPrefix(".") {
+            let fills = decoded.fills ?? []
+            for file in files + fills where file.to != URL(fileURLWithPath: file.to).lastPathComponent || file.to.hasPrefix(".") {
                 throw TransferError.message("保存先の名前が正しくありません。")
             }
             let manager = FileManager.default
@@ -166,19 +177,39 @@ final class TransferService: @unchecked Sendable {
             try manager.createDirectory(at: staging, withIntermediateDirectories: false)
             defer { try? manager.removeItem(at: staging) } // 自分で作ったステージングだけを消す
             var published: [URL] = []
+            var filled = 0, unreadable = 0
             do {
-                for file in files { try zip.extract("media/\(file.from)", to: staging.appendingPathComponent(file.to)) }
+                // 同じファイルを複数の曲へ入れるときは、取り出すのは1回にする
+                var extracted: [String: URL] = [:]
+                func take(_ file: ImportFile) throws {
+                    let staged = staging.appendingPathComponent(file.to)
+                    if let source = extracted[file.from] { try manager.copyItem(at: source, to: staged) }
+                    else { try zip.extract("media/\(file.from)", to: staged); extracted[file.from] = staged }
+                }
+                for file in files { try take(file) }
+                // 選んだリストとは別の曲なので、壊れていて読めないものは飛ばして数える（空き容量不足などは、全体を止める）
+                var readable: [ImportFile] = []
+                for file in fills {
+                    do { try take(file); readable.append(file) } catch ZipError.checksum { unreadable += 1 }
+                }
                 for file in files {
                     let destination = mediaDirectory.appendingPathComponent(file.to)
                     guard !manager.fileExists(atPath: destination.path) else { throw TransferError.message("保存先に同じ名前のファイルがあります。") }
                     try manager.moveItem(at: staging.appendingPathComponent(file.to), to: destination)
                     published.append(destination)
                 }
+                for file in readable {
+                    let destination = mediaDirectory.appendingPathComponent(file.to)
+                    if manager.fileExists(atPath: destination.path) { continue } // 取り出している間に置かれたファイルは、そのまま使う
+                    try manager.moveItem(at: staging.appendingPathComponent(file.to), to: destination)
+                    published.append(destination)
+                    filled += 1
+                }
             } catch {
                 for url in published { try? manager.removeItem(at: url) } // 公開済みの自分のファイルだけ戻す
                 throw error
             }
-            return ImportBuilt(newText: text, outcome: ImportOutcome(imported: decoded.imported ?? 0, skippedIdentical: decoded.skippedIdentical ?? 0, missing: decoded.missing ?? 0, omitted: decoded.omitted ?? 0, copied: files.count), published: published)
+            return ImportBuilt(newText: text, outcome: ImportOutcome(imported: decoded.imported ?? 0, skippedIdentical: decoded.skippedIdentical ?? 0, downloadsFailed: unreadable, filled: filled, missing: decoded.missing ?? 0, omitted: decoded.omitted ?? 0, copied: files.count), published: published)
         }.value
     }
 

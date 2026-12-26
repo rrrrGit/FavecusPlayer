@@ -243,8 +243,21 @@ extension DownloadService {
     func importDownloaded(from zipURL: URL, records: [ImportDownload], entries: [EntryItem]) async -> (imported: Int, failed: Int) {
         guard started else { return (0, records.count) }
         // 取り込み中に .onChange(of: store.document) の別 refreshKeys が世代を進めても、ここで計算したキー自体を直接照合に使う。
-        let computed = await refreshKeys(entries: entries)
-        let wanted = Set(computed.values)
+        let wanted = await missing(records: records, keys: Set(await refreshKeys(entries: entries).values))
+        guard let archive = try? await Task.detached(operation: { try ZipArchive(source: try FileSource(url: zipURL)) }).value else { return (0, records.count) }
+        nonisolated(unsafe) let sharedArchive = archive
+        var imported = 0, failed = 0
+        for (record, key) in wanted {
+            let media = record.media
+            do {
+                if try await adopt(record, key: key, take: { staged in try await Task.detached { try sharedArchive.extract(media, to: staged) }.value }) { imported += 1 }
+            } catch { failed += 1 }
+        }
+        return (imported, failed)
+    }
+
+    /// 届けられる動画・音声のうち、keys の曲のもので、まだ保存していないもの（曲のキーつき。順番は records のまま）。
+    func missing(records: [ImportDownload], keys wanted: Set<String>) async -> [(record: ImportDownload, key: String)] {
         var allURLs: [String] = []
         var candidateIndices: [[Int]] = []
         for record in records {
@@ -257,49 +270,49 @@ extension DownloadService {
             candidateIndices.append(indices)
         }
         let resolvedKeys = await mediaKeys(forURLs: allURLs)
-        var imported = 0, failed = 0
-        let archive: ZipArchive
-        do {
-            archive = try await Task.detached { try ZipArchive(source: try FileSource(url: zipURL)) }.value
-        } catch {
-            return (0, records.count)
+        return zip(records, candidateIndices).compactMap { record, indices in
+            guard let key = indices.compactMap({ resolvedKeys[$0] }).first(where: { wanted.contains($0) }), !covered(key: key, kind: record.kind) else { return nil }
+            return (record, key)
         }
-        nonisolated(unsafe) let sharedArchive = archive
-        for (record, indices) in zip(records, candidateIndices) {
-            guard let key = indices.compactMap({ resolvedKeys[$0] }).first(where: { wanted.contains($0) }) else { continue }
-            if covered(key: key, kind: record.kind) { continue }
-            let staging = directory.appendingPathComponent(".dl-import-" + UUID().uuidString, isDirectory: true)
-            defer { try? FileManager.default.removeItem(at: staging) }
-            do {
-                try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
-                try Self.ensureSpace(for: record.bytes, at: directory)
-                let name = UUID().uuidString.lowercased() + (record.kind == "video" ? ".mp4" : ".m4a")
-                let staged = staging.appendingPathComponent(name)
-                let media = record.media
-                try await Task.detached {
-                    try sharedArchive.extract(media, to: staged)
-                }.value
-                let duration = try await MediaProcessor.validate(file: staged, needsVideo: record.kind == "video", expectedDuration: record.duration)
-                let meanDb = await VolumeLeveling.meanDb(of: staged)
-                // 取り出している間に、同じ曲の保存が始まった・終わった場合は、重ねて記録しない
-                if covered(key: key, kind: record.kind) { continue }
-                let destination = directory.appendingPathComponent(name)
-                try FileManager.default.moveItem(at: staged, to: destination)
-                if let meanDb { LoudnessCache.shared.store(destination, meanDb: meanDb) }
-                var saved = DeviceMediaRecord(key: key, kind: record.kind, state: .completed)
-                saved.fileName = name
-                saved.quality = record.height
-                saved.duration = duration
-                saved.bytes = record.bytes
-                if record.kind == "video" { saved.codec = await MediaProcessor.videoCodec(of: destination) }
-                if record.kind == "video", let artwork {
-                    let length = record.duration
-                    enqueueArtworkPost { await artwork.prepareForDownloadedVideo(file: destination, key: key, duration: length) }
-                }
-                if await save(saved) { imported += 1 } else { try? FileManager.default.removeItem(at: destination); failed += 1 }
-            } catch { failed += 1 }
+    }
+
+    /// 届いた1件を確かめて、保存済みにする。take は、渡された場所（まだない）へ実体を置く。すでに保存があれば、何もせず false を返す。
+    func adopt(_ record: ImportDownload, key: String, take: (URL) async throws -> Void) async throws -> Bool {
+        if covered(key: key, kind: record.kind) { return false }
+        let staging = directory.appendingPathComponent(".dl-import-" + UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        try Self.ensureSpace(for: record.bytes, at: directory)
+        let name = UUID().uuidString.lowercased() + (record.kind == "video" ? ".mp4" : ".m4a")
+        let staged = staging.appendingPathComponent(name)
+        try await take(staged)
+        let duration: Double
+        do { duration = try await MediaProcessor.validate(file: staged, needsVideo: record.kind == "video", expectedDuration: record.duration) }
+        catch {
+            try Task.checkCancellation()
+            throw UnplayableMedia(description: ErrorText.safe(error))
         }
-        return (imported, failed)
+        let meanDb = await VolumeLeveling.meanDb(of: staged)
+        // 取り出している間に、同じ曲の保存が始まった・終わった場合は、重ねて記録しない
+        if covered(key: key, kind: record.kind) { return false }
+        let destination = directory.appendingPathComponent(name)
+        try FileManager.default.moveItem(at: staged, to: destination)
+        if let meanDb { LoudnessCache.shared.store(destination, meanDb: meanDb) }
+        var saved = DeviceMediaRecord(key: key, kind: record.kind, state: .completed)
+        saved.fileName = name
+        saved.quality = record.height
+        saved.duration = duration
+        saved.bytes = record.bytes
+        if record.kind == "video" { saved.codec = await MediaProcessor.videoCodec(of: destination) }
+        if record.kind == "video", let artwork {
+            let length = record.duration
+            enqueueArtworkPost { await artwork.prepareForDownloadedVideo(file: destination, key: key, duration: length) }
+        }
+        guard await save(saved) else {
+            try? FileManager.default.removeItem(at: destination)
+            throw DownloadError.message("保存の記録を書き込めませんでした。")
+        }
+        return true
     }
 
     /// 一覧の曲のキーを、共通JSで1回にまとめて求める。
@@ -412,3 +425,6 @@ extension DownloadService {
         }
     }
 }
+
+/// 届いたファイルが、この端末で再生できない（容量不足など、端末の側の失敗とは分ける）。
+struct UnplayableMedia: Error, CustomStringConvertible { let description: String }

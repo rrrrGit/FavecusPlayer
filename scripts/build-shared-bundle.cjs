@@ -155,6 +155,7 @@ ${parts.join(',\n')}
     SyncVerifyCode: function (json) { return runner().SyncVerifyCode(json); },
     TransferPrepare: function (json) { return runner().TransferPrepare(json); },
     TransferImport: function (json) { return runner().TransferImport(json); },
+    TransferFills: function (json) { return runner().TransferFills(json); },
     TransferExport: function (json) { return runner().TransferExport(json); }
   };
 })(globalThis);

@@ -126,7 +126,7 @@ function ViewSettings() {
 }
 const VIEW_LABELS = {
   sort: { manual: '手動', title: '曲名', 'count-desc': '多く聴いた順', 'count-asc': '聴いていない順', 'added-desc': '追加が新しい順', 'added-asc': '追加が古い順', 'duration-desc': '長い順', 'duration-asc': '短い順', 'favorite-first': 'お気に入りを先に' },
-  favorite: { any: 'すべて', on: 'お気に入りだけ', off: 'それ以外' }, saved: { any: 'すべて', saved: '保存済み', unsaved: '未保存', audio: '音声', video: '動画' }, source: { any: 'すべて', bilibili: 'bilibili', local: 'PCのファイル' }, played: { any: 'すべて', played: '聴いた曲', unplayed: 'まだの曲' }
+  favorite: { any: 'すべて', on: 'お気に入りだけ', off: 'それ以外' }, saved: { any: 'すべて', saved: '保存済み', unsaved: '未保存', audio: '音声', video: '動画' }, source: { any: 'すべて', bilibili: 'bilibili', local: 'ローカル' }, played: { any: 'すべて', played: '聴いた曲', unplayed: 'まだの曲' }
 };
 function PlayEntry(entry) {
   const selected = allListsView ? PlaybackEntries().find(e => e.id === entry.id || (entry.type === 'local' ? e.fileName === entry.fileName : e.url === entry.url)) : entry;
@@ -172,11 +172,14 @@ if (typeof IntersectionObserver !== 'undefined') {
     }
   }, { root: $('entries'), rootMargin: '900px 0px' });
 }
+let entriesScope = null; // いま曲の一覧に出しているリスト
 function RenderEntries() {
   queueDrag?.Cancel(); fillObserver?.disconnect(); pendingRows.clear();
   const filter = $('filter').value.toLowerCase().trim(), items = allListsView ? [] : DisplayRows(filter);
   listArtwork?.Reset(); listArtwork?.SetEnabled(foreground); durationObserver?.disconnect(); durationQueue.clear();
-  const list = $('entries'), scrollTop = list.scrollTop; list.replaceChildren(); entryRows.clear(); playlistRows.clear(); playlistExpandButtons.clear(); highlightedRow = null;
+  // 別のリストを開いたときは先頭から。同じリストの描き直しでは、見ていた位置のまま。
+  const list = $('entries'), scope = allListsView ? null : ViewScope(), scrollTop = scope === entriesScope ? list.scrollTop : 0; entriesScope = scope;
+  list.replaceChildren(); entryRows.clear(); playlistRows.clear(); playlistExpandButtons.clear(); highlightedRow = null;
   if (allListsView) return;
   if (!items.length) {
     const empty = Element('div', 'empty-list'); empty.append(Element('span', '', filter ? '見つかりませんでした。' : '曲がありません。')); if (!filter) empty.append(Button('URLから追加', 'button secondary', () => AddURL())); list.append(empty);
@@ -242,7 +245,7 @@ function RenderEntries() {
 }
 async function OpenPlaylist(id) {
   const result = await api.action({ type: 'select', playlistId: id });
-  state = result; allListsView = false; $('filter').value = ''; tree.ExpandTo(state, id, expandedLists); Render();
+  state = result; allListsView = false; $('filter').value = ''; ExpandToOpened(id); Render();
 }
 function RenderHome() {
   searchArtwork?.Reset(); searchArtwork?.SetEnabled(false); homeArtwork?.Reset(); homeArtwork?.SetEnabled(false); homeSearchBadges.clear();
@@ -301,10 +304,28 @@ function RenderHomeSearch() {
   box.append(results, pager); box.querySelector('h1').tabIndex = -1; box.scrollTop = scrollTop;
   searchArtwork?.SetEnabled(foreground && !$('modal').open);
 }
+// 開いたリストが左の一覧で見えていなければ、一番上に出す。見えているときと、左の一覧から選んだときは、動かさない。
+// 動かすのはリストを開いたときの1回だけ。親が閉じていて行がないときも済みにする（あとの描き直しで、不意に動かさない）。
+let revealedList = null, pickedInTree = 0; // pickedInTree：左の一覧から選んで、切り替わるのを待っている数
+function RevealActiveList() {
+  const id = allListsView ? null : state.activePlaylistId, box = $('playlists');
+  if (id === revealedList) return;
+  revealedList = id; if (!id || pickedInTree) return;
+  const rows = [...box.querySelectorAll('.tree-row.selected')]; if (!rows.length) return;
+  const view = box.getBoundingClientRect(), place = row => row.getBoundingClientRect();
+  if (!rows.some(row => place(row).top >= view.top - 1 && place(row).bottom <= view.bottom + 1)) box.scrollTop += place(rows[0]).top - view.top;
+}
+// 開いたリストの親を左の一覧で開き、次の描画で見える位置に出す。
+function ExpandToOpened(id) { tree.ExpandTo(state, id, expandedLists); if (revealedList === id) revealedList = null; }
+async function PickInTree(id) {
+  allListsView = false; $('filter').value = ''; pickedInTree++;
+  try { await Action({ type: 'select', playlistId: id }); } finally { pickedInTree--; }
+}
 function Render() {
   if (!state) return;
   document.body.style.setProperty('--sidebar-width', `${state.settings.sidebarWidth || 218}px`);
-  window.FavecusTreeView($('playlists'), state, { expanded: expandedLists, activeId: allListsView ? null : state.activePlaylistId, drag: playlistDrag, onSelect: id => { allListsView = false; $('filter').value = ''; return Run(() => Action({ type: 'select', playlistId: id })); }, onDrop: !state.settings.playlistSort || state.settings.playlistSort === 'manual' ? DropPlaylist : null });
+  window.FavecusTreeView($('playlists'), state, { expanded: expandedLists, activeId: allListsView ? null : state.activePlaylistId, drag: playlistDrag, onSelect: id => Run(() => PickInTree(id)), onDrop: !state.settings.playlistSort || state.settings.playlistSort === 'manual' ? DropPlaylist : null });
+  RevealActiveList();
   const totalEntries = state.playlists.reduce((n, p) => n + p.entries.length, 0);
   $('all-count').textContent = `${totalEntries}曲`;
   $('all-count').title = `${state.playlists.length}リスト`;

@@ -214,9 +214,12 @@ class Thumbnails {
   constructor(account, fetch, executable, media, options = {}) {
     this.account = account; this.fetch = fetch; this.executable = executable; this.media = media;
     this.cache = new Map(); this.pending = new Map(); this.previews = new Map(); this.resize = options.resize; this.now = options.now || Date.now;
-    this.picker = options.picker || null; this.picks = options.picks || null; this.extract = options.extract || ((file, seconds, crop) => SceneImage(this.executable, file, seconds, { crop }));
+    this.picker = options.picker || null; this.picks = options.picks || null; this.own = options.own || null; // own：自分で選んだ画像（song-covers.cjs）
+    this.extract = options.extract || ((file, seconds, crop) => SceneImage(this.executable, file, seconds, { crop }));
     this.concurrency = Math.max(1, Number(options.concurrency) || 5);
   }
+  // 自分で選んだ画像がある曲は、画像を替えるたびに別のキーにする（前の画像や、取得の途中の画像と混ざらない）。
+  KeyOf(entry) { const stamp = this.own?.Stamp(entry); return stamp === undefined ? ImageKey(entry) : `${ImageKey(entry)}|own:${stamp}`; }
   // 画像キャッシュは1曲1系統のみ保持する（枠への収め方は表示側で決める）。
   PreviewFromData(cacheKey, data) {
     if (!cacheKey || !this.resize) return null;
@@ -232,7 +235,7 @@ class Thumbnails {
   }
   async GetPreview(entry, isActive = () => true) {
     if (!isActive() || !this.resize) return null;
-    const key = ImageKey(entry), cached = this.previews.get(key);
+    const key = this.KeyOf(entry), cached = this.previews.get(key);
     if (cached && cached.expires > this.now()) {
       this.previews.delete(key); this.previews.set(key, cached); return cached.image;
     }
@@ -255,11 +258,11 @@ class Thumbnails {
     return known && this.extract(file, known.seconds, known.crop);
   }
   HasCached(entry) {
-    const key = ImageKey(entry);
+    const key = this.KeyOf(entry);
     return !!key && this.cache.has(key);
   }
   async Get(entry, isActive = () => true) {
-    const key = ImageKey(entry);
+    const key = this.KeyOf(entry), own = key !== ImageKey(entry);
     for (;;) {
       if (!isActive()) return null;
       if (this.cache.has(key)) { const hit = this.cache.get(key); this.cache.delete(key); this.cache.set(key, hit); return hit; }
@@ -271,7 +274,8 @@ class Thumbnails {
       try {
         let image;
         if (entry.type === 'local') {
-          image = await this.Frame(entry).catch(() => null);
+          image = own ? this.own.Read(entry) : null;
+          if (!image) image = await this.Frame(entry).catch(() => null);
           if (!image) image = await LocalImage(this.executable, path.join(this.media, entry.fileName));
         } else {
           // オンライン曲は高画質な表紙（pic）をそのまま採用し、videoshot 通信は行わない。

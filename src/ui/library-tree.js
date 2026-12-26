@@ -163,8 +163,10 @@
     return rows;
   }
   const Parent = (data, id) => Path(data, id).at(-2)?.id || null;
-  function Selection(data, ids) {
-    const content = new Set(RawWalk(data, ids).map(p => p.id)), included = new Set(content), parents = new Map();
+  // skip：もう同じものがあるリスト。上のリストと一緒には選ばない（idsで直接選んだものは、その中のリストも含めて入れる）。
+  function Selection(data, ids, skip = []) {
+    const known = new Set(skip), open = known.size ? { playlists: data.playlists.map(p => ({ ...p, childIds: (p.childIds || []).filter(id => !known.has(id)) })) } : data;
+    const content = new Set([...RawWalk(open, ids.filter(id => !known.has(id))), ...RawWalk(data, ids.filter(id => known.has(id)))].map(p => p.id)), included = new Set(content), parents = new Map();
     for (const p of data.playlists) for (const child of p.childIds || []) {
       const owners = parents.get(child) || []; owners.push(p.id); parents.set(child, owners);
     }

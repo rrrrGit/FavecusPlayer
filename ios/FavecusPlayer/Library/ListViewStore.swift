@@ -38,7 +38,7 @@ struct EntryViewSetting: Codable, Equatable {
     }
     static func label(favorite value: String) -> String { ["any": "すべて", "on": "お気に入りだけ", "off": "それ以外"][value] ?? value }
     static func label(saved value: String) -> String { ["any": "すべて", "saved": "保存済み", "unsaved": "未保存", "audio": "音声", "video": "動画"][value] ?? value }
-    static func label(source value: String) -> String { ["any": "すべて", "bilibili": "bilibili", "local": "ファイル"][value] ?? value }
+    static func label(source value: String) -> String { ["any": "すべて", "bilibili": "bilibili", "local": "ローカル"][value] ?? value }
     static func label(played value: String) -> String { ["any": "すべて", "played": "聴いた曲", "unplayed": "まだの曲"][value] ?? value }
 }
 

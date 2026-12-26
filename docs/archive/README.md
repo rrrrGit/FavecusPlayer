@@ -1,6 +1,7 @@
 # 過去の資料
 
 - [現在の開発状況](../DEVELOPMENT-STATUS.md)
+- [v0.8.3 の開発・検証記録](DEVELOPMENT-STATUS-083.md)
 - [v0.8.2 の開発・検証記録](DEVELOPMENT-STATUS-082.md)
 - [v0.8.1 の開発・検証記録](DEVELOPMENT-STATUS-081.md)
 - [v0.8.0 の開発・検証記録](DEVELOPMENT-STATUS-080.md)

@@ -9,8 +9,10 @@ function PlanImportIdentity(existing, playlists, roots, { keyOf, createId, prese
     for (let i = 0; i < 16; i++) { const id = createId(); if (typeof id === 'string' && MEDIA_ID.test(id) && !occupied.has(id) && !reserved.has(id)) return id; }
     throw IdentityError('衝突しない取り込み用IDを生成できません。');
   };
-  const registration = id => { const next = preserveIds && !used.has(id) ? id : generate(used); used.add(next); idMap.set(id, next); return next; };
-  for (const p of lists) { p.id = registration(p.id); for (const e of p.entries) e.id = registration(e.id); }
+  const registration = (id, preserve = true) => { const next = preserveIds && preserve && !used.has(id) ? id : generate(used); used.add(next); idMap.set(id, next); return next; };
+  // リストのIDを付け直した（同じリストがもうあり、別のリストとして増やす）ときは、中の曲もすべて新しい登録にする。
+  // 元のIDを残すと、ほかの端末で元のリストにある曲（まだこの端末へ同期していない曲）が、次の同期で増やしたほうのリストへ移ってしまう。
+  for (const p of lists) { const original = p.id; p.id = registration(original); for (const e of p.entries) e.id = registration(e.id, p.id === original); }
   for (const p of lists) p.childIds = p.childIds.map(id => idMap.get(id));
   const assignments = PlanMediaIds(existing, createId, keyOf), byKey = new Map(), byId = new Map();
   for (const [e, id] of assignments) { byKey.set(keyOf(e), id); byId.set(id, keyOf(e)); }

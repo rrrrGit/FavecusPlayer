@@ -4,11 +4,14 @@ import UIKit
 // 設定の「書き出しと取り込み」と、取り込むリストを選ぶシート。
 
 struct TransferPage: View {
+    let receiver: LanReceiver?
     let exporter: ExportCoordinator?
+    let openReceiver: @MainActor () -> Void
     let openPicker: (@MainActor () -> Void)?
 
     var body: some View {
         SettingsPage("書き出しと取り込み") {
+            if let receiver { LanGroup(receiver: receiver, open: openReceiver) }
             if let exporter { ExportGroup(coordinator: exporter) }
             if let openPicker {
                 RowGroup("取り込む") {
@@ -146,13 +149,19 @@ struct ImportSheet: View {
         return rows
     }
 
-    /// 選んだリストの中にあり、いっしょに取り込まれるリスト。
+    /// 選んだリストの中にあり、いっしょに取り込まれるリスト（もう同じものがあるリストは、それか上の「もうあります」のリストを直接選んだときだけ）。規則は共通JSの Tree.Selection と同じ。
     private func included(_ plan: ImportPlan) -> Set<String> {
         let byId = Dictionary(plan.lists.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var found = Set<String>(), next = picked.flatMap { byId[$0]?.childIds ?? [] }
-        while let id = next.popLast() {
-            if found.insert(id).inserted { next += byId[id]?.childIds ?? [] }
+        var found = Set<String>()
+        func collect(_ start: Set<String>, skipping known: Set<String>) {
+            var seen = Set<String>(), next = start.flatMap { byId[$0]?.childIds ?? [] }
+            while let id = next.popLast() {
+                if !known.contains(id), seen.insert(id).inserted { next += byId[id]?.childIds ?? [] }
+            }
+            found.formUnion(seen)
         }
+        collect(picked.subtracting(plan.identicalIds), skipping: plan.identicalIds)
+        collect(picked.intersection(plan.identicalIds), skipping: [])
         return found
     }
 
@@ -183,9 +192,10 @@ struct ImportSheet: View {
         }
         // 初めは、同じ内容のリストがもうあるものを外しておく
         .onAppear { if picked.isEmpty { picked = Set(plan.rootPlaylistIds).subtracting(plan.identicalIds) } }
-        if !plan.downloads.isEmpty {
+        if !plan.downloads.isEmpty || plan.fillable > 0 {
             RowGroup {
-                Note("保存済みの動画と音声\(plan.downloads.count)件も、曲といっしょに取り込みます。")
+                if !plan.downloads.isEmpty { Note("保存済みの動画と音声\(plan.downloads.count)件も、曲といっしょに取り込みます。") }
+                if plan.fillable > 0 { Note("ファイルがない曲のうち、\(plan.fillable)曲にファイルを入れます。") }
                 Button("動画と音声だけを取り込む") { run(nil) }.buttonStyle(SmallButtonStyle(fills: true))
             }
         }
@@ -210,6 +220,7 @@ struct ImportSheet: View {
         var parts: [String] = []
         if outcome.imported > 0 { parts.append("\(outcome.imported)個のリストを取り込みました。") }
         if outcome.downloaded > 0 { parts.append("動画と音声\(outcome.downloaded)件を取り込みました。") }
+        if outcome.filled > 0 { parts.append("ファイルがなかった\(outcome.filled)曲を、再生できるようにしました。") }
         if parts.isEmpty { parts.append("新しく取り込むものはありませんでした。") }
         if outcome.skippedIdentical > 0 { parts.append("\(outcome.skippedIdentical)個のリストは、もうあるため取り込みませんでした。") }
         if outcome.downloadsFailed > 0 { parts.append("動画と音声\(outcome.downloadsFailed)件は、読み取れませんでした。") }

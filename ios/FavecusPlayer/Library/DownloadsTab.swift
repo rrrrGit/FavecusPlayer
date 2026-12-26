@@ -255,6 +255,7 @@ private struct DownloadsList: View {
                 }
             }
         } trailing: {
+            SavedMark(kind: item.record.kind == "video" ? .video : .audio)
             PopupButton { SongMenu.show(from: $0, entry: item.entry, listId: item.playlistId, library: library) } label: {
                 Image(systemName: "ellipsis").foregroundStyle(Theme.muted).frame(width: 44, height: 44).contentShape(Rectangle())
             }

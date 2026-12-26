@@ -180,7 +180,7 @@ function NewList(parentId = null, anchor = $('new-list'), onCreated = null, { ch
       try {
         await Action({ type: 'create', name: input.value, parentId, ...(onCreated ? { select: false } : {}) }); ClosePopup();
         if (onCreated) return onCreated(state.playlists.find(p => !previous.has(p.id))?.id);
-        tree.ExpandTo(state, state.activePlaylistId, expandedLists); allListsView = false; Render();
+        ExpandToOpened(state.activePlaylistId); allListsView = false; Render();
       } catch (error) { notice.textContent = error.message; notice.classList.remove('hidden'); create.disabled = false; }
     };
     input.onkeydown = event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); void submit(); } };

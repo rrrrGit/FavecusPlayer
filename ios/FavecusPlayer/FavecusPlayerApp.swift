@@ -50,7 +50,7 @@ struct FavecusPlayerApp: App {
 
     var body: some Scene {
         WindowGroup {
-            LibraryRootView(store: environment.store, importer: environment.importer, exporter: environment.exporter, player: environment.player, sync: environment.sync, bilibili: environment.bilibili, downloads: environment.downloads, artwork: environment.artwork, observer: environment.observer, onLibraryLoaded: { await environment.onLibraryLoaded() }, onDocumentChanged: { await environment.migrateAliases() })
+            LibraryRootView(store: environment.store, importer: environment.importer, exporter: environment.exporter, receiver: environment.receiver, player: environment.player, sync: environment.sync, bilibili: environment.bilibili, downloads: environment.downloads, artwork: environment.artwork, observer: environment.observer, onLibraryLoaded: { await environment.onLibraryLoaded() }, onDocumentChanged: { await environment.migrateAliases() })
                 .onChange(of: scenePhase) { phase in
                     if phase == .active {
                         Task { await environment.downloads?.resume(); await environment.alarms.resync(); await environment.playPendingAlarm(); environment.downloads?.scheduleAutoDownload(delayNanoseconds: 2_000_000_000) }
@@ -72,6 +72,7 @@ final class AppEnvironment: ObservableObject {
     let store: LibraryStore
     let importer: ImportCoordinator?
     let exporter: ExportCoordinator?
+    let receiver: LanReceiver?
     let player: PlaybackEngine?
     let sync: SyncCoordinator?
     let bilibili: BilibiliAccount?
@@ -202,6 +203,7 @@ final class AppEnvironment: ObservableObject {
             downloadService?.bindAutoDownloads(autoDownloadStore) { [weak store] in store?.document }
             artwork = artworkStore
             downloads = downloadService
+            receiver = LanReceiver(vault: KeychainVault(service: "dev.favecus.player.lan", account: "pc"), store: store, core: core, downloads: downloadService)
             if let downloadService { importer?.downloadImporter = { zip, records, entries in await downloadService.importDownloaded(from: zip, records: records, entries: entries) } }
             observer = ServicesObserver(downloads: downloadService, artwork: artworkStore)
             let favoritesStore = FavoritesStore(directory: appDataDirectory, core: core, aliasesProvider: aliasesProvider)
@@ -255,6 +257,7 @@ final class AppEnvironment: ObservableObject {
             store = LibraryStore(core: nil, directory: fallback, startupError: "起動に必要な部品を読み込めません：\(error)")
             importer = nil
             exporter = nil
+            receiver = nil
             player = nil
             sync = nil
             bilibili = nil

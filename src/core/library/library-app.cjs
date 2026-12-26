@@ -104,18 +104,28 @@ function TransferPrepare(options) {
     const prepared = Transfer.Prepare(input);
     // 端末のライブラリ（options.text）を渡されたら、すでに同じ構成のリストのIDを添える（取り込みの画面で「すでにあります」と示す）
     // 判定に失敗しても（別表記の対応が食い違うなど）、取り込みの準備そのものは止めない
-    if (typeof options.text === 'string') { try { prepared.identicalIds = Transfer.IdenticalIds(JSON.parse(options.text), prepared.plan); } catch { prepared.identicalIds = []; } }
+    if (typeof options.text === 'string') {
+      const library = JSON.parse(options.text);
+      try { prepared.identicalIds = Transfer.IdenticalIds(library, prepared.plan); } catch { prepared.identicalIds = []; }
+      // この端末の「ファイルのない曲」に入れられる数（existing：端末にある実体のファイル名）
+      if (options.existing) prepared.fillable = Transfer.PlanFill({ library, incoming: Transfer.IncomingLocals(prepared.plan), existing: options.existing }).length;
+    }
     Transfer.CheckOuterNames(prepared.plan.share, options.outerNames);
     return prepared;
   } catch (error) { return { error: String(error && error.message || error) }; }
 }
-// 選んだリストを取り込む。options：{ text（現在のライブラリ）, plan, ids, parentId, available, idsのプールはnewIds, now }
+// 選んだリストを取り込む。options：{ text（現在のライブラリ）, plan, ids, parentId, available, existing, fillOnly, idsのプールはnewIds, now }
 function TransferImport(options) {
   try {
     const library = JSON.parse(options.text), ctx = Context({ ids: options.newIds, now: options.now }, library);
-    const result = Transfer.Import({ library, plan: options.plan, ids: options.ids, parentId: options.parentId, available: options.available, skipIdentical: options.skipIdentical === true, createId: ctx.createId, cleanTitle: ctx.cleanTitle, now: ctx.now() });
-    return { text: Pretty(result.library), imported: result.imported, skippedIdentical: result.skippedIdentical, missing: result.missing, omitted: result.omitted, files: result.files, skipped: result.skipped, activePlaylistId: result.library.activePlaylistId };
+    const result = Transfer.Import({ library, plan: options.plan, ids: options.ids, parentId: options.parentId, available: options.available, existing: options.existing, fillOnly: options.fillOnly === true, skipIdentical: options.skipIdentical === true, createId: ctx.createId, cleanTitle: ctx.cleanTitle, now: ctx.now() });
+    return { text: options.fillOnly === true ? options.text : Pretty(result.library), imported: result.imported, skippedIdentical: result.skippedIdentical, missing: result.missing, omitted: result.omitted, files: result.files, fills: result.fills, skipped: result.skipped, activePlaylistId: result.library.activePlaylistId };
   } catch (error) { return { error: String(error && error.message || error) }; }
+}
+// 同じWi-Fiで受け取るとき、この端末の「ファイルのない曲」へ入れるもの。options：{ text（現在のライブラリ）, locals（PCにあるローカル曲の { id, fileName }）, existing（この端末にある実体のファイル名） }
+function TransferFills(options) {
+  try { return { fills: Transfer.PlanFill({ library: JSON.parse(options.text), incoming: options.locals, existing: options.existing }) }; }
+  catch (error) { return { error: String(error && error.message || error) }; }
 }
 // 出力の内容。options：{ text（現在のライブラリ）, mode, available }
 function TransferExport(options) {
@@ -554,4 +564,4 @@ function MediaKeys(options) {
     return { keys: (options.entries || []).map(entry => { try { return keyOf({ type: 'bilibili', url: entry.url }); } catch { return null; } }) };
   } catch (error) { return { error: String(error && error.message || error) }; }
 }
-module.exports = { MediaKeys, Open, Apply, TransferPrepare, TransferImport, TransferExport, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, QueueRun, ArrangeEntries, Search, ListSearch, SongPlaces, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerTransferKey, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop };
+module.exports = { MediaKeys, Open, Apply, TransferPrepare, TransferImport, TransferFills, TransferExport, QueueStart, QueueMove, QueueSync, QueuePeek, QueueList, QueueReorder, QueueJump, QueueJumpHistory, QueueInsert, QueueRemove, QueueClear, QueueRun, ArrangeEntries, Search, ListSearch, SongPlaces, AutoLists, PlaylistPath, LedgerOpen, LedgerCounts, LedgerStats, Audit, HistoryAdd, HistoryKeys, HistoryOpen, HistoryAddState, HistoryClear, HistoryMerge, HistorySyncState, HistoryMigrateAliases, FavoritesOpen, FavoritesSet, FavoritesMerge, FavoritesSyncState, FavoritesMigrateAliases, AutoListSettingsNormalize, LedgerIncrement, LedgerTransferKey, LedgerReset, LedgerMerge, LedgerSyncState, PlayBegin, PlayObserve, PlayStop };
