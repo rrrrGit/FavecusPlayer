@@ -177,6 +177,62 @@ enum DemoOnce {
     }
 }
 
+/// 曲の「…」の左隣に出す印。動画を保存・音声を保存・ローカルファイルは、絵と色だけで分ける（PC版の SavedState と同じ）。両方保存した曲は動画。
+struct SavedMark: View {
+    enum Kind: Equatable {
+        case video, audio, local, unsaved
+
+        /// 保存の記録とまだ照らし合わせていない曲（key が nil）は、「未保存」と決めつけず、印を出さない。
+        static func of(_ entry: EntryItem, key: String?, savedKind: String?) -> Kind? {
+            if entry.type == "local" { return .local }
+            guard key != nil else { return nil }
+            switch savedKind {
+            case "video": return .video
+            case "audio": return .audio
+            default: return .unsaved
+            }
+        }
+
+        /// 絵と色は読み上げでは伝わらないので、言葉で補う。
+        var spoken: String {
+            switch self {
+            case .video: return "動画を保存済み"
+            case .audio: return "音声を保存済み"
+            case .local: return "ローカルファイル"
+            case .unsaved: return "未保存"
+            }
+        }
+        var icon: String? {
+            switch self {
+            case .video: return "film"
+            case .audio: return "music.note"
+            case .local: return "doc"
+            case .unsaved: return nil
+            }
+        }
+        var color: Color {
+            switch self {
+            case .video: return Theme.mint
+            case .audio: return Theme.savedAudio
+            case .local: return Theme.localFile
+            case .unsaved: return Theme.muted
+            }
+        }
+    }
+
+    let kind: Kind
+
+    var body: some View {
+        Group {
+            if let icon = kind.icon { Image(systemName: icon).font(.system(size: 14, weight: .medium)).frame(width: 20) } else { Text("未保存").font(.system(size: 11)) }
+        }
+        .foregroundStyle(kind.color)
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(kind.spoken)
+    }
+}
+
 /// 曲の1行。押すと再生し、「…」で操作のポップアップ（SongMenu）を出す。再生できない曲は、薄く表示して理由を出す。
 struct SongRow: View {
     let entry: EntryItem
@@ -241,6 +297,7 @@ private struct SongRowContent: View {
         let playable = player.canPlay(entry)
         let current = player.current?.entryId == entry.id
         let status = self.status(key: key, playable: playable)
+        let saved = SavedMark.Kind.of(entry, key: key, savedKind: downloads?.savedKind(entry))
         let saving = status == "保存中" ? ["audio", "video"].first { kind in key.flatMap { downloads?.record(key: $0, kind: kind) }?.state.inProgress == true } : nil
         HStack(spacing: 10) {
             if let mark = row.mark { CheckMark(on: mark) }
@@ -271,6 +328,7 @@ private struct SongRowContent: View {
                     .font(.system(size: 12)).monospacedDigit().lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                if let saved, status == nil || saved != .unsaved { SavedMark(kind: saved).padding(.trailing, row.mark == nil ? -8 : 0) } // 「…」の枠の余白の分だけ寄せる
             }
             .contentShape(Rectangle())
             .onTapGesture(perform: tap)

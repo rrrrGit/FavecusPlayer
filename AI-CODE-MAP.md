@@ -75,6 +75,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
   - `src/core/media/scene-shots.cjs` / `scene-net.cjs` / `scene-net.json`: 動画の場面分け・鮮明さ・字幕の量・題名の切り抜き、題名ロゴ・会社ロゴ・人物の判別器（自作）と学習済みの重み（PC/iOS 共通）
   - `src/core/media/scene-scan.cjs` / `scene-worker.cjs` / `thumbnail-picker.cjs` / `scene-picks.cjs`: 動画全体（0.5 秒ごと）の走査と決定（別スレッド）とその窓口、ローカル曲で選んだ時刻の記録
   - `src/core/media/anime-face.cjs` / `lbpcascade_animeface.json` / `windows-face.cjs` / `windows-face.ps1`: アニメ・イラストの顔検出（PC/iOS 共通カスケード）、実写の顔検出（Windows 標準機能を PowerShell の補助プロセスで使用。.ps1 は ASCII のみ）
+  - `src/core/media/song-covers.cjs`: PCに追加した wav・mp3 の曲の、自分で選んだサムネイル（PC版だけ。IPC は `library:song-cover`、画面は `03-downloads.js` の `ChooseSongCover`）
   - `src/core/media/thumbnail.cjs` / `dash-frame.cjs` / `still-image.cjs`: 1 曲 1 枚キャッシュ（一覧の 16:9 の枠への収め方は `src/ui/list-artwork.js` の `ShowsWhole` と iPhone版 `Components.swift` の `PlaylistCover`）・画質の点数、保存直後のサムネイルの決定（`ImproveDownloadedThumbnail`、高画質の 1 場面の部分取得）、1 枚絵動画の 2 段階 Range 判別
   - `src/core/media/shared-cover.cjs`（共通）/ `shared-cover-store.cjs`（PC 専用）: 端末間で共有するサムネイルの決定（何ミリ秒の場面か・切り抜く範囲・規則の版）の形と優先順位、受け取った決定の保存と送る行。優先順位を変えるときは `supabase/schema.sql` の `sync_thumbnails_before` と `SharedCover.swift` も直す
   - `src/core/media/media-channel.cjs` / `media-duration.cjs` / `media-tags.cjs`: ローカルメディア配信・長さ計測・タグ読み取り
@@ -105,7 +106,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
    - `01-core.js`: 状態・`Action()`・おやすみタイマー・お気に入り・自動リスト・モーダル基本・通知（**`Action()` の同期開始を維持**）
    - `01-popup.js`: 独自のポップアップの共通部品（`OpenPopup`・`OpenMenu`・`Chips`・`Switch`・`Confirm`・`TipButton`・`DressSelects`）。同時に開くのは1つだけ。動画に重なるときは `PopupCovers()` を見て `SendBounds()` が動画を隠す
    - `02-add.js`: 曲・リスト追加、既存の曲、リストの編集（`ListMenu`）・作成（`NewList`）・並べ替え・鍵・移動
-   - `03-downloads.js`: オフライン保存表示/操作、1曲の保存（`SaveEntryPopup`）、曲のメニュー（`EntryMenu`。「•••」と右クリックで共通）、移動
+   - `03-downloads.js`: 保存の印（`SavedState` / `PaintSavedBadge`。iPhone版は `Components.swift` の `SavedMark`）と操作、1曲の保存（`SaveEntryPopup`）、曲のメニュー（`EntryMenu`。「•••」と右クリックで共通）、移動
    - `04-settings.js`: アカウント・設定・同期・各種設定画面
    - `05-bulk.js`: 複数選択・一括操作
    - `05-insights.js`: 自動リスト設定・再生の記録・重複とリンク切れ

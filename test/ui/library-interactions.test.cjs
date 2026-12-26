@@ -34,7 +34,7 @@ test('067 search results share live saved badges by exact part and preserve loca
   h.node('all-lists').onclick(); SearchHomeFor(h, '検索用'); const rows = h.node('home').querySelectorAll('.home-result'), badge = n => rows[n].querySelector('.entry-type'); assert.equal(rows.length, 3);
   h.emit('downloads', { available: [{ url: first.url, kind: 'video' }, { url: second.url, kind: 'audio' }] });
   assert.deepEqual(rows.map((_, n) => badge(n).dataset.savedKind), ['video', 'audio', 'missing']);
-  assert.deepEqual(rows.map((_, n) => badge(n).textContent), ['', '', 'ファイルなし'], '保存済みは印を出さず、知らせる必要のあるものだけを出す');
+  assert.deepEqual(rows.map((_, n) => badge(n).textContent), ['', '', 'ファイルなし'], '保存した曲は絵だけで、動画か音声かを分ける'); assert.deepEqual(rows.map((_, n) => badge(n).querySelector('use').getAttribute('href')), ['icons.svg#film', 'icons.svg#note', 'icons.svg#file']);
   h.emit('downloads', { available: [{ url: first.url, kind: 'audio' }, { url: first.url, kind: 'video' }] });
   assert.equal(badge(0).dataset.savedKind, 'both'); assert.equal(badge(1).textContent, '未保存'); assert.equal(badge(1).classList.contains('hidden'), false);
   assert.equal(h.node('home-query').value, '検索用'); assert.equal(h.node('home').querySelectorAll('.home-result')[0], rows[0]);
@@ -171,6 +171,38 @@ test('manual scrolling, dragging, modals and a late input cancel automatic movem
   h.run('dragged = null; AddURL();'); h.play(9); h.flush(); assert.equal(list.scrollTop, 123); h.run('CloseModal()');
   h.play(4); h.flush(); assert.equal(list.scrollTop, 240);
   list.scrollTop = 97; h.emit('state', h.store.Snapshot()); h.flush(); assert.equal(list.scrollTop, 97);
+});
+test('別のリストを開くと曲の一覧は先頭から始まり、同じリストの描き直しでは位置を保つ', async t => {
+  const h = await Harness(t), ids = ParentTree(h), list = h.node('entries'); list.scrollTop = 240;
+  h.emit('state', h.store.Snapshot()); assert.equal(list.scrollTop, 240);
+  await h.run(`OpenPlaylist('${ids.other}')`); assert.equal(list.scrollTop, 0);
+  await h.run(`OpenPlaylist('${h.id}')`); assert.equal(list.scrollTop, 0); list.scrollTop = 180;
+  h.node('all-lists').onclick(); await h.run(`OpenPlaylist('${h.id}')`); assert.equal(list.scrollTop, 0, 'ホームから開き直したときも先頭から');
+});
+test('左の一覧で見えていないリストを開くと一番上に出し、見えているときと左の一覧から選んだときは動かさない', async t => {
+  const h = await Harness(t), s = h.store, make = (name, parentId = null) => { s.Apply({ type: 'create', name, parentId }); return s.data.activePlaylistId; };
+  const lists = Array.from({ length: 20 }, (_, n) => make(`リスト${n + 1}`)), child = make('子のリスト', lists[17]); s.Apply({ type: 'select', playlistId: h.id }); h.emit('state', s.Snapshot());
+  const box = h.node('playlists'), rows = () => box.querySelectorAll('.tree-row'), top = id => rows().findIndex(row => row.dataset.playlistId === id) * 30; box.scrollTop = 0;
+  await h.run(`OpenPlaylist('${lists[3]}')`); assert.equal(box.scrollTop, 0, '見えているリスト');
+  await h.run(`OpenPlaylist('${lists[14]}')`); assert.equal(box.scrollTop, top(lists[14])); assert.ok(box.scrollTop > 0);
+  box.scrollTop = 60; h.emit('state', s.Snapshot()); assert.equal(box.scrollTop, 60, '描き直しでは、動かした位置のまま');
+  await h.run(`OpenPlaylist('${child}')`); assert.equal(box.scrollTop, top(child), '閉じている親の中のリストは、開いてから出す');
+  box.scrollTop = 0; await h.run(`OpenPlaylist('${lists[1]}')`); box.scrollTop = 45; // 1行目が半分だけ見えている位置
+  await rows()[1].querySelector('.tree-name').onclick(); assert.equal(s.data.activePlaylistId, lists[0]); assert.equal(box.scrollTop, 45, '左の一覧から選んだとき');
+  h.node('all-lists').onclick(); box.scrollTop = 0; await h.run(`OpenPlaylist('${lists[14]}')`); assert.equal(box.scrollTop, top(lists[14]), 'ホームへ戻ってから、もう一度開いたとき');
+});
+test('サムネイルの設定は、PCに追加したwavとmp3の曲だけに出て、設定・変更・取り外しと「元に戻す」ができる', async t => {
+  const calls = [], seen = []; let cover = null;
+  const h = await Harness(t, { api: { songCover: async (playlistId, entryId, data) => { const before = cover; cover = data; calls.push([entryId, data]); return { covers: data ? [mp3.fileName] : [], before }; } } }), s = h.store;
+  for (const name of ['曲.mp3', '曲.wav', '曲.mp4']) { const file = path.join(s.directory, name); fs.writeFileSync(file, name); await s.AddFiles([h.id], [file]); } h.emit('state', s.Snapshot());
+  const entries = s.Playlist(h.id).entries, [mp3, wav, mp4] = entries.slice(-3), items = entry => { h.run(`EntryMenu(state.playlists.find(p => p.id === '${h.id}').entries.find(e => e.id === '${entry.id}'))`); const found = h.document.querySelectorAll('.popup .popup-item').map(n => n.textContent).filter(text => text.includes('サムネイル')); h.run('ClosePopup()'); return found; };
+  for (const entry of [mp3, wav]) assert.equal(items(entry).length, 1); assert.match(items(mp3)[0], /サムネイルを設定/);
+  for (const entry of [mp4, entries[0]]) assert.deepEqual(items(entry), []);
+  h.run(`CoverFromFile = async file => 'data:' + file.name; var picked = state.playlists.find(p => p.id === '${h.id}').entries.find(e => e.id === '${mp3.id}'); ChooseSongCover('${h.id}', picked); coverInput.files = [{ name: '1枚目' }];`);
+  await h.run('coverInput.onchange()'); assert.deepEqual(calls.at(-1), [mp3.id, 'data:1枚目']); assert.match(h.node('toast').textContent, /サムネイルを設定しました/);
+  assert.deepEqual(items(mp3).map(text => /変える|外す/.exec(text)?.[0]), ['変える', '外す']); assert.match(items(wav)[0], /設定/);
+  await h.run(`SetSongCover('${h.id}', picked, null)`); assert.equal(cover, null); assert.match(items(mp3)[0], /サムネイルを設定/);
+  await h.node('toast').querySelector('button').events.click(); assert.equal(cover, 'data:1枚目'); assert.equal(items(mp3).length, 2);
 });
 test('filtering retains the query, and the next-track overlay reflects the queue supplied by the main process', async t => {
   const h = await Harness(t); h.node('filter').value = '曲1'; h.node('filter').events.input(); h.advance(1600); h.play(4); h.flush(); assert.equal(h.scrolls.length, 0); assert.equal(h.node('filter').value, '曲1');
@@ -466,7 +498,7 @@ test('067 only queue context matching the playing entry can change its shared-pa
 test('067 list and transport share live exact-part video, audio and online badges independently of playback source', async t => {
   const h = await Harness(t), s = h.store, first = s.Playlist(h.id).entries[0]; s.Apply({ type: 'add', playlistId: h.id, urls: first.url + '?p=2' }); h.emit('state', s.Snapshot());
   const entry = s.Playlist(h.id).entries.at(-1), rowBadge = () => h.node('entries').querySelectorAll('.entry-type').find(b => b.dataset.mediaUrl === entry.url), now = h.node('now-saved'); TransportTrack(h, h.id, entry.id);
-  const show = available => h.emit('downloads', { available }), both = (kind, label) => { for (const badge of [now, rowBadge()]) { assert.equal(badge.dataset.savedKind, kind); assert.equal(badge.textContent, label); assert.equal(badge.classList.contains('hidden'), !label); } };
+  const show = available => h.emit('downloads', { available }), both = (kind, label) => { for (const badge of [now, rowBadge()]) { assert.equal(badge.dataset.savedKind, kind); assert.equal(badge.textContent, label); assert.equal(badge.classList.contains('hidden'), false); } };
   show([{ url: first.url, kind: 'video' }]); both('none', '未保存');
   show([{ url: entry.url, kind: 'audio' }]); both('audio', ''); assert.match(now.title, /音声だけ/); assert.match(now.title, /オンラインで再生/);
   show([{ url: entry.url, kind: 'video' }, { url: entry.url, kind: 'audio' }]); both('both', ''); assert.match(now.title, /動画と音声/);
@@ -476,7 +508,7 @@ test('067 list and transport share live exact-part video, audio and online badge
 });
 test('067 local playback keeps its owner path while paused and marks only missing files', async t => {
   const h = await Harness(t), s = h.store, file = path.join(s.directory, 'song.mp3'); fs.writeFileSync(file, 'local audio'); await s.AddFiles([h.id], [file]); h.emit('state', s.Snapshot());
-  const entry = s.Playlist(h.id).entries.at(-1); TransportTrack(h, h.id, entry.id, { paused: true }); assert.equal(h.node('now-artist').textContent, 'ホーム ＞ お気に入り'); assert.equal(h.node('now-saved').classList.contains('hidden'), true); assert.match(h.node('now-saved').title, /ローカルファイル/);
+  const entry = s.Playlist(h.id).entries.at(-1); TransportTrack(h, h.id, entry.id, { paused: true }); assert.equal(h.node('now-artist').textContent, 'ホーム ＞ お気に入り'); assert.equal(h.node('now-saved').textContent, ''); assert.equal(h.node('now-saved').dataset.savedKind, 'local'); assert.equal(h.node('now-saved').querySelector('use').getAttribute('href'), 'icons.svg#file'); assert.match(h.node('now-saved').getAttribute('aria-label'), /ローカルファイル/); assert.match(h.node('now-saved').title, /ローカルファイル/);
   fs.unlinkSync(path.join(s.media, entry.fileName)); h.emit('state', s.Snapshot()); assert.equal(h.node('now-saved').textContent, 'ファイルなし'); assert.equal(h.node('now-saved').classList.contains('hidden'), false); assert.equal(h.node('toggle').getAttribute('aria-label'), '再生'); assert.equal(h.node('position').textContent, '0:12');
 });
 function ParentTree(h) {

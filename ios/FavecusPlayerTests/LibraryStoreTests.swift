@@ -346,4 +346,18 @@ final class LibraryStoreTests: XCTestCase {
         ]
         XCTAssertEqual(LibraryStore.idsNeeded(for: batchAction), 40 + 16)
     }
+
+    func testTheSavedMarkTellsVideoAudioAndLocalFilesApartWithoutGuessing() {
+        let online = EntryItem(id: "e1", title: "曲", type: "bilibili", fileName: nil, url: "https://www.bilibili.com/video/BV1aaaaaaaaa/")
+        let local = EntryItem(id: "e2", title: "曲", type: "local", fileName: "a.mp3", url: nil)
+        XCTAssertEqual(SavedMark.Kind.of(online, key: "k", savedKind: "video"), .video)
+        XCTAssertEqual(SavedMark.Kind.of(online, key: "k", savedKind: "audio"), .audio)
+        XCTAssertEqual(SavedMark.Kind.of(online, key: "k", savedKind: nil), .unsaved)
+        XCTAssertNil(SavedMark.Kind.of(online, key: nil, savedKind: nil), "記録と照らし合わせる前は、未保存と決めつけない")
+        XCTAssertEqual(SavedMark.Kind.of(local, key: nil, savedKind: nil), .local)
+        let kinds: [SavedMark.Kind] = [.video, .audio, .local]
+        XCTAssertEqual(Set(kinds.compactMap(\.icon)).count, 3)
+        XCTAssertEqual(Set(kinds.map(\.color)).count, 3)
+        XCTAssertEqual(Set(kinds.map(\.spoken)).count, 3)
+    }
 }

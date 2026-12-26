@@ -10,6 +10,7 @@ const root = path.join(__dirname, '../src/ui');
 if (process.argv.includes('--demo')) {
   const bv = n => `https://www.bilibili.com/video/BV1${String(n).padStart(9, 'a')}/`, make = (name, parentId = null) => { store.Apply({ type: 'create', name, parentId }); return store.data.activePlaylistId; };
   const first = store.data.playlists[0].id; store.Apply({ type: 'rename', playlistId: first, name: 'お気に入りの曲' }); store.Apply({ type: 'add', playlistId: first, urls: [1, 2, 3].map(bv).join('\n'), title: '曲' });
+  store.data.playlists[0].entries.push(...['mp3', 'wav', 'mp4'].map((type, n) => ({ id: `demo-local-${n}`, type: 'local', title: `PCから追加した曲（${type}）`, fileName: `00000000-0000-4000-8000-00000000000${n}.${type}`, addedAt: '2026-11-13T00:00:00.000Z' })));
   const parent = make('EroGameSongs'), child = make('ケロQ・枕', parent), grand = make('サクラノ詩', child); store.Apply({ type: 'add', playlistId: grand, urls: [4, 5].map(bv).join('\n'), title: '曲' });
   const excluded = make('全体再生から外したリスト'); store.Apply({ type: 'add', playlistId: excluded, urls: bv(6), title: '曲' }); store.Apply({ type: 'playlist-properties', playlistId: excluded, includeInAll: false });
   make('空のリスト'); const long = make('とても長い名前のプレイリストがここに入るとどう表示されるかの確認用リスト'); store.Apply({ type: 'add', playlistId: long, urls: bv(7), title: '曲' });

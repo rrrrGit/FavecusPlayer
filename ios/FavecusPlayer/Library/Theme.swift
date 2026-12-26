@@ -16,7 +16,9 @@ enum Theme {
     static let faint = Color(hex: 0x77819C)
     static let accent = Color(hex: 0xB1A2FF)
     static let accentText = Color(hex: 0x211B36)   // 主ボタン（アクセント色の上）の文字
-    static let mint = Color(hex: 0x85D9C2)
+    static let mint = Color(hex: 0x85D9C2)         // 動画を保存した曲の印
+    static let savedAudio = Color(hex: 0xC3A6FF)   // 音声を保存した曲の印
+    static let localFile = Color(hex: 0x6DB7FF)    // ローカルファイルの曲の印
     static let mainControl = Color(hex: 0xD7CEF9)  // ミニプレイヤーの再生ボタン
     static let warning = Color(hex: 0xE5B097)
     static let danger = Color(hex: 0xFFB6C1)       // 消す・外す操作

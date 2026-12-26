@@ -126,7 +126,7 @@ function ViewSettings() {
 }
 const VIEW_LABELS = {
   sort: { manual: '手動', title: '曲名', 'count-desc': '多く聴いた順', 'count-asc': '聴いていない順', 'added-desc': '追加が新しい順', 'added-asc': '追加が古い順', 'duration-desc': '長い順', 'duration-asc': '短い順', 'favorite-first': 'お気に入りを先に' },
-  favorite: { any: 'すべて', on: 'お気に入りだけ', off: 'それ以外' }, saved: { any: 'すべて', saved: '保存済み', unsaved: '未保存', audio: '音声', video: '動画' }, source: { any: 'すべて', bilibili: 'bilibili', local: 'PCのファイル' }, played: { any: 'すべて', played: '聴いた曲', unplayed: 'まだの曲' }
+  favorite: { any: 'すべて', on: 'お気に入りだけ', off: 'それ以外' }, saved: { any: 'すべて', saved: '保存済み', unsaved: '未保存', audio: '音声', video: '動画' }, source: { any: 'すべて', bilibili: 'bilibili', local: 'ローカル' }, played: { any: 'すべて', played: '聴いた曲', unplayed: 'まだの曲' }
 };
 function PlayEntry(entry) {
   const selected = allListsView ? PlaybackEntries().find(e => e.id === entry.id || (entry.type === 'local' ? e.fileName === entry.fileName : e.url === entry.url)) : entry;
@@ -172,11 +172,14 @@ if (typeof IntersectionObserver !== 'undefined') {
     }
   }, { root: $('entries'), rootMargin: '900px 0px' });
 }
+let entriesScope = null; // いま曲の一覧に出しているリスト
 function RenderEntries() {
   queueDrag?.Cancel(); fillObserver?.disconnect(); pendingRows.clear();
   const filter = $('filter').value.toLowerCase().trim(), items = allListsView ? [] : DisplayRows(filter);
   listArtwork?.Reset(); listArtwork?.SetEnabled(foreground); durationObserver?.disconnect(); durationQueue.clear();
-  const list = $('entries'), scrollTop = list.scrollTop; list.replaceChildren(); entryRows.clear(); playlistRows.clear(); playlistExpandButtons.clear(); highlightedRow = null;
+  // 別のリストを開いたときは先頭から。同じリストの描き直しでは、見ていた位置のまま。
+  const list = $('entries'), scope = allListsView ? null : ViewScope(), scrollTop = scope === entriesScope ? list.scrollTop : 0; entriesScope = scope;
+  list.replaceChildren(); entryRows.clear(); playlistRows.clear(); playlistExpandButtons.clear(); highlightedRow = null;
   if (allListsView) return;
   if (!items.length) {
     const empty = Element('div', 'empty-list'); empty.append(Element('span', '', filter ? '見つかりませんでした。' : '曲がありません。')); if (!filter) empty.append(Button('URLから追加', 'button secondary', () => AddURL())); list.append(empty);
@@ -301,10 +304,22 @@ function RenderHomeSearch() {
   box.append(results, pager); box.querySelector('h1').tabIndex = -1; box.scrollTop = scrollTop;
   searchArtwork?.SetEnabled(foreground && !$('modal').open);
 }
+// 開いたリストが左の一覧で見えていなければ、一番上に出す。見えているときと、左の一覧から選んだときは、動かさない。
+let revealedList = null;
+function RevealActiveList() {
+  const id = allListsView ? null : state.activePlaylistId, box = $('playlists');
+  if (id === revealedList) return;
+  const rows = id ? [...box.querySelectorAll('.tree-row.selected')] : [];
+  if (id && !rows.length) return; // 親が閉じている間は、開いてから動かす
+  revealedList = id; if (!id) return;
+  const view = box.getBoundingClientRect(), place = row => row.getBoundingClientRect();
+  if (!rows.some(row => place(row).top >= view.top - 1 && place(row).bottom <= view.bottom + 1)) box.scrollTop += place(rows[0]).top - view.top;
+}
 function Render() {
   if (!state) return;
   document.body.style.setProperty('--sidebar-width', `${state.settings.sidebarWidth || 218}px`);
-  window.FavecusTreeView($('playlists'), state, { expanded: expandedLists, activeId: allListsView ? null : state.activePlaylistId, drag: playlistDrag, onSelect: id => { allListsView = false; $('filter').value = ''; return Run(() => Action({ type: 'select', playlistId: id })); }, onDrop: !state.settings.playlistSort || state.settings.playlistSort === 'manual' ? DropPlaylist : null });
+  window.FavecusTreeView($('playlists'), state, { expanded: expandedLists, activeId: allListsView ? null : state.activePlaylistId, drag: playlistDrag, onSelect: id => { allListsView = false; revealedList = id; $('filter').value = ''; return Run(() => Action({ type: 'select', playlistId: id })); }, onDrop: !state.settings.playlistSort || state.settings.playlistSort === 'manual' ? DropPlaylist : null });
+  RevealActiveList();
   const totalEntries = state.playlists.reduce((n, p) => n + p.entries.length, 0);
   $('all-count').textContent = `${totalEntries}曲`;
   $('all-count').title = `${state.playlists.length}リスト`;

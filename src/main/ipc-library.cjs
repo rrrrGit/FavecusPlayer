@@ -26,6 +26,13 @@ module.exports = function RegisterLibrary(ctx) {
     const active = () => !!S.win && !S.win.isDestroyed() && (scope === '*' || scope === S.store.data.activePlaylistId && S.store.Entries(scope).some(e => e.id === entryId)) && !!S.store.data.playlists.find(p => p.id === playlistId)?.entries.some(e => e.id === entryId);
     return S.thumbnails.GetPreview(entry, active);
   });
+  // 自分で選んだサムネイル（PCに追加した wav・mp3 の曲だけ）。data：JPEGのデータURL。null なら外す。
+  Handle('library:song-cover', (playlistId, entryId, data) => {
+    const entry = S.store.Entry(playlistId, entryId), before = S.songCovers.Set(entry, data), same = other => other?.type === 'local' && other.fileName === entry.fileName;
+    Emit('thumbnails', S.store.data.playlists.flatMap(p => p.entries).filter(same).map(other => other.id));
+    if (same(S.current?.entry)) void LoadThumbnail();
+    return { covers: S.songCovers.Names(), before };
+  });
   Handle('library:action', async action => {
     let state = S.store.Apply(action);
     if (S.current?.playlistId && !['select', 'rename', 'title', 'settings'].includes(action.type)) SyncPlayingQueue(false);

@@ -32,6 +32,7 @@ module.exports = function RegisterSystem(ctx) {
     current: S.current,
     playback: S.playback,
     thumbnail: S.thumbnail,
+    songCovers: S.songCovers ? S.songCovers.Names() : [],
     queue: QueueState(),
     downloads: S.offline.Snapshot(),
     foreground: Foreground(),

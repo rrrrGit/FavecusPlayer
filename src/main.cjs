@@ -43,6 +43,7 @@ const { BilibiliAccount } = require('./core/bilibili/bilibili.cjs');
 const { Thumbnails, SmallImage, SceneImage, RemoteImage } = require('./core/media/thumbnail.cjs');
 const { ThumbnailPicker } = require('./core/media/thumbnail-picker.cjs');
 const { ScenePicks } = require('./core/media/scene-picks.cjs');
+const { SongCovers } = require('./core/media/song-covers.cjs');
 const { ThumbnailRefresh } = require('./core/downloads/thumbnail-refresh.cjs');
 const { DownloadDiagnostic } = require('./core/downloads/download-errors.cjs');
 const { ImproveDownloadedThumbnail, SharpScene, IsOfficialCover } = require('./core/media/dash-frame.cjs');
@@ -74,7 +75,7 @@ let win, store, presence, remoteView, mini, volumeSaveTimer, backgroundMode, syn
 const autoDownloadAttempted = new Set();
 let viewVisible = false;
 let current = null, playback = null;
-let thumbnails, thumbnailPicker = null, thumbnailRefresh = null, sharedCovers = null, coverBatch = null, thumbnail = null, sleepTimer = null, resumeStore = null, trashStore = null, loudness = null, songGain = 1, favorites = null, speedStore = null, mediaKeys = null, listViews = null, historyStore = null, playTimeStore = null, autoListSettings = null, outputStore = null;
+let thumbnails, songCovers = null, thumbnailPicker = null, thumbnailRefresh = null, sharedCovers = null, coverBatch = null, thumbnail = null, sleepTimer = null, resumeStore = null, trashStore = null, loudness = null, songGain = 1, favorites = null, speedStore = null, mediaKeys = null, listViews = null, historyStore = null, playTimeStore = null, autoListSettings = null, outputStore = null;
 let visibleBounds = { x: 0, y: 0, width: 0, height: 0, visible: false };
 let statuses = { discord: { code: 'off', text: 'Discord連携はオフです' }, taskbar: { code: 'off', text: '下向き矢印を押すと埋め込みを試します' } };
 let playCounts;
@@ -953,6 +954,7 @@ function MakeContext() {
     get recovery() { return recovery; },
     get resumeStore() { return resumeStore; },
     get sleepTimer() { return sleepTimer; },
+    get songCovers() { return songCovers; },
     get speedStore() { return speedStore; },
     get statuses() { return statuses; },
     get store() { return store; },
@@ -1119,7 +1121,8 @@ async function Start() {
     const page = data?.pages?.find(p => p.page === entry.part) || data?.pages?.[entry.part - 1];
     return data?.pages?.length > 1 ? page?.part || data?.title : data?.title;
   } });
-  thumbnails = new Thumbnails(biliAccount, (...args) => net.fetch(...args), ffmpeg, store.media, { resize: data => SmallImage(data, nativeImage), picker: thumbnailPicker, picks: new ScenePicks(path.join(app.getPath('userData'), 'scene-picks.json')) });
+  songCovers = new SongCovers(path.join(app.getPath('userData'), 'song-covers'));
+  thumbnails = new Thumbnails(biliAccount, (...args) => net.fetch(...args), ffmpeg, store.media, { resize: data => SmallImage(data, nativeImage), own: songCovers, picker: thumbnailPicker, picks: new ScenePicks(path.join(app.getPath('userData'), 'scene-picks.json')) });
   const sceneSource = new BilibiliDownloadSource(mediaFetch);
   thumbnailRefresh = new ThumbnailRefresh({
     library: offline, pick: request => thumbnailPicker.Pick(request), extract: (file, seconds, crop) => SceneImage(ffmpeg, file, seconds, { crop }),

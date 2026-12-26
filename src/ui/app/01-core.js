@@ -45,6 +45,7 @@ function RenderSleep() {
 }
 // お気に入り：お気に入りの曲は、シャッフル再生で、少しだけ選ばれやすくなる。曲のメディア単位（同じ動画・パートは共通。ローカル曲はこの端末内のみ、Bilibili曲は同期）。
 let favoriteIds = new Set();
+let songCovers = new Set(); // 自分でサムネイルを選んだ曲のファイル名
 let listViews = {}; // プレイリストごとの、曲の並べ替え・絞り込みの選択（main に保存）
 const IsFavorite = entryId => favoriteIds.has(entryId);
 async function SetFavorite(playlistId, entryId, value) {

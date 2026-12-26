@@ -39,16 +39,17 @@ function UpdateDownloads(value = {}) {
   $('download-errors').replaceChildren(); for (const failure of job?.failures?.slice(-20) || []) $('download-errors').append(Element('p', '', `${failure.title}：[${failure.code || 'FP-DOWNLOAD-UNKNOWN'}] ${failure.message}${failure.recordId ? ` 記録ID: ${failure.recordId}` : ''}`));
   for (const warning of job?.warnings?.slice(-20) || []) $('download-errors').append(Element('p', 'form-note', `${warning.title}：[${warning.code || 'FP-DOWNLOAD-COVER'}] ${warning.message}${warning.recordId ? ` 記録ID: ${warning.recordId}` : ''}`));
 }
+// 「…」の左隣に出す印。動画を保存・音声を保存・ローカルファイルは、絵と色だけで分ける（iPhone版の SavedMark と同じ）。両方保存した曲は動画。
+const SAVED_ICONS = { video: 'film', both: 'film', audio: 'note', local: 'file', missing: 'file' };
 function SavedState(entry) {
-  if (entry.type === 'local') return entry.missing ? { label: 'ファイルなし', detail: 'ファイルが見つかりません。', kind: 'missing' } : { label: '', detail: 'PCから追加したファイルです。', kind: 'local' };
+  if (entry.type === 'local') return entry.missing ? { label: 'ファイルなし', detail: 'ファイルが見つかりません。', kind: 'missing' } : { label: '', detail: 'PCから追加したローカルファイルです。', kind: 'local' };
   const kinds = savedKinds.get(entry.url), video = kinds?.has('video'), audio = kinds?.has('audio');
   return video ? { label: '', detail: audio ? '動画と音声を保存しています。' : '動画を保存しています。', kind: audio ? 'both' : 'video' } : audio ? { label: '', detail: '音声だけを保存しています。', kind: 'audio' } : { label: '未保存', detail: 'まだ保存していません。オンラインで再生します。', kind: 'none' };
 }
 function PaintSavedBadge(badge, entry, playbackDetail = '') {
   const value = SavedState(entry), detail = value.detail + (playbackDetail ? ` ${playbackDetail}` : '');
-  if (badge.textContent !== value.label) badge.textContent = value.label;
-  badge.classList.toggle('hidden', !value.label); SetTitle(badge, detail);
-  if (badge.dataset.savedKind !== value.kind) badge.dataset.savedKind = value.kind;
+  SetTitle(badge, detail); badge.setAttribute('aria-label', detail);
+  if (badge.dataset.savedKind !== value.kind) { badge.dataset.savedKind = value.kind; badge.replaceChildren(...(SAVED_ICONS[value.kind] ? [Icon(SAVED_ICONS[value.kind])] : []), ...(value.label ? [Element('span', '', value.label)] : [])); }
   if (entry.type === 'bilibili') { if (badge.dataset.mediaUrl !== entry.url) badge.dataset.mediaUrl = entry.url; } else delete badge.dataset.mediaUrl;
 }
 function DownloadBytes(bytes) { return bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(2)} GB` : `${(bytes / 1048576).toFixed(1)} MB`; }
@@ -146,11 +147,35 @@ function EntryMenu(entry, anchor = null, at = null) {
       null,
       ...(entry.type === 'bilibili' ? [[saved === 'none' ? '保存' : '別の形式で保存', () => SaveEntryPopup(target, node, at), { icon: 'download' }]] : []),
       ...(file || saved === 'local' ? [['保存した場所を開く', () => Run(() => api.revealSavedFile(ownerId, entry.id, file)), { icon: 'file' }]] : []),
+      ...(CanSetCover(entry) ? [[songCovers.has(entry.fileName) ? 'サムネイルを変える' : 'サムネイルを設定', () => ChooseSongCover(ownerId, entry), { icon: 'image' }]] : []),
+      ...(CanSetCover(entry) && songCovers.has(entry.fileName) ? [['サムネイルを外す', () => SetSongCover(ownerId, entry, null), { icon: 'close' }]] : []),
       ...(entry.type === 'bilibili' && api?.replaceEntryURL ? [['動画のURLを変える', () => ReplaceEntryURLDialog(ownerId, entry), { icon: 'link' }]] : []),
       null,
       ['リストから外す', () => Action({ type: 'remove', playlistId: ownerId, entryId: entry.id }), { icon: 'remove', danger: true }]
     ]);
   }, { className: 'popup-entry', at });
+}
+// サムネイルを自分で選べるのは、PCに追加した wav・mp3 の曲だけ（main の song-covers.cjs と同じ条件）。
+const CanSetCover = entry => entry.type === 'local' && /\.(?:wav|mp3)$/.test(entry.fileName || '') && !!api?.songCover;
+const COVER_SIDE = 1920, COVER_LENGTH = 4000000; // 長辺（px）と、main へ渡すデータURLの長さの上限（画像で約3MB）
+let coverInput = null; // 選ぶ画面を閉じるまで、入力欄を残しておく
+function ChooseSongCover(playlistId, entry) {
+  coverInput = Element('input'); coverInput.type = 'file'; coverInput.accept = 'image/*';
+  coverInput.onchange = () => { const file = coverInput.files?.[0]; if (file) return Run(async () => SetSongCover(playlistId, entry, await CoverFromFile(file))); };
+  coverInput.click();
+}
+// 選んだ画像を、向きを直し、大きすぎるものは縮めて、JPEGにする。透明な部分は、画面と同じ暗い色で埋める。
+async function CoverFromFile(file) {
+  let image; try { image = await createImageBitmap(file); } catch { throw new Error('この画像は読み取れません。PNG・JPEG・WebPの画像を選んでください。'); }
+  const scale = Math.min(1, COVER_SIDE / Math.max(image.width, image.height)), canvas = Element('canvas'), paint = canvas.getContext('2d');
+  canvas.width = Math.max(1, Math.round(image.width * scale)); canvas.height = Math.max(1, Math.round(image.height * scale));
+  paint.fillStyle = '#171821'; paint.fillRect(0, 0, canvas.width, canvas.height); paint.imageSmoothingQuality = 'high'; paint.drawImage(image, 0, 0, canvas.width, canvas.height); image.close();
+  for (const quality of [.9, .8, .65, .5]) { const data = canvas.toDataURL('image/jpeg', quality); if (data.length <= COVER_LENGTH) return data; }
+  throw new Error('画像が大きすぎます。小さい画像を選んでください。');
+}
+async function SetSongCover(playlistId, entry, data) {
+  const { covers, before } = await api.songCover(playlistId, entry.id, data); songCovers = new Set(covers);
+  Toast(data ? 'サムネイルを設定しました。' : 'サムネイルを外しました。', { undo: { run: async () => { songCovers = new Set((await api.songCover(playlistId, entry.id, before)).covers); } } });
 }
 function ReplaceEntryURLDialog(playlistId, entry) {
   if (!entry || entry.type !== 'bilibili') return;

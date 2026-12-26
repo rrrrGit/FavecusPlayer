@@ -9,7 +9,7 @@ const list = (n, name, entries, childIds) => ({ id: pid(n), name, icon: '', entr
 const library = {
   version: 3, identityVersion: 2, videoAliases: [], activePlaylistId: pid(1), rootPlaylistIds: [pid(1), pid(5), pid(6)],
   playlists: [
-    list(1, '作業用BGM', [entry(1, '朝のピアノ'), entry(2, 'Lo-fi ビート 1時間'), entry(3, '雨の日のジャズ')], [pid(2), pid(3)]),
+    list(1, '作業用BGM', [entry(1, '朝のピアノ'), entry(2, 'Lo-fi ビート 1時間'), entry(3, '雨の日のジャズ'), { id: id(2, 10), mediaId: id(3, 10), type: 'local', title: 'PCから追加した曲', fileName: `${id(4, 1)}.mp3`, addedAt: '2026-11-13T00:00:00.000Z' }], [pid(2), pid(3)]),
     list(2, '集中', [entry(4, 'Deep Focus'), entry(5, '静かなストリングス')], [pid(4)]),
     list(3, 'リラックス', [entry(6, '夜の海辺')], []),
     list(4, '試験前', [entry(7, 'ノイズカット 8時間')], []),
