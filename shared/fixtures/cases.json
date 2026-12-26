@@ -3453,7 +3453,7 @@
        "url": "https://www.bilibili.com/video/BV1xx411c7mD/?p=2"
       },
       {
-       "id": "00000002-0000-4000-8000-000000000003",
+       "id": "00000000-0000-4000-8000-000000900004",
        "mediaId": "00000003-0000-4000-8000-000000000003",
        "type": "bilibili",
        "title": "avの曲",
@@ -3484,7 +3484,7 @@
     ],
     [
      "00000002-0000-4000-8000-000000000003",
-     "00000002-0000-4000-8000-000000000003"
+     "00000000-0000-4000-8000-000000900004"
     ]
    ]
   }
@@ -12953,6 +12953,162 @@
   }
  },
  {
+  "name": "transfer prepare: the same synced lists are recognized and songs without a file are counted",
+  "call": "TransferPrepare",
+  "args": [
+   {
+    "identity": "{\r\n  \"shareVersion\": 1,\r\n  \"exportMode\": \"media\",\r\n  \"identityVersion\": 2,\r\n  \"videoAliases\": []\r\n}\r\n",
+    "records": [
+     "{\r\n  \"version\": 3,\r\n  \"playlist\": {\r\n    \"id\": \"00000001-0000-4000-8000-000000000001\",\r\n    \"childIds\": [\r\n      \"00000001-0000-4000-8000-000000000002\"\r\n    ],\r\n    \"icon\": \"\",\r\n    \"name\": \"\\u89aa\",\r\n    \"createdAt\": \"2026-11-01T00:00:00.000Z\",\r\n    \"lastAddedAt\": \"\",\r\n    \"includeInAll\": true,\r\n    \"entries\": [\r\n      {\r\n        \"id\": \"00000002-0000-4000-8000-000000000001\",\r\n        \"title\": \"\\u66f21\",\r\n        \"addedAt\": \"\",\r\n        \"mediaId\": \"00000003-0000-4000-8000-000000000001\",\r\n        \"type\": \"bilibili\",\r\n        \"videoId\": \"BV1ffffffff1\",\r\n        \"part\": 1,\r\n        \"url\": \"https://www.bilibili.com/video/BV1ffffffff1/\"\r\n      },\r\n      {\r\n        \"id\": \"00000002-0000-4000-8000-000000000002\",\r\n        \"title\": \"\\u30ed\\u30fc\\u30ab\\u30ebA\",\r\n        \"addedAt\": \"\",\r\n        \"mediaId\": \"00000003-0000-4000-8000-000000000002\",\r\n        \"type\": \"local\",\r\n        \"fileName\": \"00000004-0000-4000-8000-000000000001.mp3\",\r\n        \"mediaIncluded\": true\r\n      }\r\n    ]\r\n  },\r\n  \"rootIndex\": 0\r\n}\r\n",
+     "{\r\n  \"version\": 3,\r\n  \"playlist\": {\r\n    \"id\": \"00000001-0000-4000-8000-000000000002\",\r\n    \"childIds\": [],\r\n    \"icon\": \"\",\r\n    \"name\": \"\\u5b50\",\r\n    \"createdAt\": \"2026-11-01T00:00:00.000Z\",\r\n    \"lastAddedAt\": \"\",\r\n    \"includeInAll\": false,\r\n    \"entries\": [\r\n      {\r\n        \"id\": \"00000002-0000-4000-8000-000000000003\",\r\n        \"title\": \"\\u30ed\\u30fc\\u30ab\\u30ebB\",\r\n        \"addedAt\": \"\",\r\n        \"mediaId\": \"00000003-0000-4000-8000-000000000003\",\r\n        \"type\": \"local\",\r\n        \"fileName\": \"00000004-0000-4000-8000-000000000002.flac\",\r\n        \"mediaIncluded\": false\r\n      },\r\n      {\r\n        \"id\": \"00000002-0000-4000-8000-000000000004\",\r\n        \"title\": \"\\u66f24\",\r\n        \"addedAt\": \"\",\r\n        \"mediaId\": \"00000003-0000-4000-8000-000000000004\",\r\n        \"type\": \"bilibili\",\r\n        \"videoId\": \"BV1ffffffff4\",\r\n        \"part\": 1,\r\n        \"url\": \"https://www.bilibili.com/video/BV1ffffffff4/\"\r\n      }\r\n    ]\r\n  },\r\n  \"rootIndex\": -1\r\n}\r\n",
+     "{\r\n  \"version\": 3,\r\n  \"playlist\": {\r\n    \"id\": \"00000001-0000-4000-8000-000000000003\",\r\n    \"childIds\": [],\r\n    \"icon\": \"\",\r\n    \"name\": \"\\u72ec\\u7acb\",\r\n    \"createdAt\": \"2026-11-01T00:00:00.000Z\",\r\n    \"lastAddedAt\": \"\",\r\n    \"includeInAll\": true,\r\n    \"entries\": []\r\n  },\r\n  \"rootIndex\": 1\r\n}\r\n"
+    ],
+    "innerNames": [
+     "identity.json",
+     "playlists/00000001-0000-4000-8000-000000000001.json",
+     "playlists/00000001-0000-4000-8000-000000000002.json",
+     "playlists/00000001-0000-4000-8000-000000000003.json"
+    ],
+    "outerNames": [
+     "playlists.fvpa",
+     "media/00000004-0000-4000-8000-000000000001.mp3"
+    ],
+    "text": "{\"version\":3,\"identityVersion\":2,\"videoAliases\":[],\"playlists\":[{\"id\":\"00000001-0000-4000-8000-000000000001\",\"childIds\":[\"00000001-0000-4000-8000-000000000002\"],\"icon\":\"\",\"name\":\"親\",\"createdAt\":\"2026-11-01T00:00:00.000Z\",\"lastAddedAt\":\"\",\"includeInAll\":true,\"entries\":[{\"id\":\"00000002-0000-4000-8000-000000000001\",\"title\":\"曲1\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000001\",\"type\":\"bilibili\",\"videoId\":\"BV1ffffffff1\",\"part\":1,\"url\":\"https://www.bilibili.com/video/BV1ffffffff1/\"},{\"id\":\"00000002-0000-4000-8000-000000000002\",\"title\":\"ローカルA\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000002\",\"type\":\"local\",\"fileName\":\"00000002-0000-4000-8000-000000000002.mp3\"}]},{\"id\":\"00000001-0000-4000-8000-000000000002\",\"childIds\":[],\"icon\":\"\",\"name\":\"子\",\"createdAt\":\"2026-11-01T00:00:00.000Z\",\"lastAddedAt\":\"\",\"includeInAll\":false,\"entries\":[{\"id\":\"00000002-0000-4000-8000-000000000003\",\"title\":\"ローカルB\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000003\",\"type\":\"local\",\"fileName\":\"00000002-0000-4000-8000-000000000003.flac\"},{\"id\":\"00000002-0000-4000-8000-000000000004\",\"title\":\"曲4\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000004\",\"type\":\"bilibili\",\"videoId\":\"BV1ffffffff4\",\"part\":1,\"url\":\"https://www.bilibili.com/video/BV1ffffffff4/\"}]},{\"id\":\"00000001-0000-4000-8000-000000000003\",\"childIds\":[],\"icon\":\"\",\"name\":\"独立\",\"createdAt\":\"2026-11-01T00:00:00.000Z\",\"lastAddedAt\":\"\",\"includeInAll\":true,\"entries\":[]}],\"rootPlaylistIds\":[\"00000001-0000-4000-8000-000000000001\",\"00000001-0000-4000-8000-000000000003\"],\"activePlaylistId\":\"00000001-0000-4000-8000-000000000001\"}",
+    "existing": []
+   }
+  ],
+  "expect": {
+   "plan": {
+    "input": {
+     "version": 3,
+     "identityVersion": 2,
+     "videoAliases": [],
+     "playlists": [
+      {
+       "id": "00000001-0000-4000-8000-000000000001",
+       "childIds": [
+        "00000001-0000-4000-8000-000000000002"
+       ],
+       "name": "親",
+       "createdAt": "2026-11-01T00:00:00.000Z",
+       "lastAddedAt": "",
+       "includeInAll": true,
+       "entries": [
+        {
+         "id": "00000002-0000-4000-8000-000000000001",
+         "title": "曲1",
+         "addedAt": "",
+         "mediaId": "00000003-0000-4000-8000-000000000001",
+         "type": "bilibili",
+         "videoId": "BV1ffffffff1",
+         "part": 1,
+         "url": "https://www.bilibili.com/video/BV1ffffffff1/"
+        },
+        {
+         "id": "00000002-0000-4000-8000-000000000002",
+         "title": "ローカルA",
+         "addedAt": "",
+         "mediaId": "00000003-0000-4000-8000-000000000002",
+         "type": "local",
+         "fileName": "00000004-0000-4000-8000-000000000001.mp3"
+        }
+       ]
+      },
+      {
+       "id": "00000001-0000-4000-8000-000000000002",
+       "childIds": [],
+       "name": "子",
+       "createdAt": "2026-11-01T00:00:00.000Z",
+       "lastAddedAt": "",
+       "includeInAll": false,
+       "entries": [
+        {
+         "id": "00000002-0000-4000-8000-000000000003",
+         "title": "ローカルB",
+         "addedAt": "",
+         "mediaId": "00000003-0000-4000-8000-000000000003",
+         "type": "local",
+         "fileName": "00000004-0000-4000-8000-000000000002.flac"
+        },
+        {
+         "id": "00000002-0000-4000-8000-000000000004",
+         "title": "曲4",
+         "addedAt": "",
+         "mediaId": "00000003-0000-4000-8000-000000000004",
+         "type": "bilibili",
+         "videoId": "BV1ffffffff4",
+         "part": 1,
+         "url": "https://www.bilibili.com/video/BV1ffffffff4/"
+        }
+       ]
+      },
+      {
+       "id": "00000001-0000-4000-8000-000000000003",
+       "childIds": [],
+       "name": "独立",
+       "createdAt": "2026-11-01T00:00:00.000Z",
+       "lastAddedAt": "",
+       "includeInAll": true,
+       "entries": []
+      }
+     ],
+     "rootPlaylistIds": [
+      "00000001-0000-4000-8000-000000000001",
+      "00000001-0000-4000-8000-000000000003"
+     ]
+    },
+    "share": {
+     "mode": "media",
+     "locals": [
+      [
+       "00000004-0000-4000-8000-000000000001.mp3",
+       true
+      ],
+      [
+       "00000004-0000-4000-8000-000000000002.flac",
+       false
+      ]
+     ]
+    },
+    "skipped": 0
+   },
+   "mode": "media",
+   "skipped": 0,
+   "lists": [
+    {
+     "id": "00000001-0000-4000-8000-000000000001",
+     "name": "親",
+     "count": 2,
+     "childIds": [
+      "00000001-0000-4000-8000-000000000002"
+     ]
+    },
+    {
+     "id": "00000001-0000-4000-8000-000000000002",
+     "name": "子",
+     "count": 2,
+     "childIds": []
+    },
+    {
+     "id": "00000001-0000-4000-8000-000000000003",
+     "name": "独立",
+     "count": 0,
+     "childIds": []
+    }
+   ],
+   "rootPlaylistIds": [
+    "00000001-0000-4000-8000-000000000001",
+    "00000001-0000-4000-8000-000000000003"
+   ],
+   "identicalIds": [
+    "00000001-0000-4000-8000-000000000001",
+    "00000001-0000-4000-8000-000000000002",
+    "00000001-0000-4000-8000-000000000003"
+   ],
+   "fillable": 1
+  }
+ },
+ {
   "name": "transfer import: a parent with its child and an independent list, renaming a same-named list",
   "call": "TransferImport",
   "args": [
@@ -13139,6 +13295,7 @@
      "to": "cccccccc-0000-4000-8000-000000000001.mp3"
     }
    ],
+   "fills": [],
    "skipped": 0,
    "activePlaylistId": "00000001-0000-4000-8000-000000000001"
   }
@@ -13324,6 +13481,7 @@
    "missing": 1,
    "omitted": 0,
    "files": [],
+   "fills": [],
    "skipped": 0,
    "activePlaylistId": "00000001-0000-4000-8000-000000000002"
   }
@@ -13516,6 +13674,7 @@
      "to": "cccccccc-0000-4000-8000-000000000001.mp3"
     }
    ],
+   "fills": [],
    "skipped": 0,
    "activePlaylistId": "00000001-0000-4000-8000-000000000001"
   }
@@ -13877,6 +14036,7 @@
    "missing": 0,
    "omitted": 2,
    "files": [],
+   "fills": [],
    "skipped": 0,
    "activePlaylistId": "00000001-0000-4000-8000-000000000001"
   }
@@ -14353,6 +14513,264 @@
   ],
   "expect": {
    "error": "新しい識別番号を用意できません。"
+  }
+ },
+ {
+  "name": "transfer import: fill only puts the declared file into the synced song and keeps the library text",
+  "call": "TransferImport",
+  "args": [
+   {
+    "text": "{\"version\":3,\"identityVersion\":2,\"videoAliases\":[],\"playlists\":[{\"id\":\"00000001-0000-4000-8000-000000000001\",\"childIds\":[\"00000001-0000-4000-8000-000000000002\"],\"icon\":\"\",\"name\":\"親\",\"createdAt\":\"2026-11-01T00:00:00.000Z\",\"lastAddedAt\":\"\",\"includeInAll\":true,\"entries\":[{\"id\":\"00000002-0000-4000-8000-000000000001\",\"title\":\"曲1\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000001\",\"type\":\"bilibili\",\"videoId\":\"BV1ffffffff1\",\"part\":1,\"url\":\"https://www.bilibili.com/video/BV1ffffffff1/\"},{\"id\":\"00000002-0000-4000-8000-000000000002\",\"title\":\"ローカルA\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000002\",\"type\":\"local\",\"fileName\":\"00000002-0000-4000-8000-000000000002.mp3\"}]},{\"id\":\"00000001-0000-4000-8000-000000000002\",\"childIds\":[],\"icon\":\"\",\"name\":\"子\",\"createdAt\":\"2026-11-01T00:00:00.000Z\",\"lastAddedAt\":\"\",\"includeInAll\":false,\"entries\":[{\"id\":\"00000002-0000-4000-8000-000000000003\",\"title\":\"ローカルB\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000003\",\"type\":\"local\",\"fileName\":\"00000002-0000-4000-8000-000000000003.flac\"},{\"id\":\"00000002-0000-4000-8000-000000000004\",\"title\":\"曲4\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000004\",\"type\":\"bilibili\",\"videoId\":\"BV1ffffffff4\",\"part\":1,\"url\":\"https://www.bilibili.com/video/BV1ffffffff4/\"}]},{\"id\":\"00000001-0000-4000-8000-000000000003\",\"childIds\":[],\"icon\":\"\",\"name\":\"独立\",\"createdAt\":\"2026-11-01T00:00:00.000Z\",\"lastAddedAt\":\"\",\"includeInAll\":true,\"entries\":[]}],\"rootPlaylistIds\":[\"00000001-0000-4000-8000-000000000001\",\"00000001-0000-4000-8000-000000000003\"],\"activePlaylistId\":\"00000001-0000-4000-8000-000000000001\"}",
+    "plan": {
+     "input": {
+      "version": 3,
+      "identityVersion": 2,
+      "videoAliases": [],
+      "playlists": [
+       {
+        "id": "00000001-0000-4000-8000-000000000001",
+        "childIds": [
+         "00000001-0000-4000-8000-000000000002"
+        ],
+        "icon": "",
+        "name": "親",
+        "createdAt": "2026-11-01T00:00:00.000Z",
+        "lastAddedAt": "",
+        "includeInAll": true,
+        "entries": [
+         {
+          "id": "00000002-0000-4000-8000-000000000001",
+          "title": "曲1",
+          "addedAt": "",
+          "mediaId": "00000003-0000-4000-8000-000000000001",
+          "type": "bilibili",
+          "videoId": "BV1ffffffff1",
+          "part": 1,
+          "url": "https://www.bilibili.com/video/BV1ffffffff1/"
+         },
+         {
+          "id": "00000002-0000-4000-8000-000000000002",
+          "title": "ローカルA",
+          "addedAt": "",
+          "mediaId": "00000003-0000-4000-8000-000000000002",
+          "type": "local",
+          "fileName": "00000004-0000-4000-8000-000000000001.mp3"
+         }
+        ]
+       },
+       {
+        "id": "00000001-0000-4000-8000-000000000002",
+        "childIds": [],
+        "icon": "",
+        "name": "子",
+        "createdAt": "2026-11-01T00:00:00.000Z",
+        "lastAddedAt": "",
+        "includeInAll": false,
+        "entries": [
+         {
+          "id": "00000002-0000-4000-8000-000000000003",
+          "title": "ローカルB",
+          "addedAt": "",
+          "mediaId": "00000003-0000-4000-8000-000000000003",
+          "type": "local",
+          "fileName": "00000004-0000-4000-8000-000000000002.flac"
+         },
+         {
+          "id": "00000002-0000-4000-8000-000000000004",
+          "title": "曲4",
+          "addedAt": "",
+          "mediaId": "00000003-0000-4000-8000-000000000004",
+          "type": "bilibili",
+          "videoId": "BV1ffffffff4",
+          "part": 1,
+          "url": "https://www.bilibili.com/video/BV1ffffffff4/"
+         }
+        ]
+       },
+       {
+        "id": "00000001-0000-4000-8000-000000000003",
+        "childIds": [],
+        "icon": "",
+        "name": "独立",
+        "createdAt": "2026-11-01T00:00:00.000Z",
+        "lastAddedAt": "",
+        "includeInAll": true,
+        "entries": []
+       }
+      ],
+      "rootPlaylistIds": [
+       "00000001-0000-4000-8000-000000000001",
+       "00000001-0000-4000-8000-000000000003"
+      ]
+     },
+     "share": {
+      "mode": "media",
+      "locals": [
+       [
+        "00000004-0000-4000-8000-000000000001.mp3",
+        true
+       ],
+       [
+        "00000004-0000-4000-8000-000000000002.flac",
+        false
+       ]
+      ]
+     },
+     "skipped": 0
+    },
+    "ids": [],
+    "available": [
+     "00000004-0000-4000-8000-000000000001.mp3"
+    ],
+    "newIds": [],
+    "now": "2026-11-13T09:00:00.000Z",
+    "fillOnly": true,
+    "existing": []
+   }
+  ],
+  "expect": {
+   "text": "{\"version\":3,\"identityVersion\":2,\"videoAliases\":[],\"playlists\":[{\"id\":\"00000001-0000-4000-8000-000000000001\",\"childIds\":[\"00000001-0000-4000-8000-000000000002\"],\"icon\":\"\",\"name\":\"親\",\"createdAt\":\"2026-11-01T00:00:00.000Z\",\"lastAddedAt\":\"\",\"includeInAll\":true,\"entries\":[{\"id\":\"00000002-0000-4000-8000-000000000001\",\"title\":\"曲1\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000001\",\"type\":\"bilibili\",\"videoId\":\"BV1ffffffff1\",\"part\":1,\"url\":\"https://www.bilibili.com/video/BV1ffffffff1/\"},{\"id\":\"00000002-0000-4000-8000-000000000002\",\"title\":\"ローカルA\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000002\",\"type\":\"local\",\"fileName\":\"00000002-0000-4000-8000-000000000002.mp3\"}]},{\"id\":\"00000001-0000-4000-8000-000000000002\",\"childIds\":[],\"icon\":\"\",\"name\":\"子\",\"createdAt\":\"2026-11-01T00:00:00.000Z\",\"lastAddedAt\":\"\",\"includeInAll\":false,\"entries\":[{\"id\":\"00000002-0000-4000-8000-000000000003\",\"title\":\"ローカルB\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000003\",\"type\":\"local\",\"fileName\":\"00000002-0000-4000-8000-000000000003.flac\"},{\"id\":\"00000002-0000-4000-8000-000000000004\",\"title\":\"曲4\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000004\",\"type\":\"bilibili\",\"videoId\":\"BV1ffffffff4\",\"part\":1,\"url\":\"https://www.bilibili.com/video/BV1ffffffff4/\"}]},{\"id\":\"00000001-0000-4000-8000-000000000003\",\"childIds\":[],\"icon\":\"\",\"name\":\"独立\",\"createdAt\":\"2026-11-01T00:00:00.000Z\",\"lastAddedAt\":\"\",\"includeInAll\":true,\"entries\":[]}],\"rootPlaylistIds\":[\"00000001-0000-4000-8000-000000000001\",\"00000001-0000-4000-8000-000000000003\"],\"activePlaylistId\":\"00000001-0000-4000-8000-000000000001\"}",
+   "imported": 0,
+   "skippedIdentical": 0,
+   "missing": 0,
+   "omitted": 0,
+   "files": [],
+   "fills": [
+    {
+     "from": "00000004-0000-4000-8000-000000000001.mp3",
+     "to": "00000002-0000-4000-8000-000000000002.mp3"
+    }
+   ],
+   "skipped": 0,
+   "activePlaylistId": "00000001-0000-4000-8000-000000000001"
+  }
+ },
+ {
+  "name": "transfer import: fill only never replaces a file that exists",
+  "call": "TransferImport",
+  "args": [
+   {
+    "text": "{\"version\":3,\"identityVersion\":2,\"videoAliases\":[],\"playlists\":[{\"id\":\"00000001-0000-4000-8000-000000000001\",\"childIds\":[\"00000001-0000-4000-8000-000000000002\"],\"icon\":\"\",\"name\":\"親\",\"createdAt\":\"2026-11-01T00:00:00.000Z\",\"lastAddedAt\":\"\",\"includeInAll\":true,\"entries\":[{\"id\":\"00000002-0000-4000-8000-000000000001\",\"title\":\"曲1\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000001\",\"type\":\"bilibili\",\"videoId\":\"BV1ffffffff1\",\"part\":1,\"url\":\"https://www.bilibili.com/video/BV1ffffffff1/\"},{\"id\":\"00000002-0000-4000-8000-000000000002\",\"title\":\"ローカルA\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000002\",\"type\":\"local\",\"fileName\":\"00000002-0000-4000-8000-000000000002.mp3\"}]},{\"id\":\"00000001-0000-4000-8000-000000000002\",\"childIds\":[],\"icon\":\"\",\"name\":\"子\",\"createdAt\":\"2026-11-01T00:00:00.000Z\",\"lastAddedAt\":\"\",\"includeInAll\":false,\"entries\":[{\"id\":\"00000002-0000-4000-8000-000000000003\",\"title\":\"ローカルB\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000003\",\"type\":\"local\",\"fileName\":\"00000002-0000-4000-8000-000000000003.flac\"},{\"id\":\"00000002-0000-4000-8000-000000000004\",\"title\":\"曲4\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000004\",\"type\":\"bilibili\",\"videoId\":\"BV1ffffffff4\",\"part\":1,\"url\":\"https://www.bilibili.com/video/BV1ffffffff4/\"}]},{\"id\":\"00000001-0000-4000-8000-000000000003\",\"childIds\":[],\"icon\":\"\",\"name\":\"独立\",\"createdAt\":\"2026-11-01T00:00:00.000Z\",\"lastAddedAt\":\"\",\"includeInAll\":true,\"entries\":[]}],\"rootPlaylistIds\":[\"00000001-0000-4000-8000-000000000001\",\"00000001-0000-4000-8000-000000000003\"],\"activePlaylistId\":\"00000001-0000-4000-8000-000000000001\"}",
+    "plan": {
+     "input": {
+      "version": 3,
+      "identityVersion": 2,
+      "videoAliases": [],
+      "playlists": [
+       {
+        "id": "00000001-0000-4000-8000-000000000001",
+        "childIds": [
+         "00000001-0000-4000-8000-000000000002"
+        ],
+        "icon": "",
+        "name": "親",
+        "createdAt": "2026-11-01T00:00:00.000Z",
+        "lastAddedAt": "",
+        "includeInAll": true,
+        "entries": [
+         {
+          "id": "00000002-0000-4000-8000-000000000001",
+          "title": "曲1",
+          "addedAt": "",
+          "mediaId": "00000003-0000-4000-8000-000000000001",
+          "type": "bilibili",
+          "videoId": "BV1ffffffff1",
+          "part": 1,
+          "url": "https://www.bilibili.com/video/BV1ffffffff1/"
+         },
+         {
+          "id": "00000002-0000-4000-8000-000000000002",
+          "title": "ローカルA",
+          "addedAt": "",
+          "mediaId": "00000003-0000-4000-8000-000000000002",
+          "type": "local",
+          "fileName": "00000004-0000-4000-8000-000000000001.mp3"
+         }
+        ]
+       },
+       {
+        "id": "00000001-0000-4000-8000-000000000002",
+        "childIds": [],
+        "icon": "",
+        "name": "子",
+        "createdAt": "2026-11-01T00:00:00.000Z",
+        "lastAddedAt": "",
+        "includeInAll": false,
+        "entries": [
+         {
+          "id": "00000002-0000-4000-8000-000000000003",
+          "title": "ローカルB",
+          "addedAt": "",
+          "mediaId": "00000003-0000-4000-8000-000000000003",
+          "type": "local",
+          "fileName": "00000004-0000-4000-8000-000000000002.flac"
+         },
+         {
+          "id": "00000002-0000-4000-8000-000000000004",
+          "title": "曲4",
+          "addedAt": "",
+          "mediaId": "00000003-0000-4000-8000-000000000004",
+          "type": "bilibili",
+          "videoId": "BV1ffffffff4",
+          "part": 1,
+          "url": "https://www.bilibili.com/video/BV1ffffffff4/"
+         }
+        ]
+       },
+       {
+        "id": "00000001-0000-4000-8000-000000000003",
+        "childIds": [],
+        "icon": "",
+        "name": "独立",
+        "createdAt": "2026-11-01T00:00:00.000Z",
+        "lastAddedAt": "",
+        "includeInAll": true,
+        "entries": []
+       }
+      ],
+      "rootPlaylistIds": [
+       "00000001-0000-4000-8000-000000000001",
+       "00000001-0000-4000-8000-000000000003"
+      ]
+     },
+     "share": {
+      "mode": "media",
+      "locals": [
+       [
+        "00000004-0000-4000-8000-000000000001.mp3",
+        true
+       ],
+       [
+        "00000004-0000-4000-8000-000000000002.flac",
+        false
+       ]
+      ]
+     },
+     "skipped": 0
+    },
+    "ids": [],
+    "available": [
+     "00000004-0000-4000-8000-000000000001.mp3"
+    ],
+    "newIds": [],
+    "now": "2026-11-13T09:00:00.000Z",
+    "fillOnly": true,
+    "existing": [
+     "00000002-0000-4000-8000-000000000002.mp3",
+     "00000002-0000-4000-8000-000000000003.flac"
+    ]
+   }
+  ],
+  "expect": {
+   "text": "{\"version\":3,\"identityVersion\":2,\"videoAliases\":[],\"playlists\":[{\"id\":\"00000001-0000-4000-8000-000000000001\",\"childIds\":[\"00000001-0000-4000-8000-000000000002\"],\"icon\":\"\",\"name\":\"親\",\"createdAt\":\"2026-11-01T00:00:00.000Z\",\"lastAddedAt\":\"\",\"includeInAll\":true,\"entries\":[{\"id\":\"00000002-0000-4000-8000-000000000001\",\"title\":\"曲1\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000001\",\"type\":\"bilibili\",\"videoId\":\"BV1ffffffff1\",\"part\":1,\"url\":\"https://www.bilibili.com/video/BV1ffffffff1/\"},{\"id\":\"00000002-0000-4000-8000-000000000002\",\"title\":\"ローカルA\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000002\",\"type\":\"local\",\"fileName\":\"00000002-0000-4000-8000-000000000002.mp3\"}]},{\"id\":\"00000001-0000-4000-8000-000000000002\",\"childIds\":[],\"icon\":\"\",\"name\":\"子\",\"createdAt\":\"2026-11-01T00:00:00.000Z\",\"lastAddedAt\":\"\",\"includeInAll\":false,\"entries\":[{\"id\":\"00000002-0000-4000-8000-000000000003\",\"title\":\"ローカルB\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000003\",\"type\":\"local\",\"fileName\":\"00000002-0000-4000-8000-000000000003.flac\"},{\"id\":\"00000002-0000-4000-8000-000000000004\",\"title\":\"曲4\",\"addedAt\":\"\",\"mediaId\":\"00000003-0000-4000-8000-000000000004\",\"type\":\"bilibili\",\"videoId\":\"BV1ffffffff4\",\"part\":1,\"url\":\"https://www.bilibili.com/video/BV1ffffffff4/\"}]},{\"id\":\"00000001-0000-4000-8000-000000000003\",\"childIds\":[],\"icon\":\"\",\"name\":\"独立\",\"createdAt\":\"2026-11-01T00:00:00.000Z\",\"lastAddedAt\":\"\",\"includeInAll\":true,\"entries\":[]}],\"rootPlaylistIds\":[\"00000001-0000-4000-8000-000000000001\",\"00000001-0000-4000-8000-000000000003\"],\"activePlaylistId\":\"00000001-0000-4000-8000-000000000001\"}",
+   "imported": 0,
+   "skippedIdentical": 0,
+   "missing": 0,
+   "omitted": 0,
+   "files": [],
+   "fills": [],
+   "skipped": 0,
+   "activePlaylistId": "00000001-0000-4000-8000-000000000001"
   }
  },
  {

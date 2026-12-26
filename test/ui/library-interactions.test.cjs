@@ -744,6 +744,20 @@ test('066 import all keeps the selected parent and includes branches hidden by s
   h.run(`ImportSelection(${JSON.stringify(plan)})`); h.node('archive-parent').querySelectorAll('.parent-name').find(n => n.textContent === '取り込み先D').onclick(); h.node('archive-search').value = 'B'; h.node('archive-search').oninput();
   await h.node('archive-import-all').onclick(); assert.deepEqual(received, { id: 'plan', ids: ['a','b','s'], parentId: destination }); assert.equal(h.node('modal').open, false);
 });
+test('lists that already exist are left out of import all, and media alone can be imported into the existing songs', async t => {
+  const h = await Harness(t), calls = []; h.api.cancelImport = async () => {};
+  h.api.commitImport = async (id, ids, options) => { calls.push([Array.from(ids), options.fillOnly === true]); return { state: h.store.Snapshot(), imported: ids.length, downloaded: 1, filled: 2 }; };
+  const plan = { id: 'plan', mode: 'media', fillable: 3, rootPlaylistIds: ['a', 'b'], playlists: [{ id: 'a', name: 'A', count: 1, childIds: [], identical: true, sameName: true }, { id: 'b', name: 'B', count: 1, childIds: [] }] };
+  const open = value => h.run(`ImportSelection(${JSON.stringify(value)})`);
+  open(plan); assert.match(h.node('archive-lists').textContent, /もうあります/); assert.doesNotMatch(h.node('archive-lists').textContent, /同じ名前あり/);
+  assert.equal(h.node('archive-fill').hidden, false); assert.match(h.node('archive-fill').textContent, /まだない動画・音声3件/);
+  await h.node('archive-import-all').onclick(); assert.deepEqual(calls.pop(), [['b'], false]); assert.match(h.node('toast').textContent, /リストを1個取り込みました。動画・音声3件も取り込みました。/);
+  open(plan); await h.node('archive-fill').querySelector('button').onclick(); assert.deepEqual(calls.pop(), [[], true]); assert.match(h.node('toast').textContent, /(^|\n)動画・音声3件を取り込みました。$/); assert.equal(h.node('modal').open, false);
+  const same = { ...plan, playlists: [plan.playlists[0]], rootPlaylistIds: ['a'] };
+  open(same); await h.node('archive-import-all').onclick(); assert.deepEqual(calls.pop(), [[], true], '新しいリストがなければ、動画・音声だけを入れる');
+  open({ ...same, fillable: 0 }); assert.equal(h.node('archive-fill').hidden, true);
+  await h.node('archive-import-all').onclick(); assert.equal(calls.length, 0); assert.equal(h.node('modal').open, true);
+});
 test('066 unchecking a child cancels parent-wide import while retaining the sibling and empty ancestor summary', async t => {
   const h = await Harness(t); let ids;
   const plan = { id: 'plan', rootPlaylistIds: ['a'], playlists: [{ id: 'a', name: 'A', count: 1, childIds: ['b','s'] }, { id: 'b', name: 'B', count: 1, childIds: [] }, { id: 's', name: 'S', count: 1, childIds: [] }] };

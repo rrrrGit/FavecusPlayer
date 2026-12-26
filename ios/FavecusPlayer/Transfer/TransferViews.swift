@@ -183,9 +183,10 @@ struct ImportSheet: View {
         }
         // 初めは、同じ内容のリストがもうあるものを外しておく
         .onAppear { if picked.isEmpty { picked = Set(plan.rootPlaylistIds).subtracting(plan.identicalIds) } }
-        if !plan.downloads.isEmpty {
+        if !plan.downloads.isEmpty || plan.fillable > 0 {
             RowGroup {
-                Note("保存済みの動画と音声\(plan.downloads.count)件も、曲といっしょに取り込みます。")
+                if !plan.downloads.isEmpty { Note("保存済みの動画と音声\(plan.downloads.count)件も、曲といっしょに取り込みます。") }
+                if plan.fillable > 0 { Note("ファイルがない曲のうち、\(plan.fillable)曲にファイルを入れます。") }
                 Button("動画と音声だけを取り込む") { run(nil) }.buttonStyle(SmallButtonStyle(fills: true))
             }
         }
@@ -210,6 +211,7 @@ struct ImportSheet: View {
         var parts: [String] = []
         if outcome.imported > 0 { parts.append("\(outcome.imported)個のリストを取り込みました。") }
         if outcome.downloaded > 0 { parts.append("動画と音声\(outcome.downloaded)件を取り込みました。") }
+        if outcome.filled > 0 { parts.append("ファイルがなかった\(outcome.filled)曲を、再生できるようにしました。") }
         if parts.isEmpty { parts.append("新しく取り込むものはありませんでした。") }
         if outcome.skippedIdentical > 0 { parts.append("\(outcome.skippedIdentical)個のリストは、もうあるため取り込みませんでした。") }
         if outcome.downloadsFailed > 0 { parts.append("動画と音声\(outcome.downloadsFailed)件は、読み取れませんでした。") }

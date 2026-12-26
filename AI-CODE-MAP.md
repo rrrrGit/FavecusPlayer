@@ -89,7 +89,7 @@ FavecusPlayer は **PC 版（Electron / Node.js）**・**端末共通 JS バン�
 - **DB スキーマ**: `supabase/schema.sql`, `supabase/realtime.sql`
 
 ### G. インポート・エクスポート・ZIP/FVPA（`src/core/transfer/`）
-- **共通 JS**: `library-transfer.cjs`, `library-share.cjs`, `library-json.cjs`, `import-identity.cjs`
+- **共通 JS**: `library-transfer.cjs`（取り込み・書き出しの規則。届いたファイルを「ファイルのない曲」へ入れる `PlanFill`、同じリストの判定 `IdenticalIds`）, `library-share.cjs`, `library-json.cjs`, `import-identity.cjs`
 - **PC 専用**: `library-archive.cjs`, `offline-archive.cjs`, `zip.cjs`, `folder-scan.cjs`, `audio-import.cjs`（WMA 変換等）
 
 ### H. 永続化・デスクトップ統合・Windows ネイティブ（`src/core/storage/`, `src/core/desktop/`, `native/`）

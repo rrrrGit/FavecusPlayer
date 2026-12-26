@@ -107,6 +107,34 @@ final class TransferTests: XCTestCase {
         }
     }
 
+    /// 同期で届いた曲のように、登録だけがあってファイルのない曲へ、ファイルだけを入れる。リストは増えず、ライブラリも変わらない。
+    func testMediaOnlyImportFillsSongsThatHaveNoFileWithoutAddingLists() async throws {
+        let (store, coordinator) = try await makeStore()
+        var plan = try await choose(coordinator, "windows-media.zip")
+        XCTAssertEqual(plan.fillable, 0, "まだ登録がないので、入れる曲もない")
+        await coordinator.commit(ids: plan.lists.map(\.id))
+        let files = mediaFiles(store), before = store.currentText
+        let bytes = try files.map { try Data(contentsOf: store.mediaDirectory.appendingPathComponent($0)) }
+        XCTAssertEqual(files.count, 2)
+        // 1つは残し、もう1つだけをなくす
+        try FileManager.default.removeItem(at: store.mediaDirectory.appendingPathComponent(files[0]))
+        store.refreshMedia()
+        XCTAssertEqual(store.mediaFiles, [files[1]])
+        coordinator.cancel()
+        plan = try await choose(coordinator, "windows-media.zip")
+        XCTAssertEqual(plan.identicalIds, Set(plan.lists.map(\.id)), "ファイル名が違っても、同じリストと分かる")
+        XCTAssertEqual(plan.fillable, 1)
+        await coordinator.importMediaOnly()
+        guard case .done(let outcome) = coordinator.phase else { return XCTFail("取り込めませんでした: \(coordinator.phase)") }
+        XCTAssertEqual(outcome.filled, 1)
+        XCTAssertEqual(outcome.imported, 0)
+        XCTAssertEqual(outcome.copied, 0)
+        XCTAssertEqual(store.currentText, before)
+        XCTAssertEqual(mediaFiles(store), files, "同じ名前で戻り、一時フォルダーも残らない")
+        XCTAssertEqual(try files.map { try Data(contentsOf: store.mediaDirectory.appendingPathComponent($0)) }, bytes)
+        XCTAssertEqual(store.mediaFiles, Set(files), "再生できる曲として、すぐに反映する")
+    }
+
     func testAnInformationArchiveImportsOnlyTheStructure() async throws {
         let (store, coordinator) = try await makeStore()
         let plan = try await choose(coordinator, "windows-info.zip")
