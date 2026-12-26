@@ -1136,6 +1136,45 @@ final class ArtworkTests: XCTestCase {
         XCTAssertNil(artwork.thumbnailImage(for: key))
     }
 
+    /// PCで設定したサムネイルは、自動の画像より優先して使い、外すと元に戻る。違う内容・画像でないものは受け取らない。
+    func testAThumbnailSetOnThePCComesFirstAndCanBeRemoved() async throws {
+        let covers = directory.appendingPathComponent("covers", isDirectory: true)
+        try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
+        let artwork = ArtworkStore(directory: covers), key = "local:song.mp3", other = "local:copy.mp3"
+        let jpeg = { (width: Int) in try XCTUnwrap(self.makeImage(width: width, height: 180) { _, _ in (90, 120, 200) }.jpegData(compressionQuality: 0.8)) }
+        try jpeg(160).write(to: artwork.coverFile(key))
+        XCTAssertEqual(Int(artwork.image(for: key)?.size.width ?? 0), 160)
+        XCTAssertFalse(artwork.hasKnownImage(for: other))
+        let picked = try jpeg(320), file = directory.appendingPathComponent("picked"), hash = LanClient.fingerprint(of: picked), revision = artwork.revision
+        try picked.write(to: file)
+        var stored = try await artwork.setOwnCover(from: file, hash: LanClient.fingerprint(of: Data([1])), for: [key])
+        XCTAssertFalse(stored, "受け取った中身が、PCの一覧と違う")
+        try Data("文章".utf8).write(to: file)
+        stored = try await artwork.setOwnCover(from: file, hash: LanClient.fingerprint(of: Data("文章".utf8)), for: [key])
+        XCTAssertFalse(stored, "画像ではない")
+        XCTAssertEqual(artwork.revision, revision)
+        XCTAssertFalse(artwork.hasOwnCover(key))
+        try picked.write(to: file)
+        stored = try await artwork.setOwnCover(from: file, hash: hash, for: [key, other])
+        XCTAssertTrue(stored)
+        XCTAssertGreaterThan(artwork.revision, revision)
+        for key in [key, other] {
+            XCTAssertTrue(artwork.hasKnownImage(for: key))
+            XCTAssertEqual(Int(artwork.image(for: key)?.size.width ?? 0), 320)
+        }
+        var here = await artwork.hasOwnCover(key, bytes: Int64(picked.count), hash: hash)
+        XCTAssertTrue(here)
+        here = await artwork.hasOwnCover(key, bytes: Int64(picked.count), hash: LanClient.fingerprint(of: Data([1])))
+        XCTAssertFalse(here)
+        // 使っていない画像の整理では、ほかの画像と同じく数え、選んだものだけを消す
+        let images = await artwork.storedImages()
+        XCTAssertEqual(Set(images.keys), [ArtworkStore.name(key), ArtworkStore.name(other)])
+        XCTAssertEqual(artwork.removeImages(named: [ArtworkStore.name(other)]).count, 1)
+        XCTAssertFalse(artwork.hasKnownImage(for: other))
+        artwork.removeOwnCover(key)
+        XCTAssertEqual(Int(artwork.image(for: key)?.size.width ?? 0), 160, "元の画像に戻る")
+    }
+
     func testRowThumbnailsReachOnlyTheirRowsWithoutRedrawingEverything() async throws {
         let covers = directory.appendingPathComponent("covers", isDirectory: true)
         try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)

@@ -124,7 +124,7 @@ extension DownloadService {
         for entry in thumbnailRefresh.entries {
             guard let key = entryKeys[entry.id], seen.insert(key).inserted else { continue }
             if entry.type == "local" {
-                guard let name = entry.fileName, let folder = thumbnailRefresh.mediaDirectory, !artwork.isJudged(key, hasVideo: true), !artwork.knownWithoutFrame(key) else { continue }
+                guard let name = entry.fileName, let folder = thumbnailRefresh.mediaDirectory, !artwork.isJudged(key, hasVideo: true), !artwork.knownWithoutFrame(key), !artwork.hasOwnCover(key) else { continue }
                 let file = folder.appendingPathComponent(name)
                 guard FileManager.default.fileExists(atPath: file.path) else { continue }
                 if artwork.hasKnownImage(for: key) { videos.append(ThumbnailItem(key: key, file: file)) } else { missing.append(ThumbnailItem(key: key, file: file, urgent: true)) }

@@ -45,6 +45,7 @@ on:
       - "src/core/media/scene-net.cjs"
       - "src/core/media/scene-shots.cjs"
       - "src/core/media/shared-cover-store.cjs"
+      - "src/core/media/song-covers.cjs"
       - "src/core/media/thumbnail.cjs"
       - "src/ui/keybindings.js"
       - ".github/workflows/ios.yml"

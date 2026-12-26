@@ -10,6 +10,7 @@ const { ParseBilibili } = require('../../src/core/bilibili/urls.cjs');
 const { LanShare, Hosts, IsPrivate } = require('../../src/core/transfer/lan-share.cjs');
 const { SelfSigned } = require('../../src/core/transfer/lan-certificate.cjs');
 const { QrCode } = require('../../src/core/transfer/qr-code.cjs');
+const { SongCovers } = require('../../src/core/media/song-covers.cjs');
 
 // 中身が読めない形で保存されることも確かめるための、暗号化の代わり
 const Safe = (available = true) => ({ isEncryptionAvailable: () => available, encryptString: text => Buffer.from(text, 'utf8').map(b => b ^ 0x5a), decryptString: data => Buffer.from(data).map(b => b ^ 0x5a).toString('utf8') });
@@ -30,10 +31,11 @@ async function Setup(t, { safe = Safe(), ports } = {}) {
   const token = `${Key(video.url, 'video')}.mp4`, bytes = Buffer.alloc(300000, 7);
   fs.mkdirSync(offline.directory, { recursive: true }); fs.writeFileSync(path.join(offline.directory, token), bytes);
   offline.records.set(token, { token, url: video.url, aliases: [], kind: 'video', file: token, bytes: bytes.length, duration: 12, height: 720, requestedHeight: 720 });
-  const events = [], make = () => new LanShare({ directory, safe, store, offline, hostname: 'TEST-PC', interfaces: Interfaces, ports, address: '127.0.0.1', onActive: on => events.push(on) });
+  const songCovers = new SongCovers(path.join(directory, 'song-covers'));
+  const events = [], make = () => new LanShare({ directory, safe, store, offline, songCovers, hostname: 'TEST-PC', interfaces: Interfaces, ports, address: '127.0.0.1', onActive: on => events.push(on) });
   ports ||= await FreePorts(3);
   const share = make(), all = [share]; t.after(() => { for (const s of all) s.Dispose(); offline.cleanup?.Dispose?.(); fs.rmSync(directory, { recursive: true, force: true }); });
-  return { directory, store, offline, share, make: () => { const s = make(); all.push(s); return s; }, local, file, absent, stray, token, bytes, events, ports };
+  return { directory, store, offline, songCovers, share, make: () => { const s = make(); all.push(s); return s; }, local, file, absent, stray, token, bytes, events, ports };
 }
 // iPhone側と同じ約束：証明書はQRコードの指紋だけで確かめる
 function Get(share, url, { token = share.saved.token, method = 'GET', fingerprint = share.saved.fingerprint } = {}) {
@@ -57,6 +59,22 @@ test('the list names only what can be sent, and each file arrives unchanged', as
   assert.ok((await Get(h.share, `/v1/file/saved/${h.token}`)).body.equals(h.bytes));
   for (let i = 0; i < 100 && h.share.active; i++) await new Promise(resolve => setTimeout(resolve, 5)); // 相手が受け取り終えてから、PC側の後片付けが済むまで
   const status = h.share.Status(); assert.equal(status.sent, 2); assert.equal(status.sending, false); assert.deepEqual(h.events, [true]);
+});
+
+test('a thumbnail set on this PC is offered with its size and digest, and follows changes', async t => {
+  const h = await Setup(t), jpeg = text => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(text)]), SetCover = bytes => h.songCovers.Set(h.local, bytes && `data:image/jpeg;base64,${bytes.toString('base64')}`);
+  await h.share.SetEnabled(true); const url = `/v1/file/cover/${h.file}`, Covers = async () => (await Get(h.share, '/v1/list')).json().covers, hash = bytes => createHash('sha256').update(bytes).digest('base64url');
+  assert.deepEqual(await Covers(), []); assert.equal((await Get(h.share, url)).status, 404);
+  const first = jpeg('1枚目'), second = jpeg('2枚目'); SetCover(first); h.store.data.playlists[0].entries.push({ ...h.local, id: randomUUID() });
+  assert.deepEqual(await Covers(), [{ fileName: h.file, bytes: first.length, hash: hash(first) }], '同じファイルの曲が2つあっても、画像は1件'); assert.ok((await Get(h.share, url)).body.equals(first));
+  SetCover(second); assert.equal(first.length, second.length); assert.equal((await Covers())[0].hash, hash(second), '同じ大きさの画像に替えても、違う画像だと分かる'); assert.ok((await Get(h.share, url)).body.equals(second));
+  assert.equal((await Get(h.share, url, { token: 'x' })).status, 401);
+  for (const name of [h.absent, h.stray, 'library.json', '..%2flibrary.json', `${h.file}.jpg`]) assert.equal((await Get(h.share, `/v1/file/cover/${name}`)).status, 404, name);
+  for (let i = 0; i < 100 && h.share.active; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(h.share.Status().sent, 2); assert.equal(h.share.Status().sending, false);
+  SetCover(null); assert.deepEqual(await Covers(), []); assert.equal((await Get(h.share, url)).status, 404);
+  SetCover(first); fs.writeFileSync(h.songCovers.Path(h.local), '画像ではない'); assert.deepEqual(await Covers(), [], '読めない画像は載せない'); assert.equal((await Get(h.share, url)).status, 404);
+  h.store.data.playlists[0].entries = h.store.data.playlists[0].entries.filter(e => e.fileName !== h.file); SetCover(first); assert.equal((await Get(h.share, url)).status, 404, 'リストから外した曲の画像は渡さない');
 });
 
 test('finding the PC is cheap, simultaneous lists are made once, and errors do not tell where files are', async t => {

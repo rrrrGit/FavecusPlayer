@@ -1221,10 +1221,10 @@ async function Start() {
   // キーボードのメディアキー（再生/一時停止・次・前・停止）。アプリが前面でなくても効く（Chromium 側の標準の処理は、二重に反応するため切ってある）。
   SyncMediaKeys();
 
-  // 同じWi-FiのiPhoneへ、動画・音声を渡す（既定はオフ。利用者がオンにしている間だけ待ち受ける）。送っている間は、PCを自動でスリープさせない。
+  // 同じWi-FiのiPhoneへ、動画・音声と、設定したサムネイルを渡す（既定はオフ。利用者がオンにしている間だけ待ち受ける）。送っている間は、PCを自動でスリープさせない。
   let awake = null;
   lan = new LanShare({
-    directory: app.getPath('userData'), safe: safeStorage, store, offline, onChange: () => Emit('lan', lan.Status()),
+    directory: app.getPath('userData'), safe: safeStorage, store, offline, songCovers, onChange: () => Emit('lan', lan.Status()),
     onActive: active => { if (active) awake ??= powerSaveBlocker.start('prevent-app-suspension'); else if (awake !== null) { powerSaveBlocker.stop(awake); awake = null; } }
   });
 

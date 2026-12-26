@@ -1,19 +1,21 @@
 import Foundation
 import UIKit
 
-/// 同じWi-FiのPCから、このiPhoneに届いていない動画・音声を受け取る（つなぐ → 調べる → 選ぶ → 受け取る）。
+/// 同じWi-FiのPCから、このiPhoneに届いていない動画・音声と、PCで設定したサムネイルを受け取る（つなぐ → 調べる → 選ぶ → 受け取る）。
 /// ライブラリ（曲・リスト）は変えない。1件ごとに確定するので、途中で止めても、次は残りから続けられる。
 @MainActor
 final class LanReceiver: ObservableObject {
-    enum Kind: CaseIterable, Hashable { case local, video, audio }
+    enum Kind: CaseIterable, Hashable { case local, video, audio, cover }
 
     /// PCへ頼む1件。
     struct Item {
         let path: String
         let kind: Kind
         let bytes: Int64
-        /// ローカル曲：置き場での名前（同じファイルを使う曲が複数あれば、その数だけ）。
+        /// ローカル曲とそのサムネイル：置き場での名前（同じファイルを使う曲が複数あれば、その数だけ）。
         var targets: [String] = []
+        /// サムネイル：中身のSHA-256。
+        var hash = ""
         /// 保存済みの動画・音声：記録と、曲のキー。
         var record: ImportDownload?
         var key = ""
@@ -37,7 +39,10 @@ final class LanReceiver: ObservableObject {
     }
 
     struct Outcome: Equatable {
+        /// 動画・音声の数。
         var received = 0
+        /// サムネイルの数。
+        var covers = 0
         var failed = 0
         /// 受け取らないまま終わった数（中止・切断・空き容量不足）と、その理由。
         var left = 0
@@ -45,8 +50,9 @@ final class LanReceiver: ObservableObject {
 
         var text: String {
             var parts: [String] = []
-            if received > 0 { parts.append("動画・音声\(received)件を受け取りました。") }
-            if failed > 0 { parts.append("\(failed)件は、このiPhoneで再生できない形式か、PCのファイルが変わったため、受け取れませんでした。") }
+            let arrived = [received > 0 ? "動画・音声\(received)件" : nil, covers > 0 ? "サムネイル\(covers)件" : nil].compactMap { $0 }
+            if !arrived.isEmpty { parts.append(arrived.joined(separator: "と") + "を受け取りました。") }
+            if failed > 0 { parts.append("\(failed)件は、このiPhoneで使えない形式か、PCのファイルが変わったため、受け取れませんでした。") }
             if let reason { parts.append(reason) }
             if left > 0 { parts.append("残りの\(left)件は、もう一度受け取ると続きから届きます。") }
             return parts.isEmpty ? "新しく受け取るものはありませんでした。" : parts.joined(separator: "\n")
@@ -213,19 +219,37 @@ final class LanReceiver: ObservableObject {
         let fills: [Fill]?
     }
 
+    /// PCのローカル曲を、この端末のどの曲へ入れるか（PCでの名前 → この端末での名前）。ZIPの取り込みと同じ規則（共通JS）で決める。existing にあるファイルの曲は除く。
+    private func fills(_ locals: [LanList.Local], existing: [String], names: Set<String>) async throws -> [String: [String]] {
+        let request = try JSONSerialization.data(withJSONObject: ["text": store.currentText, "locals": locals.map { ["id": $0.id, "fileName": $0.fileName] }, "existing": existing] as [String: Any])
+        let response = try JSONDecoder().decode(Fills.self, from: Data(try await core.callAsync("TransferFills", String(decoding: request, as: UTF8.self)).utf8))
+        if let message = response.error { throw LanError.message(message) }
+        var targets: [String: [String]] = [:]
+        for fill in response.fills ?? [] where names.contains(fill.to) && fill.to == URL(fileURLWithPath: fill.to).lastPathComponent && !fill.to.hasPrefix(".") { targets[fill.from, default: []].append(fill.to) }
+        return targets
+    }
+
     private func makePlan() async throws -> Plan {
         guard let list, let document = store.document else { return Plan(items: []) }
         let all = document.playlists.flatMap(\.entries), chosen = Self.entries(of: document, in: scope)
         var items: [Item] = []
-        // ローカル曲：どの曲に入れるかは、ZIPの取り込みと同じ規則（共通JS）で決める
-        let request = try JSONSerialization.data(withJSONObject: ["text": store.currentText, "locals": list.locals.map { ["id": $0.id, "fileName": $0.fileName] }, "existing": Array(store.mediaFiles)] as [String: Any])
-        let response = try JSONDecoder().decode(Fills.self, from: Data(try await core.callAsync("TransferFills", String(decoding: request, as: UTF8.self)).utf8))
-        if let message = response.error { throw LanError.message(message) }
         let names = Set(chosen.compactMap(\.fileName))
-        var targets: [String: [String]] = [:]
-        for fill in response.fills ?? [] where names.contains(fill.to) && fill.to == URL(fileURLWithPath: fill.to).lastPathComponent && !fill.to.hasPrefix(".") { targets[fill.from, default: []].append(fill.to) }
+        // ローカル曲：この端末に、まだファイルがない曲
+        var targets = try await fills(list.locals, existing: Array(store.mediaFiles), names: names)
         for local in list.locals {
             if let names = targets.removeValue(forKey: local.fileName) { items.append(Item(path: "/v1/file/local/\(local.fileName)", kind: .local, bytes: local.bytes, targets: names)) }
+        }
+        // PCで設定したサムネイル：曲のファイルをもう受け取った曲も含めて、まだ届いていない・PCで変えた画像
+        if let artwork = downloads?.artwork, !list.covers.isEmpty {
+            let places = try await fills(list.locals, existing: [], names: names)
+            for cover in list.covers {
+                var missing: [String] = []
+                for name in places[cover.fileName] ?? [] {
+                    let here = await artwork.hasOwnCover("local:" + name, bytes: cover.bytes, hash: cover.hash)
+                    if !here { missing.append(name) }
+                }
+                if !missing.isEmpty { items.append(Item(path: "/v1/file/cover/\(cover.fileName)", kind: .cover, bytes: cover.bytes, targets: missing, hash: cover.hash)) }
+            }
         }
         // 保存済みの動画・音声：いまのライブラリの曲と照らし合わせる（キーは全体で求めてから、範囲で絞る）
         if let downloads {
@@ -280,7 +304,7 @@ final class LanReceiver: ObservableObject {
     }
 
     /// postponed：この1件だけ何度も切れたので、あとに回す。stopped：続けられないので、全体を止める。
-    private enum Step { case received, skipped, failed, postponed, stopped(String?) }
+    private enum Step { case received(Kind), skipped, failed, postponed, stopped(String?) }
 
     private func run(_ items: [Item], _ link: LanLink) async -> Outcome {
         let client = LanClient(link: link), meter = LanMeter()
@@ -319,7 +343,7 @@ final class LanReceiver: ObservableObject {
             }
             while let step = await group.next() {
                 switch step {
-                case .received: outcome.received += 1
+                case .received(let kind): if kind == .cover { outcome.covers += 1 } else { outcome.received += 1 }
                 case .skipped: break
                 case .failed: outcome.failed += 1
                 case .postponed: outcome.left += 1
@@ -350,7 +374,7 @@ final class LanReceiver: ObservableObject {
             do {
                 let placed = try await place(item, client) { meter.add($0); part.add($0) }
                 meter.add(item.bytes - part.value)
-                return placed ? .received : .skipped
+                return placed ? .received(item.kind) : .skipped
             } catch is CancellationError {
                 return .stopped(nil)
             } catch LanError.refused {
@@ -391,6 +415,7 @@ final class LanReceiver: ObservableObject {
             guard let downloads else { return false }
             return try await downloads.adopt(record, key: item.key) { try await client.download(item.path, bytes: item.bytes, to: $0, progress: progress) }
         }
+        if item.kind == .cover { return try await placeCover(item, client, progress: progress) }
         let manager = FileManager.default, folder = store.mediaDirectory
         let staging = folder.appendingPathComponent(".import-" + UUID().uuidString, isDirectory: true)
         defer { try? manager.removeItem(at: staging) } // 自分で作った一時フォルダーだけを消す
@@ -398,7 +423,7 @@ final class LanReceiver: ObservableObject {
         let file = staging.appendingPathComponent("file")
         try await client.download(item.path, bytes: item.bytes, to: file, progress: progress)
         // 受け取っている間に、曲が消えた・ファイルが置かれたときは、入れない（置き換えない）
-        let names = Set((store.document?.playlists ?? []).flatMap(\.entries).compactMap(\.fileName))
+        let names = localNames
         let targets = item.targets.filter { names.contains($0) && !manager.fileExists(atPath: folder.appendingPathComponent($0).path) }
         for name in targets.dropLast() { try manager.copyItem(at: file, to: folder.appendingPathComponent(name)) }
         guard let last = targets.last else { return false }
@@ -407,17 +432,32 @@ final class LanReceiver: ObservableObject {
         return true
     }
 
+    /// いまのライブラリにあるローカル曲のファイル名。
+    private var localNames: Set<String> { Set((store.document?.playlists ?? []).flatMap(\.entries).compactMap(\.fileName)) }
+
+    private func placeCover(_ item: Item, _ client: LanClient, progress: @escaping @Sendable (Int64) -> Void) async throws -> Bool {
+        guard let artwork = downloads?.artwork else { return false }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("favecus-cover-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await client.download(item.path, bytes: item.bytes, to: file, progress: progress)
+        let names = localNames, keys = item.targets.filter(names.contains).map { "local:" + $0 }
+        guard !keys.isEmpty else { return false }
+        guard try await artwork.setOwnCover(from: file, hash: item.hash, for: keys) else { throw LanError.changed }
+        return true
+    }
+
     #if DEBUG
     /// 画面確認用（シミュレーターのスクリーンショット）。
     func showDemo(_ name: String) {
         let link = LanLink(name: "DESKTOP-DEMO", port: 38917, hosts: ["192.168.1.10"], fingerprint: "", token: "")
         paired = link.name
-        let items = (0..<48).map { Item(path: "\($0)", kind: $0 < 12 ? .local : ($0 < 40 ? .video : .audio), bytes: 12_600_000, key: "\($0)") }
+        var items = (0..<48).map { Item(path: "\($0)", kind: $0 < 12 ? .local : ($0 < 40 ? .video : .audio), bytes: 12_600_000, key: "\($0)") }
+        items += (0..<5).map { Item(path: "cover-\($0)", kind: .cover, bytes: 340_000) }
         switch name {
         case "confirm": phase = .confirming(link)
         case "checking": phase = .checking
-        case "receiving": phase = .receiving(Progress(done: 18, total: 48, bytes: 231_000_000, totalBytes: 604_800_000))
-        case "done": phase = .done(Outcome(received: 31, failed: 1, left: 16, reason: LanError.unreachable(-1004).description))
+        case "receiving": phase = .receiving(Progress(done: 18, total: 53, bytes: 231_000_000, totalBytes: 604_800_000))
+        case "done": phase = .done(Outcome(received: 31, covers: 5, failed: 1, left: 16, reason: LanError.unreachable(-1004).description))
         case "failed": phase = .failed(LanError.unreachable(-1004).description)
         default: phase = .choosing(Plan(items: items))
         }

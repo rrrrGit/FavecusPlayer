@@ -104,7 +104,7 @@ function PaintLan(status) {
 function LanGroup() {
   const value = Element('span', 'set-value'); value.id = 'lan-state'; value.setAttribute('role', 'status');
   const toggle = Switch('iPhoneから受け取れるようにする', false, async on => { const status = await api.lan(on ? 'enable' : 'disable'); if (on && $('lan-pair')) $('lan-pair').open = true; PaintLan(status); },
-    '同じWi-FiのiPhoneへ、iPhoneにない動画と音声だけを送ります。曲やリストは変わりません。オンの間は、このアプリを開いているときだけ接続を待ちます。初めてオンにするとWindowsが通信の許可を求めることがあるので、「許可」を選んでください。');
+    '同じWi-FiのiPhoneへ、iPhoneにない動画と音声、自分で設定したサムネイルだけを送ります。曲やリストは変わりません。オンの間は、このアプリを開いているときだけ接続を待ちます。初めてオンにするとWindowsが通信の許可を求めることがあるので、「許可」を選んでください。');
   toggle.querySelector('input').id = 'lan-on';
   const pair = Element('details', 'set-details hidden'), summary = Element('summary', 'set-row'), code = Element('img', 'lan-code'); pair.id = 'lan-pair'; code.id = 'lan-code'; code.alt = 'iPhoneをつなぐQRコード';
   const renew = RowButton('QRコードを作り直す', () => Confirm(renew, 'つないだことのあるiPhoneは、新しいQRコードを読み取るまで受け取れなくなります。', '作り直す', () => Run(async () => { PaintLan(await api.lan('renew')); Toast('QRコードを作り直しました。'); })), 'danger'), line = Element('div', 'set-row end');

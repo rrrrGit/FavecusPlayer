@@ -2,12 +2,13 @@
 // iPhone版の「PCから受け取る」のテスト用に、Windows版の実際の待ち受け（LanShare）を、このMacの中だけ（127.0.0.1）で立てる（CIのテストの間だけ動かす）。
 // 実データ・実在の動画は含まない。動画・音声は、iPhone側のテストが作って渡す（再生できるかまで確かめるため）。
 // 使い方: node scripts/lan-test-server.cjs <やり取りするフォルダー>
-// 受け取る: audio.m4a・video.mp4・ready（書き終えた印）　渡す: server.json（QRコードの中身と、iPhoneに同期済みのライブラリ）・cut（1回だけ通信を切った印）
+// 受け取る: audio.m4a・video.mp4・cover.jpg・ready（書き終えた印）　渡す: server.json（QRコードの中身と、iPhoneに同期済みのライブラリ）・cut（1回だけ通信を切った印）
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { Store } = require('../src/core/library/store.cjs');
 const { OfflineLibrary, Key } = require('../src/core/downloads/offline-library.cjs');
 const { ParseBilibili } = require('../src/core/bilibili/urls.cjs');
 const { LanShare } = require('../src/core/transfer/lan-share.cjs');
+const { SongCovers } = require('../src/core/media/song-covers.cjs');
 
 const folder = path.resolve(process.argv[2] || 'lan-test'), directory = fs.mkdtempSync(path.join(os.tmpdir(), 'favecus-lan-server-'));
 const id = (kind, n) => `0000000${kind}-0000-4000-8000-${String(n).padStart(12, '0')}`, Sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -27,8 +28,10 @@ async function main() {
     fs.writeFileSync(path.join(offline.directory, token), bytes);
     offline.records.set(token, { token, url, aliases: [], kind, file: token, bytes: bytes.length, duration: 2, height: kind === 'video' ? 720 : 0, requestedHeight: 0 });
   }
+  // 「手持ち」には、PCでサムネイルを設定してある
+  const songCovers = new SongCovers(path.join(directory, 'song-covers')); songCovers.Set(store.data.playlists[0].entries[0], `data:image/jpeg;base64,${fs.readFileSync(path.join(folder, 'cover.jpg')).toString('base64')}`);
   const safe = { isEncryptionAvailable: () => true, encryptString: text => Buffer.from(text), decryptString: data => data.toString('utf8') };
-  const share = new LanShare({ directory, safe, store, offline, hostname: 'テスト用のPC', address: '127.0.0.1', interfaces: () => ({ test: [{ family: 'IPv4', address: '127.0.0.1', internal: false }] }) });
+  const share = new LanShare({ directory, safe, store, offline, songCovers, hostname: 'テスト用のPC', address: '127.0.0.1', interfaces: () => ({ test: [{ family: 'IPv4', address: '127.0.0.1', internal: false }] }) });
   // 「途中で切れる曲」は、初めの1回だけ、半分送ったところで通信を切り、しばらくつながらなくする
   const send = share.Send.bind(share), mark = path.join(folder, 'cut');
   share.Send = async (kind, name, response, reply) => {

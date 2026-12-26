@@ -95,7 +95,7 @@ extension DownloadService {
                     let key = "local:" + name
                     guard seenKeys.insert(key).inserted else { continue }
                     let file = mediaDirectory.appendingPathComponent(name)
-                    guard FileManager.default.fileExists(atPath: file.path) else { continue }
+                    guard FileManager.default.fileExists(atPath: file.path), !artwork.hasOwnCover(key) else { continue } // PCで設定したサムネイルは、選び直さない
                     if !reselect, artwork.isJudged(key, hasVideo: true) || artwork.knownWithoutFrame(key) { continue }
                     targets.append((key, entry))
                 }
